@@ -61,7 +61,7 @@ var validActions = map[string]bool{
 	"up": true, "down": true, "restart": true,
 	"service-start": true, "service-stop": true, "host-remove": true,
 	"proxy-up": true, "proxy-down": true, "proxy-reload": true,
-	"free-space": true,
+	"free-space": true, "idle-on": true, "idle-off": true, "idle-pin": true, "idle-unpin": true,
 }
 
 // proxyLockKey is the mutex key for the three proxy-* actions, which are
@@ -118,6 +118,22 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
 // runAction dispatches one already-locked, already-validated action.
 func (s *Server) runAction(req actionRequest) actionResponse {
 	switch req.Action {
+	case "idle-on", "idle-off", "idle-pin", "idle-unpin":
+		dir, _, _, _, err := s.resolveInstance(req.Project)
+		if err != nil {
+			return actionResponse{Message: err.Error()}
+		}
+		if err = lifecycle.ConfigureIdle(dir, strings.TrimPrefix(req.Action, "idle-"), 30); err != nil {
+			return actionResponse{Message: err.Error()}
+		}
+		if req.Action == "idle-on" || req.Action == "idle-off" {
+			var warnings bytes.Buffer
+			lifecycle.ReloadProxyIfRunning(&warnings, s.NewStateBase, s.LegacyStateBase)
+			if warnings.Len() > 0 {
+				return actionResponse{Message: "Saved. Reload the proxy to apply the change."}
+			}
+		}
+		return actionResponse{OK: true, Message: "Sleep settings saved"}
 	case "up", "down", "restart", "service-start", "service-stop", "host-remove":
 		instanceDir, root, branch, info, err := s.resolveInstance(req.Project)
 		if err != nil {
@@ -211,6 +227,14 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 				if opts.Secrets, perr = lifecycle.StartSecrets(&out, root, instanceDir, []string{opts.Service}, true); perr != nil {
 					return actionResponse{Message: out.String() + perr.Error()}
 				}
+			}
+			if idle, _ := state.ReadIdle(instanceDir); idle.Minutes > 0 {
+				lock, err := state.AcquireLock(filepath.Join(instanceDir, ".lock"))
+				if err != nil {
+					return actionResponse{Message: err.Error()}
+				}
+				defer lock.Release()
+				opts.Locked, opts.LockWant = true, false
 			}
 			code, err = compose(&out, &out)
 		}

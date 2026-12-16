@@ -83,8 +83,9 @@ func WritePort(stateBase string, port int) error {
 // currently-resolved random) port or a host-run app registered via `route
 // add` alike (task 9.2/9.3).
 type Route struct {
-	Hostname string
-	Target   string
+	Hostname    string
+	Target      string
+	IdleProject string
 }
 
 // Mode reports which network mode the proxy container must run in
@@ -169,6 +170,9 @@ func GenerateCaddyfile(routes []Route, mode string, port int) string {
 	var b strings.Builder
 	b.WriteString("{\n\tauto_https off\n}\n")
 	for _, r := range sorted {
+		if identity.InstancePattern.MatchString(r.IdleProject) {
+			r.Target += " {\n\t\theader_up X-Stackfork-Project " + r.IdleProject + "\n\t}"
+		}
 		if mode == "host" {
 			fmt.Fprintf(&b, "\nhttp://%s:%d {\n\tbind 127.0.0.1\n\treverse_proxy %s\n}\n", r.Hostname, port, r.Target)
 		} else {

@@ -42,6 +42,13 @@ func cmdOpen(stdout io.Writer, subArgs []string, project, newStateBase, legacySt
 	if inst == nil {
 		return errors.New("No prepared stack for this checkout/branch. Run prepare first.")
 	}
+	if inst.WakeURL != "" && service == "" {
+		fmt.Fprintln(stdout, inst.WakeURL)
+		if !*printFlag {
+			openBrowser(inst.WakeURL)
+		}
+		return nil
+	}
 	if inst.State != inventory.StateRunning && inst.State != inventory.StatePartial {
 		return fmt.Errorf("instance is %s, not running; run `stackfork up` first", inst.State)
 	}

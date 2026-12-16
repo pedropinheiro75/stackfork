@@ -30,7 +30,7 @@ const TriggerResume = "resume"
 func resumable(insts []inventory.Instance) []inventory.Instance {
 	var out []inventory.Instance
 	for _, in := range insts {
-		if !in.WantRunning || (in.State != inventory.StateStopped && in.State != inventory.StatePartial) {
+		if in.Sleeping || !in.WantRunning || (in.State != inventory.StateStopped && in.State != inventory.StatePartial) {
 			continue
 		}
 		up := false
@@ -156,6 +156,9 @@ const runBusy = "a run is in progress"
 // resumeBlock says why an instance that wants to run is left alone now: a run
 // or another process holds it, or its checkout is on another branch.
 func resumeBlock(in inventory.Instance, dir string) string {
+	if p, err := state.ReadIdle(dir); err != nil || p.Sleeping() {
+		return "sleeping"
+	}
 	if runs.Busy(dir) || state.Held(filepath.Join(dir, ".lock")) {
 		return runBusy
 	}
@@ -233,6 +236,12 @@ func (s *Server) Watch() {
 			lock.Release()
 		}
 	}()
+	var gateway *idleGateway
+	defer func() {
+		if gateway != nil {
+			gateway.close()
+		}
+	}()
 	polls := watchPolls{}
 	cw := &lifecycle.CascadeWatcher{NewBase: s.NewStateBase, LegacyBase: s.LegacyStateBase, ActionLocked: s.ActionLocked,
 		Instances: func() []string { return lifecycle.InstanceDirs(s.NewStateBase, s.LegacyStateBase) }}
@@ -242,8 +251,18 @@ func (s *Server) Watch() {
 			os.MkdirAll(s.NewStateBase, 0o700) //nolint:errcheck // TryLock reports it
 			lock, _ = state.TryLock(filepath.Join(s.NewStateBase, "watch.lock"))
 		}
+		if lock != nil && gateway == nil {
+			gateway = s.startIdleGateway()
+		}
+		wasUp := polls.up
 		if lock != nil && s.watchTick(&polls, cw, time.Since(lastCascade) >= lifecycle.CascadeEvery) {
 			lastCascade = time.Now()
+		}
+		if gateway != nil && polls.up {
+			if !wasUp {
+				gateway.refresh()
+			}
+			gateway.tick()
 		}
 		select {
 		case <-s.done:

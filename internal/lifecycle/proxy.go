@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
@@ -15,6 +16,25 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
+
+func GatewayPort(base string) int {
+	if !state.Held(filepath.Join(base, "watch.lock")) {
+		return 0
+	}
+	return listenerPort(filepath.Join(base, "idle-port"))
+}
+
+func listenerPort(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
+}
 
 // ProxyUp starts the shared proxy on port, generating its Caddyfile from
 // every manifest first (design.md D7 layer 3). The one function `proxy up`
@@ -28,7 +48,7 @@ func ProxyUp(newStateBase, legacyStateBase string, port int) (proxy.Info, error)
 		return proxy.Info{}, err
 	}
 	err = proxy.WithLock(newStateBase, func() error {
-		routes, err := GatherRoutes(newStateBase, legacyStateBase, mode)
+		routes, err := proxyRoutes(newStateBase, legacyStateBase, mode)
 		if err != nil {
 			return err
 		}
@@ -70,7 +90,7 @@ func ProxyReload(newStateBase, legacyStateBase string) error {
 		return err
 	}
 	return proxy.WithLock(newStateBase, func() error {
-		routes, err := GatherRoutes(newStateBase, legacyStateBase, mode)
+		routes, err := proxyRoutes(newStateBase, legacyStateBase, mode)
 		if err != nil {
 			return err
 		}
@@ -94,6 +114,19 @@ func ReloadProxyIfRunning(stderr io.Writer, newStateBase, legacyStateBase string
 	}
 }
 
+// proxyRoutes includes the optional CLI dashboard while its process owns
+// the route. Releasing the lock before reload removes its registration.
+func proxyRoutes(base, legacy, mode string) ([]proxy.Route, error) {
+	routes, err := GatherRoutes(base, legacy, mode)
+	dir := filepath.Join(base, "dashboard")
+	if err == nil && state.Held(filepath.Join(dir, "route.lock")) {
+		if port := listenerPort(filepath.Join(dir, "route-port")); port != 0 {
+			routes = append(routes, proxy.Route{Hostname: identity.ReservedHostname, Target: proxy.HostTarget(mode, port)})
+		}
+	}
+	return routes, err
+}
+
 // GatherRoutes builds the proxy's full route table from every manifest in
 // both state directories (task 9.2: "all RUNNING instances' manifests (both
 // state dirs)"). A manifest that fails to resolve to a route (invalid
@@ -102,6 +135,7 @@ func ReloadProxyIfRunning(stderr io.Writer, newStateBase, legacyStateBase string
 // take every other instance's routing down.
 func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, error) {
 	var routes []proxy.Route
+	gateway := GatewayPort(newStateBase)
 	for _, dirPrefix := range []struct{ base, prefix string }{
 		{newStateBase, identity.Prefix},
 		{legacyStateBase, identity.LegacyPrefix},
@@ -115,7 +149,21 @@ func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, er
 			if err != nil || info == nil {
 				continue
 			}
-			if route, ok := instanceRoute(info, filepath.Dir(m), mode); ok {
+			dir := filepath.Dir(m)
+			idle, _ := state.ReadIdle(dir)
+			enrolled := gateway != 0 && idle.Minutes > 0 && info.WantRunning && info.Project == filepath.Base(dir) && identity.InstancePattern.MatchString(info.Project) && len(info.HostProcs)+len(info.Routes) == 0
+			if enrolled && idle.Sleeping() {
+				if hostname, err := identity.BrowserHostname(info.Project, info.Hostname); err == nil {
+					routes = append(routes, proxy.Route{Hostname: hostname, Target: proxy.HostTarget(mode, gateway), IdleProject: info.Project})
+				}
+				continue
+			}
+			if route, ok := instanceRoute(info, dir, mode); ok {
+				if enrolled {
+					if port, err := IdlePort(dir, info); err == nil && route.Target == proxy.HostTarget(mode, port) {
+						route.Target, route.IdleProject = proxy.HostTarget(mode, gateway), info.Project
+					}
+				}
 				routes = append(routes, route)
 			}
 		}

@@ -252,3 +252,19 @@ func TestTouchWakesRun(t *testing.T) {
 		t.Fatal("no tick within 2 s of Touch")
 	}
 }
+
+func TestIdleMemoryPerEnvironment(t *testing.T) {
+	s := &Sampler{sampled: time.Now(), last: map[string]latest{key("a", "web"): {mem: 3}, key("b", "web"): {mem: 42}, key("a", "db"): {mem: 4}}}
+	targets := []Target{{Project: "a", Service: "web", State: "running"}, {Project: "a", Service: "db", State: "running"}}
+	if n, ok := s.Memory(targets); !ok || n != 7 {
+		t.Fatalf("memory %d, known %v", n, ok)
+	}
+	targets[0].State = "stopped"
+	if n, ok := s.Memory(targets); !ok || n != 4 {
+		t.Fatalf("stale sample %d", n)
+	}
+	targets[1].Service = "missing"
+	if _, ok := s.Memory(targets); ok {
+		t.Fatal("reported incomplete sample")
+	}
+}

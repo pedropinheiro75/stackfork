@@ -33,6 +33,18 @@ var runCardCases = []struct {
 	want []string // fragments of the card
 	not  []string
 }{
+	{"sleeping", runInst(nil, func(i *inventory.Instance) {
+		i.Sleeping = true
+		i.IdleMinutes = 30
+		i.WakeURL = "http://branch.localhost"
+		i.Memory = "0 MiB"
+	}), []string{"Sleeping", "Wake</a>", "RAM 0 MiB"}, nil},
+	{"pinned", runInst(nil, func(i *inventory.Instance) {
+		i.State = "running"
+		i.Pinned = true
+		i.IdleMinutes = 20
+		i.Memory = "120 MiB"
+	}), []string{"Pinned", "Unpin", "RAM 120 MiB"}, nil},
 	{"reload chip per service", runInst(nil, func(i *inventory.Instance) {
 		hl, hh := knowledge.ReloadText(knowledge.ReloadRebuild, false)
 		i.Services = []inventory.Service{

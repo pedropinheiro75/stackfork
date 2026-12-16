@@ -24,6 +24,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/compose"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 )
 
 // pgCustomFormatMagic is pg_dump -Fc's fixed 5-byte file signature, used to
@@ -46,6 +47,11 @@ func cmdCloneDBFromDump(stdout io.Writer, dumpArg, serviceFlag, databaseFlag str
 		return 0, err
 	}
 
+	release, err := lifecycle.HoldWork(instanceDir)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	running, err := inventory.RunningProjects()
 	if err != nil {
 		return 0, err

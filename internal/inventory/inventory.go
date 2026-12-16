@@ -249,7 +249,13 @@ type Instance struct {
 	SeedOnce    string `json:"-"`
 	SeedService string `json:"-"`
 	// WantRunning is the manifest's marker that the person last started it.
-	WantRunning bool `json:"-"`
+	WantRunning bool   `json:"-"`
+	IdleMinutes int    `json:"idle_minutes,omitempty"`
+	Pinned      bool   `json:"pinned,omitempty"`
+	Sleeping    bool   `json:"sleeping,omitempty"`
+	Protected   bool   `json:"protected,omitempty"`
+	Memory      string `json:"memory,omitempty"`
+	WakeURL     string `json:"wake_url,omitempty"`
 }
 
 // Inventory is the whole machine's state, task 1.1's D1 type.
@@ -319,6 +325,12 @@ func Collect(opts Options) (Inventory, error) {
 	snap := &psSnapshot{}
 	for _, e := range entries {
 		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap)
+		if inst.Sleeping && inv.Proxy.Running && inst.State == StateStopped && lifecycle.GatewayPort(opts.NewStateBase) != 0 {
+			inst.WakeURL = knowledge.ProxyURL(inst.Hostname, false, inv.Proxy.Port)
+			if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {
+				inst.WakeURL += k.Entry.Path
+			}
+		}
 		inv.Instances = append(inv.Instances, inst)
 	}
 
@@ -376,6 +388,9 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 	inst.IsMain = inst.RelRoot == "main checkout"
 	inst.SeedOnce, inst.SeedService = info.SeedOnce, info.SeedService
 	inst.WantRunning = info.WantRunning
+	if p, err := state.ReadIdle(filepath.Dir(manifestPath)); err == nil {
+		inst.Sleeping, inst.IdleMinutes, inst.Pinned, inst.Protected = p.Sleeping(), p.Minutes, p.Pinned, p.Until > time.Now().Unix()
+	}
 	fillSeed(&inst, info, filepath.Dir(manifestPath))
 	inst.LastRun = lastRun(filepath.Dir(manifestPath))
 	if o, err := state.ReadEnvOverrides(filepath.Dir(manifestPath)); err == nil {
