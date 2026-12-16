@@ -1,0 +1,130 @@
+//go:build enginevm
+
+package apple
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/control"
+)
+
+var inputs = map[string]string{
+	"Image":                                "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65",
+	"virtio-rng.ko":                        "d87d08cc52d2220cff1f53e53555e3229e3cffa0f53956e7b0c6fd85ff56a06b",
+	"vsock.ko":                             "42743fb94d43f668e7993a27752b3d62eb8dcd82746f89961e8b42d6f7561e2c",
+	"vmw_vsock_virtio_transport_common.ko": "91648c448705a165aea72d4f1a3bd22bb3cb492eb196c7df26069993b1453607",
+	"vmw_vsock_virtio_transport.ko":        "a3560764075f301d5edf577223ff9c0c00b9d14ab4b30f7e3f6d7e2d6caa14b9",
+}
+
+func TestGuestControl(t *testing.T) {
+	source := os.Getenv("STACKFORK_VM_INPUTS")
+	if source == "" {
+		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
+	}
+	private := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.Chmod(private, 0700))
+	entries := []string{"init", "boot-key"}
+	for name, digest := range inputs {
+		path := filepath.Join(source, name)
+		info, err := os.Lstat(path)
+		must(err)
+		if !info.Mode().IsRegular() || info.Size() > 64<<20 {
+			t.Fatalf("invalid boot input %s", name)
+		}
+		b, err := os.ReadFile(path)
+		must(err)
+		if fmt.Sprintf("%x", sha256.Sum256(b)) != digest {
+			t.Fatalf("digest mismatch for %s", name)
+		}
+		must(os.WriteFile(filepath.Join(private, name), b, 0600))
+		if name != "Image" {
+			entries = append(entries, name)
+		}
+	}
+	build := func(cmd *exec.Cmd) {
+		t.Helper()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", cmd.Path, err, out)
+		}
+	}
+	init := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(private, "init"), "./testdata/init")
+	init.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
+	build(init)
+	launcher := filepath.Join(private, "launcher")
+	build(exec.Command("/usr/bin/swiftc", "-swift-version", "5", "testdata/launch.swift", "-o", launcher))
+	build(exec.Command("/usr/bin/codesign", "--sign", "-", "--entitlements", "testdata/entitlement.plist", launcher))
+	key := control.NewKey()
+	keyPath := filepath.Join(private, "boot-key")
+	must(os.WriteFile(keyPath, key[:], 0600))
+	ramdisk := filepath.Join(private, "initrd")
+	archive, err := os.OpenFile(ramdisk, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	must(err)
+	pack := exec.Command("/usr/bin/cpio", "-o", "-H", "newc")
+	pack.Dir = private
+	pack.Stdin = strings.NewReader(strings.Join(entries, "\n") + "\n")
+	pack.Stdout = archive
+	err = pack.Run()
+	must(archive.Close())
+	must(err)
+	must(os.Remove(keyPath))
+
+	// The launcher relays the sole guest connection on inherited fd 3.
+	// There is no named host socket or TCP listener.
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	must(err)
+	syscall.CloseOnExec(pair[0])
+	syscall.CloseOnExec(pair[1])
+	own, peer := os.NewFile(uintptr(pair[0]), "host"), os.NewFile(uintptr(pair[1]), "guest")
+	defer peer.Close()
+	conn, err := net.FileConn(own)
+	own.Close()
+	must(err)
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, launcher)
+	cmd.Dir = private
+	cmd.Env = []string{"HOME=" + private}
+	cmd.ExtraFiles = []*os.File{peer}
+	cmd.Stderr = io.Discard
+	start := time.Now()
+	must(cmd.Start())
+	peer.Close()
+	defer func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}()
+	client, err := control.Connect(ctx, conn, key)
+	must(err)
+	defer client.Close()
+	t.Logf("process start to first authenticated status %s", time.Since(start))
+	must(os.Remove(ramdisk))
+	for range 100 {
+		s, err := client.Status(ctx)
+		must(err)
+		if s.Running != 0 || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
+			t.Fatalf("unexpected status: %+v", s)
+		}
+	}
+	must(client.Shutdown(ctx))
+	must(cmd.Wait())
+}
