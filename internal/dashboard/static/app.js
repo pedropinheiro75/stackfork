@@ -812,12 +812,13 @@
 
     document.getElementById("rail-count-instances").textContent = all.filter(isLive).length + "/" + all.length;
 
-    setStatus("docker-status", inv.docker.reachable ? "ok" : "failed", "Docker", inv.docker.reachable ? "ok" : "unreachable");
+    if (inv.docker.deferred) setStatus("docker-status", "off", "Docker", "idle");
+    else setStatus("docker-status", inv.docker.reachable ? "ok" : "failed", "Docker", inv.docker.reachable ? "ok" : "unreachable");
     setStatus("proxy-status", inv.proxy.running ? "ok" : "off", "Proxy", inv.proxy.running ? ":" + inv.proxy.port : "stopped");
     document.getElementById("proxy-start").hidden = inv.proxy.running;
     document.getElementById("proxy-stop").hidden = !inv.proxy.running;
 
-    document.getElementById("docker-banner").hidden = inv.docker.reachable;
+    document.getElementById("docker-banner").hidden = inv.docker.reachable || !!inv.docker.deferred;
     var proxyBanner = document.getElementById("proxy-banner");
     document.getElementById("proxy-banner-text").textContent = inv.proxy.hint || "";
     proxyBanner.hidden = !inv.proxy.hint || proxyHintDismissed === inv.proxy.hint;
@@ -842,7 +843,7 @@
       })
       .then(function (inv) {
         state.inventory = inv;
-        state.stale = !inv.docker.reachable;
+        state.stale = !inv.docker.reachable && !inv.docker.deferred;
         noteLiveRuns(inv.instances || [], toast);
         render();
       })

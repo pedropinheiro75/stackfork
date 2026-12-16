@@ -53,6 +53,7 @@ const (
 
 // DockerStatus reports whether the daemon answered `docker ps`.
 type DockerStatus struct {
+	Deferred  bool   `json:"deferred,omitempty"`
 	Reachable bool   `json:"reachable"`
 	Error     string `json:"error,omitempty"`
 }
@@ -274,6 +275,22 @@ type Options struct {
 	Version         string
 }
 
+// AllSleeping uses private state alone. Do not touch a dormant VM on behalf
+// of the dashboard when the host proxy can serve every wake from disk.
+func AllSleeping(opts Options) bool {
+	if !proxy.UsesHost(opts.NewStateBase) {
+		return false
+	}
+	dirs := lifecycle.InstanceDirs(opts.NewStateBase, opts.LegacyStateBase)
+	for _, dir := range dirs {
+		p, err := state.ReadIdle(dir)
+		if err != nil || !p.Sleeping() || state.Held(filepath.Join(dir, ".lock")) {
+			return false
+		}
+	}
+	return len(dirs) > 0
+}
+
 // Collect builds the Inventory (task 1.1): both state directories, one
 // `docker ps --all` call across both label namespaces, git checks for a
 // missing checkout or branch, and each instance's knowledge status. A
@@ -289,8 +306,16 @@ func Collect(opts Options) (Inventory, error) {
 	}
 	inv.Proxy = ProxyStatus{Running: proxyInfo.Running, Port: proxyInfo.Port}
 
-	containers, dockerErr := listContainers()
-	if dockerErr != nil {
+	var containers []containerRow
+	var dockerErr error
+	if AllSleeping(opts) {
+		inv.Docker.Deferred = true
+	} else {
+		containers, dockerErr = listContainers()
+	}
+	if inv.Docker.Deferred {
+		inv.Proxy.Hint = proxy.DownHint(opts.NewStateBase, inv.Proxy.Running)
+	} else if dockerErr != nil {
 		inv.Docker = DockerStatus{Reachable: false, Error: dockerErr.Error()}
 	} else {
 		inv.Docker = DockerStatus{Reachable: true}

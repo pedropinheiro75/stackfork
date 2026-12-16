@@ -49,7 +49,8 @@ struct MenuModel: Equatable {
 
         var list = List.none
         if state == .ready, let inventory {
-            list = inventory.docker.reachable ? groups(inventory.instances, pending: pending) : .dockerDown
+            let showInstances = inventory.docker.reachable || inventory.docker.deferred == true
+            list = showInstances ? groups(inventory.instances, pending: pending) : .dockerDown
         }
         var showRestart = false, showLog = false
         switch state {
@@ -126,7 +127,7 @@ struct MenuModel: Equatable {
         switch instance.state {
         case "running": (glyph, word, actions) = ("●", "Running", [.stop, .openDashboard])
         case "partial": (glyph, word, actions) = ("◐", "Partial", [.start, .stop, .openDashboard])
-        case "stopped": (glyph, word, actions) = ("○", "Stopped", [.start, .openDashboard])
+        case "stopped": (glyph, word, actions) = ("○", instance.sleeping == true ? "Sleeping" : "Stopped", [.start, .openDashboard])
         case "waiting": (glyph, word, actions) = ("◌", "Waiting", [.openDashboard])
         default: (glyph, word, actions) = ("◇", "Unknown", [.openDashboard])
         }

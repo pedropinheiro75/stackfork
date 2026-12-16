@@ -20,6 +20,7 @@ struct DashboardEndpoint: Equatable, Sendable {
 struct InstancesResponse: Decodable, Equatable, Sendable {
     struct Docker: Decodable, Equatable, Sendable {
         let reachable: Bool
+        let deferred: Bool?
         let error: String?
     }
 
@@ -32,10 +33,11 @@ struct InstancesResponse: Decodable, Equatable, Sendable {
         let isMain: Bool?
         let legacy: Bool?
         let state: String
+        let sleeping: Bool?
         let used: String?
 
         enum CodingKeys: String, CodingKey {
-            case project, root, branch, app, legacy, state, used
+            case project, root, branch, app, legacy, state, sleeping, used
             case relRoot = "rel_root", isMain = "is_main"
         }
     }

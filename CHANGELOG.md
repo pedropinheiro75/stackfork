@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Try a local Go proxy with `stackfork proxy up --host`. When every branch sleeps, the dashboard shows **Docker idle** and skips automatic container checks. Stop the proxy and use `stackfork proxy up --caddy` to return to Caddy.
+
 - Opt in to automatic sleep per branch with `stackfork idle on`. The default delay is 30 minutes. Open the branch URL through the proxy to wake it. The dashboard shows sleep status and RAM per environment. Pin a branch or use `stackfork idle active 60` for an hour of background work. Manual stops disable URL wake. See [idle](references/commands.md#idle) for requirements and limits.
 - Proxy reloads now keep `stackfork.localhost` for the first CLI dashboard while it runs, even when the proxy starts later.
 

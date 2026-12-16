@@ -15,6 +15,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
@@ -101,6 +102,9 @@ func (s *Server) resume(out io.Writer, retry bool) (int, error) {
 	inv, err := s.cache.get(inventory.Options{NewStateBase: s.NewStateBase, LegacyStateBase: s.LegacyStateBase, Version: s.Version})
 	if err != nil {
 		return 0, err
+	}
+	if inv.Docker.Deferred {
+		return 0, nil
 	}
 	if !inv.Docker.Reachable {
 		return 0, fmt.Errorf("docker is not reachable: %s", inv.Docker.Error)
@@ -253,6 +257,9 @@ func (s *Server) Watch() {
 		}
 		if lock != nil && gateway == nil {
 			gateway = s.startIdleGateway()
+			if gateway != nil && proxy.UsesHost(s.NewStateBase) {
+				gateway.refresh()
+			}
 		}
 		wasUp := polls.up
 		if lock != nil && s.watchTick(&polls, cw, time.Since(lastCascade) >= lifecycle.CascadeEvery) {

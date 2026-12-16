@@ -255,7 +255,7 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		msg := fmt.Sprintf("proxy running on port %d", info.Port)
 		return actionResponse{OK: true, Message: msg + s.restartForProxy("proxy up")}
 	case "proxy-down":
-		if _, err := lifecycle.ProxyDown(); err != nil {
+		if _, err := lifecycle.ProxyDown(s.NewStateBase); err != nil {
 			return actionResponse{Message: err.Error()}
 		}
 		return actionResponse{OK: true, Message: "proxy stopped" + s.restartForProxy("proxy down")}

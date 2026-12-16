@@ -53,6 +53,16 @@ import Testing
         #expect(rows.first { $0.project.contains("billing") }?.title.hasSuffix("Starting…") == true)
     }
 
+    @Test func deferredDockerCheckKeepsSleepingBranchesVisible() throws {
+        let response = try inventory(#"{"docker":{"reachable":false,"deferred":true},"instances":[{"project":"sf-test","state":"stopped","sleeping":true}]}"#)
+        let m = model(inventory: response)
+        guard case .groups(let groups, _) = m.list else { Issue.record("no sleeping branches"); return }
+        let row = try #require(groups.first?.rows.first)
+        #expect(row.stateWord == "Sleeping")
+        #expect(row.glyph == "○")
+        #expect(row.actions == [.start, .openDashboard])
+    }
+
     @Test func dockerDownReplacesTheList() throws {
         let m = model(inventory: try inventory(#"{"docker":{"reachable":false,"error":"x"},"instances":[]}"#))
         #expect(m.list == .dockerDown)

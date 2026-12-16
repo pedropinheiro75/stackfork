@@ -18,7 +18,10 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
-func TestLiveIdleWake(t *testing.T) {
+func TestLiveIdleWake(t *testing.T)     { liveIdleWake(t, false) }
+func TestLiveHostIdleWake(t *testing.T) { liveIdleWake(t, true) }
+
+func liveIdleWake(t *testing.T, hostProxy bool) {
 	liveEnabled(t)
 	bin := stackforkBinary(t)
 	base, legacy := t.TempDir(), t.TempDir()
@@ -65,7 +68,11 @@ func TestLiveIdleWake(t *testing.T) {
 	envs[1].run(t, "idle", "pin")
 	port := freeTCPPort(t)
 	defer exec.Command(bin, envs[0].cli("proxy", "down")...).Run()
-	envs[0].run(t, "proxy", "up", "--port", strconv.Itoa(port))
+	args := []string{"proxy", "up", "--port", strconv.Itoa(port)}
+	if hostProxy {
+		args = append(args, "--host")
+	}
+	envs[0].run(t, args...)
 	watch := func() *dashboard.Server {
 		s, err := dashboard.New(base, legacy, "test", 0)
 		if err != nil {
@@ -141,6 +148,10 @@ func TestLiveIdleWake(t *testing.T) {
 	checkStopped(0)
 	checkStopped(1)
 	closeWatch(srv)
+	if hostProxy {
+		envs[0].run(t, "proxy", "down")
+		envs[0].run(t, "proxy", "up")
+	}
 	srv = watch()
 	wait(func() bool { return lifecycle.GatewayPort(base) > 0 && strings.HasPrefix(get(0, "health"), "503 ") })
 	envs[0].run(t, "resume")
@@ -152,6 +163,7 @@ func TestLiveIdleWake(t *testing.T) {
 	if got := strings.TrimSpace(envs[0].run(t, "open", "--print")); !strings.HasPrefix(got, "http://"+hosts[0]+":") {
 		t.Fatalf("missing wake URL %s", got)
 	}
+	start := time.Now()
 	results := make(chan string, 6)
 	for range 6 {
 		go func() { results <- get(0, "") }()
@@ -161,6 +173,7 @@ func TestLiveIdleWake(t *testing.T) {
 			t.Errorf("wake returned %q", got)
 		}
 	}
+	t.Logf("time to six HTTP responses: %s", time.Since(start))
 	if sleeping(0) || !sleeping(1) {
 		t.Fatal("wake not isolated")
 	}

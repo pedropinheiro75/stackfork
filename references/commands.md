@@ -211,11 +211,25 @@ stackfork gc --apply --volumes --yes
 ```
 
 ### proxy
-The shared portless-URL proxy. It restarts with Docker (`--restart unless-stopped`); `proxy up` on a stopped one just starts it. `status`, `urls`, `doctor` and the dashboard warn when routes exist but it is down.
-Sub-forms: `proxy up [--port N]`, `proxy down`, `proxy status`, `proxy reload`. `proxy up` and `proxy down` also restart running host apps whose `{{...url}}` placeholders now expand to another URL (see `host`).
+Caddy is the default portless-URL proxy. It restarts with Docker (`--restart unless-stopped`); `proxy up` on a stopped one just starts it. `status`, `urls`, `doctor` and the dashboard warn when routes exist but it is down.
+Sub-forms: `proxy up [--port N] [--host | --caddy]`, `proxy down`, `proxy status`, `proxy reload`. `proxy up` and `proxy down` also restart running host apps whose `{{...url}}` placeholders now expand to another URL (see `host`).
 ```sh
 stackfork proxy up --port 80
 ```
+
+To try the Go proxy, stop the current proxy and run `stackfork proxy up --host --port 8080`.
+It runs as a separate local process, binds only to 127.0.0.1 and remembers the
+selected backend and port. Use `proxy status` to check the listener, `proxy reload`
+to refresh routes and `proxy down` before changing ports. After a host restart,
+run `proxy up` again. To return to Caddy, run `proxy down` and `proxy up --caddy`.
+
+Keep the dashboard running for automatic wake. While all managed environments
+sleep, the host proxy can keep their URLs available without a proxy container.
+The dashboard reads saved state and displays **Docker idle**. Changes made
+outside Stackfork may stay invisible until the next wake. A request can wake
+a sleeping VM only if the local Docker endpoint starts it on demand. If the
+engine is completely shut down, start it and retry. Direct service ports bypass
+the proxy.
 
 ### route
 Register a host-run app's port with the proxy.

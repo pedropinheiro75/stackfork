@@ -36,10 +36,42 @@ func listenerPort(path string) int {
 	return n
 }
 
+// HostProxyUp keeps Caddy available until the host backend is explicitly selected.
+func HostProxyUp(base, legacy string, port int) (proxy.Info, error) {
+	err := proxy.WithLock(base, func() error {
+		if err := LocalDocker(); err != nil {
+			return err
+		}
+		if !proxy.UsesHost(base) {
+			if _, err := os.Stat(proxy.CaddyfilePath(base)); err == nil {
+				if running, _ := proxy.IsRunning(proxy.ContainerName()); running {
+					return fmt.Errorf("run proxy down before switching to the host proxy")
+				}
+			}
+		}
+		return writeHostRoutes(base, legacy, port)
+	})
+	if err != nil {
+		return proxy.Info{}, err
+	}
+	return proxy.Status(base)
+}
+
+func writeHostRoutes(base, legacy string, port int) error {
+	routes, err := proxyRoutes(base, legacy, "host")
+	if err != nil {
+		return err
+	}
+	return proxy.SetHost(base, port, routes)
+}
+
 // ProxyUp starts the shared proxy on port, generating its Caddyfile from
 // every manifest first (design.md D7 layer 3). The one function `proxy up`
 // and the dashboard's proxy-up action both call (design.md D4).
 func ProxyUp(newStateBase, legacyStateBase string, port int) (proxy.Info, error) {
+	if proxy.UsesHost(newStateBase) {
+		return HostProxyUp(newStateBase, legacyStateBase, port)
+	}
 	if err := LocalDocker(); err != nil {
 		return proxy.Info{}, err
 	}
@@ -64,7 +96,11 @@ func ProxyUp(newStateBase, legacyStateBase string, port int) (proxy.Info, error)
 }
 
 // ProxyDown stops the shared proxy.
-func ProxyDown() (proxy.Info, error) {
+func ProxyDown(base string) (proxy.Info, error) {
+	if proxy.UsesHost(base) {
+		err := proxy.WithLock(base, func() error { return proxy.StopHost(base) })
+		return proxy.Info{Name: "stackfork-host"}, err
+	}
 	if err := LocalDocker(); err != nil {
 		return proxy.Info{}, err
 	}
@@ -78,6 +114,21 @@ func ProxyDown() (proxy.Info, error) {
 // running proxy to pick it up, keeping whatever port is already configured
 // (proxy.ReadPort) and network Mode the daemon needs.
 func ProxyReload(newStateBase, legacyStateBase string) error {
+	if proxy.UsesHost(newStateBase) {
+		return proxy.WithLock(newStateBase, func() error {
+			if !proxy.HostRunning(newStateBase) {
+				return fmt.Errorf("host proxy is down")
+			}
+			port, err := proxy.ReadPort(newStateBase)
+			if err != nil {
+				return err
+			}
+			if err := LocalDocker(); err != nil {
+				return err
+			}
+			return writeHostRoutes(newStateBase, legacyStateBase, port)
+		})
+	}
 	if err := LocalDocker(); err != nil {
 		return err
 	}
@@ -105,8 +156,8 @@ func ProxyReload(newStateBase, legacyStateBase string) error {
 // instances are routable (task 9.2). Best effort: never fails the caller,
 // only warns on stderr.
 func ReloadProxyIfRunning(stderr io.Writer, newStateBase, legacyStateBase string) {
-	running, err := proxy.IsRunning(proxy.ContainerName())
-	if err != nil || !running {
+	info, err := proxy.Status(newStateBase)
+	if err != nil || !info.Running {
 		return
 	}
 	if err := ProxyReload(newStateBase, legacyStateBase); err != nil {
@@ -152,6 +203,9 @@ func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, er
 			dir := filepath.Dir(m)
 			idle, _ := state.ReadIdle(dir)
 			enrolled := gateway != 0 && idle.Minutes > 0 && info.WantRunning && info.Project == filepath.Base(dir) && identity.InstancePattern.MatchString(info.Project) && len(info.HostProcs)+len(info.Routes) == 0
+			if idle.Sleeping() && !enrolled {
+				continue
+			}
 			if enrolled && idle.Sleeping() {
 				if hostname, err := identity.BrowserHostname(info.Project, info.Hostname); err == nil {
 					routes = append(routes, proxy.Route{Hostname: hostname, Target: proxy.HostTarget(mode, gateway), IdleProject: info.Project})

@@ -407,6 +407,10 @@ type Info struct {
 // and for `urls`/`doctor` to check without duplicating the docker inspect
 // call.
 func Status(stateBase string) (Info, error) {
+	if UsesHost(stateBase) {
+		port, err := ReadPort(stateBase)
+		return Info{Name: "stackfork-host", Running: HostRunning(stateBase), Port: port}, err
+	}
 	name := ContainerName()
 	running, err := IsRunning(name)
 	if err != nil {
@@ -427,6 +431,12 @@ func Status(stateBase string) (Info, error) {
 func DownHint(stateBase string, running bool) string {
 	if running {
 		return ""
+	}
+	if UsesHost(stateBase) {
+		if cfg, err := readHost(stateBase); err == nil && len(cfg.Routes) == 0 {
+			return ""
+		}
+		return "host proxy is down; run `stackfork proxy up`"
 	}
 	data, err := os.ReadFile(CaddyfilePath(stateBase))
 	if err != nil || !strings.Contains(string(data), "reverse_proxy") {

@@ -948,7 +948,8 @@ func cmdStatusURLs(stdout, stderr io.Writer, action string, subArgs []string, ro
 	if err != nil {
 		return err
 	}
-	running, _ := proxy.IsRunning(proxy.ContainerName())
+	proxyState, _ := proxy.Status(newStateBase)
+	running := proxyState.Running
 	if hint := proxy.DownHint(newStateBase, running); hint != "" {
 		fmt.Fprintf(stderr, "stackfork: warning: %s\n", hint)
 	}
