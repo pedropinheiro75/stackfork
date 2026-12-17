@@ -50,9 +50,11 @@ Before the status checks, a third process tries to use 96 MiB
 under its 64 MiB limit. The kernel must report an out-of-memory kill
 in that group. Both peers must survive.
 
-Each fixture has a separate user and group ID and separate mount, network,
-IPC and UTS namespaces. PID 1 sets no_new_privs before launch. Each child
-checks that it has no supplementary groups.
+Each fixture has its own user, mount, network, IPC and UTS namespaces.
+Inside the job, UID and GID 1001 map to a unique unprivileged owner
+in the guest. The supervisor checks both mappings and the outer
+credentials. Neither mapping includes root. The guest sets no_new_privs
+before launch. Each child checks that it has no supplementary groups.
 
 Each job runs with a private OverlayFS root and working directory.
 The lower layer contains the built-in program and a sample file. It is
@@ -69,7 +71,13 @@ running. The test requires the write to hit the space limit and at
 least 5 MiB of shared memory to return within one second of the stop
 request. The margin allows for kernel accounting and concurrent writes.
 
-The fixtures still share a PID namespace.
+Each job starts as PID 1 in its own PID namespace. The guest supervisor
+can signal it by its outer PID. The pressure fixture must see neither
+peer at its outer PID. The kernel tears down the namespace and remaining
+descendants when the job leader exits. A general workload would have to
+handle signals and reap its own children while running. These fixtures
+do not establish that arbitrary programs can serve as init.
+
 Treat the VM socket device as shared. Network namespaces alone do
 not establish a boundary for host communication. The capability bounding
 set remains unchanged. There is no syscall filter or device policy. Keep this test limited to

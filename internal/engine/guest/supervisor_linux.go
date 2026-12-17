@@ -140,15 +140,24 @@ func (c *Child) launch(mode string, ready *os.File, volume Volume) (int, error) 
 			return 0, err
 		}
 	}
-	pid, err := syscall.ForkExec("/init", []string{"/init", mode}, &syscall.ProcAttr{
+	const localID = 1001
+	mapping := []syscall.SysProcIDMap{{ContainerID: localID, HostID: int(c.UID), Size: 1}}
+	pid, err := syscall.ForkExec("/init", []string{"/init", "fixture", mode}, &syscall.ProcAttr{
 		Dir:   "/",
 		Env:   []string{"GOMAXPROCS=1"},
 		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},
 		Sys: &syscall.SysProcAttr{
-			Chroot:       c.fs.path(),
-			Unshareflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS,
-			UseCgroupFD:  true, CgroupFD: int(group.Fd()),
-			Credential: &syscall.Credential{Uid: c.UID, Gid: c.UID},
+			Chroot: c.fs.path(),
+			// A PID namespace must be selected when creating the child.
+			// Unsharing it later would affect only the child's descendants.
+			Cloneflags:  syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER,
+			UidMappings: mapping,
+			GidMappings: mapping,
+			// Let the child clear all supplementary groups before exec.
+			GidMappingsEnableSetgroups: true,
+			Unshareflags:               syscall.CLONE_NEWNS | syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS,
+			UseCgroupFD:                true, CgroupFD: int(group.Fd()),
+			Credential: &syscall.Credential{Uid: localID, Gid: localID},
 		},
 	})
 	runtime.KeepAlive(ready)

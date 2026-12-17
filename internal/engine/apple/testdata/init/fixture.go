@@ -18,7 +18,7 @@ import (
 )
 
 func fixture(mode string) {
-	if os.Getuid() <= 100_000 || os.Getuid() != os.Getgid() {
+	if os.Getuid() != 1001 || os.Getuid() != os.Getgid() {
 		panic("wrong guest user")
 	}
 	groups, err := os.Getgroups()
@@ -26,7 +26,21 @@ func fixture(mode string) {
 	if len(groups) != 0 {
 		panic("supplementary groups")
 	}
+	if mode != "orphan" && (os.Getpid() != 1 || os.Getppid() != 0) {
+		panic("job is not its namespace init")
+	}
 	mode, phase, _ := strings.Cut(mode, ":")
+	if peers, ok := strings.CutPrefix(mode, "pressure/"); ok {
+		// Signal zero checks visibility without delivering a signal.
+		for value := range strings.SplitSeq(peers, "/") {
+			pid, err := strconv.Atoi(value)
+			check(err)
+			if pid <= 1 || syscall.Kill(pid, 0) != syscall.ESRCH {
+				panic("visible peer process")
+			}
+		}
+		mode = "pressure"
+	}
 	exerciseData(mode, phase)
 	if mode == "orphan" {
 		time.Sleep(time.Minute)
@@ -47,8 +61,11 @@ func fixture(mode string) {
 	switch mode {
 	case "exit":
 		syscall.CloseOnExec(3)
-		_, err := syscall.ForkExec("/init", []string{"/init", "orphan"}, &syscall.ProcAttr{})
+		pid, err := syscall.ForkExec("/init", []string{"/init", "fixture", "orphan"}, &syscall.ProcAttr{})
 		check(err)
+		if pid <= 1 {
+			panic("missing descendant")
+		}
 	case "retire":
 		// Fill the upper layer before starting either long-lived peer.
 		check(os.WriteFile("/sample", make([]byte, 6<<20), 0600))
@@ -258,6 +275,9 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 	for _, child := range []*guest.Child{a, b} {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", child.PID))
 		check(err)
+		if !strings.Contains(string(data), fmt.Sprintf("NSpid:\t%d\t1\n", child.PID)) {
+			panic("unexpected PID mapping")
+		}
 		for _, field := range []string{"CapInh:", "CapPrm:", "CapEff:", "CapAmb:"} {
 			if !strings.Contains(string(data), field+"\t0000000000000000\n") {
 				panic("guest capabilities")
@@ -279,6 +299,13 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 				panic("wrong resource limit")
 			}
 		}
+		for _, which := range []string{"uid", "gid"} {
+			entry, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s_map", child.PID, which))
+			check(err)
+			if strings.Join(strings.Fields(string(entry)), " ") != fmt.Sprintf("1001 %d 1", child.UID) {
+				panic("unexpected identity mapping")
+			}
+		}
 		for _, field := range []string{"Uid", "Gid"} {
 			ids := fmt.Sprintf("%s:\t%[2]d\t%[2]d\t%[2]d\t%[2]d\n", field, child.UID)
 			if !strings.Contains(string(data), ids) {
@@ -286,7 +313,7 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 			}
 		}
 	}
-	for _, ns := range []string{"mnt", "net", "ipc", "uts"} {
+	for _, ns := range []string{"mnt", "net", "ipc", "uts", "pid", "user"} {
 		seen := map[string]bool{}
 		for _, pid := range []int{1, a.PID, b.PID} {
 			id, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/%s", pid, ns))
@@ -299,7 +326,7 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 	}
 	// A third fixture exhausts its own memory allocation. It must not
 	// interrupt the two peers or take the supervisor down with it.
-	over := start("pressure")
+	over := start(fmt.Sprintf("pressure/%d/%d", a.PID, b.PID))
 	deadline, stopPressure := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stopPressure()
 	for s.Running() == 3 {

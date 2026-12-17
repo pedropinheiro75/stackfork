@@ -24,8 +24,8 @@ func check(err error) {
 }
 
 func main() {
-	if os.Getpid() != 1 && len(os.Args) == 2 {
-		fixture(os.Args[1])
+	if len(os.Args) == 3 && os.Args[1] == "fixture" {
+		fixture(os.Args[2])
 		return
 	}
 	if os.Getpid() != 1 {
