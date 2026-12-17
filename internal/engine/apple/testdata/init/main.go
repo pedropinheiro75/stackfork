@@ -81,7 +81,7 @@ func main() {
 	if len(phase) != 0 {
 		exerciseDisk(string(phase))
 	}
-	supervisor, e := guest.New()
+	supervisor, e := guest.New(verifiedSample())
 	check(e)
 	graceful, forced := exercise(supervisor, string(phase))
 	fd, e := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)

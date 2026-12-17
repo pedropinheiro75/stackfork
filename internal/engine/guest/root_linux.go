@@ -13,8 +13,8 @@ const (
 )
 
 // The VM owns this synthetic base for one boot. Only the built-in init
-// binary can run. No user path, layer or host mount enters the guest.
-func prepareBase() error {
+// binary can run. No archive paths, modes or host mounts enter the base.
+func prepareBase(sample []byte) error {
 	if err := syscall.Mount("", "/", "", syscall.MS_PRIVATE|syscall.MS_REC, ""); err != nil {
 		return err
 	}
@@ -34,7 +34,7 @@ func prepareBase() error {
 	if err := os.WriteFile(lower+"/init", init, 0555); err != nil {
 		return err
 	}
-	if err := os.WriteFile(lower+"/sample", []byte("base"), 0600); err != nil {
+	if err := os.WriteFile(lower+"/sample", sample, 0600); err != nil {
 		return err
 	}
 	// Writable to each fixture through copy-up only.

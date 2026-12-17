@@ -37,7 +37,11 @@ type Child struct {
 }
 
 // New assumes a fresh cgroup v2 mount in the two-core, 512 MiB guest.
-func New() (*Supervisor, error) {
+// The trusted caller supplies a verified, non-executable sample file.
+func New(sample []byte) (*Supervisor, error) {
+	if len(sample) == 0 || len(sample) > 4096 {
+		return nil, errors.New("invalid guest sample size")
+	}
 	if os.Getpid() != 1 {
 		return nil, errors.New("guest supervisor requires PID 1")
 	}
@@ -49,7 +53,7 @@ func New() (*Supervisor, error) {
 	if err := os.WriteFile(root+"/cgroup.subtree_control", []byte("+cpu +memory +pids"), 0); err != nil {
 		return nil, err
 	}
-	if err := prepareBase(); err != nil {
+	if err := prepareBase(sample); err != nil {
 		return nil, err
 	}
 	s := &Supervisor{

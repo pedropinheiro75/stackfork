@@ -57,8 +57,16 @@ credentials. Neither mapping includes root. The guest sets no_new_privs
 before launch. Each child checks that it has no supplementary groups.
 
 Each job runs with a private OverlayFS root and working directory.
-The lower layer contains the built-in program and a sample file. It is
-read-only. Each job gets 8 MiB of temporary storage for changes. The
+The read-only lower layer contains the built-in program and a sample
+file. The host builds a synthetic OCI image with one USTAR layer and
+packs its three blobs into the initramfs. The guest pins the manifest
+independently, verifies the image and reads only the sample bytes. It
+damages the cached layer and requires a second inspection to fail before
+it removes the cache and scratch space. No image executable, path or
+permission is applied to a job. Changing the fixture requires reviewing
+the layer and manifest digests in the guest.
+
+Each job gets 8 MiB of temporary storage for changes. The
 test checks that two concurrent edits stay separate and that cleanup
 can resume after an open file blocks an unmount. The jobs have no
 proc, sysfs or device tree.
