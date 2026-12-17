@@ -51,14 +51,14 @@ func fixture(mode string) {
 		time.Sleep(time.Minute)
 		return
 	}
-	for _, name := range []string{"/proc", "/sys", "/dev", "/fixture-jobs", "/fixture-base", "/boot-key", "/volumes", "/phase", "/overlay.ko", "../../sys"} {
+	for _, name := range []string{"/proc", "/sys", "/dev", "/fixture-jobs", "/fixture-base", "/blobs", "/image-cache", "/inspection", "/boot-key", "/volumes", "/phase", "/overlay.ko", "../../sys"} {
 		if _, err := os.Lstat(name); !os.IsNotExist(err) {
 			panic("guest path visible")
 		}
 	}
 	original, err := os.ReadFile("sample")
 	check(err)
-	if string(original) != "base" {
+	if string(original) != "from the verified layer" {
 		panic("dirty job root")
 	}
 	check(os.WriteFile("/sample", []byte(mode), 0600))
@@ -274,7 +274,7 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 		panic("overcommitted guest")
 	}
 	for path, want := range map[string]string{
-		"/fixture-base/sample":                     "base",
+		"/fixture-base/sample":                     "from the verified layer",
 		fmt.Sprintf("/proc/%d/root/sample", a.PID): "graceful",
 		fmt.Sprintf("/proc/%d/root/sample", b.PID): "forced",
 	} {

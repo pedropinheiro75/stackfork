@@ -46,6 +46,7 @@ func boot(t *testing.T, disconnect bool, disk, phase string) {
 	}
 	must(os.Chmod(private, 0700))
 	entries := []string{"init", "boot-key"}
+	entries = append(entries, sampleImage(t, private)...)
 	required := maps.Clone(inputs)
 	if disk != "" {
 		maps.Copy(required, diskModules)
