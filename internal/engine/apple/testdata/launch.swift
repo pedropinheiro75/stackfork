@@ -12,6 +12,15 @@ machine.cpuCount = 2
 machine.memorySize = 512 << 20
 machine.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 machine.socketDevices = [VZVirtioSocketDeviceConfiguration()]
+let hasVolume = CommandLine.arguments.contains("volume")
+if hasVolume {
+  let disk = try VZDiskImageStorageDeviceAttachment(
+    url: root.appendingPathComponent("volume.img"), readOnly: false,
+    cachingMode: .uncached, synchronizationMode: .full)
+  let block = VZVirtioBlockDeviceConfiguration(attachment: disk)
+  block.blockDeviceIdentifier = "sf-test-volume"
+  machine.storageDevices = [block]
+}
 let monitor = Pipe()
 let port = VZVirtioConsoleDeviceSerialPortConfiguration()
 port.attachment = VZFileHandleSerialPortAttachment(
@@ -60,15 +69,23 @@ func bridge(_ source: Int32, _ target: Int32) {
     }
   }
 }
-let expected = CommandLine.arguments.contains("disconnect") ? "GUEST_DISCONNECTED" : "GUEST_SHUTDOWN"
+let expected = hasVolume
+  ? "GUEST_VOLUME_" + (CommandLine.arguments.last ?? "")
+  : (CommandLine.arguments.contains("disconnect") ? "GUEST_DISCONNECTED" : "GUEST_SHUTDOWN")
 var console = ""
 var connected = false
+var stopping = false
 monitor.fileHandleForReading.readabilityHandler = { handle in
   let text = String(decoding: handle.availableData, as: UTF8.self)
   DispatchQueue.main.async {
     console = String((console + text).suffix(4096))
     if console.contains("FAILED") || console.contains("Kernel panic") { exit(4) }
-    if console.contains(expected) { delegate.clean = true }
+    if CommandLine.arguments.contains("interrupt") {
+      if !stopping && console.contains("GUEST_INTERRUPT") {
+        stopping = true
+        vm.stop { error in exit(error == nil ? 0 : 9) }
+      }
+    } else if console.contains(expected) { delegate.clean = true }
     if !connected && console.contains("GUEST_LISTENING") {
       connected = true
       guard let socket = vm.socketDevices.first as? VZVirtioSocketDevice else { exit(5) }

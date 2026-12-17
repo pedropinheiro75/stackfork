@@ -45,7 +45,14 @@ func main() {
 		syscall.Reboot(syscall.LINUX_REBOOT_CMD_POWER_OFF)
 		select {}
 	}()
-	for _, module := range []string{"overlay", "virtio-rng", "vsock", "vmw_vsock_virtio_transport_common", "vmw_vsock_virtio_transport"} {
+	modules := []string{"overlay", "virtio-rng", "vsock", "vmw_vsock_virtio_transport_common", "vmw_vsock_virtio_transport"}
+	phase, err := os.ReadFile("/phase")
+	if err == nil {
+		modules = append(modules, "crc16", "mbcache", "jbd2", "crc32c_generic", "ext4", "virtio_blk")
+	} else if !os.IsNotExist(err) {
+		check(err)
+	}
+	for _, module := range modules {
 		file, e := os.Open("/" + module + ".ko")
 		check(e)
 		var params byte
@@ -64,6 +71,9 @@ func main() {
 	for _, m := range []struct{ fs, dir string }{{"proc", "/proc"}, {"sysfs", "/sys"}, {"cgroup2", "/sys/fs/cgroup"}} {
 		check(os.MkdirAll(m.dir, 0755))
 		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
+	}
+	if len(phase) != 0 {
+		exerciseDisk(string(phase))
 	}
 	supervisor, e := guest.New()
 	check(e)
@@ -121,6 +131,14 @@ func main() {
 			check(err)
 			running.Store(uint32(supervisor.Running()))
 		case err := <-result:
+			if string(phase) == "interrupt" {
+				if !errors.Is(err, io.EOF) {
+					panic("expected disconnect")
+				}
+				fmt.Println("GUEST_INTERRUPT")
+				time.Sleep(time.Minute)
+				panic("forced stop timed out")
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			check(supervisor.Shutdown(ctx, 100*time.Millisecond))
@@ -128,12 +146,19 @@ func main() {
 				panic("incorrect shutdown status")
 			}
 			assertEmpty()
+			if len(phase) != 0 {
+				check(syscall.Unmount("/volumes", 0))
+			}
 			if errors.Is(err, io.EOF) {
 				fmt.Println("GUEST_DISCONNECTED")
 				return
 			}
 			check(err)
-			fmt.Println("GUEST_SHUTDOWN")
+			if len(phase) != 0 {
+				fmt.Println("GUEST_VOLUME_" + string(phase))
+			} else {
+				fmt.Println("GUEST_SHUTDOWN")
+			}
 			return
 		}
 	}

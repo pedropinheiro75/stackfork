@@ -16,8 +16,8 @@ STACKFORK_VM_INPUTS="$input_dir" go test -tags enginevm -count=1 -v ./internal/e
 ```
 
 The guest has two virtual CPUs, 512 MiB of RAM, a console, entropy and one
-virtio socket device. It has no network, shared directories or persistent
-disk. Go runs as PID 1. The test exchanges authenticated status messages,
+virtio socket device. It has no network or shared directories. The two control tests run
+without a disk. Go runs as PID 1. The test exchanges authenticated status messages,
 requests shutdown and waits for the guest to power off. It never starts a
 container or uses the active Docker context.
 
@@ -71,3 +71,24 @@ Treat the VM socket device as shared. Network namespaces alone do
 not establish a boundary for host communication. The capability bounding
 set remains unchanged. There is no syscall filter or device policy. Keep this test limited to
 trusted fixtures. The control protocol has no launch operation.
+
+## Volume recovery
+
+The optional recovery test needs a trusted local `mke2fs` executable
+and the six additional uncompressed modules in `volume_darwin_arm64_test.go`.
+Use the same kernel package as above. The test formats a new 32 MiB file
+in its private directory. It accepts no existing disk path. Only the
+Linux guest mounts the filesystem.
+
+1. Set `STACKFORK_VM_INPUTS` to the directory with the kernel and modules.
+2. Set `STACKFORK_VM_MKE2FS` to the absolute path of the trusted tool.
+3. Run `go test -tags enginevm -run '^TestGuestVolumeRecovery$' -count=1 -v ./internal/engine/apple`.
+   Check for all three phases. The test skips if the tool variable is unset.
+
+The first VM writes two independent values to ext4. It syncs a replacement
+file, then the launcher forcibly stops the VM before the rename. The second
+VM checks the last committed values and the interrupted write. It removes
+the incomplete replacement and commits a new one. The third VM checks both
+values after a normal shutdown. Only the temporary disk survives each boot.
+The test removes it at the end. This exercises guest interruption. It does
+not simulate loss of power to the host.

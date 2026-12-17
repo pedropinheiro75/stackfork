@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -27,11 +28,11 @@ var inputs = map[string]string{
 	"vmw_vsock_virtio_transport.ko":        "a3560764075f301d5edf577223ff9c0c00b9d14ab4b30f7e3f6d7e2d6caa14b9",
 }
 
-func TestGuestControl(t *testing.T) { boot(t, false) }
+func TestGuestControl(t *testing.T) { boot(t, false, "", "") }
 
-func TestGuestDisconnect(t *testing.T) { boot(t, true) }
+func TestGuestDisconnect(t *testing.T) { boot(t, true, "", "") }
 
-func boot(t *testing.T, disconnect bool) {
+func boot(t *testing.T, disconnect bool, disk, phase string) {
 	source := os.Getenv("STACKFORK_VM_INPUTS")
 	if source == "" {
 		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
@@ -45,7 +46,14 @@ func boot(t *testing.T, disconnect bool) {
 	}
 	must(os.Chmod(private, 0700))
 	entries := []string{"init", "boot-key"}
-	for name, digest := range inputs {
+	required := maps.Clone(inputs)
+	if disk != "" {
+		maps.Copy(required, diskModules)
+		must(os.Link(disk, filepath.Join(private, "volume.img")))
+		must(os.WriteFile(filepath.Join(private, "phase"), []byte(phase), 0600))
+		entries = append(entries, "phase")
+	}
+	for name, digest := range required {
 		path := filepath.Join(source, name)
 		info, err := os.Lstat(path)
 		must(err)
@@ -107,6 +115,9 @@ func boot(t *testing.T, disconnect bool) {
 	if disconnect {
 		cmd.Args = append(cmd.Args, "disconnect")
 	}
+	if disk != "" {
+		cmd.Args = append(cmd.Args, "volume", phase)
+	}
 	cmd.Dir = private
 	cmd.Env = []string{"HOME=" + private}
 	cmd.ExtraFiles = []*os.File{peer}
@@ -131,7 +142,7 @@ func boot(t *testing.T, disconnect bool) {
 			t.Fatalf("unexpected status: %+v", s)
 		}
 	}
-	if disconnect {
+	if disconnect || phase == "interrupt" {
 		must(client.Close())
 	} else {
 		must(client.Shutdown(ctx))
