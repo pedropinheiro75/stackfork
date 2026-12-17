@@ -256,9 +256,9 @@ stackfork has no third-party code. All of it is in this repository.
 - **No telemetry and no update check.** The binary connects only to the loopback address of your own machine. Network traffic comes from the tools it runs for you: `git` talks to your remote and Docker pulls images.
 - **What it runs.** `git` and `docker`, which you installed. For secrets, the credential store of your system (`security` on macOS, `secret-tool` on Linux, Credential Manager on Windows), and `op` only when you map a 1Password reference.
 - **Images it pulls.** `caddy:2-alpine` for the local proxy and `alpine:3.20` for two checks. Both are official images from Docker Hub. Every other image belongs to your project.
-- **How a release is built.** GitHub Actions builds each release from a signed tag. Every action is pinned to a commit, and Dependabot watches them. Each release has a `checksums.txt`, and the install scripts stop when the SHA-256 does not match.
+- **Checking a download.** Both installers compare the archive with the SHA-256 in the release’s `checksums.txt`. For releases with a build attestation, verify the downloaded file with `gh attestation verify FILE --repo pedropinheiro75/stackfork`.
 
-Known limits: Apple has not notarized the macOS binaries yet ([#10](https://github.com/pedropinheiro75/stackfork/issues/10)), so the Homebrew cask clears the quarantine flag. A release has checksums but no signature or provenance attestation. The two image tags are not pinned by digest.
+Apple has not notarized the macOS binaries ([#10](https://github.com/pedropinheiro75/stackfork/issues/10)). The current Homebrew cask removes the quarantine flag. A checksum from the same release can detect corruption but cannot establish who built the archive. The two image tags are not pinned by digest.
 
 If you prefer not to trust a download, build it from the source:
 

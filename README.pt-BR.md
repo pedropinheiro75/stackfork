@@ -258,9 +258,9 @@ O stackfork não tem código de terceiros. Tudo está neste repositório.
 - **Sem telemetria e sem checagem de atualização.** O binário só se conecta ao endereço de loopback da sua própria máquina. O tráfego de rede vem das ferramentas que ele roda para você: o `git` fala com o seu remoto e o Docker baixa imagens.
 - **O que ele roda.** `git` e `docker`, que você instalou. Para secrets, o cofre de credenciais do seu sistema (`security` no macOS, `secret-tool` no Linux, Credential Manager no Windows), e o `op` só quando você mapeia uma referência do 1Password.
 - **Imagens que ele baixa.** `caddy:2-alpine` para o proxy local e `alpine:3.20` para duas checagens. As duas são imagens oficiais do Docker Hub. Qualquer outra imagem é do seu projeto.
-- **Como uma release é gerada.** O GitHub Actions gera cada release a partir de uma tag assinada. Cada action está fixada em um commit, e o Dependabot acompanha. Cada release tem um `checksums.txt`, e os scripts de instalação param quando o SHA-256 não confere.
+- **Como verificar o download.** Os dois instaladores comparam o arquivo com o SHA-256 em `checksums.txt` da release. Para releases com atestado de procedência, verifique o arquivo com `gh attestation verify ARQUIVO --repo pedropinheiro75/stackfork`.
 
-Limites conhecidos: a Apple ainda não notarizou os binários do macOS ([#10](https://github.com/pedropinheiro75/stackfork/issues/10)), então o cask do Homebrew remove a marca de quarentena. Uma release tem checksums, mas não tem assinatura nem atestado de procedência. As duas tags de imagem não estão fixadas por digest.
+A Apple ainda não notarizou os binários do macOS ([#10](https://github.com/pedropinheiro75/stackfork/issues/10)). O cask atual do Homebrew remove a marca de quarentena. O checksum da própria release detecta corrupção, mas não confirma quem gerou o arquivo. As duas tags de imagem não estão fixadas por digest.
 
 Se você prefere não confiar em um download, compile a partir do código:
 
