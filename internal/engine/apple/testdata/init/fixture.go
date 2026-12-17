@@ -18,9 +18,8 @@ import (
 )
 
 func fixture(mode string) {
-	if mode != "orphan" {
-		restrictSockets()
-	}
+	// The policy must already be active, including after a second exec.
+	assertBootstrap(mode)
 	assertSocketsDenied()
 	if os.Getuid() != 1001 || os.Getuid() != os.Getgid() {
 		panic("wrong guest user")
@@ -174,6 +173,8 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 	if _, err := s.Start("bad\x00arg", budget, os.Stdout, guest.NoVolume); err == nil {
 		panic("invalid exec succeeded")
 	}
+	assertEmpty()
+	rejectReadEnd(s, budget)
 	assertEmpty()
 	c := start("exit")
 	// Hold the group open for the first cleanup attempt. Removing a
@@ -416,5 +417,33 @@ func verifyReclaim(s *guest.Supervisor, probe *guest.Child) {
 			panic("sibling retained retired scratch pages")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Supply the read end instead of the write end. The bootstrap must exit
+// with its own rejection code before the fixture can use the descriptor.
+func rejectReadEnd(s *guest.Supervisor, budget guest.Budget) {
+	r, w, err := os.Pipe()
+	check(err)
+	defer r.Close()
+	check(w.Close())
+	child, err := s.Start("exit", budget, r, guest.NoVolume)
+	check(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for {
+		empty, err := s.Reap(ctx)
+		check(err)
+		if empty {
+			break
+		}
+		select {
+		case <-s.Changed():
+		case <-ctx.Done():
+			panic("invalid pipe cleanup timed out")
+		}
+	}
+	if child.Status.ExitStatus() != badReadyPipe {
+		panic("read end accepted for readiness")
 	}
 }

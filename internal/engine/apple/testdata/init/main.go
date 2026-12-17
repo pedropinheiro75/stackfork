@@ -26,6 +26,10 @@ func check(err error) {
 const afVsock = 40
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "bootstrap" {
+		bootstrap(os.Args[2])
+		panic("exec returned")
+	}
 	if len(os.Args) == 3 && os.Args[1] == "fixture" {
 		fixture(os.Args[2])
 		return

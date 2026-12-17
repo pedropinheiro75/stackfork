@@ -142,7 +142,7 @@ func (c *Child) launch(mode string, ready *os.File, volume Volume) (int, error) 
 	}
 	const localID = 1001
 	mapping := []syscall.SysProcIDMap{{ContainerID: localID, HostID: int(c.UID), Size: 1}}
-	pid, err := syscall.ForkExec("/init", []string{"/init", "fixture", mode}, &syscall.ProcAttr{
+	pid, err := syscall.ForkExec("/init", []string{"/init", "bootstrap", mode}, &syscall.ProcAttr{
 		Dir:   "/",
 		Env:   []string{"GOMAXPROCS=1"},
 		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},
@@ -191,7 +191,7 @@ func (c *Child) kill() error {
 	return os.WriteFile(c.dir+"/cgroup.kill", []byte("1"), 0)
 }
 
-// Reap drains coalesced SIGCHLD notifications, including adopted orphans.
+// Reap drains coalesced SIGCHLD notifications, including any children adopted by PID 1.
 // A leader exit also terminates any descendants still in that group.
 func (s *Supervisor) Reap(ctx context.Context) (empty bool, err error) {
 	for {
@@ -274,7 +274,7 @@ func (s *Supervisor) force() error {
 }
 
 // Shutdown signals direct children before enforcing the deadline on entire
-// groups. Only ECHILD proves all adopted descendants were collected.
+// groups. Only ECHILD proves the guest has no remaining children.
 func (s *Supervisor) Shutdown(ctx context.Context, grace time.Duration) (result error) {
 	s.stopping = true
 	defer func() {
