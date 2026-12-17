@@ -1,0 +1,149 @@
+package main
+
+import (
+	"runtime"
+	"syscall"
+	"unsafe"
+)
+
+const (
+	// Linux arm64 syscall numbers missing from package syscall.
+	uringSetup    = 425
+	uringEnter    = 426
+	uringRegister = 427
+	clone3        = 435
+	pidfdGetfd    = 438
+)
+
+// Restrict only the built-in arm64 fixtures. The Go runtime has already
+// created threads by the time the bootstrap reaches main.
+func restrictFixture() {
+	const (
+		setModeFilter  = 1
+		syncThreads    = 1
+		auditArchARM64 = 0xc00000b7
+		killProcess    = 0x80000000
+		deny           = 0x50000 | uint32(syscall.EPERM)
+		allow          = 0x7fff0000
+		load           = syscall.BPF_LD | syscall.BPF_W | syscall.BPF_ABS
+		equal          = syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K
+		ret            = syscall.BPF_RET | syscall.BPF_K
+	)
+	rules := []syscall.SockFilter{
+		{Code: load, K: 4}, // seccomp_data.arch
+		{Code: equal, K: auditArchARM64, Jt: 1},
+		{Code: ret, K: killProcess},
+		{Code: load, K: 0}, // seccomp_data.nr
+	}
+	// The two permitted clone forms match the Go runtime and ForkExec.
+	// Read both halves of args[0] on little-endian arm64. Never allow
+	// clone3, which takes its flags through a pointer.
+	const (
+		thread = syscall.CLONE_VM | syscall.CLONE_FS | syscall.CLONE_FILES |
+			syscall.CLONE_SIGHAND | syscall.CLONE_SYSVSEM | syscall.CLONE_THREAD
+		child = syscall.CLONE_VM | syscall.CLONE_VFORK | uint32(syscall.SIGCHLD)
+	)
+	allowFirstArg := func(nr uint32, choices ...uint32) {
+		block := []syscall.SockFilter{
+			{Code: load, K: 20}, // args[0], high word
+			{Code: equal, K: 0, Jt: 1},
+			{Code: ret, K: deny},
+			{Code: load, K: 16},
+		}
+		for _, value := range choices {
+			block = append(block,
+				syscall.SockFilter{Code: equal, K: value, Jf: 1},
+				syscall.SockFilter{Code: ret, K: allow})
+		}
+		block = append(block, syscall.SockFilter{Code: ret, K: deny})
+		rules = append(rules, syscall.SockFilter{Code: equal, K: nr, Jf: uint8(len(block))})
+		rules = append(rules, block...)
+	}
+	allowFirstArg(syscall.SYS_CLONE, thread, child)
+	allowFirstArg(syscall.SYS_PRCTL, syscall.PR_GET_SECCOMP)
+
+	for _, nr := range []uint32{
+		// Runtime memory, scheduling, time and signals.
+		syscall.SYS_BRK, syscall.SYS_MMAP, syscall.SYS_MUNMAP, syscall.SYS_MADVISE,
+		syscall.SYS_MINCORE, syscall.SYS_MPROTECT, syscall.SYS_FUTEX, syscall.SYS_GETRANDOM,
+		syscall.SYS_SCHED_YIELD, syscall.SYS_SCHED_GETAFFINITY, syscall.SYS_NANOSLEEP,
+		syscall.SYS_CLOCK_GETTIME, syscall.SYS_SIGALTSTACK, syscall.SYS_RT_SIGRETURN,
+		syscall.SYS_RT_SIGACTION, syscall.SYS_RT_SIGPROCMASK, syscall.SYS_TGKILL,
+		// Process identity, namespace visibility probes and the built-in child.
+		syscall.SYS_KILL, syscall.SYS_GETPID, syscall.SYS_GETPPID, syscall.SYS_GETTID,
+		syscall.SYS_GETUID, syscall.SYS_GETGID, syscall.SYS_GETEUID, syscall.SYS_GETEGID,
+		syscall.SYS_GETGROUPS, syscall.SYS_PRLIMIT64, syscall.SYS_EXECVE,
+		syscall.SYS_EXIT, syscall.SYS_EXIT_GROUP,
+		// Standard streams, the readiness pipe and Go's poller.
+		syscall.SYS_READ, syscall.SYS_WRITE, syscall.SYS_CLOSE, syscall.SYS_FCNTL,
+		syscall.SYS_PIPE2, syscall.SYS_DUP3, syscall.SYS_EVENTFD2,
+		syscall.SYS_EPOLL_CREATE1, syscall.SYS_EPOLL_CTL, syscall.SYS_EPOLL_PWAIT,
+		// Copy-up, scratch pressure and atomic replacement on the data volume.
+		syscall.SYS_OPENAT, syscall.SYS_FSTATAT, syscall.SYS_FSTAT, syscall.SYS_STATFS,
+		syscall.SYS_FSYNC, syscall.SYS_UNLINKAT, syscall.SYS_RENAMEAT,
+	} {
+		rules = append(rules,
+			syscall.SockFilter{Code: equal, K: nr, Jf: 1},
+			syscall.SockFilter{Code: ret, K: allow})
+	}
+	rules = append(rules, syscall.SockFilter{Code: ret, K: deny})
+	program := syscall.SockFprog{Len: uint16(len(rules)), Filter: &rules[0]}
+	result, _, errno := syscall.Syscall(syscall.SYS_SECCOMP, setModeFilter, syncThreads, uintptr(unsafe.Pointer(&program)))
+	runtime.KeepAlive(rules)
+	if errno != 0 || result != 0 {
+		// A positive result identifies a thread that could not sync.
+		panic("failed to restrict fixture syscalls")
+	}
+}
+
+func assertFixturePolicy() {
+	var fs syscall.Statfs_t
+	check(syscall.Statfs("/", &fs))
+	const required = syscall.MS_NODEV | syscall.MS_NOSUID
+	if fs.Flags&required != required {
+		panic("unsafe fixture root")
+	}
+	// A harmless call outside the profile checks the default action.
+	var uts syscall.Utsname
+	if syscall.Uname(&uts) != syscall.EPERM {
+		panic("unexpected default action")
+	}
+	for _, option := range []uintptr{syscall.PR_GET_DUMPABLE, 1<<32 | syscall.PR_GET_SECCOMP} {
+		if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, option, 0, 0); errno != syscall.EPERM {
+			panic("unexpected prctl policy")
+		}
+	}
+	// CLONE_THREAD without CLONE_SIGHAND cannot create a thread. The
+	// filter must reject it before the kernel checks the combination.
+	if _, _, errno := syscall.Syscall6(syscall.SYS_CLONE, syscall.CLONE_THREAD, 0, 0, 0, 0, 0); errno != syscall.EPERM {
+		panic("unexpected clone policy")
+	}
+
+	for _, family := range []int{syscall.AF_UNIX, afVsock} {
+		fd, err := syscall.Socket(family, syscall.SOCK_STREAM, 0)
+		if err == nil {
+			syscall.Close(fd)
+		}
+		if err != syscall.EPERM {
+			panic("unexpected fixture socket policy")
+		}
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.Close(pair[0])
+		syscall.Close(pair[1])
+	}
+	if err != syscall.EPERM {
+		panic("unexpected fixture socketpair policy")
+	}
+
+	// Use invalid arguments so the probes cannot change job state.
+	for _, nr := range []uintptr{
+		uringSetup, uringEnter, uringRegister, clone3, pidfdGetfd,
+		syscall.SYS_IOCTL, syscall.SYS_MKNODAT, syscall.SYS_UNSHARE, syscall.SYS_SETNS,
+	} {
+		if _, _, errno := syscall.Syscall6(nr, ^uintptr(0), 0, 0, 0, 0, 0); errno != syscall.EPERM {
+			panic("unexpected fixture syscall policy")
+		}
+	}
+}

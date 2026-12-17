@@ -93,14 +93,23 @@ close-on-exec and installs a seccomp filter across its threads. It then
 replaces itself with the built-in fixture. The job stays in its cgroup
 and keeps its PID.
 
-The fixture checks the filter at entry and again in a descendant. Unix
-and VM sockets, socket pairs, io_uring and pidfd_getfd must fail with
-EPERM. A deliberately duplicated pipe descriptor must disappear on exec.
-The supervisor checks the filter mode of the live peers' threads.
+The arm64 filter allows the calls used by these Go fixtures and returns
+`EPERM` for other calls. It checks the exact flags for Go runtime threads
+and the child launched by `ForkExec`. The only permitted `prctl` query
+reads the filter mode. A change to the Go toolchain may require updating
+the list.
 
-This test has no general syscall or device policy. The capability
-bounding set remains unchanged. Only trusted built-in programs may run.
-The control protocol has no launch operation.
+The fixture checks the filter at entry and again in a descendant. The
+checks cover device operations, namespace changes, sockets, io_uring,
+pidfd_getfd and a harmless call outside the list. The root must have
+`nodev` and `nosuid` set. A deliberately duplicated pipe descriptor must
+disappear on exec. The supervisor checks the filter mode of the live
+peers' threads.
+
+Only trusted built-in programs may run. The filter allows file access
+and exec inside each job's root. It does not validate program paths or
+provide a general device policy. The capability bounding set remains
+unchanged. The control protocol has no launch operation.
 
 ## Volume recovery
 
