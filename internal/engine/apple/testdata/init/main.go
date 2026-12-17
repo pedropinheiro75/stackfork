@@ -23,6 +23,8 @@ func check(err error) {
 	}
 }
 
+const afVsock = 40
+
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "fixture" {
 		fixture(os.Args[2])
@@ -78,7 +80,6 @@ func main() {
 	supervisor, e := guest.New()
 	check(e)
 	graceful, forced := exercise(supervisor, string(phase))
-	const afVsock = 40
 	fd, e := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	check(e)
 	defer syscall.Close(fd)

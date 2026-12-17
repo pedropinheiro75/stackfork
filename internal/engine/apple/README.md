@@ -78,10 +78,17 @@ descendants when the job leader exits. A general workload would have to
 handle signals and reap its own children while running. These fixtures
 do not establish that arbitrary programs can serve as init.
 
-Treat the VM socket device as shared. Network namespaces alone do
-not establish a boundary for host communication. The capability bounding
-set remains unchanged. There is no syscall filter or device policy. Keep this test limited to
-trusted fixtures. The control protocol has no launch operation.
+The supervisor uses the VM socket device. Each built-in job installs a
+narrow seccomp filter across its Go threads before accessing data. It
+denies socket creation, socket pairs, io_uring and pidfd_getfd. The
+test checks that Unix and VM sockets fail with EPERM and that a child
+still has the restriction after exec. The supervisor checks the filter
+mode of the live peers' threads.
+
+The filter runs after the Go runtime starts. It does not close inherited
+descriptors or enforce a full syscall or device policy. The capability
+bounding set remains unchanged. Keep this test limited to trusted
+fixtures. The control protocol has no launch operation.
 
 ## Volume recovery
 

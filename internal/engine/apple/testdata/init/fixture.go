@@ -18,6 +18,10 @@ import (
 )
 
 func fixture(mode string) {
+	if mode != "orphan" {
+		restrictSockets()
+	}
+	assertSocketsDenied()
 	if os.Getuid() != 1001 || os.Getuid() != os.Getgid() {
 		panic("wrong guest user")
 	}
@@ -43,6 +47,8 @@ func fixture(mode string) {
 	}
 	exerciseData(mode, phase)
 	if mode == "orphan" {
+		_, err := syscall.Write(3, []byte{1})
+		check(err)
 		time.Sleep(time.Minute)
 		return
 	}
@@ -61,10 +67,21 @@ func fixture(mode string) {
 	switch mode {
 	case "exit":
 		syscall.CloseOnExec(3)
-		pid, err := syscall.ForkExec("/init", []string{"/init", "fixture", "orphan"}, &syscall.ProcAttr{})
+		r, w, err := os.Pipe()
+		check(err)
+		pid, err := syscall.ForkExec("/init", []string{"/init", "fixture", "orphan"}, &syscall.ProcAttr{Files: []uintptr{0, 1, 2, w.Fd()}})
+		w.Close()
 		check(err)
 		if pid <= 1 {
 			panic("missing descendant")
+		}
+		check(r.SetReadDeadline(time.Now().Add(time.Second)))
+		var ack [1]byte
+		_, err = io.ReadFull(r, ack[:])
+		check(err)
+		check(r.Close())
+		if ack[0] != 1 {
+			panic("missing descendant socket check")
 		}
 	case "retire":
 		// Fill the upper layer before starting either long-lived peer.
@@ -277,6 +294,22 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 		check(err)
 		if !strings.Contains(string(data), fmt.Sprintf("NSpid:\t%d\t1\n", child.PID)) {
 			panic("unexpected PID mapping")
+		}
+		tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", child.PID))
+		check(err)
+		if len(tasks) == 0 {
+			panic("missing guest threads")
+		}
+		for _, thread := range tasks {
+			status, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/status", child.PID, thread.Name()))
+			if os.IsNotExist(err) && thread.Name() != strconv.Itoa(child.PID) {
+				// A worker thread can exit between ReadDir and ReadFile.
+				continue
+			}
+			check(err)
+			if !strings.Contains(string(status), "Seccomp:\t2\n") {
+				panic("missing fixture filter")
+			}
 		}
 		for _, field := range []string{"CapInh:", "CapPrm:", "CapEff:", "CapAmb:"} {
 			if !strings.Contains(string(data), field+"\t0000000000000000\n") {
