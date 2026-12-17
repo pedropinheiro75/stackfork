@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -27,7 +26,11 @@ var inputs = map[string]string{
 	"vmw_vsock_virtio_transport.ko":        "a3560764075f301d5edf577223ff9c0c00b9d14ab4b30f7e3f6d7e2d6caa14b9",
 }
 
-func TestGuestControl(t *testing.T) {
+func TestGuestControl(t *testing.T) { boot(t, false) }
+
+func TestGuestDisconnect(t *testing.T) { boot(t, true) }
+
+func boot(t *testing.T, disconnect bool) {
 	source := os.Getenv("STACKFORK_VM_INPUTS")
 	if source == "" {
 		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
@@ -100,10 +103,12 @@ func TestGuestControl(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, launcher)
+	if disconnect {
+		cmd.Args = append(cmd.Args, "disconnect")
+	}
 	cmd.Dir = private
 	cmd.Env = []string{"HOME=" + private}
 	cmd.ExtraFiles = []*os.File{peer}
-	cmd.Stderr = io.Discard
 	start := time.Now()
 	must(cmd.Start())
 	peer.Close()
@@ -121,10 +126,14 @@ func TestGuestControl(t *testing.T) {
 	for range 100 {
 		s, err := client.Status(ctx)
 		must(err)
-		if s.Running != 0 || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
+		if s.Running != 2 || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
 			t.Fatalf("unexpected status: %+v", s)
 		}
 	}
-	must(client.Shutdown(ctx))
+	if disconnect {
+		must(client.Close())
+	} else {
+		must(client.Shutdown(ctx))
+	}
 	must(cmd.Wait())
 }

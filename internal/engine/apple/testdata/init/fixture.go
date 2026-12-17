@@ -1,0 +1,155 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
+)
+
+func fixture(mode string) {
+	if os.Getuid() != 65534 || os.Getgid() != 65534 {
+		panic("wrong guest user")
+	}
+	if mode == "orphan" {
+		time.Sleep(time.Minute)
+		return
+	}
+	b, err := os.ReadFile("/proc/self/cgroup")
+	check(err)
+	group := strings.TrimPrefix(strings.TrimSpace(string(b)), "0::")
+	if !strings.HasPrefix(group, "/job-") {
+		panic("process outside group")
+	}
+	for name, expected := range map[string]string{"cpu.max": "50000 100000", "memory.max": "67108864", "pids.max": "32"} {
+		v, err := os.ReadFile("/sys/fs/cgroup" + group + "/" + name)
+		check(err)
+		if strings.TrimSpace(string(v)) != expected {
+			panic("wrong resource limit")
+		}
+	}
+	term := make(chan os.Signal, 1)
+	switch mode {
+	case "exit":
+		syscall.CloseOnExec(3)
+		_, err := syscall.ForkExec("/init", []string{"/init", "orphan"}, &syscall.ProcAttr{})
+		check(err)
+	case "graceful":
+		signal.Notify(term, syscall.SIGTERM)
+	case "forced":
+		signal.Ignore(syscall.SIGTERM)
+	default:
+		panic("unknown fixture")
+	}
+	_, err = syscall.Write(3, []byte{1})
+	check(err)
+	if mode == "exit" {
+		os.Exit(17)
+	}
+	select {
+	case <-term:
+	case <-time.After(time.Minute):
+		panic("fixture timed out")
+	}
+	os.Exit(23)
+}
+
+func assertEmpty() {
+	groups, err := filepath.Glob("/sys/fs/cgroup/job-*")
+	check(err)
+	if len(groups) != 0 {
+		panic("guest group remains")
+	}
+	var status syscall.WaitStatus
+	if _, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil); err != syscall.ECHILD {
+		panic("guest child remains")
+	}
+}
+
+func exercise(s *guest.Supervisor) (*guest.Child, *guest.Child) {
+	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
+	start := func(mode string) *guest.Child {
+		r, w, err := os.Pipe()
+		check(err)
+		defer r.Close()
+		c, err := s.Start(mode, budget, w)
+		w.Close()
+		check(err)
+		check(r.SetReadDeadline(time.Now().Add(time.Second)))
+		var b [1]byte
+		_, err = io.ReadFull(r, b[:])
+		check(err)
+		if b[0] != 1 {
+			panic("guest not ready")
+		}
+		return c
+	}
+	// Invalid exec input must roll back the partially configured group.
+	if _, err := s.Start("bad\x00arg", budget, os.Stdout); err == nil {
+		panic("invalid exec succeeded")
+	}
+	assertEmpty()
+	c := start("exit")
+	// Hold the group open for the first cleanup attempt. Removing a
+	// nested group later must allow Reap to finish and return the budget.
+	groups, err := filepath.Glob("/sys/fs/cgroup/job-*")
+	check(err)
+	if len(groups) != 1 {
+		panic("missing group")
+	}
+	hold := groups[0] + "/hold"
+	check(os.Mkdir(hold, 0700))
+	failed, stop := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer stop()
+	for {
+		empty, err := s.Reap(failed)
+		if empty {
+			panic("reported empty with a group pending")
+		}
+		if err != nil {
+			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, syscall.ENOTEMPTY) {
+				panic(err)
+			}
+			break
+		}
+		select {
+		case <-s.Changed():
+		case <-failed.Done():
+			panic("expected child exit")
+		}
+	}
+	if c.Status.ExitStatus() != 17 {
+		panic("missing exit status during cleanup")
+	}
+	check(syscall.Rmdir(hold))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for {
+		empty, err := s.Reap(ctx)
+		check(err)
+		if empty {
+			break
+		}
+		select {
+		case <-s.Changed():
+		case <-ctx.Done():
+			panic("orphan cleanup timed out")
+		}
+	}
+	if c.Status.ExitStatus() != 17 {
+		panic("lost child status")
+	}
+	assertEmpty()
+	a, b := start("graceful"), start("forced")
+	if _, err := s.Start("forced", guest.Budget{CPU: 501, Memory: 64 << 20, Tasks: 32}, os.Stdout); err == nil {
+		panic("overcommitted guest")
+	}
+	return a, b
+}

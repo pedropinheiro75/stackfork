@@ -25,3 +25,27 @@ The throwaway initramfs contains a random key used only for this run.
 The test removes the initramfs as soon as the first status reply arrives.
 A forced termination of the test process can leave its private temporary
 directory behind. This delivery method is suitable for disposable tests only.
+
+## Guest processes
+
+Use the same inputs to run both shutdown paths.
+
+1. Run the command above with the full package. The guest starts only built-in test processes.
+2. Check that both tests pass. One sends an authenticated shutdown. The other closes the host connection.
+3. To repeat the checks, set `-count=3`. Each test boots a fresh VM.
+
+PID 1 requires cgroup v2 CPU, memory and task controllers. It reserves
+1,500 millicores, 384 MiB and 128 tasks for the entire fixture pool.
+Each child starts in its own group with 500 millicores, 64 MiB and 32 tasks.
+The fixtures check these limits and their unprivileged identity before
+reporting readiness. An invalid launch must leave no group behind.
+An early exit must also remove an orphan.
+
+The host expects two supervised children during status checks. One exits
+on SIGTERM. The other requires forced cleanup after the grace period.
+Both tests wait for the guest to reap every child, remove the groups and
+power off. If the kernel lacks a required controller, the test fails.
+
+The two processes share a guest filesystem and user ID. Keep these tests
+limited to trusted fixtures. The control protocol accepts no commands
+to launch programs.

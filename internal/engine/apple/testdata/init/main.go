@@ -1,16 +1,20 @@
 // This disposable init accepts a single connection from the host. It does
-// not load a root filesystem, execute commands or create a network device.
+// not accept host commands or create a network device.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
 func check(err error) {
@@ -20,6 +24,10 @@ func check(err error) {
 }
 
 func main() {
+	if os.Getpid() != 1 && len(os.Args) == 2 {
+		fixture(os.Args[1])
+		return
+	}
 	if os.Getpid() != 1 {
 		panic("guest init only")
 	}
@@ -53,6 +61,13 @@ func main() {
 		panic("key length")
 	}
 	check(os.Remove("/boot-key"))
+	for _, m := range []struct{ fs, dir string }{{"proc", "/proc"}, {"sysfs", "/sys"}, {"cgroup2", "/sys/fs/cgroup"}} {
+		check(os.MkdirAll(m.dir, 0755))
+		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
+	}
+	supervisor, e := guest.New()
+	check(e)
+	graceful, forced := exercise(supervisor)
 	const afVsock = 40
 	fd, e := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	check(e)
@@ -85,11 +100,41 @@ func main() {
 	}
 	c := os.NewFile(conn, "vsock")
 	fmt.Println("GUEST_ACCEPTED")
-	err := control.Serve(context.Background(), c, control.Key(key), func() control.Status {
-		var info syscall.Sysinfo_t
-		check(syscall.Sysinfo(&info))
-		return control.Status{MemoryBytes: (info.Totalram - info.Freeram) * uint64(info.Unit)}
-	})
-	check(err)
-	fmt.Println("GUEST_SHUTDOWN")
+	var running atomic.Uint32
+	running.Store(uint32(supervisor.Running()))
+	result := make(chan error, 1)
+	go func() {
+		result <- control.Serve(context.Background(), c, control.Key(key), func() control.Status {
+			var info syscall.Sysinfo_t
+			if syscall.Sysinfo(&info) != nil {
+				return control.Status{}
+			}
+			return control.Status{Running: running.Load(), MemoryBytes: (info.Totalram - info.Freeram) * uint64(info.Unit)}
+		})
+	}()
+	for {
+		select {
+		case <-supervisor.Changed():
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_, err := supervisor.Reap(ctx)
+			cancel()
+			check(err)
+			running.Store(uint32(supervisor.Running()))
+		case err := <-result:
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			check(supervisor.Shutdown(ctx, 100*time.Millisecond))
+			if !graceful.Status.Exited() || graceful.Status.ExitStatus() != 23 || forced.Status.Signal() != syscall.SIGKILL {
+				panic("incorrect shutdown status")
+			}
+			assertEmpty()
+			if errors.Is(err, io.EOF) {
+				fmt.Println("GUEST_DISCONNECTED")
+				return
+			}
+			check(err)
+			fmt.Println("GUEST_SHUTDOWN")
+			return
+		}
+	}
 }

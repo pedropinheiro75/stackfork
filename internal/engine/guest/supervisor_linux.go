@@ -1,0 +1,236 @@
+package guest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"runtime"
+	"syscall"
+	"time"
+)
+
+const root = "/sys/fs/cgroup"
+
+// Supervisor is owned by PID 1's event loop. It must be the only process
+// launcher and the only caller of wait in the guest.
+type Supervisor struct {
+	free     Budget
+	sequence uint64
+	children map[int]*Child
+	changed  chan os.Signal
+	stopping bool
+	pending  *Child
+}
+
+type Child struct {
+	dir    string
+	budget Budget
+	Status syscall.WaitStatus
+}
+
+// New assumes a fresh cgroup v2 mount in the two-core, 512 MiB guest.
+func New() (*Supervisor, error) {
+	if os.Getpid() != 1 {
+		return nil, errors.New("guest supervisor requires PID 1")
+	}
+	if err := os.WriteFile(root+"/cgroup.subtree_control", []byte("+cpu +memory +pids"), 0); err != nil {
+		return nil, err
+	}
+	s := &Supervisor{
+		free:     Budget{CPU: 1500, Memory: 384 << 20, Tasks: 128},
+		children: make(map[int]*Child),
+		changed:  make(chan os.Signal, 1),
+	}
+	signal.Notify(s.changed, syscall.SIGCHLD)
+	return s, nil
+}
+
+func (s *Supervisor) Changed() <-chan os.Signal { return s.changed }
+func (s *Supervisor) Running() int              { return len(s.children) }
+
+// Start places a built-in fixture in its group at clone time. The only
+// extra descriptor is a one-way readiness pipe. No host command is accepted.
+func (s *Supervisor) Start(mode string, budget Budget, ready *os.File) (*Child, error) {
+	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
+		return nil, errors.New("cannot start guest process")
+	}
+	if budget.Memory%uint64(os.Getpagesize()) != 0 {
+		return nil, errors.New("memory limit must be page aligned")
+	}
+	left, err := s.free.reserve(budget)
+	if err != nil {
+		return nil, err
+	}
+	s.sequence++
+	dir := fmt.Sprintf("%s/job-%d", root, s.sequence)
+	if err := os.Mkdir(dir, 0755); err != nil {
+		return nil, err
+	}
+	child := &Child{dir: dir, budget: budget}
+	pid, err := child.launch(mode, ready)
+	if err != nil {
+		if cleanup := syscall.Rmdir(dir); cleanup != nil {
+			// No process was launched. Retry removal before accepting new work.
+			s.pending = &Child{dir: dir}
+			return nil, errors.Join(err, cleanup)
+		}
+		return nil, err
+	}
+	s.free = left
+	s.children[pid] = child
+	return child, nil
+}
+
+func (c *Child) launch(mode string, ready *os.File) (int, error) {
+	for name, value := range map[string]string{
+		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
+		"memory.max":       fmt.Sprint(c.budget.Memory),
+		"pids.max":         fmt.Sprint(c.budget.Tasks),
+		"memory.oom.group": "1",
+	} {
+		if err := os.WriteFile(c.dir+"/"+name, []byte(value), 0); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := os.Stat(c.dir + "/cgroup.kill"); err != nil {
+		return 0, err
+	}
+	group, err := os.Open(c.dir)
+	if err != nil {
+		return 0, err
+	}
+	defer group.Close()
+	null, err := os.OpenFile("/dev/null", os.O_RDWR, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer null.Close()
+	pid, err := syscall.ForkExec("/init", []string{"/init", mode}, &syscall.ProcAttr{
+		Env:   []string{"GOMAXPROCS=1"},
+		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},
+		Sys: &syscall.SysProcAttr{
+			UseCgroupFD: true, CgroupFD: int(group.Fd()),
+			Credential: &syscall.Credential{Uid: 65534, Gid: 65534},
+		},
+	})
+	runtime.KeepAlive(ready)
+	return pid, err
+}
+
+func (c *Child) kill() error {
+	return os.WriteFile(c.dir+"/cgroup.kill", []byte("1"), 0)
+}
+
+// Reap drains coalesced SIGCHLD notifications, including adopted orphans.
+// A leader exit also terminates any descendants still in that group.
+func (s *Supervisor) Reap(ctx context.Context) (empty bool, err error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if s.pending != nil {
+			if err := s.retire(ctx); err != nil {
+				return false, err
+			}
+		}
+		var status syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
+		switch err {
+		case syscall.EINTR:
+			continue
+		case syscall.ECHILD:
+			if len(s.children) != 0 {
+				return false, errors.New("lost a guest child")
+			}
+			return true, nil
+		case nil:
+			if pid == 0 {
+				return false, nil
+			}
+		default:
+			return false, err
+		}
+		c, tracked := s.children[pid]
+		if !tracked {
+			continue
+		}
+		delete(s.children, pid)
+		c.Status = status
+		s.pending = c
+	}
+}
+
+// Never retry a signal by PID after wait. The kernel can reuse the PID
+// while the old group still has tasks or a removal is pending.
+func (s *Supervisor) retire(ctx context.Context) error {
+	c := s.pending
+	if c.budget.Tasks != 0 {
+		if err := c.kill(); err != nil {
+			return err
+		}
+	}
+	for {
+		err := syscall.Rmdir(c.dir)
+		if err == nil {
+			s.free = s.free.release(c.budget)
+			s.pending = nil
+			return nil
+		}
+		if err != syscall.EBUSY {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Supervisor) force() error {
+	var result error
+	for _, c := range s.children {
+		result = errors.Join(result, c.kill())
+	}
+	if s.pending != nil && s.pending.budget.Tasks != 0 {
+		result = errors.Join(result, s.pending.kill())
+	}
+	return result
+}
+
+// Shutdown signals direct children before enforcing the deadline on entire
+// groups. Only ECHILD proves all adopted descendants were collected.
+func (s *Supervisor) Shutdown(ctx context.Context, grace time.Duration) (result error) {
+	s.stopping = true
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, s.force())
+			return
+		}
+		signal.Stop(s.changed)
+	}()
+	for pid := range s.children {
+		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
+			return err
+		}
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	for {
+		empty, err := s.Reap(ctx)
+		if err != nil || empty {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.changed:
+		case <-timer.C:
+			if err := s.force(); err != nil {
+				return err
+			}
+		}
+	}
+}

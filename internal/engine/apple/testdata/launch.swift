@@ -60,6 +60,7 @@ func bridge(_ source: Int32, _ target: Int32) {
     }
   }
 }
+let expected = CommandLine.arguments.contains("disconnect") ? "GUEST_DISCONNECTED" : "GUEST_SHUTDOWN"
 var console = ""
 var connected = false
 monitor.fileHandleForReading.readabilityHandler = { handle in
@@ -67,7 +68,7 @@ monitor.fileHandleForReading.readabilityHandler = { handle in
   DispatchQueue.main.async {
     console = String((console + text).suffix(4096))
     if console.contains("FAILED") || console.contains("Kernel panic") { exit(4) }
-    if console.contains("GUEST_SHUTDOWN") { delegate.clean = true }
+    if console.contains(expected) { delegate.clean = true }
     if !connected && console.contains("GUEST_LISTENING") {
       connected = true
       guard let socket = vm.socketDevices.first as? VZVirtioSocketDevice else { exit(5) }
