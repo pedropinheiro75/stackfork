@@ -19,6 +19,7 @@ import (
 )
 
 var inputs = map[string]string{
+	"overlay.ko":                           "8dd1af6df589f24026cad0e7729ce50cc397b9a3301bf442af425194c2f48a9e",
 	"Image":                                "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65",
 	"virtio-rng.ko":                        "d87d08cc52d2220cff1f53e53555e3229e3cffa0f53956e7b0c6fd85ff56a06b",
 	"vsock.ko":                             "42743fb94d43f668e7993a27752b3d62eb8dcd82746f89961e8b42d6f7561e2c",

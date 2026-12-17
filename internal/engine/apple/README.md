@@ -6,7 +6,7 @@ Swift compiler, Go and cpio. It compiles a temporary launcher and gives that
 launcher an ad hoc signature with the virtualization entitlement. It adds no
 certificates, login items or trust settings.
 
-Supply the uncompressed Linux arm64 kernel as `Image` and the four uncompressed
+Supply the uncompressed Linux arm64 kernel as `Image` and the five uncompressed
 kernel modules listed in the test. Use Debian's arm64 installer kernel and
 matching modules from linux-image-6.12.117+deb13-arm64. The test checks every
 input against its pinned SHA-256 digest and never downloads anything.
@@ -37,8 +37,8 @@ Use the same inputs to run both shutdown paths.
 PID 1 requires cgroup v2 CPU, memory and task controllers. It reserves
 1,500 millicores, 384 MiB and 128 tasks for the entire fixture pool.
 Each child starts in its own group with 500 millicores, 64 MiB and 32 tasks.
-The fixtures check these limits and their unprivileged identity before
-reporting readiness. An invalid launch must leave no group behind.
+PID 1 checks the live peers' limits, capabilities and credentials through
+the guest's own proc and cgroup mounts. An invalid launch must leave no group behind.
 An early exit must also remove an orphan.
 
 The host expects two supervised children during status checks. One exits
@@ -52,9 +52,21 @@ in that group. Both peers must survive.
 
 Each fixture has a separate user and group ID and separate mount, network,
 IPC and UTS namespaces. PID 1 sets no_new_privs before launch. Each child
-checks its capabilities and supplementary groups.
+checks that it has no supplementary groups.
 
-The fixtures still share the guest root filesystem and PID namespace.
+Each job runs with a private OverlayFS root and working directory.
+The lower layer contains the built-in program and a sample file. It is
+read-only. Each job gets 8 MiB of temporary storage for changes. The
+test checks that two concurrent edits stay separate and that cleanup
+can resume after an open file blocks an unmount. The jobs have no
+proc, sysfs or device tree.
+
+Each child inherits a snapshot of the guest mounts. A sibling's
+mounts are outside its root, but it can keep the sibling's temporary
+storage allocated until it exits. Removing the mounts in PID 1
+does not release those references.
+
+The fixtures still share a PID namespace.
 Treat the VM socket device as shared. Network namespaces alone do
 not establish a boundary for host communication. The capability bounding
 set remains unchanged. There is no syscall filter or device policy. Keep this test limited to

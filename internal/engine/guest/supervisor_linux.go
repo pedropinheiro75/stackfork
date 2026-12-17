@@ -27,6 +27,7 @@ type Supervisor struct {
 }
 
 type Child struct {
+	fs       jobRoot
 	dir      string
 	budget   Budget
 	Status   syscall.WaitStatus
@@ -46,6 +47,9 @@ func New() (*Supervisor, error) {
 		return nil, errno
 	}
 	if err := os.WriteFile(root+"/cgroup.subtree_control", []byte("+cpu +memory +pids"), 0); err != nil {
+		return nil, err
+	}
+	if err := prepareBase(); err != nil {
 		return nil, err
 	}
 	s := &Supervisor{
@@ -86,9 +90,10 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File) (*Child, 
 	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
 	pid, err := child.launch(mode, ready)
 	if err != nil {
-		if cleanup := syscall.Rmdir(dir); cleanup != nil {
-			// No process was launched. Retry removal before accepting new work.
-			s.pending = &Child{dir: dir}
+		// The process never started, so no budget was deducted.
+		child.budget = Budget{}
+		if cleanup := child.discard(); cleanup != nil {
+			s.pending = child
 			return nil, errors.Join(err, cleanup)
 		}
 		return nil, err
@@ -126,10 +131,15 @@ func (c *Child) launch(mode string, ready *os.File) (int, error) {
 		return 0, err
 	}
 	defer null.Close()
+	if err := c.fs.mount(); err != nil {
+		return 0, err
+	}
 	pid, err := syscall.ForkExec("/init", []string{"/init", mode}, &syscall.ProcAttr{
+		Dir:   "/",
 		Env:   []string{"GOMAXPROCS=1"},
 		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},
 		Sys: &syscall.SysProcAttr{
+			Chroot:       c.fs.path(),
 			Unshareflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS,
 			UseCgroupFD:  true, CgroupFD: int(group.Fd()),
 			Credential: &syscall.Credential{Uid: c.UID, Gid: c.UID},
@@ -150,6 +160,16 @@ func (c *Child) oomKills() (uint64, error) {
 		}
 	}
 	return 0, errors.New("missing guest OOM accounting")
+}
+
+func (c *Child) discard() error {
+	if c.dir != "" {
+		if err := syscall.Rmdir(c.dir); err != nil {
+			return err
+		}
+		c.dir = ""
+	}
+	return c.fs.close()
 }
 
 func (c *Child) kill() error {
@@ -199,7 +219,7 @@ func (s *Supervisor) Reap(ctx context.Context) (empty bool, err error) {
 // while the old group still has tasks or a removal is pending.
 func (s *Supervisor) retire(ctx context.Context) error {
 	c := s.pending
-	if c.budget.Tasks != 0 {
+	if c.budget.Tasks != 0 && c.dir != "" {
 		if err := c.kill(); err != nil {
 			return err
 		}
@@ -210,7 +230,7 @@ func (s *Supervisor) retire(ctx context.Context) error {
 		c.OOMKills = count
 	}
 	for {
-		err := syscall.Rmdir(c.dir)
+		err := c.discard()
 		if err == nil {
 			s.free = s.free.release(c.budget)
 			s.pending = nil
@@ -232,7 +252,7 @@ func (s *Supervisor) force() error {
 	for _, c := range s.children {
 		result = errors.Join(result, c.kill())
 	}
-	if s.pending != nil && s.pending.budget.Tasks != 0 {
+	if s.pending != nil && s.pending.budget.Tasks != 0 && s.pending.dir != "" {
 		result = errors.Join(result, s.pending.kill())
 	}
 	return result

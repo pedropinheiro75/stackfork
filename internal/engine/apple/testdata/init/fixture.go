@@ -25,33 +25,21 @@ func fixture(mode string) {
 	if len(groups) != 0 {
 		panic("supplementary groups")
 	}
-	status, err := os.ReadFile("/proc/self/status")
-	check(err)
-	for _, field := range []string{"CapInh:", "CapPrm:", "CapEff:", "CapAmb:"} {
-		if !strings.Contains(string(status), field+"\t0000000000000000\n") {
-			panic("guest capabilities")
-		}
-	}
-	if !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
-		panic("missing no_new_privs")
-	}
 	if mode == "orphan" {
 		time.Sleep(time.Minute)
 		return
 	}
-	b, err := os.ReadFile("/proc/self/cgroup")
-	check(err)
-	group := strings.TrimPrefix(strings.TrimSpace(string(b)), "0::")
-	if !strings.HasPrefix(group, "/job-") {
-		panic("process outside group")
-	}
-	for name, expected := range map[string]string{"cpu.max": "50000 100000", "memory.max": "67108864", "pids.max": "32"} {
-		v, err := os.ReadFile("/sys/fs/cgroup" + group + "/" + name)
-		check(err)
-		if strings.TrimSpace(string(v)) != expected {
-			panic("wrong resource limit")
+	for _, name := range []string{"/proc", "/sys", "/dev", "/fixture-jobs", "/fixture-base", "/boot-key", "/overlay.ko", "../../sys"} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			panic("guest path visible")
 		}
 	}
+	original, err := os.ReadFile("sample")
+	check(err)
+	if string(original) != "base" {
+		panic("dirty job root")
+	}
+	check(os.WriteFile("/sample", []byte(mode), 0600))
 	term := make(chan os.Signal, 1)
 	switch mode {
 	case "exit":
@@ -88,6 +76,11 @@ func fixture(mode string) {
 }
 
 func assertEmpty() {
+	jobs, err := os.ReadDir("/fixture-jobs")
+	check(err)
+	if len(jobs) != 0 {
+		panic("job mount remains")
+	}
 	groups, err := filepath.Glob("/sys/fs/cgroup/job-*")
 	check(err)
 	if len(groups) != 0 {
@@ -155,6 +148,24 @@ func exercise(s *guest.Supervisor) (*guest.Child, *guest.Child) {
 		panic("missing exit status during cleanup")
 	}
 	check(syscall.Rmdir(hold))
+	// An open file keeps the overlay busy even after cgroup removal.
+	roots, err := filepath.Glob("/fixture-jobs/*/root/sample")
+	check(err)
+	if len(roots) != 1 {
+		panic("lost pending mount")
+	}
+	busy, err := os.Open(roots[0])
+	check(err)
+	timeout, done := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	empty, err := s.Reap(timeout)
+	done()
+	if empty || !errors.Is(err, context.DeadlineExceeded) {
+		panic("busy root retired")
+	}
+	if _, err := os.Stat(groups[0]); !os.IsNotExist(err) {
+		panic("group not retired")
+	}
+	check(busy.Close())
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	for {
@@ -177,12 +188,47 @@ func exercise(s *guest.Supervisor) (*guest.Child, *guest.Child) {
 	if _, err := s.Start("forced", guest.Budget{CPU: 501, Memory: 64 << 20, Tasks: 32}, os.Stdout); err == nil {
 		panic("overcommitted guest")
 	}
+	for path, want := range map[string]string{
+		"/fixture-base/sample":                     "base",
+		fmt.Sprintf("/proc/%d/root/sample", a.PID): "graceful",
+		fmt.Sprintf("/proc/%d/root/sample", b.PID): "forced",
+	} {
+		got, err := os.ReadFile(path)
+		check(err)
+		if string(got) != want {
+			panic("shared overlay writes")
+		}
+	}
+	if err := os.WriteFile("/fixture-base/sample", []byte("dirty"), 0600); !errors.Is(err, syscall.EROFS) {
+		panic("writable lower")
+	}
 	if a.UID == b.UID {
 		panic("reused guest identity")
 	}
 	for _, child := range []*guest.Child{a, b} {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", child.PID))
 		check(err)
+		for _, field := range []string{"CapInh:", "CapPrm:", "CapEff:", "CapAmb:"} {
+			if !strings.Contains(string(data), field+"\t0000000000000000\n") {
+				panic("guest capabilities")
+			}
+		}
+		if !strings.Contains(string(data), "NoNewPrivs:\t1\n") {
+			panic("missing no_new_privs")
+		}
+		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", child.PID))
+		check(err)
+		group := strings.TrimPrefix(strings.TrimSpace(string(b)), "0::")
+		if !strings.HasPrefix(group, "/job-") {
+			panic("process outside group")
+		}
+		for name, expected := range map[string]string{"cpu.max": "50000 100000", "memory.max": "67108864", "pids.max": "32"} {
+			v, err := os.ReadFile("/sys/fs/cgroup" + group + "/" + name)
+			check(err)
+			if strings.TrimSpace(string(v)) != expected {
+				panic("wrong resource limit")
+			}
+		}
 		for _, field := range []string{"Uid", "Gid"} {
 			ids := fmt.Sprintf("%s:\t%[2]d\t%[2]d\t%[2]d\t%[2]d\n", field, child.UID)
 			if !strings.Contains(string(data), ids) {

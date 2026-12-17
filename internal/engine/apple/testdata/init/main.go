@@ -45,7 +45,7 @@ func main() {
 		syscall.Reboot(syscall.LINUX_REBOOT_CMD_POWER_OFF)
 		select {}
 	}()
-	for _, module := range []string{"virtio-rng", "vsock", "vmw_vsock_virtio_transport_common", "vmw_vsock_virtio_transport"} {
+	for _, module := range []string{"overlay", "virtio-rng", "vsock", "vmw_vsock_virtio_transport_common", "vmw_vsock_virtio_transport"} {
 		file, e := os.Open("/" + module + ".ko")
 		check(e)
 		var params byte
