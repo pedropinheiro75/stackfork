@@ -5,6 +5,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
 // Only the volume test attaches a device. Refuse a different device,
@@ -28,38 +30,59 @@ func exerciseDisk(phase string) {
 	}
 	check(os.Mkdir("/volumes", 0700))
 	check(syscall.Mount("/dev/vda", "/volumes", "ext4", syscall.MS_NOEXEC|syscall.MS_NODEV|syscall.MS_NOSUID, ""))
-	const a = "/volumes/a"
-	const b = "/volumes/b"
-	switch phase {
-	case "interrupt":
-		check(os.Mkdir(a, 0700))
-		check(os.Mkdir(b, 0700))
+	if phase == "interrupt" {
+		check(guest.VolumeA.Create())
+		check(guest.VolumeB.Create())
 		syncDir("/volumes")
-		stage(a, "first")
-		commit(a)
-		stage(b, "other")
-		commit(b)
-		// The new file is durable but is not committed. The launcher will
-		// force-stop this VM without shutting down the guest or unmounting.
-		stage(a, "partial")
-	case "recover":
-		expect(a+"/value", "first")
-		expect(b+"/value", "other")
-		expect(a+"/pending", "partial")
-		check(os.Remove(a + "/pending"))
-		syncDir(a)
-		stage(a, "second")
-		commit(a)
-	case "verify":
-		expect(a+"/value", "second")
-		expect(b+"/value", "other")
-		for _, dir := range []string{a, b} {
-			if _, err := os.Lstat(dir + "/pending"); !os.IsNotExist(err) {
-				panic("pending write remains")
-			}
+	}
+}
+
+// Only unprivileged children read or write the application data.
+func exerciseData(mode, phase string) {
+	const dir = "/data"
+	if phase == "" {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			panic("unexpected data mount")
 		}
-	default:
-		panic("unknown volume phase")
+		return
+	}
+	var fs syscall.Statfs_t
+	check(syscall.Statfs(dir, &fs))
+	const required = syscall.MS_NOEXEC | syscall.MS_NODEV | syscall.MS_NOSUID
+	if fs.Flags&required != required {
+		panic("unsafe data mount")
+	}
+	if mode == "forced" {
+		if phase == "interrupt" {
+			stage(dir, "other")
+			commit(dir)
+		}
+		expect(dir+"/value", "other")
+	} else if mode == "graceful" {
+		switch phase {
+		case "interrupt":
+			stage(dir, "first")
+			commit(dir)
+			// The launcher will force-stop this VM before the rename.
+			stage(dir, "partial")
+			return
+		case "recover":
+			expect(dir+"/value", "first")
+			expect(dir+"/pending", "partial")
+			check(os.Remove(dir + "/pending"))
+			syncDir(dir)
+			stage(dir, "second")
+			commit(dir)
+		case "verify":
+			expect(dir+"/value", "second")
+		default:
+			panic("unknown volume phase")
+		}
+	} else {
+		panic("unexpected volume owner")
+	}
+	if _, err := os.Lstat(dir + "/pending"); !os.IsNotExist(err) {
+		panic("pending write remains")
 	}
 }
 

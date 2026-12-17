@@ -92,3 +92,15 @@ the incomplete replacement and commits a new one. The third VM checks both
 values after a normal shutdown. Only the temporary disk survives each boot.
 The test removes it at the end. This exercises guest interruption. It does
 not simulate loss of power to the host.
+
+Each of the two long-running fixtures gets one directory on that disk,
+mounted at `/data` with `noexec`, `nosuid` and `nodev`. The fixtures write
+as different unprivileged users. Their IDs stay with the volumes even
+when the recovery boot starts the fixtures in reverse order. The supervisor
+holds an exclusive directory lock until it removes the mount. The test
+requires a second attachment to fail and checks that a failed launch
+releases the lock.
+
+This test uses two fixed directories on a single filesystem. Both draw
+from the same free space. There are no per-volume quotas, user-selected
+paths or host shares.

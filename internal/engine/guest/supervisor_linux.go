@@ -66,7 +66,7 @@ func (s *Supervisor) Running() int              { return len(s.children) }
 
 // Start places a built-in fixture in its group at clone time. The only
 // extra descriptor is a one-way readiness pipe. No host command is accepted.
-func (s *Supervisor) Start(mode string, budget Budget, ready *os.File) (*Child, error) {
+func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Volume) (*Child, error) {
 	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
 		return nil, errors.New("cannot start guest process")
 	}
@@ -88,7 +88,7 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File) (*Child, 
 		return nil, err
 	}
 	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
-	pid, err := child.launch(mode, ready)
+	pid, err := child.launch(mode, ready, volume)
 	if err != nil {
 		// The process never started, so no budget was deducted.
 		child.budget = Budget{}
@@ -104,7 +104,7 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File) (*Child, 
 	return child, nil
 }
 
-func (c *Child) launch(mode string, ready *os.File) (int, error) {
+func (c *Child) launch(mode string, ready *os.File, volume Volume) (int, error) {
 	for name, value := range map[string]string{
 		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
 		"memory.max":       fmt.Sprint(c.budget.Memory),
@@ -133,6 +133,12 @@ func (c *Child) launch(mode string, ready *os.File) (int, error) {
 	defer null.Close()
 	if err := c.fs.mount(); err != nil {
 		return 0, err
+	}
+	if volume != NoVolume {
+		c.UID, err = c.fs.attach(volume)
+		if err != nil {
+			return 0, err
+		}
 	}
 	pid, err := syscall.ForkExec("/init", []string{"/init", mode}, &syscall.ProcAttr{
 		Dir:   "/",

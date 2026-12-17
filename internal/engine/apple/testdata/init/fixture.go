@@ -25,11 +25,13 @@ func fixture(mode string) {
 	if len(groups) != 0 {
 		panic("supplementary groups")
 	}
+	mode, phase, _ := strings.Cut(mode, ":")
+	exerciseData(mode, phase)
 	if mode == "orphan" {
 		time.Sleep(time.Minute)
 		return
 	}
-	for _, name := range []string{"/proc", "/sys", "/dev", "/fixture-jobs", "/fixture-base", "/boot-key", "/overlay.ko", "../../sys"} {
+	for _, name := range []string{"/proc", "/sys", "/dev", "/fixture-jobs", "/fixture-base", "/boot-key", "/volumes", "/phase", "/overlay.ko", "../../sys"} {
 		if _, err := os.Lstat(name); !os.IsNotExist(err) {
 			panic("guest path visible")
 		}
@@ -92,13 +94,25 @@ func assertEmpty() {
 	}
 }
 
-func exercise(s *guest.Supervisor) (*guest.Child, *guest.Child) {
+func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
 	start := func(mode string) *guest.Child {
 		r, w, err := os.Pipe()
 		check(err)
 		defer r.Close()
-		c, err := s.Start(mode, budget, w)
+		volume := guest.NoVolume
+		if phase != "" {
+			switch mode {
+			case "graceful":
+				volume = guest.VolumeA
+			case "forced":
+				volume = guest.VolumeB
+			}
+			if volume != guest.NoVolume {
+				mode += ":" + phase
+			}
+		}
+		c, err := s.Start(mode, budget, w, volume)
 		w.Close()
 		check(err)
 		check(r.SetReadDeadline(time.Now().Add(time.Second)))
@@ -111,7 +125,7 @@ func exercise(s *guest.Supervisor) (*guest.Child, *guest.Child) {
 		return c
 	}
 	// Invalid exec input must roll back the partially configured group.
-	if _, err := s.Start("bad\x00arg", budget, os.Stdout); err == nil {
+	if _, err := s.Start("bad\x00arg", budget, os.Stdout, guest.NoVolume); err == nil {
 		panic("invalid exec succeeded")
 	}
 	assertEmpty()
@@ -184,8 +198,30 @@ func exercise(s *guest.Supervisor) (*guest.Child, *guest.Child) {
 		panic("lost child status")
 	}
 	assertEmpty()
-	a, b := start("graceful"), start("forced")
-	if _, err := s.Start("forced", guest.Budget{CPU: 501, Memory: 64 << 20, Tasks: 32}, os.Stdout); err == nil {
+	if _, err := s.Start("forced", budget, os.Stdout, guest.Volume(255)); !errors.Is(err, syscall.EINVAL) {
+		panic("invalid volume selector")
+	}
+	if phase != "" {
+		if _, err := s.Start("bad\x00arg", budget, os.Stdout, guest.VolumeA); !errors.Is(err, syscall.EINVAL) {
+			panic("invalid volume launch")
+		}
+	}
+	assertEmpty()
+	var a, b *guest.Child
+	// Reverse the launch order to catch identities assigned by sequence.
+	if phase == "recover" {
+		b, a = start("forced"), start("graceful")
+	} else {
+		a, b = start("graceful"), start("forced")
+	}
+	if phase != "" {
+		for _, volume := range []guest.Volume{guest.VolumeA, guest.VolumeB} {
+			if _, err := s.Start("forced", budget, os.Stdout, volume); !errors.Is(err, syscall.EWOULDBLOCK) {
+				panic("duplicate volume lease")
+			}
+		}
+	}
+	if _, err := s.Start("forced", guest.Budget{CPU: 501, Memory: 64 << 20, Tasks: 32}, os.Stdout, guest.NoVolume); err == nil {
 		panic("overcommitted guest")
 	}
 	for path, want := range map[string]string{

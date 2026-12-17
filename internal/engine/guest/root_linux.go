@@ -46,6 +46,8 @@ func prepareBase() error {
 
 type jobRoot struct {
 	dir             string
+	lease           *os.File
+	attached        bool
 	scratch, merged bool
 }
 
@@ -78,6 +80,19 @@ func (r *jobRoot) mount() error {
 func (r *jobRoot) close() error {
 	if r.dir == "" {
 		return nil
+	}
+	if r.attached {
+		if err := syscall.Unmount(r.path()+"/data", 0); err != nil {
+			return err
+		}
+		r.attached = false
+	}
+	if r.lease != nil {
+		err := r.lease.Close()
+		r.lease = nil
+		if err != nil {
+			return err
+		}
 	}
 	if r.merged {
 		if err := syscall.Unmount(r.path(), 0); err != nil {

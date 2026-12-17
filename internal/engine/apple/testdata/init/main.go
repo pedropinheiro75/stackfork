@@ -77,7 +77,7 @@ func main() {
 	}
 	supervisor, e := guest.New()
 	check(e)
-	graceful, forced := exercise(supervisor)
+	graceful, forced := exercise(supervisor, string(phase))
 	const afVsock = 40
 	fd, e := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	check(e)
