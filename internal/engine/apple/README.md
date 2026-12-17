@@ -78,17 +78,21 @@ descendants when the job leader exits. A general workload would have to
 handle signals and reap its own children while running. These fixtures
 do not establish that arbitrary programs can serve as init.
 
-The supervisor uses the VM socket device. Each built-in job installs a
-narrow seccomp filter across its Go threads before accessing data. It
-denies socket creation, socket pairs, io_uring and pidfd_getfd. The
-test checks that Unix and VM sockets fail with EPERM and that a child
-still has the restriction after exec. The supervisor checks the filter
-mode of the live peers' threads.
+The supervisor keeps its VM socket. Each job starts in a trusted Go
+bootstrap under its final user and group IDs. The bootstrap checks the
+standard streams and the readiness pipe, marks all higher descriptors
+close-on-exec and installs a seccomp filter across its threads. It then
+replaces itself with the built-in fixture. The job stays in its cgroup
+and keeps its PID.
 
-The filter runs after the Go runtime starts. It does not close inherited
-descriptors or enforce a full syscall or device policy. The capability
-bounding set remains unchanged. Keep this test limited to trusted
-fixtures. The control protocol has no launch operation.
+The fixture checks the filter at entry and again in a descendant. Unix
+and VM sockets, socket pairs, io_uring and pidfd_getfd must fail with
+EPERM. A deliberately duplicated pipe descriptor must disappear on exec.
+The supervisor checks the filter mode of the live peers' threads.
+
+This test has no general syscall or device policy. The capability
+bounding set remains unchanged. Only trusted built-in programs may run.
+The control protocol has no launch operation.
 
 ## Volume recovery
 

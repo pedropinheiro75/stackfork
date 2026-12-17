@@ -14,8 +14,8 @@ const (
 	pidfdGetfd    = 438
 )
 
-// Only the trusted guest supervisor needs a socket. Install this test
-// policy after exec, before a built-in fixture opens any data files.
+// Only the trusted guest supervisor needs a socket. Install this
+// policy in the bootstrap before replacing it with a fixture.
 // Threads already exist by the time the Go runtime reaches main.
 func restrictSockets() {
 	const (
