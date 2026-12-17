@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -48,6 +49,17 @@ func fixture(mode string) {
 		syscall.CloseOnExec(3)
 		_, err := syscall.ForkExec("/init", []string{"/init", "orphan"}, &syscall.ProcAttr{})
 		check(err)
+	case "retire":
+		// Fill the upper layer before starting either long-lived peer.
+		check(os.WriteFile("/sample", make([]byte, 6<<20), 0600))
+		f, err := os.OpenFile("/sample", os.O_APPEND|os.O_WRONLY, 0)
+		check(err)
+		_, err = f.Write(make([]byte, 3<<20))
+		check(f.Close())
+		if !errors.Is(err, syscall.ENOSPC) {
+			panic("scratch limit not enforced")
+		}
+		signal.Notify(term, syscall.SIGTERM)
 	case "graceful":
 		signal.Notify(term, syscall.SIGTERM)
 	case "pressure": // Allocate after sending readiness.
@@ -207,6 +219,7 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 		}
 	}
 	assertEmpty()
+	probe := start("retire")
 	var a, b *guest.Child
 	// Reverse the launch order to catch identities assigned by sequence.
 	if phase == "recover" {
@@ -214,6 +227,7 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 	} else {
 		a, b = start("graceful"), start("forced")
 	}
+	verifyReclaim(s, probe)
 	if phase != "" {
 		for _, volume := range []guest.Volume{guest.VolumeA, guest.VolumeB} {
 			if _, err := s.Start("forced", budget, os.Stdout, volume); !errors.Is(err, syscall.EWOULDBLOCK) {
@@ -301,4 +315,46 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 		panic("unexpected pressure result")
 	}
 	return a, b
+}
+
+// Count tmpfs pages inside this otherwise idle, disposable VM.
+func sharedKiB() int {
+	info, err := os.ReadFile("/proc/meminfo")
+	check(err)
+	for line := range strings.SplitSeq(string(info), "\n") {
+		if strings.HasPrefix(line, "Shmem:") {
+			value, err := strconv.Atoi(strings.Fields(line)[1])
+			check(err)
+			return value
+		}
+	}
+	panic("missing shared memory accounting")
+}
+
+// A sibling that still holds a copy of the old mount keeps its pages
+// alive even when the supervisor can unmount its own copy.
+func verifyReclaim(s *guest.Supervisor, probe *guest.Child) {
+	before := sharedKiB()
+	check(syscall.Kill(probe.PID, syscall.SIGTERM))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	for s.Running() == 3 {
+		select {
+		case <-s.Changed():
+			_, err := s.Reap(ctx)
+			check(err)
+		case <-ctx.Done():
+			panic("probe did not exit")
+		}
+	}
+	if s.Running() != 2 || probe.Status.ExitStatus() != 23 {
+		panic("unexpected probe exit")
+	}
+	// Allow for per-CPU counters and small concurrent allocations.
+	for before-sharedKiB() < 5*1024 {
+		if ctx.Err() != nil {
+			panic("sibling retained retired scratch pages")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

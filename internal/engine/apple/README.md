@@ -62,9 +62,12 @@ can resume after an open file blocks an unmount. The jobs have no
 proc, sysfs or device tree.
 
 Each child inherits a snapshot of the guest mounts. A sibling's
-mounts are outside its root, but it can keep the sibling's temporary
-storage allocated until it exits. Removing the mounts in PID 1
-does not release those references.
+mounts are outside its root. Cleanup must remove the job directory
+after unmounting or a peer can keep the temporary storage allocated.
+A fixture fills its writable layer and exits while two peers keep
+running. The test requires the write to hit the space limit and at
+least 5 MiB of shared memory to return within one second of the stop
+request. The margin allows for kernel accounting and concurrent writes.
 
 The fixtures still share a PID namespace.
 Treat the VM socket device as shared. Network namespaces alone do
