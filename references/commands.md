@@ -284,6 +284,15 @@ Sleep uses Compose stop. It keeps the containers, volumes and hostname. Resume s
 after a dashboard or engine restart. A manual Stop or `stackfork down` cancels URL wake.
 A stopped proxy or dashboard disables automatic sleep and URL wake. Restart both to restore it.
 Host apps, random ports, scaled services, incomplete stacks and `restart: always` are unsuitable for sleep.
+Services that mount Compose secrets or configs sourced from an environment variable
+need a manual start. This includes secrets that `prepare --secret` or `--npmrc`
+adds to a service at runtime. If no service lists the secret, prepare grants it to
+each service with a build. A secret used only during a build is eligible only if
+it stays out of the prepared service's runtime mounts.
+
+To return to manual starts, use **Start manually** on a sleeping branch and run
+`stackfork idle off`. After preparing the branch without those mounts, you can
+run `stackfork idle on` again.
 Stackfork skips a stop if it cannot confirm the route, branch or container state.
 
 If wake fails or takes too long, the proxy returns 503. Retry after five seconds.

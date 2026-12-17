@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -71,5 +74,76 @@ func TestIdleWakeChecksContainerAndIntent(t *testing.T) {
 	}
 	if strings.Contains(readLog(t, log), " start --wait") {
 		t.Fatal("unexpected compose start")
+	}
+}
+
+func TestIdleRequiresStableInputs(t *testing.T) {
+	_, _, project, flags, log := worktreeFixture(t)
+	dir := filepath.Join(flags[1], project)
+	config := filepath.Join(dir, "compose.json")
+	manifest := filepath.Join(dir, "manifest.json")
+	m, err := state.ReadManifest(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var model map[string]any
+	if err := json.Unmarshal(raw, &model); err != nil {
+		t.Fatal(err)
+	}
+	model["secrets"] = map[string]any{"sample": map[string]string{"environment": "SF_INPUT"}}
+	model["services"].(map[string]any)["web"].(map[string]any)["secrets"] = []string{"sample"}
+	if err := state.WritePrivate(config, model); err != nil {
+		t.Fatal(err)
+	}
+	m.ConfigSHA256, err = state.SHA256File(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.WantRunning = true
+	if err := state.WritePrivate(manifest, m); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SF_INPUT", "synthetic-only")
+	_, stderr, code := runCLI(t, append(flags, "--instance", project, "idle", "on")...)
+	if code == 0 || !strings.Contains(stderr, "manual start") || strings.Contains(stderr, "SF_INPUT") || strings.Contains(stderr, "synthetic-only") {
+		t.Fatalf("expected advice to start manually, got %d %q", code, stderr)
+	}
+	if p, err := state.ReadIdle(dir); err != nil || p.Minutes != 0 {
+		t.Fatal("enrolled unsupported project", err)
+	}
+
+	// Simulate a previously enabled project, including a saved sleeper.
+	if err := os.Truncate(log, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, wake := range []bool{false, true} {
+		p := state.Idle{Minutes: 1}
+		if wake {
+			p.Snapshot = m.ConfigSHA256
+			p.Containers = []string{"original"}
+		}
+		if err := p.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-time.Hour)
+		for _, file := range []string{manifest, filepath.Join(dir, "idle.json")} {
+			if err := os.Chtimes(file, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := lifecycle.IdleTransition(t.Context(), dir, wake, old); err == nil || !strings.Contains(err.Error(), "manual start") {
+			t.Fatalf("wake=%v: %v", wake, err)
+		}
+		if got, err := state.ReadIdle(dir); err != nil || !reflect.DeepEqual(p, got) {
+			t.Fatal("changed idle intent", err)
+		}
+	}
+	if readLog(t, log) != "" {
+		t.Fatal("unexpected Docker operation")
 	}
 }
