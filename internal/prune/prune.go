@@ -43,6 +43,7 @@ type Candidate struct {
 	Branch   string `json:"branch"`
 	Legacy   bool   `json:"legacy"`
 	Running  bool   `json:"running"`
+	Sleeping bool   `json:"sleeping,omitempty"`
 	Orphaned bool   `json:"orphaned"`
 
 	StateDir   string   `json:"state_dir"`
@@ -79,7 +80,7 @@ func (p Plan) Groups(now time.Time) (orphaned, stopped, all int) {
 func Select(all []Candidate, s Scopes, olderThan time.Duration, now time.Time) []Candidate {
 	var out []Candidate
 	for _, c := range all {
-		ok := s.All || (s.Stopped && !c.Running) || (s.Orphaned && c.Orphaned && !c.Running)
+		ok := s.All || (s.Stopped && !c.Running && !c.Sleeping) || (s.Orphaned && c.Orphaned && !c.Running)
 		if !ok {
 			continue
 		}
@@ -227,7 +228,7 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 		dir := filepath.Join(base, inst.Project)
 		c := Candidate{
 			Project: inst.Project, State: inst.State, Root: inst.Root, Branch: inst.Branch,
-			Legacy: inst.Legacy, StateDir: dir,
+			Legacy: inst.Legacy, StateDir: dir, Sleeping: inst.Sleeping,
 			Orphaned: inst.State == inventory.StateMissingCheckout || inst.State == inventory.StateMissingBranch,
 		}
 		last := newest(mtime(filepath.Join(dir, "manifest.json")), mtime(dir))

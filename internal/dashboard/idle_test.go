@@ -1,0 +1,173 @@
+package dashboard
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/state"
+)
+
+func TestIdleSharedWake(t *testing.T) {
+	dir := t.TempDir()
+	if err := (state.Idle{Minutes: 30, Containers: []string{"web"}}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	g := &idleGateway{transition: func(ctx context.Context, d string, wake bool, last time.Time) error {
+		if !wake || d != dir {
+			t.Error("wrong transition")
+		}
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return (state.Idle{Minutes: 30}).Save(dir)
+	}}
+	tr := g.traffic("sf-test")
+	if g.ready(t.Context(), tr, dir, false) {
+		t.Fatal("health probe woke a sleeper")
+	}
+	results := make(chan bool, 12)
+	for range 12 {
+		go func() { results <- g.ready(t.Context(), tr, dir, true) }()
+	}
+	<-started
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if g.ready(ctx, tr, dir, true) {
+		t.Fatal("cancelled waiter succeeded")
+	}
+	close(release)
+	for range 12 {
+		if !<-results {
+			t.Error("waiter failed")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Errorf("woke %d times", calls.Load())
+	}
+}
+
+func TestIdleWakeFailureAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	if err := (state.Idle{Minutes: 1, Containers: []string{"a"}}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	g := &idleGateway{transition: func(context.Context, string, bool, time.Time) error { return errors.New("unavailable") }}
+	tr := g.traffic("sf-test")
+	if g.ready(t.Context(), tr, dir, true) {
+		t.Fatal("forwarded a failed wake")
+	}
+	p, err := state.ReadIdle(dir)
+	if err != nil || !p.Sleeping() {
+		t.Fatalf("lost sleep intent %v", err)
+	}
+	g.transition = func(context.Context, string, bool, time.Time) error { return p.Awake(dir) }
+	if !g.ready(t.Context(), tr, dir, true) {
+		t.Fatal("retry failed")
+	}
+}
+
+func TestIdleActivityAndRequestFidelity(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.Host != "branch.localhost" || r.Method != "POST" || r.URL.RequestURI() != "/job?id=7" || string(b) != "body" || r.Header.Get("X-Stackfork-Project") != "" {
+			t.Error("request changed")
+		}
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer backend.Close()
+	u, _ := url.Parse(backend.URL)
+	port, _ := strconv.Atoi(u.Port())
+	base := t.TempDir()
+	srv, err := New(base, t.TempDir(), "test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	g := &idleGateway{s: srv}
+	const project = "sf-test"
+	dir, err := state.Dir(base, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := state.Manifest{Project: project, Hostname: "branch.localhost", WantRunning: true}
+	if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	tr := g.traffic(project)
+	tr.port = port
+	send := func(host string) int {
+		r := httptest.NewRequest("POST", "http://"+host+"/job?id=7", strings.NewReader("body"))
+		r.Header.Set("X-Stackfork-Project", project)
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		return w.Code
+	}
+	if send("other.localhost") != 404 {
+		t.Fatal("allowed cross-project request")
+	}
+	done := make(chan int)
+	go func() { done <- send(m.Hostname) }()
+	select {
+	case <-entered:
+	case code := <-done:
+		t.Fatalf("unexpected status %d", code)
+	}
+	tr.mu.Lock()
+	if tr.active != 1 {
+		t.Error("in-flight request unprotected")
+	}
+	tr.mu.Unlock()
+	close(release)
+	if <-done != 201 || tr.active != 0 || tr.last.IsZero() {
+		t.Fatal("request completion not tracked")
+	}
+	m.WantRunning = false
+	if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	if send(m.Hostname) != 404 {
+		t.Fatal("manual stop ignored")
+	}
+	for _, path := range []string{"/health", "/readyz/", "/metrics", "/favicon.ico"} {
+		if meaningful(httptest.NewRequest("GET", path, nil)) {
+			t.Errorf("probe counted: %s", path)
+		}
+	}
+}
+
+func TestIdleCardAndResume(t *testing.T) {
+	in := inventory.Instance{Project: "sf-sleep", App: "Store", Branch: "feature", State: inventory.StateStopped, WantRunning: true, Sleeping: true, IdleMinutes: 30, Memory: "0 MiB", WakeURL: "http://feature.localhost"}
+	if len(resumable([]inventory.Instance{in})) != 0 {
+		t.Fatal("resumed sleeper")
+	}
+	var b bytes.Buffer
+	if err := indexTemplate.ExecuteTemplate(&b, "project", buildProjects([]inventory.Instance{in})[0]); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"Sleeping", "RAM 0 MiB", "Sleep · 30 min", "Wake</a>", "Stop and disable wake"} {
+		if !strings.Contains(b.String(), part) {
+			t.Errorf("missing %s", part)
+		}
+	}
+}

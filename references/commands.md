@@ -197,7 +197,7 @@ stackfork runs show --step seed
 Each run is stored in the instance directory: `runs/<id>.json` holds the run (steps, states, reasons, durations and the retry command), and `runs/<id>/<step>.log` holds one step's output. Files are 0600 and directories 0700. The last 20 runs are kept. A step log keeps its first and last 512 KiB and marks the bytes it dropped in between.
 
 ### prune
-Remove whole instances and their Docker resources: containers, networks, stackfork-built images (`<project>-<service>:dev`), state, proxy routes, and volumes unless `--keep-volumes`. **Dry run by default**: a table of what would go (project, state, checkout, branch, legacy, volumes, images, last activity) plus a best-effort disk estimate. `--orphaned` = checkout/branch gone (never a running one); `--stopped` = no running container; `--all` = everything, running ones stopped first, plus the proxy container. No scope flag: the dry run shows all three groups. `--older-than 7d|48h|2w` filters by last activity (newest of manifest/state mtime and container finish time; running = now). Deleting needs `--yes` or an interactive `y/N` (typing `prune` when running instances or `--all` are involved); without a TTY and `--yes` it prints the dry run and exits 1. Only objects labelled `io.stackfork.root` (or the legacy `idv` equivalent), or exactly matching a known instance's compose project, are touched; never `docker system prune`. Covers legacy `idv-` instances. Agents may run the dry run only; the guard blocks `--yes` and `--all`.
+Remove whole instances and their Docker resources: containers, networks, stackfork-built images (`<project>-<service>:dev`), state, proxy routes, and volumes unless `--keep-volumes`. **Dry run by default**: a table of what would go (project, state, checkout, branch, legacy, volumes, images, last activity) plus a best-effort disk estimate. `--orphaned` = checkout/branch gone (never a running one); `--stopped` = no running container, excluding sleepers; `--all` = everything, running ones stopped first, plus the proxy container. No scope flag: the dry run shows all three groups. `--older-than 7d|48h|2w` filters by last activity (newest of manifest/state mtime and container finish time; running = now). Deleting needs `--yes` or an interactive `y/N` (typing `prune` when running instances or `--all` are involved); without a TTY and `--yes` it prints the dry run and exits 1. Only objects labelled `io.stackfork.root` (or the legacy `idv` equivalent), or exactly matching a known instance's compose project, are touched; never `docker system prune`. Covers legacy `idv-` instances. Agents may run the dry run only; the guard blocks `--yes` and `--all`.
 Flags: `--orphaned`, `--stopped`, `--all`, `--older-than`, `--keep-volumes`, `--yes`, `--json`
 ```sh
 stackfork prune                       # dry run, all groups
@@ -213,11 +213,25 @@ stackfork gc --apply --volumes --yes
 ```
 
 ### proxy
-The shared portless-URL proxy. It restarts with Docker (`--restart unless-stopped`); `proxy up` on a stopped one just starts it. `status`, `urls`, `doctor` and the dashboard warn when routes exist but it is down.
-Sub-forms: `proxy up [--port N]`, `proxy down`, `proxy status`, `proxy reload`. `proxy up` and `proxy down` also restart running host apps whose `{{...url}}` placeholders now expand to another URL (see `host`).
+Caddy is the default portless-URL proxy. It restarts with Docker (`--restart unless-stopped`); `proxy up` on a stopped one just starts it. `status`, `urls`, `doctor` and the dashboard warn when routes exist but it is down.
+Sub-forms: `proxy up [--port N] [--host | --caddy]`, `proxy down`, `proxy status`, `proxy reload`. `proxy up` and `proxy down` also restart running host apps whose `{{...url}}` placeholders now expand to another URL (see `host`).
 ```sh
 stackfork proxy up --port 80
 ```
+
+To try the Go proxy, stop the current proxy and run `stackfork proxy up --host --port 8080`.
+It runs as a separate local process, binds only to 127.0.0.1 and remembers the
+selected backend and port. Use `proxy status` to check the listener, `proxy reload`
+to refresh routes and `proxy down` before changing ports. After a host restart,
+run `proxy up` again. To return to Caddy, run `proxy down` and `proxy up --caddy`.
+
+Keep the dashboard running for automatic wake. While all managed environments
+sleep, the host proxy can keep their URLs available without a proxy container.
+The dashboard reads saved state and displays **Docker idle**. Changes made
+outside Stackfork may stay invisible until the next wake. A request can wake
+a sleeping VM only if the local Docker endpoint starts it on demand. If the
+engine is completely shut down, start it and retry. Direct service ports bypass
+the proxy.
 
 ### route
 Register a host-run app's port with the proxy.
@@ -235,8 +249,51 @@ The Project page (`#project/NAME`, opened from a repo name in the Repos list) sh
 stackfork dashboard --open
 ```
 
+### idle
+
+Free memory when a branch is idle. Each environment starts with auto sleep off.
+The dashboard or menu bar app and the shared proxy must both be running.
+Use Docker Compose with `start --wait`, a stable port and a Compose HTTP entry.
+
+1. Start the environment and proxy. Save the URL from `stackfork open --print`.
+2. Choose **Sleep after 30 idle minutes** in the branch menu or run `stackfork idle on`.
+   To change the delay, run `stackfork idle on 45`. The range is 1 to 10080 minutes.
+3. Leave the branch idle. The dashboard shows **Sleeping** and the last sampled RAM per branch.
+   It omits RAM until it has a complete sample. A stopped service contributes zero.
+4. Visit the saved URL or choose **Wake**. Stackfork starts the same containers and waits for
+   Compose health checks and the HTTP port. Concurrent requests share the same start.
+   Add a health check for apps that open their port before they can serve requests.
+
+Use `stackfork idle` to read the policy and sleep record as JSON. All forms accept
+`--instance NAME`. Use `stackfork idle pin` to keep a running environment awake and
+`stackfork idle unpin` to restart its timer. To turn off sleep, wake the branch and
+run `stackfork idle off`. The same controls are in the branch menu.
+
+Open requests, streams and WebSockets through the proxy protect the environment until they close.
+Dashboard polls do not count. GET and HEAD probes for `/health`, `/healthz`, `/ready`, `/readyz`,
+`/livez`, `/metrics` and `/favicon.ico`, and Kubernetes probes, neither wake a sleeper nor reset its timer.
+Other polling through the app URL can keep a branch awake.
+
+**Direct traffic bypasses the proxy.** Database clients, direct ports, workers and an idle browser tab
+cannot signal activity or wake the branch. Stackfork protects its runs, builds, `exec` and `run` commands.
+Before other tests or automation, run `stackfork idle active 60` to reserve an hour.
+Renew it before expiry for longer jobs. A shorter reservation cannot cut an existing one short.
+Use a pin for jobs of unknown duration.
+
+Sleep uses Compose stop. It keeps the containers, volumes and hostname. Resume skips sleepers
+after a dashboard or engine restart. A manual Stop or `stackfork down` cancels URL wake.
+A stopped proxy or dashboard disables automatic sleep and URL wake. Restart both to restore it.
+Host apps, random ports, scaled services, incomplete stacks and `restart: always` are unsuitable for sleep.
+Stackfork skips a stop if it cannot confirm the route, branch or container state.
+
+If wake fails or takes too long, the proxy returns 503. Retry after five seconds.
+If the checkout, inputs or containers changed, check the branch and use **Start manually**.
+Wake never builds, seeds, runs host steps or prompts for credentials.
+To exercise the disposable example, run
+`STACKFORK_LIVE=1 go test ./internal/cli -run '^TestLiveIdleWake$' -count=1 -v`.
+
 ### resume
-Start the environments that were running before a reboot or a Docker restart. Each instance records whether the person wants it running (`want_running` in its manifest): a whole-stack `up`, `start-env`, `reset` and the dashboard Start set it; `down` (the dashboard Stop and Remove too) and a `stop` that leaves no service running clear it; `up SERVICE` leaves it alone. `resume` runs the card's Start (`up`, which reuses the prepared snapshot and restarts the host apps that are down; no prepare, no plan steps) for each instance that wants to run and has none of its Compose containers running, one at a time, most recently used first. It starts only the services the mode's plan starts and runs no seed (a pending seed stays pending and the run card says so). It skips an instance whose checkout is gone or now on another branch, one with a run or the instance lock in progress, and one that is only partly up (except one whose last run was a resume that was cut off). The dashboard retries each poll an instance it skipped only because a run or the instance lock was busy, until that is free or the instance no longer wants to run; a skip for the branch or a partial stack is never retried. Its skip reasons go to the dashboard log (`resume: ...`). Each start is a normal run with trigger `resume`. Exits 1 when Docker is not reachable. The dashboard (including `--supervised`) does the same when it starts and again when Docker comes back after being unreachable (two failed polls 5 s apart), unless `config set resume-on-start off`. Only one dashboard per machine runs this watcher, which also runs the `stop_cascade` watcher: it holds `<state>/watch.lock` for its life, and another one retries each poll. The cascade watcher never acts on the tick that resumed, and it starts over while Docker is out of reach and after a resume, but keeps what it saw on a tick where an instance is busy (it only acts on nothing there). Agents may run `resume`: it only starts what the person already ran.
+Start the environments that were running before a reboot or a Docker restart. Each instance records whether the person wants it running (`want_running` in its manifest): a whole-stack `up`, `start-env`, `reset` and the dashboard Start set it; `down` (the dashboard Stop and Remove too) and a `stop` that leaves no service running clear it; `up SERVICE` leaves it alone. `resume` runs the card's Start (`up`, which reuses the prepared snapshot and restarts the host apps that are down; no prepare, no plan steps) for each instance that wants to run and has none of its Compose containers running, one at a time, most recently used first. It starts only the services the mode's plan starts and runs no seed (a pending seed stays pending and the run card says so). It skips sleeping environments. It skips an instance whose checkout is gone or now on another branch, one with a run or the instance lock in progress, and one that is only partly up (except one whose last run was a resume that was cut off). The dashboard retries each poll an instance it skipped only because a run or the instance lock was busy, until that is free or the instance no longer wants to run; a skip for the branch or a partial stack is never retried. Its skip reasons go to the dashboard log (`resume: ...`). Each start is a normal run with trigger `resume`. Exits 1 when Docker is not reachable. The dashboard (including `--supervised`) does the same when it starts and again when Docker comes back after being unreachable (two failed polls 5 s apart), unless `config set resume-on-start off`. Only one dashboard per machine runs this watcher, which also runs the `stop_cascade` watcher: it holds `<state>/watch.lock` for its life, and another one retries each poll. The cascade watcher never acts on the tick that resumed, and it starts over while Docker is out of reach and after a resume, but keeps what it saw on a tick where an instance is busy (it only acts on nothing there). Agents may run `resume`: it only starts what the person already ran.
 ```sh
 stackfork resume
 ```

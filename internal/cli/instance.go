@@ -14,7 +14,7 @@ import (
 
 // instanceActions are the commands that accept the global --instance.
 var instanceActions = map[string]bool{
-	"up": true, "down": true, "restart": true, "start": true, "stop": true,
+	"idle": true, "up": true, "down": true, "restart": true, "start": true, "stop": true,
 	"status": true, "urls": true, "logs": true, "exec": true, "run": true,
 	"env": true, "open": true, "host": true, "seed": true, "runs": true, // seed: the dashboard's retry hint uses --instance
 }

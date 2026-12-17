@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"os"
@@ -23,7 +24,7 @@ import (
 func TestLiveDashboardProxyIntegration(t *testing.T) {
 	liveEnabled(t)
 	bin := stackforkBinary(t)
-	t.Setenv("STACKFORK_PROXY_NAME", "sf-proxy-livetest-dashboard")
+	t.Setenv("STACKFORK_PROXY_NAME", "sf-proxy-"+strings.ToLower(rand.Text()))
 	proxyPort := freeTCPPort(t)
 
 	before := snapshotDocker(t)
@@ -39,7 +40,7 @@ func TestLiveDashboardProxyIntegration(t *testing.T) {
 
 	mustRun(t, bin, "--state-dir", stateDir, "proxy", "up", "--port", strconv.Itoa(proxyPort))
 
-	cmd := exec.Command(bin, "--state-dir", stateDir, "--legacy-state-dir", legacyStateDir, "dashboard")
+	cmd := exec.Command(bin, "--state-dir", stateDir, "--legacy-state-dir", legacyStateDir, "dashboard", "--port", strconv.Itoa(freeTCPPort(t)))
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 	stdout, err := cmd.StdoutPipe()
@@ -86,6 +87,8 @@ func TestLiveDashboardProxyIntegration(t *testing.T) {
 	}
 	t.Log("PASS: dashboard reachable through the proxy at stackfork.localhost")
 
+	// Policy changes and other instance actions regenerate the full file.
+	mustRun(t, bin, "--state-dir", stateDir, "--legacy-state-dir", legacyStateDir, "proxy", "reload")
 	caddyfile, err := os.ReadFile(filepath.Join(stateDir, "proxy", "Caddyfile"))
 	if err != nil {
 		t.Fatal(err)

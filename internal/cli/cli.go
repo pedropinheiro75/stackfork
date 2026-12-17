@@ -323,6 +323,31 @@ func checkoutInstance(root, branch, newStateBase, legacyStateBase string) (proje
 // instanceDir are known, whether from the cwd checkout or --instance.
 func dispatch(stdout, stderr io.Writer, action string, subArgs []string, root, branch, project, instanceDir, newStateBase, legacyStateBase, npmrc string, secretFlag, profileDirFlag stringList) (int, error) {
 	switch action {
+	case "idle":
+		if isHelpRequest(subArgs) {
+			printFlaglessUsage(stdout, action, "idle [on [MINUTES] | off | pin | unpin | active MINUTES]")
+			return 0, nil
+		}
+		if len(subArgs) == 0 {
+			p, err := state.ReadIdle(instanceDir)
+			if err != nil {
+				return 0, err
+			}
+			return 0, printJSON(stdout, p)
+		}
+		op, n := subArgs[0], 30
+		if len(subArgs) == 2 && (op == "on" || op == "active") {
+			n, _ = strconv.Atoi(subArgs[1])
+		} else if len(subArgs) != 1 || op == "active" {
+			return 2, errors.New("use idle on [MINUTES], off, pin, unpin or active MINUTES")
+		}
+		if err := lifecycle.ConfigureIdle(instanceDir, op, n); err != nil {
+			return 1, err
+		}
+		if op == "on" || op == "off" {
+			lifecycle.ReloadProxyIfRunning(stderr, newStateBase, legacyStateBase)
+		}
+		return 0, nil
 	case "where":
 		if isHelpRequest(subArgs) {
 			printFlaglessUsage(stdout, action, "where")
@@ -528,7 +553,11 @@ func cmdList(stdout io.Writer, subArgs []string, newStateBase, legacyStateBase s
 		if i.Legacy {
 			legacy = "legacy"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", i.Project, i.State, i.Branch, legacy, i.Root)
+		status := i.State
+		if i.Sleeping && status == inventory.StateStopped {
+			status = "sleeping"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", i.Project, status, i.Branch, legacy, i.Root)
 	}
 	if len(inv.Instances) == 0 {
 		fmt.Fprintln(w, "(no instances)")
@@ -922,7 +951,8 @@ func cmdStatusURLs(stdout, stderr io.Writer, action string, subArgs []string, ro
 	if err != nil {
 		return err
 	}
-	running, _ := proxy.IsRunning(proxy.ContainerName())
+	proxyState, _ := proxy.Status(newStateBase)
+	running := proxyState.Running
 	if hint := proxy.DownHint(newStateBase, running); hint != "" {
 		fmt.Fprintf(stderr, "stackfork: warning: %s\n", hint)
 	}

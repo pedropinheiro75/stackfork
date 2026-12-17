@@ -53,6 +53,7 @@ const (
 
 // DockerStatus reports whether the daemon answered `docker ps`.
 type DockerStatus struct {
+	Deferred  bool   `json:"deferred,omitempty"`
 	Reachable bool   `json:"reachable"`
 	Error     string `json:"error,omitempty"`
 }
@@ -249,7 +250,13 @@ type Instance struct {
 	SeedOnce    string `json:"-"`
 	SeedService string `json:"-"`
 	// WantRunning is the manifest's marker that the person last started it.
-	WantRunning bool `json:"-"`
+	WantRunning bool   `json:"-"`
+	IdleMinutes int    `json:"idle_minutes,omitempty"`
+	Pinned      bool   `json:"pinned,omitempty"`
+	Sleeping    bool   `json:"sleeping,omitempty"`
+	Protected   bool   `json:"protected,omitempty"`
+	Memory      string `json:"memory,omitempty"`
+	WakeURL     string `json:"wake_url,omitempty"`
 }
 
 // Inventory is the whole machine's state, task 1.1's D1 type.
@@ -268,6 +275,22 @@ type Options struct {
 	Version         string
 }
 
+// AllSleeping uses private state alone. Do not touch a dormant VM on behalf
+// of the dashboard when the host proxy can serve every wake from disk.
+func AllSleeping(opts Options) bool {
+	if !proxy.UsesHost(opts.NewStateBase) {
+		return false
+	}
+	dirs := lifecycle.InstanceDirs(opts.NewStateBase, opts.LegacyStateBase)
+	for _, dir := range dirs {
+		p, err := state.ReadIdle(dir)
+		if err != nil || !p.Sleeping() || state.Held(filepath.Join(dir, ".lock")) {
+			return false
+		}
+	}
+	return len(dirs) > 0
+}
+
 // Collect builds the Inventory (task 1.1): both state directories, one
 // `docker ps --all` call across both label namespaces, git checks for a
 // missing checkout or branch, and each instance's knowledge status. A
@@ -283,8 +306,16 @@ func Collect(opts Options) (Inventory, error) {
 	}
 	inv.Proxy = ProxyStatus{Running: proxyInfo.Running, Port: proxyInfo.Port}
 
-	containers, dockerErr := listContainers()
-	if dockerErr != nil {
+	var containers []containerRow
+	var dockerErr error
+	if AllSleeping(opts) {
+		inv.Docker.Deferred = true
+	} else {
+		containers, dockerErr = listContainers()
+	}
+	if inv.Docker.Deferred {
+		inv.Proxy.Hint = proxy.DownHint(opts.NewStateBase, inv.Proxy.Running)
+	} else if dockerErr != nil {
 		inv.Docker = DockerStatus{Reachable: false, Error: dockerErr.Error()}
 	} else {
 		inv.Docker = DockerStatus{Reachable: true}
@@ -319,6 +350,12 @@ func Collect(opts Options) (Inventory, error) {
 	snap := &psSnapshot{}
 	for _, e := range entries {
 		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap)
+		if inst.Sleeping && inv.Proxy.Running && inst.State == StateStopped && lifecycle.GatewayPort(opts.NewStateBase) != 0 {
+			inst.WakeURL = knowledge.ProxyURL(inst.Hostname, false, inv.Proxy.Port)
+			if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {
+				inst.WakeURL += k.Entry.Path
+			}
+		}
 		inv.Instances = append(inv.Instances, inst)
 	}
 
@@ -376,6 +413,9 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 	inst.IsMain = inst.RelRoot == "main checkout"
 	inst.SeedOnce, inst.SeedService = info.SeedOnce, info.SeedService
 	inst.WantRunning = info.WantRunning
+	if p, err := state.ReadIdle(filepath.Dir(manifestPath)); err == nil {
+		inst.Sleeping, inst.IdleMinutes, inst.Pinned, inst.Protected = p.Sleeping(), p.Minutes, p.Pinned, p.Until > time.Now().Unix()
+	}
 	fillSeed(&inst, info, filepath.Dir(manifestPath))
 	inst.LastRun = lastRun(filepath.Dir(manifestPath))
 	if o, err := state.ReadEnvOverrides(filepath.Dir(manifestPath)); err == nil {

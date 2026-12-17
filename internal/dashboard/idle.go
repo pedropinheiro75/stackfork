@@ -1,0 +1,271 @@
+package dashboard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/identity"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
+	"github.com/pedropinheiro75/stackfork/internal/state"
+)
+
+// Only the watch.lock owner serves enrolled routes. Keep app traffic on a
+// separate listener: an app can never reach the dashboard's API through it.
+type idleGateway struct {
+	s          *Server
+	server     *http.Server
+	projects   sync.Map
+	started    time.Time
+	probe      string
+	transition func(context.Context, string, bool, time.Time) error
+}
+
+type traffic struct {
+	mu     sync.Mutex
+	active int
+	last   time.Time
+	flight *transition
+	hash   string
+	port   int
+}
+
+type transition struct {
+	done   chan struct{}
+	waking bool
+	err    error
+}
+
+func (g *idleGateway) traffic(project string) *traffic {
+	v, _ := g.projects.LoadOrStore(project, &traffic{last: g.started})
+	return v.(*traffic)
+}
+
+func (s *Server) startIdleGateway() *idleGateway {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Printf("idle listener: %v", err)
+		return nil
+	}
+	token, err := randomToken()
+	if err != nil || state.WritePrivate(filepath.Join(s.NewStateBase, "idle-port"), ln.Addr().(*net.TCPAddr).Port) != nil {
+		ln.Close()
+		log.Print("cannot register idle listener")
+		return nil
+	}
+	g := &idleGateway{s: s, started: time.Now(), probe: token, transition: lifecycle.IdleTransition}
+	g.server = &http.Server{Handler: g, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+	go func() {
+		if err := g.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("idle listener: %v", err)
+		}
+	}()
+	return g
+}
+
+func (g *idleGateway) refresh() {
+	for _, dir := range lifecycle.InstanceDirs(g.s.NewStateBase, g.s.LegacyStateBase) {
+		if p, _ := state.ReadIdle(dir); p.Minutes > 0 {
+			lifecycle.ReloadProxyIfRunning(os.Stderr, g.s.NewStateBase, g.s.LegacyStateBase)
+			return
+		}
+	}
+}
+
+func (g *idleGateway) close() {
+	os.Remove(filepath.Join(g.s.NewStateBase, "idle-port"))
+	g.refresh()
+	g.server.Close()
+}
+
+func meaningful(r *http.Request) bool {
+	if r.Method != "GET" && r.Method != "HEAD" {
+		return true
+	}
+	switch strings.TrimSuffix(strings.ToLower(r.URL.Path), "/") {
+	case "/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics", "/favicon.ico":
+		return false
+	}
+	return !strings.HasPrefix(r.UserAgent(), "kube-probe/")
+}
+
+func (g *idleGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	project := r.Header.Get("X-Stackfork-Project")
+	dir, _, _, m, err := g.s.resolveInstance(project)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	name, err := identity.BrowserHostname(project, m.Hostname)
+	host, _, splitErr := net.SplitHostPort(r.Host)
+	if splitErr != nil {
+		host = r.Host
+	}
+	if err != nil || !strings.EqualFold(host, name) || project != m.Project || !m.WantRunning || len(m.Routes)+len(m.HostProcs) > 0 {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == "HEAD" && r.Header.Get("X-Stackfork-Probe") == g.probe && g.probe != "" {
+		w.Header().Set("X-Stackfork-Probe", g.probe)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	t := g.traffic(project)
+	t.mu.Lock()
+	active := meaningful(r)
+	if active {
+		t.active++
+		defer func() {
+			t.mu.Lock()
+			t.active--
+			t.last = time.Now()
+			t.mu.Unlock()
+		}()
+	}
+	if t.hash != m.ConfigSHA256 || t.port == 0 {
+		t.port, err = lifecycle.IdlePort(dir, m)
+		t.hash = m.ConfigSHA256
+	}
+	port := t.port
+	t.mu.Unlock()
+	if err != nil || port == 0 || !g.ready(r.Context(), t, dir, active) {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "Environment unavailable. Check Stackfork and try again.", http.StatusServiceUnavailable)
+		return
+	}
+	target := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+	rp := httputil.NewSingleHostReverseProxy(target)
+	r.Header.Del("X-Stackfork-Project")
+	r.Header.Del("X-Stackfork-Probe")
+	rp.ServeHTTP(w, r) // includes upgraded connections and streaming responses
+}
+
+// A cancelled client stops waiting without cancelling another client's wake.
+// Never retry an application request: its body goes upstream exactly once.
+func (g *idleGateway) ready(ctx context.Context, t *traffic, dir string, active bool) bool {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	for {
+		t.mu.Lock()
+		f := t.flight
+		if f == nil {
+			p, err := state.ReadIdle(dir)
+			if err != nil || p.Minutes == 0 {
+				t.mu.Unlock()
+				return false
+			}
+			if !p.Sleeping() {
+				t.mu.Unlock()
+				return true
+			}
+			if active {
+				f = g.begin(t, dir, true)
+			}
+		}
+		t.mu.Unlock()
+		if !active {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-f.done:
+			if f.waking {
+				return f.err == nil
+			}
+		}
+	}
+}
+
+// begin runs with t.mu held. Neither Docker nor a slow client holds the mutex.
+func (g *idleGateway) begin(t *traffic, dir string, wake bool) *transition {
+	f := &transition{done: make(chan struct{}), waking: wake}
+	t.flight = f
+	last := t.last
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+		defer cancel()
+		f.err = g.transition(ctx, dir, wake, last)
+		if f.err != nil {
+			log.Printf("idle %s (wake=%t): %v", filepath.Base(dir), wake, f.err)
+		}
+		t.mu.Lock()
+		t.flight = nil
+		if f.err != nil || wake {
+			t.last = time.Now()
+		}
+		close(f.done)
+		t.mu.Unlock()
+	}()
+	return f
+}
+
+func (g *idleGateway) tick() {
+	for _, dir := range lifecycle.InstanceDirs(g.s.NewStateBase, g.s.LegacyStateBase) {
+		p, err := state.ReadIdle(dir)
+		if err != nil || !p.Eligible(time.Now()) {
+			continue
+		}
+		project := filepath.Base(dir)
+		t := g.traffic(project)
+		if g.s.ActionLocked(project) || runs.Busy(dir) || state.Held(filepath.Join(dir, ".lock")) {
+			t.mu.Lock()
+			t.last = time.Now()
+			t.mu.Unlock()
+			continue
+		}
+		t.mu.Lock()
+		due := t.active == 0 && t.flight == nil && time.Since(t.last) >= time.Duration(p.Minutes)*time.Minute
+		t.mu.Unlock()
+		if !due {
+			continue
+		}
+		m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+		if err != nil || m == nil || !m.WantRunning || m.Project != project {
+			continue
+		}
+		host, err := identity.BrowserHostname(project, m.Hostname)
+		if err != nil || !g.routed(host) {
+			continue
+		}
+		t.mu.Lock()
+		if t.active == 0 && t.flight == nil && time.Since(t.last) >= time.Duration(p.Minutes)*time.Minute {
+			g.begin(t, dir, false)
+		}
+		t.mu.Unlock()
+	}
+}
+
+// Prove that this exact listener will receive the next request before stop.
+func (g *idleGateway) routed(host string) bool {
+	port, err := proxy.ReadPort(g.s.NewStateBase)
+	if err != nil {
+		return false
+	}
+	if port < 1 || port > 65535 {
+		return false
+	}
+	req, _ := http.NewRequest("HEAD", fmt.Sprintf("http://127.0.0.1:%d/", port), nil)
+	req.Host = host
+	req.Header.Set("X-Stackfork-Probe", g.probe)
+	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == 204 && resp.Header.Get("X-Stackfork-Probe") == g.probe
+}

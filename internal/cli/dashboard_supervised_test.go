@@ -145,7 +145,7 @@ func TestStablePortFilesAreIndependent(t *testing.T) {
 func TestSupervisedReadyLineAndExitOnStdinEOF(t *testing.T) {
 	old := registerDashboardWithProxy
 	calls := 0
-	registerDashboardWithProxy = func(string, string, int, io.Writer) bool { calls++; return false }
+	registerDashboardWithProxy = func(io.Writer, string, string) { calls++ }
 	defer func() { registerDashboardWithProxy = old }()
 
 	state := t.TempDir()

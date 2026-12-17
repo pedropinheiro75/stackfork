@@ -5,6 +5,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Try a local Go proxy with `stackfork proxy up --host`. When every branch sleeps, the dashboard shows **Docker idle** and skips automatic container checks. Stop the proxy and use `stackfork proxy up --caddy` to return to Caddy.
+
+- Opt in to automatic sleep per branch with `stackfork idle on`. The default delay is 30 minutes. Open the branch URL through the proxy to wake it. The dashboard shows sleep status and RAM per environment. Pin a branch or use `stackfork idle active 60` for an hour of background work. Manual stops disable URL wake. See [idle](references/commands.md#idle) for requirements and limits.
+- Proxy reloads now keep `stackfork.localhost` for the first CLI dashboard while it runs, even when the proxy starts later.
+
 - Fixed: a new instance's address cut a folder name at 24 characters even when the whole name fits in a hostname. The worktree `128-account-management-v2` of `cabo-nuxt` got `cabo-nuxt-128-account-management-v.localhost`. It now gets `cabo-nuxt-128-account-management-v2.localhost`. Names are cut to 24 characters only when the label would be longer than 63. Existing instances keep their saved address. To change it, run `stackfork prepare --hostname <name>.localhost`.
 - Fixed: the `live` CI job failed because `prepare` refused a repository with no recorded startup plan. The example check scripts now pass `--force` to `prepare` and stop at the first failed command.
 - Fixed: an `exec` step with `once: deps` was skipped when `node_modules` was deleted and the lockfile had not changed, so a host app could not start. A host install step now runs again when the checkout has a JavaScript lockfile and no `node_modules` in the step's `dir` or at the checkout root. A Yarn Plug'n'Play project (`.pnp.cjs`) counts as installed. Container steps and other lockfiles keep the hash-only rule.
