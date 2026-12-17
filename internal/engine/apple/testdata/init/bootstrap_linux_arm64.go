@@ -37,7 +37,7 @@ func bootstrap(mode string) {
 	if _, _, errno := syscall.Syscall(closeRange, 4, 0xffffffff, closeRangeCloexec); errno != 0 {
 		panic(errno)
 	}
-	restrictSockets()
+	restrictFixture()
 	check(syscall.Exec("/init", []string{"/init", "fixture", mode}, []string{"GOMAXPROCS=1"}))
 }
 

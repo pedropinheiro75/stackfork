@@ -20,7 +20,7 @@ import (
 func fixture(mode string) {
 	// The policy must already be active, including after a second exec.
 	assertBootstrap(mode)
-	assertSocketsDenied()
+	assertFixturePolicy()
 	if os.Getuid() != 1001 || os.Getuid() != os.Getgid() {
 		panic("wrong guest user")
 	}
@@ -80,7 +80,7 @@ func fixture(mode string) {
 		check(err)
 		check(r.Close())
 		if ack[0] != 1 {
-			panic("missing descendant socket check")
+			panic("missing descendant policy check")
 		}
 	case "retire":
 		// Fill the upper layer before starting either long-lived peer.
