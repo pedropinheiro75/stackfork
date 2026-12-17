@@ -76,3 +76,17 @@ These hold for every change:
   locally; workflows are not exercised on GitHub as part of review.
 - If you touched packaging, run `goreleaser check` and
   `goreleaser release --snapshot --clean` locally.
+
+## Local verification
+
+Run `.harness/check.sh` from a trusted checkout. It checks the outgoing
+branch and index for local reports, lints workflows and scripts, scans for
+secrets, vets Go for the host and Windows, and runs the offline tests.
+Install Go, Node.js, actionlint and Gitleaks first. Stage new files before
+the scan. The default comparison is against `origin/main`. Set
+`STACKFORK_CHECK_BASE` to the base ref for a stacked change.
+
+Use `--preflight` for the checks before Go vet. Run `--macos` for Swift
+changes and `--live` for disposable proxy integration tests with Compose.
+Run `.harness/check_test.sh` to check the refusal paths in a temporary repo.
+Keep local reports and screenshots under `.harness-run/`.

@@ -12,3 +12,6 @@ desktop/macos/.swiftpm/
 .codex/
 openspec/
 docs/superpowers/
+
+# Local check output and review notes
+/.harness-run/
