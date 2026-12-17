@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -15,8 +17,23 @@ import (
 )
 
 func fixture(mode string) {
-	if os.Getuid() != 65534 || os.Getgid() != 65534 {
+	if os.Getuid() <= 100_000 || os.Getuid() != os.Getgid() {
 		panic("wrong guest user")
+	}
+	groups, err := os.Getgroups()
+	check(err)
+	if len(groups) != 0 {
+		panic("supplementary groups")
+	}
+	status, err := os.ReadFile("/proc/self/status")
+	check(err)
+	for _, field := range []string{"CapInh:", "CapPrm:", "CapEff:", "CapAmb:"} {
+		if !strings.Contains(string(status), field+"\t0000000000000000\n") {
+			panic("guest capabilities")
+		}
+	}
+	if !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
+		panic("missing no_new_privs")
 	}
 	if mode == "orphan" {
 		time.Sleep(time.Minute)
@@ -43,6 +60,7 @@ func fixture(mode string) {
 		check(err)
 	case "graceful":
 		signal.Notify(term, syscall.SIGTERM)
+	case "pressure": // Allocate after sending readiness.
 	case "forced":
 		signal.Ignore(syscall.SIGTERM)
 	default:
@@ -50,6 +68,14 @@ func fixture(mode string) {
 	}
 	_, err = syscall.Write(3, []byte{1})
 	check(err)
+	if mode == "pressure" {
+		data := make([]byte, 96<<20)
+		for i := 0; i < len(data); i += 4096 {
+			data[i] = 1
+		}
+		runtime.KeepAlive(data)
+		panic("memory limit not enforced")
+	}
 	if mode == "exit" {
 		os.Exit(17)
 	}
@@ -150,6 +176,47 @@ func exercise(s *guest.Supervisor) (*guest.Child, *guest.Child) {
 	a, b := start("graceful"), start("forced")
 	if _, err := s.Start("forced", guest.Budget{CPU: 501, Memory: 64 << 20, Tasks: 32}, os.Stdout); err == nil {
 		panic("overcommitted guest")
+	}
+	if a.UID == b.UID {
+		panic("reused guest identity")
+	}
+	for _, child := range []*guest.Child{a, b} {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", child.PID))
+		check(err)
+		for _, field := range []string{"Uid", "Gid"} {
+			ids := fmt.Sprintf("%s:\t%[2]d\t%[2]d\t%[2]d\t%[2]d\n", field, child.UID)
+			if !strings.Contains(string(data), ids) {
+				panic("unexpected kernel credentials")
+			}
+		}
+	}
+	for _, ns := range []string{"mnt", "net", "ipc", "uts"} {
+		seen := map[string]bool{}
+		for _, pid := range []int{1, a.PID, b.PID} {
+			id, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/%s", pid, ns))
+			check(err)
+			if seen[id] {
+				panic("shared guest namespace")
+			}
+			seen[id] = true
+		}
+	}
+	// A third fixture exhausts its own memory allocation. It must not
+	// interrupt the two peers or take the supervisor down with it.
+	over := start("pressure")
+	deadline, stopPressure := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stopPressure()
+	for s.Running() == 3 {
+		select {
+		case <-s.Changed():
+			_, err := s.Reap(deadline)
+			check(err)
+		case <-deadline.Done():
+			panic("memory pressure timeout")
+		}
+	}
+	if s.Running() != 2 || over.OOMKills == 0 || over.Status.Signal() != syscall.SIGKILL {
+		panic("unexpected pressure result")
 	}
 	return a, b
 }

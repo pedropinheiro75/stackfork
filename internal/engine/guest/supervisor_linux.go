@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -25,15 +27,23 @@ type Supervisor struct {
 }
 
 type Child struct {
-	dir    string
-	budget Budget
-	Status syscall.WaitStatus
+	dir      string
+	budget   Budget
+	Status   syscall.WaitStatus
+	PID      int
+	UID      uint32
+	OOMKills uint64
 }
 
 // New assumes a fresh cgroup v2 mount in the two-core, 512 MiB guest.
 func New() (*Supervisor, error) {
 	if os.Getpid() != 1 {
 		return nil, errors.New("guest supervisor requires PID 1")
+	}
+	// All threads that may fork must pass the same restriction to children.
+	const prSetNoNewPrivs = 38
+	if _, _, errno := syscall.AllThreadsSyscall6(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0, 0, 0, 0); errno != 0 {
+		return nil, errno
 	}
 	if err := os.WriteFile(root+"/cgroup.subtree_control", []byte("+cpu +memory +pids"), 0); err != nil {
 		return nil, err
@@ -63,12 +73,17 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File) (*Child, 
 	if err != nil {
 		return nil, err
 	}
+	// Reserve a bounded range of identities per boot. Do not recycle an
+	// identity while files or orphaned descendants might still exist.
+	if s.sequence >= 1_000_000 {
+		return nil, errors.New("guest identity pool exhausted")
+	}
 	s.sequence++
 	dir := fmt.Sprintf("%s/job-%d", root, s.sequence)
 	if err := os.Mkdir(dir, 0755); err != nil {
 		return nil, err
 	}
-	child := &Child{dir: dir, budget: budget}
+	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
 	pid, err := child.launch(mode, ready)
 	if err != nil {
 		if cleanup := syscall.Rmdir(dir); cleanup != nil {
@@ -79,6 +94,7 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File) (*Child, 
 		return nil, err
 	}
 	s.free = left
+	child.PID = pid
 	s.children[pid] = child
 	return child, nil
 }
@@ -97,6 +113,9 @@ func (c *Child) launch(mode string, ready *os.File) (int, error) {
 	if _, err := os.Stat(c.dir + "/cgroup.kill"); err != nil {
 		return 0, err
 	}
+	if _, err := c.oomKills(); err != nil {
+		return 0, err
+	}
 	group, err := os.Open(c.dir)
 	if err != nil {
 		return 0, err
@@ -111,12 +130,26 @@ func (c *Child) launch(mode string, ready *os.File) (int, error) {
 		Env:   []string{"GOMAXPROCS=1"},
 		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},
 		Sys: &syscall.SysProcAttr{
-			UseCgroupFD: true, CgroupFD: int(group.Fd()),
-			Credential: &syscall.Credential{Uid: 65534, Gid: 65534},
+			Unshareflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS,
+			UseCgroupFD:  true, CgroupFD: int(group.Fd()),
+			Credential: &syscall.Credential{Uid: c.UID, Gid: c.UID},
 		},
 	})
 	runtime.KeepAlive(ready)
 	return pid, err
+}
+
+func (c *Child) oomKills() (uint64, error) {
+	data, err := os.ReadFile(c.dir + "/memory.events.local")
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if count, ok := strings.CutPrefix(line, "oom_kill "); ok {
+			return strconv.ParseUint(count, 10, 64)
+		}
+	}
+	return 0, errors.New("missing guest OOM accounting")
 }
 
 func (c *Child) kill() error {
@@ -170,6 +203,11 @@ func (s *Supervisor) retire(ctx context.Context) error {
 		if err := c.kill(); err != nil {
 			return err
 		}
+		count, err := c.oomKills()
+		if err != nil {
+			return err
+		}
+		c.OOMKills = count
 	}
 	for {
 		err := syscall.Rmdir(c.dir)

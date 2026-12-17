@@ -46,6 +46,16 @@ on SIGTERM. The other requires forced cleanup after the grace period.
 Both tests wait for the guest to reap every child, remove the groups and
 power off. If the kernel lacks a required controller, the test fails.
 
-The two processes share a guest filesystem and user ID. Keep these tests
-limited to trusted fixtures. The control protocol accepts no commands
-to launch programs.
+Before the status checks, a third process tries to use 96 MiB
+under its 64 MiB limit. The kernel must report an out-of-memory kill
+in that group. Both peers must survive.
+
+Each fixture has a separate user and group ID and separate mount, network,
+IPC and UTS namespaces. PID 1 sets no_new_privs before launch. Each child
+checks its capabilities and supplementary groups.
+
+The fixtures still share the guest root filesystem and PID namespace.
+Treat the VM socket device as shared. Network namespaces alone do
+not establish a boundary for host communication. The capability bounding
+set remains unchanged. There is no syscall filter or device policy. Keep this test limited to
+trusted fixtures. The control protocol has no launch operation.
