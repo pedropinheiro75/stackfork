@@ -237,8 +237,8 @@ func checkProxyPort(newStateBase string) (status, message, hint string) {
 	}
 	conn.Close()
 
-	name := proxy.ContainerName()
-	running, _ := proxy.IsRunning(name)
+	info, _ := proxy.Status(newStateBase)
+	name, running := info.Name, info.Running
 	if running {
 		return "ok", fmt.Sprintf("port %d is held by %s", port, name), ""
 	}
@@ -249,7 +249,8 @@ func checkProxyPort(newStateBase string) (status, message, hint string) {
 // checkProxyRunning warns when routes exist but the proxy container is down
 // (e.g. it stayed Exited after Docker restarted).
 func checkProxyRunning(newStateBase string) (status, message, hint string) {
-	running, _ := proxy.IsRunning(proxy.ContainerName())
+	info, _ := proxy.Status(newStateBase)
+	running := info.Running
 	if running {
 		return "ok", "the proxy is running", ""
 	}

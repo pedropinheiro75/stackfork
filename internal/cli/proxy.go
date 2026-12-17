@@ -23,7 +23,7 @@ import (
 
 func cmdProxy(stdout, stderr io.Writer, subArgs []string, newStateBase, legacyStateBase string) (int, error) {
 	if isHelpRequest(subArgs) {
-		printFlaglessUsage(stdout, "proxy", "proxy up [--port N] | proxy down | proxy status | proxy reload")
+		printFlaglessUsage(stdout, "proxy", "proxy up [--port N] [--host | --caddy] | proxy down | proxy status | proxy reload")
 		return 0, nil
 	}
 	if len(subArgs) == 0 {
@@ -33,9 +33,16 @@ func cmdProxy(stdout, stderr io.Writer, subArgs []string, newStateBase, legacySt
 	rest := subArgs[1:]
 
 	switch sub {
+	case "serve":
+		if len(rest) != 1 {
+			return 2, errors.New("proxy serve is internal")
+		}
+		return 0, proxy.ServeHost(newStateBase, rest[0])
 	case "up":
 		fs := newFlagSet(stdout, "proxy up")
 		portFlag := fs.Int("port", 0, "")
+		host := fs.Bool("host", false, "")
+		caddy := fs.Bool("caddy", false, "")
 		if err := fs.Parse(rest); err != nil {
 			return parseFailure(fs, err)
 		}
@@ -47,14 +54,26 @@ func cmdProxy(stdout, stderr io.Writer, subArgs []string, newStateBase, legacySt
 			}
 			port = p
 		}
-		info, err := lifecycle.ProxyUp(newStateBase, legacyStateBase, port)
+		if *host && *caddy {
+			return 2, errors.New("choose either --host or --caddy")
+		}
+		up := lifecycle.ProxyUp
+		if *host {
+			up = lifecycle.HostProxyUp
+		}
+		if *caddy {
+			if err := proxy.SelectCaddy(newStateBase); err != nil {
+				return 0, err
+			}
+		}
+		info, err := up(newStateBase, legacyStateBase, port)
 		if err != nil {
 			return 0, err
 		}
 		warnProxyRestart(stderr, "proxy up", newStateBase, legacyStateBase)
 		return 0, printJSON(stdout, info)
 	case "down":
-		info, err := lifecycle.ProxyDown()
+		info, err := lifecycle.ProxyDown(newStateBase)
 		if err != nil {
 			return 0, err
 		}

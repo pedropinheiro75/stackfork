@@ -83,8 +83,9 @@ func WritePort(stateBase string, port int) error {
 // currently-resolved random) port or a host-run app registered via `route
 // add` alike (task 9.2/9.3).
 type Route struct {
-	Hostname string
-	Target   string
+	Hostname    string
+	Target      string
+	IdleProject string
 }
 
 // Mode reports which network mode the proxy container must run in
@@ -169,6 +170,9 @@ func GenerateCaddyfile(routes []Route, mode string, port int) string {
 	var b strings.Builder
 	b.WriteString("{\n\tauto_https off\n}\n")
 	for _, r := range sorted {
+		if identity.InstancePattern.MatchString(r.IdleProject) {
+			r.Target += " {\n\t\theader_up X-Stackfork-Project " + r.IdleProject + "\n\t}"
+		}
 		if mode == "host" {
 			fmt.Fprintf(&b, "\nhttp://%s:%d {\n\tbind 127.0.0.1\n\treverse_proxy %s\n}\n", r.Hostname, port, r.Target)
 		} else {
@@ -403,6 +407,10 @@ type Info struct {
 // and for `urls`/`doctor` to check without duplicating the docker inspect
 // call.
 func Status(stateBase string) (Info, error) {
+	if UsesHost(stateBase) {
+		port, err := ReadPort(stateBase)
+		return Info{Name: "stackfork-host", Running: HostRunning(stateBase), Port: port}, err
+	}
 	name := ContainerName()
 	running, err := IsRunning(name)
 	if err != nil {
@@ -423,6 +431,12 @@ func Status(stateBase string) (Info, error) {
 func DownHint(stateBase string, running bool) string {
 	if running {
 		return ""
+	}
+	if UsesHost(stateBase) {
+		if cfg, err := readHost(stateBase); err == nil && len(cfg.Routes) == 0 {
+			return ""
+		}
+		return "host proxy is down; run `stackfork proxy up`"
 	}
 	data, err := os.ReadFile(CaddyfilePath(stateBase))
 	if err != nil || !strings.Contains(string(data), "reverse_proxy") {

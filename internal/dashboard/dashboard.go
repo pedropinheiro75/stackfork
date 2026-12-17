@@ -23,7 +23,6 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
-	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/prune"
 )
 
@@ -241,7 +240,7 @@ func (s *Server) collect() (inventory.Inventory, error) {
 }
 
 func (s *Server) handleInstances(w http.ResponseWriter, r *http.Request) {
-	inv, err := s.collect()
+	inv, err := s.cardInventory()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -259,7 +258,7 @@ func (s *Server) handleInstances(w http.ResponseWriter, r *http.Request) {
 // Nothing is deleted here or anywhere in the dashboard; the page only shows
 // the commands to copy.
 func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
-	inv, err := s.collect()
+	inv, err := s.cardInventory()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -471,8 +470,11 @@ func buildProjects(instances []inventory.Instance) []projectData {
 	last := map[*projectData]int64{}
 	live := map[*projectData]bool{}
 	for _, p := range order {
-		running, partial := 0, 0
+		running, partial, sleeping := 0, 0, 0
 		for _, v := range p.Versions {
+			if v.Sleeping && v.State == inventory.StateStopped {
+				sleeping++
+			}
 			switch v.State {
 			case inventory.StateRunning:
 				running++
@@ -490,7 +492,10 @@ func buildProjects(instances []inventory.Instance) []projectData {
 		if partial > 0 {
 			p.Chips = append(p.Chips, chipView{Class: "attention", Glyph: glyphPartial, Label: fmt.Sprintf("%d partial", partial)})
 		}
-		if !live[p] {
+		if sleeping > 0 {
+			p.Chips = append(p.Chips, chipView{Class: "off", Glyph: glyphOff, Label: fmt.Sprintf("%d sleeping", sleeping)})
+		}
+		if !live[p] && sleeping == 0 {
 			p.Chips = append(p.Chips, chipView{Class: "off", Glyph: glyphOff, Label: "Stopped"})
 		}
 		sort.SliceStable(p.Versions, func(i, j int) bool {
@@ -626,61 +631,4 @@ func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error
 	c.mu.Unlock()
 	close(ch)
 	return inv, err
-}
-
-// --- proxy route registration ----------------------------------------------
-
-// ProxyHostname is the dashboard's own route while it runs (design.md D2:
-// "registers stackfork.localhost with the proxy").
-const ProxyHostname = "stackfork.localhost"
-
-// RegisterWithProxy adds the dashboard's route to the shared proxy's
-// Caddyfile alongside every instance route, and reloads it if the proxy is
-// running. routes is every other route (from the CLI's own route-gathering)
-// so this never drops instance routing.
-func RegisterWithProxy(newStateBase string, routes []proxy.Route, port int) error {
-	mode, err := proxy.Mode()
-	if err != nil {
-		return err
-	}
-	proxyPort, err := proxy.ReadPort(newStateBase)
-	if err != nil {
-		return err
-	}
-	all := append(append([]proxy.Route{}, routes...), proxy.Route{
-		Hostname: ProxyHostname, Target: proxy.HostTarget(mode, port),
-	})
-	return proxy.WithLock(newStateBase, func() error {
-		if err := proxy.WriteCaddyfile(newStateBase, all, mode, proxyPort); err != nil {
-			return err
-		}
-		if err := proxy.Reload(newStateBase); err != nil {
-			// The file was already written with the dashboard's route; a
-			// failed reload must not leave it there for the next caller to
-			// find (and never clean up, since cmdDashboard only unregisters
-			// when this call reported success).
-			proxy.WriteCaddyfile(newStateBase, routes, mode, proxyPort) //nolint:errcheck // best-effort rollback; the reload error is what's reported
-			return err
-		}
-		return nil
-	})
-}
-
-// UnregisterFromProxy removes the dashboard's route on shutdown, keeping
-// every instance route intact.
-func UnregisterFromProxy(newStateBase string, routes []proxy.Route) error {
-	mode, err := proxy.Mode()
-	if err != nil {
-		return err
-	}
-	proxyPort, err := proxy.ReadPort(newStateBase)
-	if err != nil {
-		return err
-	}
-	return proxy.WithLock(newStateBase, func() error {
-		if err := proxy.WriteCaddyfile(newStateBase, routes, mode, proxyPort); err != nil {
-			return err
-		}
-		return proxy.Reload(newStateBase)
-	})
 }

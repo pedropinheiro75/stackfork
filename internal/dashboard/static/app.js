@@ -157,7 +157,7 @@
   function stateChip(state) {
     var c = {
       running: ["ok", GLYPH.ok, "Running"], partial: ["attention", GLYPH.partial, "Partial"],
-      stopped: ["off", GLYPH.off, "Stopped"], "missing-checkout": ["failed", GLYPH.failed, "Checkout missing"],
+      sleeping: ["off", GLYPH.off, "Sleeping"], stopped: ["off", GLYPH.off, "Stopped"], "missing-checkout": ["failed", GLYPH.failed, "Checkout missing"],
       "missing-branch": ["failed", GLYPH.failed, "Branch missing"],
     }[state] || ["attention", "?", "Unknown"];
     return { cls: c[0], glyph: c[1], label: c[2] };
@@ -532,10 +532,22 @@
     openApp = pickOpenApp(inst.apps, inst.entry_none);
 
     var items = "";
-    if (inst.state === "partial") items += menuItem(inst.project + "/menu/up", "Start stopped services", "", ' data-action="up" data-project="' + p + '"');
+    if (inst.state === "partial" && !inst.sleeping) items += menuItem(inst.project + "/menu/up", "Start stopped services", "", ' data-action="up" data-project="' + p + '"');
     if (live) {
       items += menuItem(inst.project + "/menu/restart", "Restart", "", ' data-action="restart" data-project="' + p + '"');
       items += menuItem(inst.project + "/menu/down", "Stop", "", ' data-action="down" data-project="' + p + '"', "mobile-only");
+    }
+    function idleItem(action, label) {
+      return menuItem(inst.project + "/menu/" + action, label, "", ' data-action="' + action + '" data-project="' + p + '"');
+    }
+    if (inst.sleeping) {
+      items += idleItem("up", "Start manually");
+      if (!live) items += idleItem("down", "Stop and disable wake");
+    } else if (inst.idle_minutes) {
+      items += inst.pinned ? idleItem("idle-unpin", "Unpin") : idleItem("idle-pin", "Pin to keep awake");
+      items += idleItem("idle-off", "Turn off auto sleep");
+    } else {
+      items += idleItem("idle-on", "Sleep after 30 idle minutes");
     }
     items += lastRunItem(inst);
     items += menuItem(inst.project + "/menu/path", "Copy path", "", ' data-copy="' + escapeHtml(inst.root) + '"');
@@ -558,7 +570,10 @@
     items += '<hr class="menu-sep" role="separator">';
     items += menuItem(inst.project + "/menu/remove", "Remove instance and data", down + " --forget", ' data-run="' + escapeHtml(down + " --forget") + '"', "menu-item-danger");
 
-    var chips = '<div class="stack-chips">' + chipHtml(startingChip(inst) || stateChip(inst.state)) + (inst.legacy ? '<span class="chip chip-off">legacy</span>' : "") +
+    var idleLabel = inst.pinned ? "Pinned" : inst.protected ? "Active work" : inst.idle_minutes ? "Sleep · " + inst.idle_minutes + " min" : "";
+    var shownState = inst.sleeping && inst.state === "stopped" ? "sleeping" : inst.state;
+    var chips = '<div class="stack-chips">' + chipHtml(startingChip(inst) || stateChip(shownState)) +
+      (idleLabel ? '<span class="chip chip-off">' + escapeHtml(idleLabel) + '</span>' : "") + (inst.legacy ? '<span class="chip chip-off">legacy</span>' : "") +
       (inst.knowledge && (inst.knowledge.status === "draft" || inst.knowledge.status === "stale")
         ? '<span class="chip chip-attention" title="Setup knowledge: ' + escapeHtml(inst.knowledge.status) + '"><span class="chip-glyph" aria-hidden="true">' + GLYPH.attention + "</span>Setup unverified</span>" : "") +
       (inst.env_overrides
@@ -566,9 +581,11 @@
           '<button type="button" class="btn btn-ghost" data-env-reset data-project="' + p + '" data-count="' + inst.env_overrides + '" data-key="' + p + '/envreset">Reset to project defaults</button>'
         : "") + "</div>";
     var meta = '<div class="stack-meta mono"><span class="stack-path" title="' + escapeHtml(inst.root) + '">' + escapeHtml(inst.rel_root || inst.root) + "</span>" +
-      (inst.hostname ? '<span class="stack-sep" aria-hidden="true"> · </span><span class="stack-host" title="' + escapeHtml(inst.hostname) + '">' + escapeHtml(inst.hostname) + "</span>" : "") + "</div>";
+      (inst.hostname ? '<span class="stack-sep" aria-hidden="true"> · </span><span class="stack-host" title="' + escapeHtml(inst.hostname) + '">' + escapeHtml(inst.hostname) + "</span>" : "") +
+      (inst.memory ? '<span class="stack-sep" aria-hidden="true"> · </span><span class="stack-host">RAM ' + escapeHtml(inst.memory) + "</span>" : "") + "</div>";
     var actions =
-      (!live || inst.state === "partial" ? '<button type="button" class="btn" data-action="up" data-project="' + p + '" data-key="' + p + '/up"' + (live ? ' title="Start the stopped services"' : "") + ">Start</button>" : "") +
+      (isWebUrl(inst.wake_url || "") ? '<a class="btn" href="' + escapeHtml(inst.wake_url) + '" target="_blank" rel="noopener" data-key="' + p + '/wake">Wake</a>' :
+       !live || inst.state === "partial" ? '<button type="button" class="btn" data-action="up" data-project="' + p + '" data-key="' + p + '/up"' + (live ? ' title="Start the stopped services"' : "") + ">Start</button>" : "") +
       (live && openApp && isWebUrl(openApp.url) ? '<a class="btn" href="' + escapeHtml(openApp.url) + '" target="_blank" rel="noopener" data-key="' + p + '/open" title="' + escapeHtml(openApp.url) + '">Open App</a>' : "") +
       (live ? '<button type="button" class="btn btn-ghost mobile-hide" data-action="down" data-project="' + p + '" data-key="' + p + '/down" title="Stop (keeps volumes)">Stop</button>' : "") +
       menuHtml(inst.project + "/menu", "More actions for " + name, "More actions", items);
@@ -713,7 +730,9 @@
     var chips = [];
     if (running) chips.push({ cls: "ok", glyph: GLYPH.ok, label: running + " running" });
     if (partial) chips.push({ cls: "attention", glyph: GLYPH.partial, label: partial + " partial" });
-    if (!running && !partial) chips.push({ cls: "off", glyph: GLYPH.off, label: "Stopped" });
+    var sleeping = all.filter(function (v) { return v.sleeping && v.state === "stopped"; }).length;
+    if (sleeping) chips.push({ cls: "off", glyph: GLYPH.off, label: sleeping + " sleeping" });
+    if (!running && !partial && !sleeping) chips.push({ cls: "off", glyph: GLYPH.off, label: "Stopped" });
     return chips;
   }
 
@@ -793,12 +812,13 @@
 
     document.getElementById("rail-count-instances").textContent = all.filter(isLive).length + "/" + all.length;
 
-    setStatus("docker-status", inv.docker.reachable ? "ok" : "failed", "Docker", inv.docker.reachable ? "ok" : "unreachable");
+    if (inv.docker.deferred) setStatus("docker-status", "off", "Docker", "idle");
+    else setStatus("docker-status", inv.docker.reachable ? "ok" : "failed", "Docker", inv.docker.reachable ? "ok" : "unreachable");
     setStatus("proxy-status", inv.proxy.running ? "ok" : "off", "Proxy", inv.proxy.running ? ":" + inv.proxy.port : "stopped");
     document.getElementById("proxy-start").hidden = inv.proxy.running;
     document.getElementById("proxy-stop").hidden = !inv.proxy.running;
 
-    document.getElementById("docker-banner").hidden = inv.docker.reachable;
+    document.getElementById("docker-banner").hidden = inv.docker.reachable || !!inv.docker.deferred;
     var proxyBanner = document.getElementById("proxy-banner");
     document.getElementById("proxy-banner-text").textContent = inv.proxy.hint || "";
     proxyBanner.hidden = !inv.proxy.hint || proxyHintDismissed === inv.proxy.hint;
@@ -823,7 +843,7 @@
       })
       .then(function (inv) {
         state.inventory = inv;
-        state.stale = !inv.docker.reachable;
+        state.stale = !inv.docker.reachable && !inv.docker.deferred;
         noteLiveRuns(inv.instances || [], toast);
         render();
       })

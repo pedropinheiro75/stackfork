@@ -182,3 +182,25 @@ func machine() Machine {
 	})
 	return machineVal
 }
+
+// Memory returns a complete current sample without building historical
+// series or reading machine stats for every card on every dashboard poll.
+func (s *Sampler) Memory(targets []Target) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sampled.IsZero() {
+		return 0, false
+	}
+	var total int64
+	for _, t := range targets {
+		if t.State == "stopped" {
+			continue
+		}
+		v, ok := s.last[key(t.Project, t.Service)]
+		if !ok || (t.Where == "docker" && s.statsErr != "") {
+			return 0, false
+		}
+		total += v.mem
+	}
+	return total, len(targets) > 0
+}

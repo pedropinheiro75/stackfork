@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -103,4 +104,21 @@ func resourcesError(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg}) //nolint:errcheck // client gone
+}
+
+// cardInventory decorates a copy. Polling the page never counts as activity.
+func (s *Server) cardInventory() (inventory.Inventory, error) {
+	inv, err := s.collect()
+	if err != nil {
+		return inv, err
+	}
+	inv.Instances = append([]inventory.Instance(nil), inv.Instances...)
+	sampler := s.sampler()
+	for i := range inv.Instances {
+		in := &inv.Instances[i]
+		if n, ok := sampler.Memory(resourceTargets(*in)); ok && inv.Docker.Reachable {
+			in.Memory = fmt.Sprintf("%d MiB", (n+(1<<20)-1)>>20)
+		}
+	}
+	return inv, nil
 }

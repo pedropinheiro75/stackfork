@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
@@ -16,10 +17,61 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
+func GatewayPort(base string) int {
+	if !state.Held(filepath.Join(base, "watch.lock")) {
+		return 0
+	}
+	return listenerPort(filepath.Join(base, "idle-port"))
+}
+
+func listenerPort(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
+}
+
+// HostProxyUp keeps Caddy available until the host backend is explicitly selected.
+func HostProxyUp(base, legacy string, port int) (proxy.Info, error) {
+	err := proxy.WithLock(base, func() error {
+		if err := LocalDocker(); err != nil {
+			return err
+		}
+		if !proxy.UsesHost(base) {
+			if _, err := os.Stat(proxy.CaddyfilePath(base)); err == nil {
+				if running, _ := proxy.IsRunning(proxy.ContainerName()); running {
+					return fmt.Errorf("run proxy down before switching to the host proxy")
+				}
+			}
+		}
+		return writeHostRoutes(base, legacy, port)
+	})
+	if err != nil {
+		return proxy.Info{}, err
+	}
+	return proxy.Status(base)
+}
+
+func writeHostRoutes(base, legacy string, port int) error {
+	routes, err := proxyRoutes(base, legacy, "host")
+	if err != nil {
+		return err
+	}
+	return proxy.SetHost(base, port, routes)
+}
+
 // ProxyUp starts the shared proxy on port, generating its Caddyfile from
 // every manifest first (design.md D7 layer 3). The one function `proxy up`
 // and the dashboard's proxy-up action both call (design.md D4).
 func ProxyUp(newStateBase, legacyStateBase string, port int) (proxy.Info, error) {
+	if proxy.UsesHost(newStateBase) {
+		return HostProxyUp(newStateBase, legacyStateBase, port)
+	}
 	if err := LocalDocker(); err != nil {
 		return proxy.Info{}, err
 	}
@@ -28,7 +80,7 @@ func ProxyUp(newStateBase, legacyStateBase string, port int) (proxy.Info, error)
 		return proxy.Info{}, err
 	}
 	err = proxy.WithLock(newStateBase, func() error {
-		routes, err := GatherRoutes(newStateBase, legacyStateBase, mode)
+		routes, err := proxyRoutes(newStateBase, legacyStateBase, mode)
 		if err != nil {
 			return err
 		}
@@ -44,7 +96,11 @@ func ProxyUp(newStateBase, legacyStateBase string, port int) (proxy.Info, error)
 }
 
 // ProxyDown stops the shared proxy.
-func ProxyDown() (proxy.Info, error) {
+func ProxyDown(base string) (proxy.Info, error) {
+	if proxy.UsesHost(base) {
+		err := proxy.WithLock(base, func() error { return proxy.StopHost(base) })
+		return proxy.Info{Name: "stackfork-host"}, err
+	}
 	if err := LocalDocker(); err != nil {
 		return proxy.Info{}, err
 	}
@@ -58,6 +114,21 @@ func ProxyDown() (proxy.Info, error) {
 // running proxy to pick it up, keeping whatever port is already configured
 // (proxy.ReadPort) and network Mode the daemon needs.
 func ProxyReload(newStateBase, legacyStateBase string) error {
+	if proxy.UsesHost(newStateBase) {
+		return proxy.WithLock(newStateBase, func() error {
+			if !proxy.HostRunning(newStateBase) {
+				return fmt.Errorf("host proxy is down")
+			}
+			port, err := proxy.ReadPort(newStateBase)
+			if err != nil {
+				return err
+			}
+			if err := LocalDocker(); err != nil {
+				return err
+			}
+			return writeHostRoutes(newStateBase, legacyStateBase, port)
+		})
+	}
 	if err := LocalDocker(); err != nil {
 		return err
 	}
@@ -70,7 +141,7 @@ func ProxyReload(newStateBase, legacyStateBase string) error {
 		return err
 	}
 	return proxy.WithLock(newStateBase, func() error {
-		routes, err := GatherRoutes(newStateBase, legacyStateBase, mode)
+		routes, err := proxyRoutes(newStateBase, legacyStateBase, mode)
 		if err != nil {
 			return err
 		}
@@ -85,13 +156,26 @@ func ProxyReload(newStateBase, legacyStateBase string) error {
 // instances are routable (task 9.2). Best effort: never fails the caller,
 // only warns on stderr.
 func ReloadProxyIfRunning(stderr io.Writer, newStateBase, legacyStateBase string) {
-	running, err := proxy.IsRunning(proxy.ContainerName())
-	if err != nil || !running {
+	info, err := proxy.Status(newStateBase)
+	if err != nil || !info.Running {
 		return
 	}
 	if err := ProxyReload(newStateBase, legacyStateBase); err != nil {
 		fmt.Fprintf(stderr, "warning: proxy reload failed: %s\n", err)
 	}
+}
+
+// proxyRoutes includes the optional CLI dashboard while its process owns
+// the route. Releasing the lock before reload removes its registration.
+func proxyRoutes(base, legacy, mode string) ([]proxy.Route, error) {
+	routes, err := GatherRoutes(base, legacy, mode)
+	dir := filepath.Join(base, "dashboard")
+	if err == nil && state.Held(filepath.Join(dir, "route.lock")) {
+		if port := listenerPort(filepath.Join(dir, "route-port")); port != 0 {
+			routes = append(routes, proxy.Route{Hostname: identity.ReservedHostname, Target: proxy.HostTarget(mode, port)})
+		}
+	}
+	return routes, err
 }
 
 // GatherRoutes builds the proxy's full route table from every manifest in
@@ -102,6 +186,7 @@ func ReloadProxyIfRunning(stderr io.Writer, newStateBase, legacyStateBase string
 // take every other instance's routing down.
 func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, error) {
 	var routes []proxy.Route
+	gateway := GatewayPort(newStateBase)
 	for _, dirPrefix := range []struct{ base, prefix string }{
 		{newStateBase, identity.Prefix},
 		{legacyStateBase, identity.LegacyPrefix},
@@ -115,7 +200,24 @@ func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, er
 			if err != nil || info == nil {
 				continue
 			}
-			if route, ok := instanceRoute(info, filepath.Dir(m), mode); ok {
+			dir := filepath.Dir(m)
+			idle, _ := state.ReadIdle(dir)
+			enrolled := gateway != 0 && idle.Minutes > 0 && info.WantRunning && info.Project == filepath.Base(dir) && identity.InstancePattern.MatchString(info.Project) && len(info.HostProcs)+len(info.Routes) == 0
+			if idle.Sleeping() && !enrolled {
+				continue
+			}
+			if enrolled && idle.Sleeping() {
+				if hostname, err := identity.BrowserHostname(info.Project, info.Hostname); err == nil {
+					routes = append(routes, proxy.Route{Hostname: hostname, Target: proxy.HostTarget(mode, gateway), IdleProject: info.Project})
+				}
+				continue
+			}
+			if route, ok := instanceRoute(info, dir, mode); ok {
+				if enrolled {
+					if port, err := IdlePort(dir, info); err == nil && route.Target == proxy.HostTarget(mode, port) {
+						route.Target, route.IdleProject = proxy.HostTarget(mode, gateway), info.Project
+					}
+				}
 				routes = append(routes, route)
 			}
 		}

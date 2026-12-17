@@ -29,6 +29,8 @@ func stateChip(state string) chipView {
 		return chipView{Class: "ok", Glyph: glyphOK, Label: "Running"}
 	case inventory.StatePartial:
 		return chipView{Class: "attention", Glyph: glyphPartial, Label: "Partial"}
+	case "sleeping":
+		return chipView{Class: "off", Glyph: glyphOff, Label: "Sleeping"}
 	case inventory.StateStopped:
 		return chipView{Class: "off", Glyph: glyphOff, Label: "Stopped"}
 	case inventory.StateMissingCheckout:

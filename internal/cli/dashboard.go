@@ -31,8 +31,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/live"
 	"github.com/pedropinheiro75/stackfork/internal/ports"
-	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 func dashboardStateDir(stateBase string) string { return filepath.Join(stateBase, "dashboard") }
@@ -186,32 +186,37 @@ func cmdDashboard(ctx context.Context, stdout, stderr io.Writer, subArgs []strin
 	// itself from serving on its own port.
 	// It runs in the background, after the address is announced: Docker can
 	// take seconds to answer, and the page must not wait for it.
-	var registeredWithProxy atomic.Bool
+	var dashboardRoute *state.Lock
 	registered := make(chan struct{})
 	startRegistration := func() {
 		defer close(registered)
-		if registerDashboardWithProxy(newStateBase, legacyStateBase, port, stderr) {
-			registeredWithProxy.Store(true)
+		// Publish the CLI route for the lifetime of its lock. A reload for
+		// another environment must keep it, even if the proxy started later.
+		dir := dashboardStateDir(newStateBase)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			fmt.Fprintln(stderr, "warning: cannot create dashboard state")
+			return
 		}
+		lock, err := state.TryLock(filepath.Join(dir, "route.lock"))
+		if err != nil {
+			return
+		} // another dashboard owns stackfork.localhost
+		if err := state.WritePrivate(filepath.Join(dir, "route-port"), port); err != nil {
+			lock.Release()
+			fmt.Fprintln(stderr, "warning: cannot record dashboard route")
+			return
+		}
+		dashboardRoute = lock
+		registerDashboardWithProxy(stderr, newStateBase, legacyStateBase)
 	}
 	unregister := func() {
 		if *supervised {
-			return // never registered; the CLI dashboard's route stays
-		}
-		<-registered // never unregister while the registration is still running
-		if !registeredWithProxy.Load() {
 			return
 		}
-		mode, err := proxy.Mode()
-		if err != nil {
-			return
-		}
-		routes, err := lifecycle.GatherRoutes(newStateBase, legacyStateBase, mode)
-		if err != nil {
-			return
-		}
-		if err := dashboard.UnregisterFromProxy(newStateBase, routes); err != nil {
-			fmt.Fprintf(stderr, "warning: proxy unregister failed: %s\n", err)
+		<-registered
+		if dashboardRoute != nil {
+			dashboardRoute.Release()
+			lifecycle.ReloadProxyIfRunning(stderr, newStateBase, legacyStateBase)
 		}
 	}
 
@@ -309,24 +314,7 @@ func openBrowser(url string) {
 // (design.md D2/task 2.4): stackfork.localhost routes to the dashboard while
 // it runs. Best effort - a problem here never blocks the dashboard. A var so
 // a test can make it slow.
-var registerDashboardWithProxy = func(newStateBase, legacyStateBase string, port int, stderr io.Writer) bool {
-	if running, _ := proxy.IsRunning(proxy.ContainerName()); !running {
-		return false
-	}
-	mode, err := proxy.Mode()
-	if err != nil {
-		return false
-	}
-	routes, err := lifecycle.GatherRoutes(newStateBase, legacyStateBase, mode)
-	if err != nil {
-		return false
-	}
-	if err := dashboard.RegisterWithProxy(newStateBase, routes, port); err != nil {
-		fmt.Fprintf(stderr, "warning: proxy registration skipped: %s\n", err)
-		return false
-	}
-	return true
-}
+var registerDashboardWithProxy = lifecycle.ReloadProxyIfRunning
 
 // bindError explains a failed bind, and says so when the port is held by
 // another stackfork dashboard (its API answers) rather than something else.

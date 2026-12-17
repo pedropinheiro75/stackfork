@@ -665,3 +665,37 @@ func TestInventoryListsHostProcessAsService(t *testing.T) {
 		t.Errorf("a live host app beside stopped containers makes it partial, got %s", inst.State)
 	}
 }
+
+func TestSleepingHostInventorySkipsDaemon(t *testing.T) {
+	base := t.TempDir()
+	root := gitRepo(t, "main")
+	writeInstance(t, base, "sf-test", root, "main", []string{"web"}, nil)
+	dir := filepath.Join(base, "sf-test")
+	if err := (state.Idle{Minutes: 30, Containers: []string{"id"}}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "proxy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.WritePrivate(filepath.Join(base, "proxy", "host.json"), struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("MARK", filepath.Join(bin, "called"))
+	testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\necho called > \"$MARK\"\nexit 1\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	opts := Options{NewStateBase: base, LegacyStateBase: t.TempDir()}
+	inv, err := Collect(opts)
+	if err != nil || !inv.Docker.Deferred || len(inv.Instances) != 1 || !inv.Instances[0].Sleeping {
+		t.Fatalf("deferred=%t, %v", inv.Docker.Deferred, err)
+	}
+	if _, err := os.Stat(os.Getenv("MARK")); !os.IsNotExist(err) {
+		t.Fatal("queried Docker")
+	}
+	if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if AllSleeping(opts) {
+		t.Fatal("ignored wake")
+	}
+}

@@ -130,7 +130,7 @@ func TestDashboardStartStop(t *testing.T) {
 func TestDashboardAnnouncesBeforeSlowProxyRegistration(t *testing.T) {
 	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
 	old := registerDashboardWithProxy
-	registerDashboardWithProxy = func(string, string, int, io.Writer) bool { time.Sleep(3 * time.Second); return false }
+	registerDashboardWithProxy = func(io.Writer, string, string) { time.Sleep(3 * time.Second) }
 	defer func() { registerDashboardWithProxy = old }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

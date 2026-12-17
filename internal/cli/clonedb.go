@@ -14,6 +14,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/compose"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -70,6 +71,11 @@ func cmdCloneDB(stdout io.Writer, subArgs []string, root, project, instanceDir, 
 		return 0, fmt.Errorf("no such instance %q", *from)
 	}
 
+	release, err := lifecycle.HoldCloneSource(srcDir)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	// Same project, by repo-relative file paths (design.md D8): the two
 	// instances can be different checkouts/branches of the same repo (that
 	// is the whole point - cloning data into a new branch's instance), so

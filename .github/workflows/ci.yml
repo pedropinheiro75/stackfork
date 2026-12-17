@@ -18,7 +18,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
+          cache: false
           go-version-file: go.mod
+      - run: scripts/release-test.sh
       - run: go vet ./...
       - run: go test -timeout 30m ./...
 
@@ -30,6 +32,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
+          cache: false
           go-version-file: go.mod
       - run: GOOS=windows go vet ./...
 
@@ -42,6 +45,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
+          cache: false
           go-version-file: go.mod
       - run: go build ./...
       - run: go test -timeout 30m ./...
@@ -55,6 +59,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
+          cache: false
           go-version-file: go.mod # one test builds the helper to check the orphan rule
       - run: swift build --package-path desktop/macos
       - run: swift test --package-path desktop/macos
@@ -69,6 +74,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
+          cache: false
           go-version-file: go.mod
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -90,6 +96,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
+          cache: false
           go-version-file: go.mod
       - run: |
           go install github.com/zricethezav/gitleaks/v8@v8.28.0

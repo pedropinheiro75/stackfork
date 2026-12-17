@@ -1,0 +1,166 @@
+// This disposable init accepts a single connection from the host. It does
+// not accept host commands or create a network device.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/control"
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+const afVsock = 40
+
+func main() {
+	if len(os.Args) == 3 && os.Args[1] == "fixture" {
+		fixture(os.Args[2])
+		return
+	}
+	if os.Getpid() != 1 {
+		panic("guest init only")
+	}
+	check(os.MkdirAll("/dev", 0755))
+	check(syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, ""))
+	con, e := os.OpenFile("/dev/console", os.O_RDWR, 0)
+	check(e)
+	os.Stdout = con
+	os.Stderr = con
+	defer func() {
+		if e := recover(); e != nil {
+			fmt.Println("FAILED", e)
+		}
+		time.Sleep(200 * time.Millisecond)
+		syscall.Reboot(syscall.LINUX_REBOOT_CMD_POWER_OFF)
+		select {}
+	}()
+	modules := []string{"overlay", "virtio-rng", "vsock", "vmw_vsock_virtio_transport_common", "vmw_vsock_virtio_transport"}
+	phase, err := os.ReadFile("/phase")
+	if err == nil {
+		modules = append(modules, "crc16", "mbcache", "jbd2", "crc32c_generic", "ext4", "virtio_blk")
+	} else if !os.IsNotExist(err) {
+		check(err)
+	}
+	for _, module := range modules {
+		file, e := os.Open("/" + module + ".ko")
+		check(e)
+		var params byte
+		_, _, errno := syscall.Syscall(syscall.SYS_FINIT_MODULE, file.Fd(), uintptr(unsafe.Pointer(&params)), 0)
+		if errno != 0 {
+			panic(errno)
+		}
+		file.Close()
+	}
+	key, e := os.ReadFile("/boot-key")
+	check(e)
+	if len(key) != 32 {
+		panic("key length")
+	}
+	check(os.Remove("/boot-key"))
+	for _, m := range []struct{ fs, dir string }{{"proc", "/proc"}, {"sysfs", "/sys"}, {"cgroup2", "/sys/fs/cgroup"}} {
+		check(os.MkdirAll(m.dir, 0755))
+		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
+	}
+	if len(phase) != 0 {
+		exerciseDisk(string(phase))
+	}
+	supervisor, e := guest.New()
+	check(e)
+	graceful, forced := exercise(supervisor, string(phase))
+	fd, e := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	check(e)
+	defer syscall.Close(fd)
+	addr := struct {
+		Family, Reserved uint16
+		Port, CID, Zero  uint32
+	}{Family: afVsock, Port: 7251, CID: 0xffffffff}
+	_, _, errno := syscall.Syscall(syscall.SYS_BIND, uintptr(fd), uintptr(unsafe.Pointer(&addr)), unsafe.Sizeof(addr))
+	if errno != 0 {
+		panic(errno)
+	}
+	check(syscall.Listen(fd, 1))
+	fmt.Println("GUEST_LISTENING")
+	peer := addr
+	size := uint32(unsafe.Sizeof(peer))
+	var conn uintptr
+	for {
+		conn, _, errno = syscall.Syscall6(syscall.SYS_ACCEPT4, uintptr(fd), uintptr(unsafe.Pointer(&peer)), uintptr(unsafe.Pointer(&size)), syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, 0, 0)
+		if errno != syscall.EINTR {
+			break
+		}
+	}
+	if errno != 0 {
+		panic(errno)
+	}
+	if size != uint32(unsafe.Sizeof(peer)) || peer.Family != afVsock || peer.CID != 2 {
+		syscall.Close(int(conn))
+		panic("unexpected peer")
+	}
+	c := os.NewFile(conn, "vsock")
+	fmt.Println("GUEST_ACCEPTED")
+	var running atomic.Uint32
+	running.Store(uint32(supervisor.Running()))
+	result := make(chan error, 1)
+	go func() {
+		result <- control.Serve(context.Background(), c, control.Key(key), func() control.Status {
+			var info syscall.Sysinfo_t
+			if syscall.Sysinfo(&info) != nil {
+				return control.Status{}
+			}
+			return control.Status{Running: running.Load(), MemoryBytes: (info.Totalram - info.Freeram) * uint64(info.Unit)}
+		})
+	}()
+	for {
+		select {
+		case <-supervisor.Changed():
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_, err := supervisor.Reap(ctx)
+			cancel()
+			check(err)
+			running.Store(uint32(supervisor.Running()))
+		case err := <-result:
+			if string(phase) == "interrupt" {
+				if !errors.Is(err, io.EOF) {
+					panic("expected disconnect")
+				}
+				fmt.Println("GUEST_INTERRUPT")
+				time.Sleep(time.Minute)
+				panic("forced stop timed out")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			check(supervisor.Shutdown(ctx, 100*time.Millisecond))
+			if !graceful.Status.Exited() || graceful.Status.ExitStatus() != 23 || forced.Status.Signal() != syscall.SIGKILL {
+				panic("incorrect shutdown status")
+			}
+			assertEmpty()
+			if len(phase) != 0 {
+				check(syscall.Unmount("/volumes", 0))
+			}
+			if errors.Is(err, io.EOF) {
+				fmt.Println("GUEST_DISCONNECTED")
+				return
+			}
+			check(err)
+			if len(phase) != 0 {
+				fmt.Println("GUEST_VOLUME_" + string(phase))
+			} else {
+				fmt.Println("GUEST_SHUTDOWN")
+			}
+			return
+		}
+	}
+}

@@ -1,0 +1,309 @@
+package guest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const root = "/sys/fs/cgroup"
+
+// Supervisor is owned by PID 1's event loop. It must be the only process
+// launcher and the only caller of wait in the guest.
+type Supervisor struct {
+	free     Budget
+	sequence uint64
+	children map[int]*Child
+	changed  chan os.Signal
+	stopping bool
+	pending  *Child
+}
+
+type Child struct {
+	fs       jobRoot
+	dir      string
+	budget   Budget
+	Status   syscall.WaitStatus
+	PID      int
+	UID      uint32
+	OOMKills uint64
+}
+
+// New assumes a fresh cgroup v2 mount in the two-core, 512 MiB guest.
+func New() (*Supervisor, error) {
+	if os.Getpid() != 1 {
+		return nil, errors.New("guest supervisor requires PID 1")
+	}
+	// All threads that may fork must pass the same restriction to children.
+	const prSetNoNewPrivs = 38
+	if _, _, errno := syscall.AllThreadsSyscall6(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0, 0, 0, 0); errno != 0 {
+		return nil, errno
+	}
+	if err := os.WriteFile(root+"/cgroup.subtree_control", []byte("+cpu +memory +pids"), 0); err != nil {
+		return nil, err
+	}
+	if err := prepareBase(); err != nil {
+		return nil, err
+	}
+	s := &Supervisor{
+		free:     Budget{CPU: 1500, Memory: 384 << 20, Tasks: 128},
+		children: make(map[int]*Child),
+		changed:  make(chan os.Signal, 1),
+	}
+	signal.Notify(s.changed, syscall.SIGCHLD)
+	return s, nil
+}
+
+func (s *Supervisor) Changed() <-chan os.Signal { return s.changed }
+func (s *Supervisor) Running() int              { return len(s.children) }
+
+// Start places a built-in fixture in its group at clone time. The only
+// extra descriptor is a one-way readiness pipe. No host command is accepted.
+func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Volume) (*Child, error) {
+	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
+		return nil, errors.New("cannot start guest process")
+	}
+	if budget.Memory%uint64(os.Getpagesize()) != 0 {
+		return nil, errors.New("memory limit must be page aligned")
+	}
+	left, err := s.free.reserve(budget)
+	if err != nil {
+		return nil, err
+	}
+	// Reserve a bounded range of identities per boot. Do not recycle an
+	// identity while files or orphaned descendants might still exist.
+	if s.sequence >= 1_000_000 {
+		return nil, errors.New("guest identity pool exhausted")
+	}
+	s.sequence++
+	dir := fmt.Sprintf("%s/job-%d", root, s.sequence)
+	if err := os.Mkdir(dir, 0755); err != nil {
+		return nil, err
+	}
+	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
+	pid, err := child.launch(mode, ready, volume)
+	if err != nil {
+		// The process never started, so no budget was deducted.
+		child.budget = Budget{}
+		if cleanup := child.discard(); cleanup != nil {
+			s.pending = child
+			return nil, errors.Join(err, cleanup)
+		}
+		return nil, err
+	}
+	s.free = left
+	child.PID = pid
+	s.children[pid] = child
+	return child, nil
+}
+
+func (c *Child) launch(mode string, ready *os.File, volume Volume) (int, error) {
+	for name, value := range map[string]string{
+		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
+		"memory.max":       fmt.Sprint(c.budget.Memory),
+		"pids.max":         fmt.Sprint(c.budget.Tasks),
+		"memory.oom.group": "1",
+	} {
+		if err := os.WriteFile(c.dir+"/"+name, []byte(value), 0); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := os.Stat(c.dir + "/cgroup.kill"); err != nil {
+		return 0, err
+	}
+	if _, err := c.oomKills(); err != nil {
+		return 0, err
+	}
+	group, err := os.Open(c.dir)
+	if err != nil {
+		return 0, err
+	}
+	defer group.Close()
+	null, err := os.OpenFile("/dev/null", os.O_RDWR, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer null.Close()
+	if err := c.fs.mount(); err != nil {
+		return 0, err
+	}
+	if volume != NoVolume {
+		c.UID, err = c.fs.attach(volume)
+		if err != nil {
+			return 0, err
+		}
+	}
+	const localID = 1001
+	mapping := []syscall.SysProcIDMap{{ContainerID: localID, HostID: int(c.UID), Size: 1}}
+	pid, err := syscall.ForkExec("/init", []string{"/init", "fixture", mode}, &syscall.ProcAttr{
+		Dir:   "/",
+		Env:   []string{"GOMAXPROCS=1"},
+		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},
+		Sys: &syscall.SysProcAttr{
+			Chroot: c.fs.path(),
+			// A PID namespace must be selected when creating the child.
+			// Unsharing it later would affect only the child's descendants.
+			Cloneflags:  syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER,
+			UidMappings: mapping,
+			GidMappings: mapping,
+			// Let the child clear all supplementary groups before exec.
+			GidMappingsEnableSetgroups: true,
+			Unshareflags:               syscall.CLONE_NEWNS | syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS,
+			UseCgroupFD:                true, CgroupFD: int(group.Fd()),
+			Credential: &syscall.Credential{Uid: localID, Gid: localID},
+		},
+	})
+	runtime.KeepAlive(ready)
+	return pid, err
+}
+
+func (c *Child) oomKills() (uint64, error) {
+	data, err := os.ReadFile(c.dir + "/memory.events.local")
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if count, ok := strings.CutPrefix(line, "oom_kill "); ok {
+			return strconv.ParseUint(count, 10, 64)
+		}
+	}
+	return 0, errors.New("missing guest OOM accounting")
+}
+
+func (c *Child) discard() error {
+	if c.dir != "" {
+		if err := syscall.Rmdir(c.dir); err != nil {
+			return err
+		}
+		c.dir = ""
+	}
+	return c.fs.close()
+}
+
+func (c *Child) kill() error {
+	return os.WriteFile(c.dir+"/cgroup.kill", []byte("1"), 0)
+}
+
+// Reap drains coalesced SIGCHLD notifications, including adopted orphans.
+// A leader exit also terminates any descendants still in that group.
+func (s *Supervisor) Reap(ctx context.Context) (empty bool, err error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if s.pending != nil {
+			if err := s.retire(ctx); err != nil {
+				return false, err
+			}
+		}
+		var status syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
+		switch err {
+		case syscall.EINTR:
+			continue
+		case syscall.ECHILD:
+			if len(s.children) != 0 {
+				return false, errors.New("lost a guest child")
+			}
+			return true, nil
+		case nil:
+			if pid == 0 {
+				return false, nil
+			}
+		default:
+			return false, err
+		}
+		c, tracked := s.children[pid]
+		if !tracked {
+			continue
+		}
+		delete(s.children, pid)
+		c.Status = status
+		s.pending = c
+	}
+}
+
+// Never retry a signal by PID after wait. The kernel can reuse the PID
+// while the old group still has tasks or a removal is pending.
+func (s *Supervisor) retire(ctx context.Context) error {
+	c := s.pending
+	if c.budget.Tasks != 0 && c.dir != "" {
+		if err := c.kill(); err != nil {
+			return err
+		}
+		count, err := c.oomKills()
+		if err != nil {
+			return err
+		}
+		c.OOMKills = count
+	}
+	for {
+		err := c.discard()
+		if err == nil {
+			s.free = s.free.release(c.budget)
+			s.pending = nil
+			return nil
+		}
+		if err != syscall.EBUSY {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Supervisor) force() error {
+	var result error
+	for _, c := range s.children {
+		result = errors.Join(result, c.kill())
+	}
+	if s.pending != nil && s.pending.budget.Tasks != 0 && s.pending.dir != "" {
+		result = errors.Join(result, s.pending.kill())
+	}
+	return result
+}
+
+// Shutdown signals direct children before enforcing the deadline on entire
+// groups. Only ECHILD proves all adopted descendants were collected.
+func (s *Supervisor) Shutdown(ctx context.Context, grace time.Duration) (result error) {
+	s.stopping = true
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, s.force())
+			return
+		}
+		signal.Stop(s.changed)
+	}()
+	for pid := range s.children {
+		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
+			return err
+		}
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	for {
+		empty, err := s.Reap(ctx)
+		if err != nil || empty {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.changed:
+		case <-timer.C:
+			if err := s.force(); err != nil {
+				return err
+			}
+		}
+	}
+}

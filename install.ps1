@@ -2,6 +2,8 @@
 #
 #   irm https://raw.githubusercontent.com/pedropinheiro75/stackfork/main/install.ps1 | iex
 #
+# $env:STACKFORK_SHA256='hex'      require this independently obtained archive digest
+# $env:STACKFORK_NO_PATH='1'       leave the user PATH unchanged
 # $env:STACKFORK_VERSION='v0.2.0'   install that tag instead of the latest release
 # $env:STACKFORK_INSTALL_DIR='dir'  install there (default: %LOCALAPPDATA%\Programs\stackfork)
 #
@@ -39,6 +41,10 @@
 	}
 	if (-not $tag.StartsWith('v')) { $tag = "v$tag" }
 
+	if ($tag -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+		Die 'expected a stable version such as v1.2.3'
+	}
+
 	$archive = "stackfork_$($tag.Substring(1))_windows_$arch.zip"
 	$base = "https://github.com/$repo/releases/download/$tag"
 	$tmp = Join-Path ([IO.Path]::GetTempPath()) ("stackfork-" + [Guid]::NewGuid())
@@ -53,33 +59,57 @@
 		catch { Die "could not download $base/checksums.txt" }
 
 		$want = $null
-		foreach ($line in Get-Content $sums) {
+		foreach ($line in Get-Content -LiteralPath $sums) {
 			$f = $line -split '\s+'
-			if ($f.Count -ge 2 -and $f[1] -eq $archive) { $want = $f[0].ToLowerInvariant() }
+			if ($f.Count -ge 2 -and $f[1] -ceq $archive) {
+				if ($want -or $f.Count -ne 2 -or $f[0] -notmatch '^[0-9a-f]{64}$') {
+					Die "expected one SHA-256 record for $archive"
+				}
+				$want = $f[0].ToLowerInvariant()
+			}
 		}
 		if (-not $want) { Die "$archive is not listed in checksums.txt" }
-		$got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+		$got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
 		if ($want -ne $got) { Die "checksum mismatch for $archive (want $want, got $got)" }
 
-		$unzipped = Join-Path $tmp 'x'
-		Expand-Archive -Path $zip -DestinationPath $unzipped
-		$exe = Join-Path $unzipped 'stackfork.exe'
-		if (-not (Test-Path $exe)) { Die "stackfork.exe not found in $archive" }
-
+		if ($env:STACKFORK_SHA256 -and $env:STACKFORK_SHA256 -ne $got) {
+			Die 'archive does not match STACKFORK_SHA256'
+		}
 		$dir = $env:STACKFORK_INSTALL_DIR
 		if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'Programs\stackfork' }
-		New-Item -ItemType Directory -Force -Path $dir | Out-Null
+		$dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)
+		$dir = [IO.Directory]::CreateDirectory($dir).FullName
 		$dest = Join-Path $dir 'stackfork.exe'
-		try { Copy-Item -Force -Path $exe -Destination $dest }
-		catch { Die "could not write $dest (is stackfork running? stop it and retry)" }
+		$staged = Join-Path $dir ([IO.Path]::GetRandomFileName())
+		Add-Type -AssemblyName System.IO.Compression.FileSystem
+		$reader = [IO.Compression.ZipFile]::OpenRead($zip)
+		try {
+			$entries = @($reader.Entries | Where-Object { $_.FullName -ceq 'stackfork.exe' })
+			if ($entries.Count -ne 1 -or $entries[0].Length -eq 0) {
+				Die 'expected one nonempty stackfork.exe'
+			}
+			[IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $staged, $false)
+			if ([IO.File]::Exists($dest)) {
+				if ([IO.File]::GetAttributes($dest) -band [IO.FileAttributes]::ReparsePoint) {
+					Die 'refusing to replace a link'
+				}
+				try { [IO.File]::Replace($staged, $dest, [System.Management.Automation.Language.NullString]::Value) }
+				catch { Die "could not replace $dest (is stackfork running? stop it and retry)" }
+			} else {
+				[IO.File]::Move($staged, $dest)
+			}
+		} finally {
+			$reader.Dispose()
+			[IO.File]::Delete($staged)
+		}
 	}
 	finally {
 		Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue
 	}
 
-	Say "installed $dest"
-	& $dest version
+	Say "installed $dest ($tag)"
 
+	if ($env:STACKFORK_NO_PATH -eq '1') { return }
 	$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 	if (-not $userPath) { $userPath = '' }
 	$parts = $userPath -split ';' | ForEach-Object { $_.TrimEnd('\') }

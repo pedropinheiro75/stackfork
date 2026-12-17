@@ -1,0 +1,117 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
+)
+
+// Only the volume test attaches a device. Refuse a different device,
+// including a system disk on a machine with an unexpected configuration.
+func exerciseDisk(phase string) {
+	deadline := time.Now().Add(time.Second)
+	for {
+		serial, err := os.ReadFile("/sys/block/vda/serial")
+		if err == nil && strings.TrimSpace(string(serial)) == "sf-test-volume" {
+			break
+		}
+		if time.Now().After(deadline) {
+			panic("test device absent")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	size, err := os.ReadFile("/sys/block/vda/size")
+	check(err)
+	if strings.TrimSpace(string(size)) != "65536" {
+		panic("unexpected disk size")
+	}
+	check(os.Mkdir("/volumes", 0700))
+	check(syscall.Mount("/dev/vda", "/volumes", "ext4", syscall.MS_NOEXEC|syscall.MS_NODEV|syscall.MS_NOSUID, ""))
+	if phase == "interrupt" {
+		check(guest.VolumeA.Create())
+		check(guest.VolumeB.Create())
+		syncDir("/volumes")
+	}
+}
+
+// Only unprivileged children read or write the application data.
+func exerciseData(mode, phase string) {
+	const dir = "/data"
+	if phase == "" {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			panic("unexpected data mount")
+		}
+		return
+	}
+	var fs syscall.Statfs_t
+	check(syscall.Statfs(dir, &fs))
+	const required = syscall.MS_NOEXEC | syscall.MS_NODEV | syscall.MS_NOSUID
+	if fs.Flags&required != required {
+		panic("unsafe data mount")
+	}
+	if mode == "forced" {
+		if phase == "interrupt" {
+			stage(dir, "other")
+			commit(dir)
+		}
+		expect(dir+"/value", "other")
+	} else if mode == "graceful" {
+		switch phase {
+		case "interrupt":
+			stage(dir, "first")
+			commit(dir)
+			// The launcher will force-stop this VM before the rename.
+			stage(dir, "partial")
+			return
+		case "recover":
+			expect(dir+"/value", "first")
+			expect(dir+"/pending", "partial")
+			check(os.Remove(dir + "/pending"))
+			syncDir(dir)
+			stage(dir, "second")
+			commit(dir)
+		case "verify":
+			expect(dir+"/value", "second")
+		default:
+			panic("unknown volume phase")
+		}
+	} else {
+		panic("unexpected volume owner")
+	}
+	if _, err := os.Lstat(dir + "/pending"); !os.IsNotExist(err) {
+		panic("pending write remains")
+	}
+}
+
+func expect(path, want string) {
+	b, err := os.ReadFile(path)
+	check(err)
+	if string(b) != want {
+		panic("volume mismatch")
+	}
+}
+
+func syncDir(dir string) {
+	f, err := os.Open(dir)
+	check(err)
+	check(f.Sync())
+	check(f.Close())
+}
+
+func stage(dir, value string) {
+	f, err := os.OpenFile(dir+"/pending", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	check(err)
+	_, err = f.WriteString(value)
+	check(err)
+	check(f.Sync())
+	check(f.Close())
+	syncDir(dir)
+}
+
+func commit(dir string) {
+	check(os.Rename(dir+"/pending", dir+"/value"))
+	syncDir(dir)
+}

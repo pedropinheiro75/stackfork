@@ -45,7 +45,25 @@ scripts/build-macos-app.sh 0.0.0-dev
 
 The script writes `Stackfork.app`, the DMG and its `.sha256` file to `dist/macos-app/` (ignored by Git). Never use port 26607 or your own state directory in tests: run a built app with a temporary `HOME`.
 
-The release workflow builds the DMG after GoReleaser. If that step fails, the CLI release and its cask are already published. On the release runner, run `scripts/build-macos-app.sh VERSION` and then `gh release upload vVERSION dist/macos-app/*.dmg dist/macos-app/*.sha256`.
+## Releasing
+
+Run `scripts/release-test.sh` to check tag selection and artifact staging offline.
+Keep the release workflow disabled until main and the stable tags require review,
+the release environment requires approval from main, and the publication sequence
+has been rehearsed. Configure immutable releases before publishing the first
+release under this process. Set the repository variable `RELEASE_ENABLED` to
+`true` only after those controls are in place.
+
+Create a signed, annotated stable tag such as `v1.2.3` on the reviewed tip of
+main. Dispatch Release from main with that tag. The workflow checks both
+signatures, tests the commit, builds all six CLI archives and the universal
+DMG, and attests the files. The publishing job checks the uploaded draft
+against the local digests before publishing it once.
+
+If a check fails, keep the draft private. Inspect and discard an incomplete
+draft before retrying. Correct a published release with a new version.
+After publication, verify the assets and update the Homebrew tap in a
+separate reviewed PR. Preserve quarantine and use the published checksums.
 
 ## Invariants (do not weaken)
 

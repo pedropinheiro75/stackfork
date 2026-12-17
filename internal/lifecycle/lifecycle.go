@@ -9,6 +9,7 @@ package lifecycle
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,10 +113,11 @@ func LoadAndValidateManifest(instanceDir, root, branch, project, action string) 
 
 // LocalDocker refuses a non-local Docker context (task: every action needs
 // this, not just up/down).
-func LocalDocker() error {
+func LocalDocker() error { return localDocker(context.Background()) }
+func localDocker(ctx context.Context) error {
 	host := os.Getenv("DOCKER_HOST")
 	if host == "" || os.Getenv("DOCKER_CONTEXT") != "" {
-		out, err := exec.Command("docker", "context", "inspect").Output()
+		out, err := exec.CommandContext(ctx, "docker", "context", "inspect").Output()
 		if err != nil {
 			return fmt.Errorf("Command '[docker, context, inspect]' returned non-zero exit status")
 		}
@@ -153,33 +155,8 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 
 	configPath := filepath.Join(instanceDir, "compose.json")
 	if action == "up" || action == "apply" || action == "run" || action == "exec" || action == "restart" || action == "start" || action == "stop" {
-		configData, err := os.ReadFile(configPath)
-		if err != nil {
+		if err := validateInputs(configPath, info); err != nil {
 			return 0, err
-		}
-		parsed, err := compose.DecodeJSON(configData)
-		if err != nil {
-			return 0, err
-		}
-		envFile := ""
-		if info.EnvFile != nil {
-			envFile = *info.EnvFile
-		}
-		if _, err := compose.Isolate(parsed, root, project, envFile); err != nil {
-			return 0, err
-		}
-		for path, digest := range info.Inputs {
-			fi, statErr := os.Stat(path)
-			if statErr != nil || fi.IsDir() {
-				return 0, fmt.Errorf("Input changed: %s; run prepare again", path)
-			}
-			h, err := state.SHA256File(path)
-			if err != nil {
-				return 0, err
-			}
-			if h != digest {
-				return 0, fmt.Errorf("Input changed: %s; run prepare again", path)
-			}
 		}
 	}
 
@@ -221,8 +198,8 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 				// prompt from here, or a value the redactor never saw, is the
 				// hole this closes (review I1).
 				v, ok := opts.Secrets[name]
-				if action == "start" && !ok {
-					continue // StartSecrets let a start through that lists no secret: it needs no value
+				if (action == "start" || action == "run") && !ok {
+					continue // StartSecrets let a start or run through that lists no secret: it needs no value
 				}
 				if !ok || v.Ref != ref {
 					return 0, fmt.Errorf("secret %s was not resolved by the secrets step; start again", name)
@@ -372,6 +349,24 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 		dockerCommand = append(dockerCommand, opts.Command...)
 	}
 
+	if action == "run" || action == "exec" {
+		release, err := HoldWork(instanceDir)
+		if err != nil {
+			return 0, err
+		}
+		defer release()
+	}
+	// A manual stop revokes wake permission even if Compose subsequently fails.
+	if action == "stop" && !opts.KeepWant || action == "down" {
+		if idle, err := state.ReadIdle(instanceDir); err != nil {
+			return 0, err
+		} else if idle.Sleeping() {
+			state.SetWantRunning(instanceDir, false)
+			if err = idle.Awake(instanceDir); err != nil {
+				return 0, err
+			}
+		}
+	}
 	var upFailure bytes.Buffer // up only: what Compose said, to spot a stale network endpoint
 	newCmd := func() *exec.Cmd {
 		cmd := exec.Command("docker", dockerCommand...)
@@ -420,6 +415,16 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 		CleanProjectNetworks(stderr, project)
 	}
 
+	if runErr == nil && (action == "up" || action == "start" || action == "restart") {
+		if idle, err := state.ReadIdle(instanceDir); err == nil && idle.Minutes > 0 {
+			if err = idle.Awake(instanceDir); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if runErr == nil {
+		recordWant(action, instanceDir, project, root, opts)
+	}
 	// Task 9.2, design.md D7 layer 3: `up`, `down`, and now a per-service
 	// `start`/`stop` (fix 5) are exactly the points where which containers
 	// are running (and their currently published ports) can have changed,
@@ -434,7 +439,6 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 		if cascadeNote != "" {
 			fmt.Fprintln(stdout, cascadeNote)
 		}
-		recordWant(action, instanceDir, project, root, opts)
 		return 0, nil
 	}
 	var exitErr *exec.ExitError
@@ -590,4 +594,36 @@ func composeRunning(instanceDir, project, root string) bool {
 	out, err := exec.Command("docker", "compose", "-p", project, "--project-directory", root, "--env-file", os.DevNull,
 		"-f", filepath.Join(instanceDir, "compose.json"), "--profile", "*", "ps", "-q", "--status", "running").Output()
 	return err != nil || strings.TrimSpace(string(out)) != ""
+}
+
+func validateInputs(configPath string, info *state.Manifest) error {
+	configData, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	parsed, err := compose.DecodeJSON(configData)
+	if err != nil {
+		return err
+	}
+	envFile := ""
+	if info.EnvFile != nil {
+		envFile = *info.EnvFile
+	}
+	if _, err := compose.Isolate(parsed, info.Root, info.Project, envFile); err != nil {
+		return err
+	}
+	for path, digest := range info.Inputs {
+		fi, statErr := os.Stat(path)
+		if statErr != nil || fi.IsDir() {
+			return fmt.Errorf("Input changed: %s; run prepare again", path)
+		}
+		h, err := state.SHA256File(path)
+		if err != nil {
+			return err
+		}
+		if h != digest {
+			return fmt.Errorf("Input changed: %s; run prepare again", path)
+		}
+	}
+	return nil
 }
