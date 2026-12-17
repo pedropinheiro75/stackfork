@@ -89,7 +89,8 @@ func store(ctx context.Context, root string, src fs.FS, pin string, b limits) (e
 		if !fi.IsDir() {
 			return invalid
 		}
-		return verify(ctx, os.DirFS(final), "", pin, b)
+		_, err = verify(ctx, os.DirFS(final), "", pin, b)
+		return err
 	}
 	if _, err := os.Lstat(final); err == nil {
 		return check()
@@ -105,7 +106,7 @@ func store(ctx context.Context, root string, src fs.FS, pin string, b limits) (e
 			err = errors.Join(err, os.RemoveAll(stage))
 		}
 	}()
-	if err := verify(ctx, src, stage, pin, b); err != nil {
+	if _, err := verify(ctx, src, stage, pin, b); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -122,53 +123,62 @@ func store(ctx context.Context, root string, src fs.FS, pin string, b limits) (e
 	return nil
 }
 
-func verify(ctx context.Context, src fs.FS, stage, pin string, b limits) error {
+type verifiedLayer struct {
+	name, kind, diffID string
+}
+
+func verify(ctx context.Context, src fs.FS, stage, pin string, b limits) ([]verifiedLayer, error) {
 	var m manifest
 	if err := metadata(ctx, src, stage, pin, -1, &m); err != nil {
-		return err
+		return nil, err
 	}
 	if m.Version != 2 || m.MediaType != manifestType || m.Config.MediaType != configType ||
 		m.Config.Size <= 0 || len(m.Layers) == 0 || len(m.Layers) > 64 {
-		return invalid
+		return nil, invalid
 	}
 	var c config
 	if err := metadata(ctx, src, stage, m.Config.Digest, m.Config.Size, &c); err != nil {
-		return err
+		return nil, err
 	}
 	if c.OS != "linux" || c.Arch != "arm64" || (c.Variant != "" && c.Variant != "v8") ||
 		c.Root.Type != "layers" || len(c.Root.IDs) != len(m.Layers) {
-		return invalid
+		return nil, invalid
 	}
 	local := src
 	if stage != "" {
 		local = os.DirFS(stage)
 	}
+	var verified []verifiedLayer
 	seen := map[string]int64{}
 	for i, d := range m.Layers {
 		if (d.MediaType != tarType && d.MediaType != gzipType) || d.Size <= 0 || d.Size > b.stored ||
 			!validDigest.MatchString(d.Digest) || !validDigest.MatchString(c.Root.IDs[i]) {
-			return invalid
+			return nil, invalid
 		}
 		b.stored -= d.Size
 		name := d.Digest[7:]
 		if size, ok := seen[name]; ok {
 			if size != d.Size {
-				return invalid
+				return nil, invalid
 			}
 		} else {
 			if err := copyBlob(ctx, src, stage, d.Digest, d.Size, io.Discard); err != nil {
-				return err
+				return nil, err
 			}
 			seen[name] = d.Size
 		}
 		// Even repeated layers count toward the total expansion budget.
 		n, err := diffID(ctx, local, name, d.MediaType, c.Root.IDs[i], b.expanded)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		b.expanded -= n
+		verified = append(verified, verifiedLayer{name, d.MediaType, c.Root.IDs[i]})
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return verified, nil
 }
 
 func metadata(ctx context.Context, src fs.FS, stage, sum string, size int64, v any) error {
@@ -240,23 +250,32 @@ func copyBlob(ctx context.Context, src fs.FS, stage, sum string, size int64, out
 	return nil
 }
 
-func diffID(ctx context.Context, src fs.FS, name, kind, want string, left int64) (int64, error) {
+func readLayer(ctx context.Context, src fs.FS, name, kind string, consume func(io.Reader) error) error {
 	f, err := src.Open(name)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer f.Close()
 	var r io.Reader = reader{ctx, f}
 	if kind == gzipType {
 		z, err := gzip.NewReader(r)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		defer z.Close()
 		r = z
 	}
+	return consume(reader{ctx, r})
+}
+
+func diffID(ctx context.Context, src fs.FS, name, kind, want string, left int64) (int64, error) {
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(reader{ctx, r}, left+1))
+	var n int64
+	err := readLayer(ctx, src, name, kind, func(r io.Reader) error {
+		var err error
+		n, err = io.Copy(h, io.LimitReader(r, left+1))
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}

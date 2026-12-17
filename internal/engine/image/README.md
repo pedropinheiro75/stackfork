@@ -32,3 +32,20 @@ has no registry client or connection to the active Docker engine.
 
 Run `go test -race ./internal/engine/image` to exercise the store with
 synthetic in-memory inputs and temporary directories.
+
+## Inspect one cached layer
+
+Call `InspectLayer` with the cache root, the original trusted manifest
+digest, a zero-based layer index, a separate private scratch directory
+and a read-only visitor. Keep both directories stable during the call.
+The complete image must still verify, including any layers after the
+selected one. The selected archive must also pass the restricted USTAR
+checks in the layer package.
+
+The visitor can read the temporary directory only during the call.
+Close all files before returning. Inspection removes its copy even when
+the visitor returns an error. Check the returned error for cleanup
+failures. Cancellation cannot interrupt a running visitor.
+
+This is one layer in isolation. It does not apply changes from earlier
+layers or produce a runnable filesystem.
