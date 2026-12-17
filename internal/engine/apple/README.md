@@ -1,0 +1,124 @@
+# Apple silicon VM integration test
+
+Exercise the guest control protocol in a disposable Linux VM. This test is
+opt-in. It runs on an Apple silicon Mac with Virtualization.framework, the
+Swift compiler, Go and cpio. It compiles a temporary launcher and gives that
+launcher an ad hoc signature with the virtualization entitlement. It adds no
+certificates, login items or trust settings.
+
+Supply the uncompressed Linux arm64 kernel as `Image` and the five uncompressed
+kernel modules listed in the test. Use Debian's arm64 installer kernel and
+matching modules from linux-image-6.12.117+deb13-arm64. The test checks every
+input against its pinned SHA-256 digest and never downloads anything.
+
+```sh
+STACKFORK_VM_INPUTS="$input_dir" go test -tags enginevm -count=1 -v ./internal/engine/apple
+```
+
+The guest has two virtual CPUs, 512 MiB of RAM, a console, entropy and one
+virtio socket device. It has no network or shared directories. The two control tests run
+without a disk. Go runs as PID 1. The test exchanges authenticated status messages,
+requests shutdown and waits for the guest to power off. It never starts a
+container or uses the active Docker context.
+
+The throwaway initramfs contains a random key used only for this run.
+The test removes the initramfs as soon as the first status reply arrives.
+A forced termination of the test process can leave its private temporary
+directory behind. This delivery method is suitable for disposable tests only.
+
+## Guest processes
+
+Use the same inputs to run both shutdown paths.
+
+1. Run the command above with the full package. The guest starts only built-in test processes.
+2. Check that both tests pass. One sends an authenticated shutdown. The other closes the host connection.
+3. To repeat the checks, set `-count=3`. Each test boots a fresh VM.
+
+PID 1 requires cgroup v2 CPU, memory and task controllers. It reserves
+1,500 millicores, 384 MiB and 128 tasks for the entire fixture pool.
+Each child starts in its own group with 500 millicores, 64 MiB and 32 tasks.
+PID 1 checks the live peers' limits, capabilities and credentials through
+the guest's own proc and cgroup mounts. An invalid launch must leave no group behind.
+An early exit must also remove an orphan.
+
+The host expects two supervised children during status checks. One exits
+on SIGTERM. The other requires forced cleanup after the grace period.
+Both tests wait for the guest to reap every child, remove the groups and
+power off. If the kernel lacks a required controller, the test fails.
+
+Before the status checks, a third process tries to use 96 MiB
+under its 64 MiB limit. The kernel must report an out-of-memory kill
+in that group. Both peers must survive.
+
+Each fixture has its own user, mount, network, IPC and UTS namespaces.
+Inside the job, UID and GID 1001 map to a unique unprivileged owner
+in the guest. The supervisor checks both mappings and the outer
+credentials. Neither mapping includes root. The guest sets no_new_privs
+before launch. Each child checks that it has no supplementary groups.
+
+Each job runs with a private OverlayFS root and working directory.
+The lower layer contains the built-in program and a sample file. It is
+read-only. Each job gets 8 MiB of temporary storage for changes. The
+test checks that two concurrent edits stay separate and that cleanup
+can resume after an open file blocks an unmount. The jobs have no
+proc, sysfs or device tree.
+
+Each child inherits a snapshot of the guest mounts. A sibling's
+mounts are outside its root. Cleanup must remove the job directory
+after unmounting or a peer can keep the temporary storage allocated.
+A fixture fills its writable layer and exits while two peers keep
+running. The test requires the write to hit the space limit and at
+least 5 MiB of shared memory to return within one second of the stop
+request. The margin allows for kernel accounting and concurrent writes.
+
+Each job starts as PID 1 in its own PID namespace. The guest supervisor
+can signal it by its outer PID. The pressure fixture must see neither
+peer at its outer PID. The kernel tears down the namespace and remaining
+descendants when the job leader exits. A general workload would have to
+handle signals and reap its own children while running. These fixtures
+do not establish that arbitrary programs can serve as init.
+
+The supervisor uses the VM socket device. Each built-in job installs a
+narrow seccomp filter across its Go threads before accessing data. It
+denies socket creation, socket pairs, io_uring and pidfd_getfd. The
+test checks that Unix and VM sockets fail with EPERM and that a child
+still has the restriction after exec. The supervisor checks the filter
+mode of the live peers' threads.
+
+The filter runs after the Go runtime starts. It does not close inherited
+descriptors or enforce a full syscall or device policy. The capability
+bounding set remains unchanged. Keep this test limited to trusted
+fixtures. The control protocol has no launch operation.
+
+## Volume recovery
+
+The optional recovery test needs a trusted local `mke2fs` executable
+and the six additional uncompressed modules in `volume_darwin_arm64_test.go`.
+Use the same kernel package as above. The test formats a new 32 MiB file
+in its private directory. It accepts no existing disk path. Only the
+Linux guest mounts the filesystem.
+
+1. Set `STACKFORK_VM_INPUTS` to the directory with the kernel and modules.
+2. Set `STACKFORK_VM_MKE2FS` to the absolute path of the trusted tool.
+3. Run `go test -tags enginevm -run '^TestGuestVolumeRecovery$' -count=1 -v ./internal/engine/apple`.
+   Check for all three phases. The test skips if the tool variable is unset.
+
+The first VM writes two independent values to ext4. It syncs a replacement
+file, then the launcher forcibly stops the VM before the rename. The second
+VM checks the last committed values and the interrupted write. It removes
+the incomplete replacement and commits a new one. The third VM checks both
+values after a normal shutdown. Only the temporary disk survives each boot.
+The test removes it at the end. This exercises guest interruption. It does
+not simulate loss of power to the host.
+
+Each of the two long-running fixtures gets one directory on that disk,
+mounted at `/data` with `noexec`, `nosuid` and `nodev`. The fixtures write
+as different unprivileged users. Their IDs stay with the volumes even
+when the recovery boot starts the fixtures in reverse order. The supervisor
+holds an exclusive directory lock until it removes the mount. The test
+requires a second attachment to fail and checks that a failed launch
+releases the lock.
+
+This test uses two fixed directories on a single filesystem. Both draw
+from the same free space. There are no per-volume quotas, user-selected
+paths or host shares.
