@@ -22,7 +22,7 @@ type endpoints struct {
 // A socket stays in the network namespace where it was created. Use
 // a fresh thread for setup and let Go retire it when the goroutine
 // exits still locked. Guest PID 1 never moves its calling thread.
-func isolatedLoopback(ip netip.Addr) endpoints {
+func isolatedLoopback(ip netip.Addr, keep bool) endpoints {
 	type setup struct {
 		pair    endpoints
 		failure any
@@ -64,7 +64,7 @@ func isolatedLoopback(ip netip.Addr) endpoints {
 		check(syscall.Bind(server, addr))
 		client := open()
 		check(syscall.Connect(client, addr))
-		pair = endpoints{server, client, newService(server, ip)}
+		pair = endpoints{server, client, newService(server, ip, keep)}
 	}()
 	out := <-result
 	if out.failure != nil {
@@ -157,11 +157,11 @@ func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.A
 	return resolved
 }
 
-func exerciseDiscovery() {
+func exerciseDiscovery(keep bool) *service {
 	before, err := os.Readlink("/proc/1/ns/net")
 	check(err)
 	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
-	a, b := isolatedLoopback(ipA), isolatedLoopback(ipB)
+	a, b := isolatedLoopback(ipA, false), isolatedLoopback(ipB, keep)
 	after, err := os.Readlink("/proc/1/ns/net")
 	check(err)
 	if syscall.Gettid() != 1 || before != after {
@@ -197,4 +197,8 @@ func exerciseDiscovery() {
 	second.Retire()
 	check(syscall.Close(b.server))
 	check(syscall.Close(b.client))
+	if keep {
+		return &b.app
+	}
+	return nil
 }

@@ -4,7 +4,9 @@ package apple
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"net"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
 var inputs = map[string]string{
@@ -58,6 +61,13 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		keys = delivery.NewKeys()
 		must(os.WriteFile(fileKeyPath, keys[:], 0600))
 		entries = append(entries, "file-keys")
+	}
+	var relayKey [32]byte
+	relayPath := filepath.Join(private, "relay")
+	if gate != nil {
+		rand.Read(relayKey[:])
+		must(os.WriteFile(relayPath, binary.BigEndian.AppendUint64(relayKey[:], gate.route.Generation), 0600))
+		entries = append(entries, "relay")
 	}
 	entries = append(entries, sampleImage(t, private)...)
 	required := maps.Clone(inputs)
@@ -110,6 +120,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	must(archive.Close())
 	must(err)
 	must(os.Remove(keyPath))
+	if gate != nil {
+		must(os.Remove(relayPath))
+	}
 	if disk == "" {
 		must(os.Remove(fileKeyPath))
 	}
@@ -153,7 +166,15 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	if disk == "" {
 		must(keys.Offer(conn))
 	}
-	client, err := control.Connect(ctx, conn, key)
+	var stream control.Stream = conn
+	if gate != nil {
+		route := relay.Route{Project: gate.route.Project, Service: gate.route.Slot, Generation: gate.route.Generation}
+		gate.link, err = relay.Open(conn, relay.Host, route, relayKey)
+		clear(relayKey[:])
+		must(err)
+		stream = gate.link
+	}
+	client, err := control.Connect(ctx, stream, key)
 	must(err)
 	defer client.Close()
 	t.Logf("process start to first authenticated status %s", time.Since(start))

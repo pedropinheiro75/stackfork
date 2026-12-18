@@ -6,21 +6,26 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
 
-// The local response reports boot readiness. No HTTP request bytes
-// or client-selected addresses travel over the control channel.
+// Only the probe reaches the guest. No client headers or destinations
+// pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
 	admitted  atomic.Uint32
+	link      *relay.Link
 	route     forward.Route
 	transport *http.Transport
 	addr      string
@@ -44,10 +49,18 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 		return
 	}
 	defer r.Body.Close()
-	if r.Method != "GET" || r.Host != "api.localhost" || r.RequestURI != g.path || r.Body != http.NoBody {
+	if r.Method != "GET" || r.Host != "api.localhost" || !strings.HasPrefix(r.RequestURI, g.path) || r.Body != http.NoBody {
 		return
 	}
-	switch g.admitted.Add(1) {
+	probe := strings.TrimPrefix(r.RequestURI, g.path)
+	if len(probe) != 32 {
+		return
+	}
+	if _, err := hex.DecodeString(probe); err != nil {
+		return
+	}
+	id := g.admitted.Add(1)
+	switch id {
 	case 1:
 		close(g.wake)
 	case 2:
@@ -63,7 +76,11 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	case <-ctx.Done():
 		return
 	case <-g.ready:
-		fmt.Fprint(c, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+		body, err := g.link.Call(ctx, byte(id), []byte(probe))
+		if err != nil {
+			return
+		}
+		fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 	}
 }
 
@@ -77,18 +94,31 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 	if err != nil {
 		return 0
 	}
-	res.Body.Close()
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusOK {
+		body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
+		if err != nil || string(body) != "second:"+strings.TrimPrefix(path, g.path) {
+			return -1
+		}
+	}
 	return res.StatusCode
 }
 
 func (g *readiness) request(t *testing.T, ctx context.Context) {
 	t.Helper()
-	if g.get(ctx, "other.localhost", g.path) != http.StatusNotFound ||
-		g.get(ctx, "api.localhost", "/health") != http.StatusBadGateway || g.admitted.Load() != 0 {
+	probe := func() string {
+		var b [16]byte
+		rand.Read(b[:])
+		return g.path + hex.EncodeToString(b[:])
+	}
+	if g.get(ctx, "other.localhost", probe()) != http.StatusNotFound ||
+		g.get(ctx, "api.localhost", "/health") != http.StatusBadGateway ||
+		g.get(ctx, "api.localhost", g.path+strings.Repeat("z", 32)) != http.StatusBadGateway ||
+		g.admitted.Load() != 0 {
 		t.Fatal("unrelated request reached the launch gate")
 	}
 	g.started = time.Now()
-	get := func() { g.results <- g.get(ctx, "api.localhost", g.path) }
+	get := func() { g.results <- g.get(ctx, "api.localhost", probe()) }
 	go get()
 	select {
 	case <-g.wake:
@@ -122,14 +152,17 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 	for range 2 {
 		select {
 		case code := <-g.results:
-			if code != http.StatusNoContent {
+			if code == -1 {
+				t.Fatal("wrong guest HTTP body")
+			}
+			if code != http.StatusOK {
 				t.Fatal("unexpected status", code)
 			}
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
 	}
-	t.Logf("generation %d, first request to both readiness replies %s", g.route.Generation, time.Since(g.started))
+	t.Logf("generation %d, first request to both guest HTTP replies %s", g.route.Generation, time.Since(g.started))
 }
 
 func TestColdReadiness(t *testing.T) {
@@ -174,11 +207,11 @@ func TestColdReadiness(t *testing.T) {
 	for generation := uint64(1); generation <= 2; generation++ {
 		g := &readiness{
 			route:     forward.Route{Service: service, Generation: generation},
-			transport: transport, addr: addr.String(), wake: make(chan struct{}), path: "/" + rand.Text(),
+			transport: transport, addr: addr.String(), wake: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
 		before, stop := context.WithTimeout(t.Context(), 3*time.Second)
-		initial := g.get(before, "api.localhost", g.path)
+		initial := g.get(before, "api.localhost", g.path+strings.Repeat("0", 32))
 		stop()
 		if initial != http.StatusBadGateway {
 			t.Fatal("unpublished service answered", initial)
@@ -193,7 +226,7 @@ func TestColdReadiness(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		code := g.get(ctx, "api.localhost", g.path)
+		code := g.get(ctx, "api.localhost", g.path+strings.Repeat("0", 32))
 		cancel()
 		if code != http.StatusBadGateway {
 			t.Fatal("unexpected offline status", code)
