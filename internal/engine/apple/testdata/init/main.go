@@ -101,7 +101,7 @@ func main() {
 		input, err := os.ReadFile("/relay")
 		if err == nil {
 			check(os.Remove("/relay"))
-			if len(input) != 40 {
+			if len(input) != 40 && !(len(input) == 41 && input[40] == 1) {
 				panic("invalid relay configuration")
 			}
 			copy(relayKey[:], input[:32])
@@ -110,7 +110,7 @@ func main() {
 		} else if !os.IsNotExist(err) {
 			check(err)
 		}
-		app = exerciseDiscovery(err == nil)
+		app = exerciseDiscovery(err == nil, len(input) == 41)
 	}
 	runtime.UnlockOSThread()
 	supervisor, e := guest.New(verifiedSample())

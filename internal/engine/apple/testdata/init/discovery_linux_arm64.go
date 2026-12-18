@@ -157,7 +157,7 @@ func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.A
 	return resolved
 }
 
-func exerciseDiscovery(keep bool) *service {
+func exerciseDiscovery(keep, partial bool) *service {
 	before, err := os.Readlink("/proc/1/ns/net")
 	check(err)
 	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
@@ -192,6 +192,9 @@ func exerciseDiscovery(keep bool) *service {
 		panic("unexpected response from retired listener")
 	}
 	check(syscall.Close(a.client))
+	if partial {
+		b.app.pause = &pausedResponse{read: make(chan struct{}), closed: make(chan struct{})}
+	}
 	b.app.verify(b.lookup(second, "api", "ip4", ipB), "second")
 	b.lookup(second, "api", "ip6", netip.Addr{})
 	second.Retire()

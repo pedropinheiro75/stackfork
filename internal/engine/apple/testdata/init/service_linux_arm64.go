@@ -23,6 +23,7 @@ const servicePort = 18080
 // Sockets keep the namespace of the thread that created them. Only
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
+	pause         *pausedResponse
 	listener      net.Listener
 	client, probe int
 	extra         []int
@@ -84,6 +85,10 @@ func (s *service) verify(address netip.Addr, label string) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != "GET" || r.Host != "api" {
 				http.NotFound(w, r)
+				return
+			}
+			if s.pause != nil && r.RequestURI == "/partial" {
+				s.pause.serve(w, r)
 				return
 			}
 			if r.RequestURI == "/ready" {
@@ -151,6 +156,9 @@ func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, 
 	if response.StatusCode != http.StatusOK {
 		return nil, errors.New("service refused request")
 	}
+	if path == "/partial" {
+		return nil, s.pause.readPrefix(ctx, response.Body)
+	}
 	return io.ReadAll(io.LimitReader(response.Body, relay.Limit+1))
 }
 
@@ -167,9 +175,25 @@ func (s *service) respond(ctx context.Context, link *relay.Link) error {
 				if _, err := hex.DecodeString(string(probe)); err != nil {
 					return nil, relay.ErrProtocol
 				}
+				if s.pause != nil {
+					if i == 0 {
+						return s.get(ctx, file, "/partial")
+					}
+					// Do not let the second call finish until the first is in flight.
+					select {
+					case <-s.pause.read:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
 				return s.get(ctx, file, "/probe/"+string(probe))
 			})
-			results <- errors.Join(err, file.Close())
+			if s.pause != nil && i == 0 {
+				err = s.pause.check(err, file.Close())
+			} else {
+				err = errors.Join(err, file.Close())
+			}
+			results <- err
 		}()
 	}
 	return errors.Join(<-results, <-results, s.close())
