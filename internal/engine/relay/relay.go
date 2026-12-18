@@ -1,0 +1,314 @@
+// Package relay carries lifecycle traffic and two one-shot service calls
+// over one private connection. It is limited to the trusted VM fixture.
+package relay
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Wire is a private, full-duplex transport. Close must unblock I/O.
+type Wire interface {
+	io.ReadWriteCloser
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
+
+type Route struct {
+	Project    [32]byte
+	Generation uint64
+	Service    uint16
+}
+
+// Key belongs to exactly one disposable connection. It must never be
+// shared with the lifecycle handshake or reused after a disconnect.
+type Key [32]byte
+
+func NewKey() Key {
+	var key Key
+	rand.Read(key[:])
+	return key
+}
+
+type Role byte
+
+const (
+	Host    Role = 1
+	Guest   Role = 2
+	Limit        = 126
+	timeout      = 3 * time.Second
+	// Both directions use the same key. Together they stay below 2^32.
+	maxSequence = 1<<31 - 1
+)
+
+var ErrProtocol = errors.New("invalid guest relay exchange")
+
+type call struct {
+	used atomic.Bool
+	sent atomic.Bool
+	in   chan []byte
+}
+
+// Link implements the lifecycle stream. Calls use separate, bounded slots.
+type Link struct {
+	wire          Wire
+	role          Role
+	route         Route
+	aead          cipher.AEAD
+	control, feed net.Conn
+	calls         [2]call
+	life          context.Context
+	cancel        context.CancelFunc
+	invalid       atomic.Bool
+	once          sync.Once
+	writer        chan struct{}
+	sequence      uint64
+	deadline      atomic.Pointer[time.Time]
+}
+
+// Open takes ownership of wire on success. Use a new independent key for
+// every connection. This fixture has no reconnect within a boot.
+func Open(wire Wire, role Role, route Route, key Key) (*Link, error) {
+	if wire == nil || (role != Host && role != Guest) || route.Project == [32]byte{} ||
+		route.Generation == 0 || route.Service == 0 || key == (Key{}) {
+		return nil, ErrProtocol
+	}
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
+	if err := wire.SetReadDeadline(time.Time{}); err != nil {
+		return nil, err
+	}
+	reader, feed := net.Pipe()
+	life, cancel := context.WithCancel(context.Background())
+	l := &Link{wire: wire, role: role, route: route, aead: aead, control: reader, feed: feed,
+		life: life, cancel: cancel, writer: make(chan struct{}, 1)}
+	for i := range l.calls {
+		l.calls[i].in = make(chan []byte, 1)
+	}
+	go l.readLoop()
+	return l, nil
+}
+
+func (l *Link) Close() error {
+	l.close(false)
+	return nil
+}
+
+func (l *Link) close(invalid bool) {
+	l.once.Do(func() {
+		l.invalid.Store(invalid)
+		l.cancel()
+		l.wire.Close()
+		l.feed.Close()
+	})
+}
+
+func (l *Link) SetDeadline(t time.Time) error {
+	l.deadline.Store(&t)
+	return l.control.SetReadDeadline(t)
+}
+
+func (l *Link) Read(p []byte) (int, error) {
+	n, err := l.control.Read(p)
+	if err == io.EOF && l.invalid.Load() {
+		return n, ErrProtocol
+	}
+	return n, err
+}
+
+func (l *Link) Write(p []byte) (int, error) {
+	ctx := context.Background()
+	if d := l.deadline.Load(); d != nil && !d.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, *d)
+		defer cancel()
+	}
+	if err := l.send(ctx, 0, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (l *Link) binding(sender Role, seq uint64) []byte {
+	b := append([]byte("stackfork/relay/v1"), byte(sender))
+	b = append(b, l.route.Project[:]...)
+	b = binary.BigEndian.AppendUint64(b, l.route.Generation)
+	b = binary.BigEndian.AppendUint16(b, l.route.Service)
+	return binary.BigEndian.AppendUint64(b, seq)
+}
+
+func (l *Link) send(ctx context.Context, id byte, p []byte) error {
+	if len(p) == 0 || len(p) > Limit {
+		return ErrProtocol
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-l.life.Done():
+		return io.ErrClosedPipe
+	case l.writer <- struct{}{}:
+	}
+	defer func() { <-l.writer }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	if err := l.wire.SetWriteDeadline(deadline); err != nil {
+		l.Close()
+		return err
+	}
+	l.sequence++
+	if l.sequence > maxSequence {
+		l.Close()
+		return ErrProtocol
+	}
+	var plain [2 + Limit]byte
+	plain[0], plain[1] = id, byte(len(p))
+	copy(plain[2:], p)
+	packet := l.aead.Seal(nil, nil, plain[:], l.binding(l.role, l.sequence))
+	if id != 0 && l.role == Host {
+		l.calls[id-1].sent.Store(true)
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		l.wire.SetWriteDeadline(time.Now())
+		close(interrupted)
+	})
+	n, err := l.wire.Write(packet)
+	if !stop() {
+		<-interrupted
+	}
+	if err == nil && n != len(packet) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		l.Close()
+	}
+	return err
+}
+
+func (l *Link) readLoop() {
+	cleanEOF := false
+	defer func() { l.close(!cleanEOF) }()
+	var seen [2]bool
+	packet := make([]byte, 2+Limit+l.aead.Overhead())
+	for seq := uint64(1); seq <= maxSequence; seq++ {
+		// Idle sessions need no heartbeat. Bound the rest of a started record.
+		if l.wire.SetReadDeadline(time.Time{}) != nil {
+			return
+		}
+		if _, err := io.ReadFull(l.wire, packet[:1]); err != nil {
+			cleanEOF = err == io.EOF
+			return
+		}
+		if l.wire.SetReadDeadline(time.Now().Add(timeout)) != nil {
+			return
+		}
+		if _, err := io.ReadFull(l.wire, packet[1:]); err != nil {
+			return
+		}
+		b, err := l.aead.Open(nil, nil, packet, l.binding(Host+Guest-l.role, seq))
+		if err != nil || b[1] == 0 || b[1] > Limit {
+			return
+		}
+		p := b[2 : 2+int(b[1])]
+		if b[0] == 0 {
+			if l.feed.SetWriteDeadline(time.Now().Add(timeout)) != nil {
+				return
+			}
+			if _, err := l.feed.Write(p); err != nil {
+				return
+			}
+			continue
+		}
+		i := int(b[0]) - 1
+		if i >= len(seen) || seen[i] || (l.role == Host && !l.calls[i].sent.Load()) {
+			return
+		}
+		seen[i] = true
+		// A slot receives at most one message. A slow service can never
+		// fill another slot or prevent the next lifecycle message.
+		l.calls[i].in <- p
+	}
+}
+
+func (l *Link) claim(id byte, role Role) error {
+	if l.role != role || id < 1 || int(id) > len(l.calls) || l.calls[id-1].used.Swap(true) {
+		return ErrProtocol
+	}
+	return nil
+}
+
+func (l *Link) wait(ctx context.Context, id byte) ([]byte, error) {
+	select {
+	case <-l.life.Done():
+		return nil, io.ErrClosedPipe
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case p := <-l.calls[id-1].in:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		select {
+		case <-l.life.Done():
+			return nil, io.ErrClosedPipe
+		default:
+			return p, nil
+		}
+	}
+}
+
+// Call sends one request in slot 1 or 2. Cancellation consumes the slot.
+// An interrupted write has an uncertain outcome and must not be replayed.
+func (l *Link) Call(ctx context.Context, id byte, p []byte) ([]byte, error) {
+	if err := l.claim(id, Host); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := l.send(ctx, id, p); err != nil {
+		return nil, err
+	}
+	return l.wait(ctx, id)
+}
+
+// Respond runs the trusted handler once. The handler must honor ctx.
+func (l *Link) Respond(ctx context.Context, id byte, handle func(context.Context, []byte) ([]byte, error)) error {
+	if handle == nil {
+		return ErrProtocol
+	}
+	if err := l.claim(id, Guest); err != nil {
+		return err
+	}
+	// An idle guest has no application deadline until the request arrives.
+	p, err := l.wait(ctx, id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	stop := context.AfterFunc(l.life, cancel)
+	defer stop()
+	out, err := handle(ctx, p)
+	if err != nil {
+		return err
+	}
+	return l.send(ctx, id, out)
+}
