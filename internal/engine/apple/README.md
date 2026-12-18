@@ -93,6 +93,17 @@ cancelled read and a client disconnect before it closes the HTTP server.
 A complete body, early EOF or read timeout fails the test. The partial
 body stays in the guest. The relay still carries only complete probes.
 
+## Shutdown during an upload
+
+Run `TestInterruptedUpload` with the same inputs. A boot flag selects
+this case. The guest client sends four of eight declared bytes in a
+fixed POST. The server reads the prefix before the other call can
+finish. On shutdown the server must report an unexpected end of input
+without receiving another byte. The client must receive no response.
+
+The guest creates the POST internally. No upload bytes cross the VM
+boundary and the service writes nothing to disk.
+
 ## Private file mount
 
 On diskless boots the host sends a public test marker over the existing

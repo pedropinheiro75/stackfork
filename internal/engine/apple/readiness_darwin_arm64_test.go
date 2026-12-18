@@ -24,7 +24,7 @@ import (
 // Only the probe reaches the guest. No client headers or destinations
 // pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
-	partial   bool
+	partial   byte
 	admitted  atomic.Uint32
 	link      *relay.Link
 	route     forward.Route
@@ -151,7 +151,7 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 	}
 	close(g.ready)
 	count := 2
-	if g.partial {
+	if g.partial != 0 {
 		count = 1
 	}
 	for range count {
@@ -167,16 +167,19 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	if g.partial {
+	if g.partial != 0 {
 		return
 	}
 	t.Logf("generation %d, first request to both guest HTTP replies %s", g.route.Generation, time.Since(g.started))
 }
 
-func TestColdReadiness(t *testing.T)       { runCold(t, false) }
-func TestInterruptedResponse(t *testing.T) { runCold(t, true) }
+func TestColdReadiness(t *testing.T)       { runCold(t, 0) }
+func TestInterruptedResponse(t *testing.T) { runCold(t, 1) }
 
-func runCold(t *testing.T, partial bool) {
+func TestInterruptedUpload(t *testing.T) { runCold(t, 2) }
+
+// The optional boot byte selects a partial response (1) or upload (2).
+func runCold(t *testing.T, partial byte) {
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
 	port, err := forward.Reserve(service, 0)
 	if err != nil {
