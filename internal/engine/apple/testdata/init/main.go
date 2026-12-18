@@ -1,5 +1,5 @@
 // This disposable init accepts a single connection from the host. It does
-// not accept host commands or create a network device.
+// not accept host commands or attach an external network.
 package main
 
 import (
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -25,6 +26,14 @@ func check(err error) {
 
 const afVsock = 40
 
+// Keep the guest leader on the original thread until network setup
+// finishes. Go can park that thread permanently instead of retiring it.
+func init() {
+	if os.Getpid() == 1 && len(os.Args) == 1 {
+		runtime.LockOSThread()
+	}
+}
+
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "bootstrap" {
 		bootstrap(os.Args[2])
@@ -34,7 +43,7 @@ func main() {
 		fixture(os.Args[2])
 		return
 	}
-	if os.Getpid() != 1 {
+	if os.Getpid() != 1 || len(os.Args) != 1 {
 		panic("guest init only")
 	}
 	check(os.MkdirAll("/dev", 0755))
@@ -82,7 +91,10 @@ func main() {
 	if len(phase) != 0 {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
+	} else {
+		exerciseDiscovery()
 	}
+	runtime.UnlockOSThread()
 	supervisor, e := guest.New(verifiedSample())
 	check(e)
 	graceful, forced := exercise(supervisor, string(phase), projects)
