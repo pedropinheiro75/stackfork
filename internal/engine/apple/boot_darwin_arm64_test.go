@@ -33,6 +33,11 @@ func TestGuestControl(t *testing.T) { boot(t, false, "", "") }
 func TestGuestDisconnect(t *testing.T) { boot(t, true, "", "") }
 
 func boot(t *testing.T, disconnect bool, disk, phase string) {
+	t.Helper()
+	runGuest(t, disconnect, disk, phase, nil)
+}
+
+func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness) {
 	source := os.Getenv("STACKFORK_VM_INPUTS")
 	if source == "" {
 		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
@@ -122,6 +127,9 @@ func boot(t *testing.T, disconnect bool, disk, phase string) {
 	cmd.Dir = private
 	cmd.Env = []string{"HOME=" + private}
 	cmd.ExtraFiles = []*os.File{peer}
+	if gate != nil {
+		gate.request(t, ctx)
+	}
 	start := time.Now()
 	must(cmd.Start())
 	peer.Close()
@@ -136,11 +144,14 @@ func boot(t *testing.T, disconnect bool, disk, phase string) {
 	defer client.Close()
 	t.Logf("process start to first authenticated status %s", time.Since(start))
 	must(os.Remove(ramdisk))
-	for range 100 {
+	for i := range 100 {
 		s, err := client.Status(ctx)
 		must(err)
 		if s.Running != 2 || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
 			t.Fatalf("unexpected status: %+v", s)
+		}
+		if i == 0 && gate != nil {
+			gate.confirm(t, ctx)
 		}
 	}
 	if disconnect || phase == "interrupt" {

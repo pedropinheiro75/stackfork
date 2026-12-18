@@ -17,7 +17,7 @@ STACKFORK_VM_INPUTS="$input_dir" go test -tags enginevm -count=1 -v ./internal/e
 
 The guest has two virtual CPUs, 512 MiB of RAM, a console, entropy and one
 virtio socket device. It has no external network adapter or shared
-directories. The two control tests run without a disk. Go runs as PID 1.
+directories. The control and readiness tests run without a disk. Go runs as PID 1.
 The test exchanges authenticated status messages,
 requests shutdown and waits for the guest to power off. It never starts a
 container or uses the active Docker context.
@@ -48,8 +48,26 @@ by DNS must reach the local HTTP service and return its expected body.
 The second service must still respond after the first one closes.
 
 Only guest init exchanges these packets. It closes the sockets before
-starting any jobs. The test gives jobs no network access and publishes
-no ports on the host.
+starting any jobs. Jobs have no network access. Only the cold
+readiness test reserves a host loopback port.
+
+## Cold readiness
+
+Run `go test -tags enginevm -run '^TestColdReadiness$' -count=1 -v ./internal/engine/apple`
+with the diskless inputs above. Two concurrent requests enter the Go proxy
+handler in memory and reach a real temporary loopback port on the Mac.
+The test waits for both requests before starting the VM. The host returns
+204 only after the guest has completed its DNS and HTTP checks and reported two
+running jobs over the authenticated connection.
+
+The first VM loses its control connection. The second uses the same
+reserved port and shuts down normally. The proxy must return 502 while
+the route is offline between launches and after shutdown.
+
+The timer covers the first request through both local replies. It excludes
+building the guest and launcher. This measures readiness for the synthetic
+guest. The local reply carries no application data. No HTTP bytes cross
+the control channel.
 
 ## Guest processes
 
