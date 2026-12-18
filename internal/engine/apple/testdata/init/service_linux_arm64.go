@@ -2,15 +2,20 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
 const servicePort = 18080
@@ -20,9 +25,13 @@ const servicePort = 18080
 type service struct {
 	listener      net.Listener
 	client, probe int
+	extra         []int
+	address       netip.Addr
+	server        *http.Server
+	done          chan error
 }
 
-func newService(fd int, address netip.Addr) service {
+func newService(fd int, address netip.Addr, keep bool) service {
 	// Add one IPv4 address on the private loopback. No gateway or NIC.
 	set := func(op uintptr, ip [4]byte) {
 		req := struct {
@@ -53,7 +62,11 @@ func newService(fd int, address netip.Addr) service {
 	ln, err := net.FileListener(file)
 	check(file.Close())
 	check(err)
-	return service{ln, socket(), socket()}
+	s := service{listener: ln, client: socket(), probe: socket()}
+	if keep {
+		s.extra = []int{socket(), socket()}
+	}
+	return s
 }
 
 func (s service) deny(peer netip.Addr) {
@@ -64,37 +77,100 @@ func (s service) deny(peer netip.Addr) {
 	}
 }
 
-func (s service) verify(address netip.Addr, label string) {
-	server := &http.Server{
+func (s *service) verify(address netip.Addr, label string) {
+	s.address = address
+	s.server = &http.Server{
 		ReadTimeout: time.Second, WriteTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != "GET" || r.Host != "api" || r.RequestURI != "/ready" {
+			if r.Method != "GET" || r.Host != "api" {
 				http.NotFound(w, r)
 				return
 			}
-			io.WriteString(w, label)
+			if r.RequestURI == "/ready" {
+				io.WriteString(w, label)
+				return
+			}
+			if probe, ok := strings.CutPrefix(r.RequestURI, "/probe/"); ok && len(probe) == 32 {
+				io.WriteString(w, label+":"+probe)
+				return
+			}
+			http.NotFound(w, r)
 		}),
 	}
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(s.listener) }()
-	check(syscall.Connect(s.client, &syscall.SockaddrInet4{Addr: address.As4(), Port: servicePort}))
-	file := os.NewFile(uintptr(s.client), "guest-client")
-	c, err := net.FileConn(file)
+	s.done = make(chan error, 1)
+	go func() { s.done <- s.server.Serve(s.listener) }()
+	file := os.NewFile(uintptr(s.client), "direct")
+	body, err := s.get(context.Background(), file, "/ready")
 	check(file.Close())
 	check(err)
-	check(c.SetDeadline(time.Now().Add(time.Second)))
-	request, err := http.NewRequest(http.MethodGet, "http://api/ready", nil)
-	check(err)
-	request.Close = true
-	check(request.Write(c))
-	response, err := http.ReadResponse(bufio.NewReader(c), request)
-	check(err)
-	body, err := io.ReadAll(io.LimitReader(response.Body, 64))
-	check(err)
-	check(response.Body.Close())
-	check(c.Close())
-	check(server.Close())
-	if !errors.Is(<-done, http.ErrServerClosed) || response.StatusCode != http.StatusOK || string(body) != label {
+	if string(body) != label {
 		panic("incorrect service response")
 	}
+	if len(s.extra) == 0 {
+		check(s.close())
+	}
+}
+
+func (s *service) close() error {
+	if err := s.server.Close(); err != nil {
+		return err
+	}
+	if err := <-s.done; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, error) {
+	if err := syscall.Connect(int(file.Fd()), &syscall.SockaddrInet4{Addr: s.address.As4(), Port: servicePort}); err != nil {
+		return nil, err
+	}
+	c, err := net.FileConn(file)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://api"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Close = true
+	if err := request.Write(c); err != nil {
+		return nil, err
+	}
+	response, err := http.ReadResponse(bufio.NewReader(c), request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, errors.New("service refused request")
+	}
+	return io.ReadAll(io.LimitReader(response.Body, relay.Limit+1))
+}
+
+// Use only the two sockets created inside the verified service namespace.
+func (s *service) respond(ctx context.Context, link *relay.Link) error {
+	results := make(chan error, 2)
+	for i, fd := range s.extra {
+		go func() {
+			file := os.NewFile(uintptr(fd), "guest-client")
+			err := link.Respond(ctx, byte(i+1), func(ctx context.Context, probe []byte) ([]byte, error) {
+				if len(probe) != 32 {
+					return nil, relay.ErrProtocol
+				}
+				if _, err := hex.DecodeString(string(probe)); err != nil {
+					return nil, relay.ErrProtocol
+				}
+				return s.get(ctx, file, "/probe/"+string(probe))
+			})
+			results <- errors.Join(err, file.Close())
+		}()
+	}
+	return errors.Join(<-results, <-results, s.close())
 }

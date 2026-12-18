@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
 func check(err error) {
@@ -88,12 +90,27 @@ func main() {
 		check(os.MkdirAll(m.dir, 0755))
 		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
 	}
+	var app *service
+	var route relay.Route
+	var relayKey [32]byte
 	var projects *projectStore
 	if len(phase) != 0 {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
 	} else {
-		exerciseDiscovery()
+		input, err := os.ReadFile("/relay")
+		if err == nil {
+			check(os.Remove("/relay"))
+			if len(input) != 40 {
+				panic("invalid relay configuration")
+			}
+			copy(relayKey[:], input[:32])
+			route = relay.Route{Project: [32]byte{1}, Service: 1, Generation: binary.BigEndian.Uint64(input[32:])}
+			clear(input)
+		} else if !os.IsNotExist(err) {
+			check(err)
+		}
+		app = exerciseDiscovery(err == nil)
 	}
 	runtime.UnlockOSThread()
 	supervisor, e := guest.New(verifiedSample())
@@ -122,17 +139,42 @@ func main() {
 	if c == nil {
 		c = acceptHost()
 	}
+	var stream control.Stream = c
+	var link *relay.Link
+	if app != nil {
+		link, e = relay.Open(c, relay.Guest, route, relayKey)
+		clear(relayKey[:])
+		check(e)
+		stream = link
+	}
 	var running atomic.Uint32
 	running.Store(uint32(supervisor.Running()))
 	result := make(chan error, 1)
 	go func() {
-		result <- control.Serve(context.Background(), c, control.Key(key), func() control.Status {
+		var replies chan error
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := control.Serve(ctx, stream, control.Key(key), func() control.Status {
+			// The first status request authenticated the control peer.
+			if app != nil && replies == nil {
+				replies = make(chan error, 1)
+				go func() { replies <- app.respond(ctx, link) }()
+			}
 			var info syscall.Sysinfo_t
 			if syscall.Sysinfo(&info) != nil {
 				return control.Status{}
 			}
 			return control.Status{Running: running.Load(), MemoryBytes: (info.Totalram - info.Freeram) * uint64(info.Unit)}
 		})
+		cancel()
+		if app != nil {
+			if replies == nil {
+				err = relay.ErrProtocol
+			} else if replyErr := <-replies; replyErr != nil {
+				err = relay.ErrProtocol
+			}
+		}
+		result <- err
 	}()
 	for {
 		select {

@@ -47,28 +47,37 @@ other address must fail with no route. A request to the address returned
 by DNS must reach the local HTTP service and return its expected body.
 The second service must still respond after the first one closes.
 
-Only guest init exchanges these packets. It closes the sockets before
-starting any jobs. Jobs have no network access. Only the cold
-readiness test reserves two host loopback ports.
+Only guest init exchanges these packets. During the cold readiness test
+it keeps the second HTTP listener and two client sockets open for the
+host probes. The sockets stay in that namespace and close on exec. Jobs
+have no network access. Only this test reserves two host loopback ports.
 
 ## Cold readiness
 
 Run `go test -tags enginevm -run '^TestColdReadiness$' -count=1 -v ./internal/engine/apple`
 with the diskless inputs above. The proxy and service each reserve a temporary
-IPv4 loopback port on the Mac. An unknown host and a health check must
-leave the guest off. The first GET for the random test path triggers
-one launch. A second GET joins the pending launch. The host returns
-204 only after the guest has completed its DNS and HTTP checks and reported two
-running jobs over the authenticated connection.
+IPv4 loopback port on the Mac. An unknown host, a health check and a
+malformed probe must leave the guest off. The first GET for the random test path triggers
+one launch. A second GET joins the pending launch. Both wait for authenticated status
+with two running jobs. Each request carries a fresh random value.
+
+The host sends only the 32 hexadecimal characters of each probe through
+a separate slot on the existing VM connection. A fresh key in the
+temporary boot image protects the relay. The guest uses the address
+from its own DNS lookup and makes two GET requests to the second HTTP
+service. Each client must get 200 and a body with the correct service
+label and its own probe. The guest accepts no address, header or HTTP
+method from the host.
 
 The first VM loses its control connection. The second uses the same
 reserved port and shuts down normally. The proxy must return 502 while
 the route is offline between launches and after shutdown.
 
-The timer covers the first request through both local replies. It excludes
-building the guest and launcher. This measures readiness for the synthetic
-guest. The local reply carries no application data. No HTTP bytes cross
-the control channel.
+The timer covers the first request through both verified responses.
+It excludes building the guest and launcher. This measures a fixed
+request and response in the test VM. The lifecycle parser never reads
+HTTP data. The relay supports two bounded probes per launch. It cannot
+forward arbitrary application traffic or streaming bodies.
 
 ## Private file mount
 
