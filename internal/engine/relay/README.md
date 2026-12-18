@@ -1,0 +1,35 @@
+# Two calls on the guest connection
+
+This experiment carries the existing lifecycle stream and two bounded
+service calls on one private connection. A trusted supervisor must supply
+the same project, service slot and launch generation to each end. Give
+each connection an independent random 32-byte key. The host packs
+it into the private test initramfs for a single boot. Guest init removes
+the key file before launching jobs. The fixture powers off on disconnect.
+A replacement connection requires a new boot and key. Never reconnect
+with the same key or restore the running guest from a snapshot. Reusing
+a key would allow replay across connections.
+
+Use the host link with the control client and the guest link with the
+control server. After authentication, call slots 1 and 2 at most once
+each. Each guest handler owns one slot. A request or response holds 1
+to 126 bytes. There is no client-selected address or retry. A cancelled
+call consumes its slot. A late reply stays in that slot until teardown.
+Cancellation cannot undo work already admitted by the guest.
+
+Each fixed record contains the slot, length and padded bytes. AES-GCM
+authenticates the record and binds it to the route, direction and next
+sequence number. The lifecycle stream uses slot zero and retains its
+own handshake and frame checks. Each direction allows at most 2^31 minus one records per key.
+
+Each service slot buffers one message per direction. The reader never
+waits for a service consumer. A write in progress can delay control
+traffic by up to three seconds. A partial record, stalled control reader
+or blocked write has the same limit. A failed write or invalid record
+closes the connection. A quiet connection needs no polling. The guest waits until a request
+arrives, the caller cancels or the link closes. Only then does the
+three-second handler budget start for an admitted request. Handlers
+must honor cancellation and their deadline.
+
+This fixed exchange is for synthetic probes. It does not support general
+HTTP traffic, streaming, persistent connections or untrusted workloads.
