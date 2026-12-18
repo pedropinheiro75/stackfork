@@ -132,6 +132,19 @@ values after a normal shutdown. Only the temporary disk survives each boot.
 The test removes it at the end. This exercises guest interruption. It does
 not simulate loss of power to the host.
 
+The guest keeps a private launch record for each project outside its
+data mount. The first boot records one ready job. It leaves the second
+job in the starting state to simulate a lost readiness update. Recovery
+checks both owners and assigns new generations before either job starts.
+A late notification from the first boot must fail.
+
+Before a clean shutdown the supervisor records sleep for one project and
+a manual stop for the other. The next boot checks that both stay inactive.
+It exhausts the inodes on the disposable disk and the data blocks on a
+separate one-page tmpfs. Both failed updates must preserve the last
+committed record. It then frees the test allocations and explicitly
+starts both jobs to check their data.
+
 Each of the two long-running fixtures gets one directory on that disk,
 mounted at `/data` with `noexec`, `nosuid` and `nodev`. The fixtures write
 as different unprivileged users. Their IDs stay with the volumes even

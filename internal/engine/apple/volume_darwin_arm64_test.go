@@ -48,7 +48,7 @@ func TestGuestVolumeRecovery(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, "-q", "-t", "ext4", "-b", "4096", "-E", "lazy_itable_init=0,lazy_journal_init=0", "volume.img", "8192")
+	cmd := exec.CommandContext(ctx, tool, "-q", "-t", "ext4", "-b", "4096", "-N", "256", "-E", "lazy_itable_init=0,lazy_journal_init=0", "volume.img", "8192")
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "MKE2FS_CONFIG=" + config}
 	if out, err := cmd.CombinedOutput(); err != nil {

@@ -78,12 +78,14 @@ func main() {
 		check(os.MkdirAll(m.dir, 0755))
 		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
 	}
+	var projects *projectStore
 	if len(phase) != 0 {
 		exerciseDisk(string(phase))
+		projects = recoverProjects(string(phase))
 	}
 	supervisor, e := guest.New(verifiedSample())
 	check(e)
-	graceful, forced := exercise(supervisor, string(phase))
+	graceful, forced := exercise(supervisor, string(phase), projects)
 	fd, e := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	check(e)
 	defer syscall.Close(fd)
@@ -143,6 +145,9 @@ func main() {
 				fmt.Println("GUEST_INTERRUPT")
 				time.Sleep(time.Minute)
 				panic("forced stop timed out")
+			}
+			if projects != nil {
+				projects.stop()
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
