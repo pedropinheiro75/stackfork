@@ -24,6 +24,7 @@ import (
 // Only the probe reaches the guest. No client headers or destinations
 // pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
+	partial   bool
 	admitted  atomic.Uint32
 	link      *relay.Link
 	route     forward.Route
@@ -149,7 +150,11 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 	default:
 	}
 	close(g.ready)
-	for range 2 {
+	count := 2
+	if g.partial {
+		count = 1
+	}
+	for range count {
 		select {
 		case code := <-g.results:
 			if code == -1 {
@@ -162,10 +167,16 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 			t.Fatal(ctx.Err())
 		}
 	}
+	if g.partial {
+		return
+	}
 	t.Logf("generation %d, first request to both guest HTTP replies %s", g.route.Generation, time.Since(g.started))
 }
 
-func TestColdReadiness(t *testing.T) {
+func TestColdReadiness(t *testing.T)       { runCold(t, false) }
+func TestInterruptedResponse(t *testing.T) { runCold(t, true) }
+
+func runCold(t *testing.T, partial bool) {
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
 	port, err := forward.Reserve(service, 0)
 	if err != nil {
@@ -205,7 +216,7 @@ func TestColdReadiness(t *testing.T) {
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	for generation := uint64(1); generation <= 2; generation++ {
-		g := &readiness{
+		g := &readiness{partial: partial,
 			route:     forward.Route{Service: service, Generation: generation},
 			transport: transport, addr: addr.String(), wake: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),

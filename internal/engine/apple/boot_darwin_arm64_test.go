@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,7 +67,12 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	relayPath := filepath.Join(private, "relay")
 	if gate != nil {
 		rand.Read(relayKey[:])
-		must(os.WriteFile(relayPath, binary.BigEndian.AppendUint64(relayKey[:], gate.route.Generation), 0600))
+		config := binary.BigEndian.AppendUint64(relayKey[:], gate.route.Generation)
+		if gate.partial {
+			config = append(config, 1)
+		}
+		must(os.WriteFile(relayPath, config, 0600))
+		clear(config)
 		entries = append(entries, "relay")
 	}
 	entries = append(entries, sampleImage(t, private)...)
@@ -189,10 +195,27 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			gate.confirm(t, ctx)
 		}
 	}
+	if gate != nil && gate.partial {
+		select {
+		case code := <-gate.results:
+			t.Fatal("partial response ended before shutdown", code)
+		default:
+		}
+	}
 	if disconnect || phase == "interrupt" {
 		must(client.Close())
 	} else {
 		must(client.Shutdown(ctx))
+	}
+	if gate != nil && gate.partial {
+		select {
+		case code := <-gate.results:
+			if code != http.StatusBadGateway {
+				t.Fatal("unexpected interrupted status", code)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 	}
 	must(cmd.Wait())
 }

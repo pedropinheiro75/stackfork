@@ -79,6 +79,20 @@ request and response in the test VM. The lifecycle parser never reads
 HTTP data. The relay supports two bounded probes per launch. It cannot
 forward arbitrary application traffic or streaming bodies.
 
+## Shutdown during a response
+
+Run the tagged test `TestInterruptedResponse` with the same diskless
+inputs. The first guest handler promises eight bytes and flushes four.
+The second request can finish only after the guest client reads those
+four bytes. The host checks status while the first request is pending.
+It then drops the connection on the first boot and requests shutdown
+on the second.
+
+The interrupted request must return 502. The guest must observe a
+cancelled read and a client disconnect before it closes the HTTP server.
+A complete body, early EOF or read timeout fails the test. The partial
+body stays in the guest. The relay still carries only complete probes.
+
 ## Private file mount
 
 On diskless boots the host sends a public test marker over the existing
