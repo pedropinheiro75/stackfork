@@ -16,12 +16,13 @@ import (
 
 type endpoints struct {
 	server, client int
+	app            service
 }
 
 // A socket stays in the network namespace where it was created. Use
 // a fresh thread for setup and let Go retire it when the goroutine
 // exits still locked. Guest PID 1 never moves its calling thread.
-func isolatedLoopback() endpoints {
+func isolatedLoopback(ip netip.Addr) endpoints {
 	type setup struct {
 		pair    endpoints
 		failure any
@@ -63,7 +64,7 @@ func isolatedLoopback() endpoints {
 		check(syscall.Bind(server, addr))
 		client := open()
 		check(syscall.Connect(client, addr))
-		pair = endpoints{server, client}
+		pair = endpoints{server, client, newService(server, ip)}
 	}()
 	out := <-result
 	if out.failure != nil {
@@ -74,7 +75,8 @@ func isolatedLoopback() endpoints {
 
 // Always use the connected client inside this namespace. FileConn
 // duplicates the descriptor, so the resolver owns only its copy.
-func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.Addr) {
+func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.Addr) netip.Addr {
+	var resolved netip.Addr
 	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 		if network != "udp" {
 			return nil, errors.New("unsupported transport")
@@ -141,6 +143,7 @@ func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.A
 			if len(r.ips) != 1 || r.ips[0] != want {
 				panic("wrong resolver result")
 			}
+			resolved = r.ips[0]
 		} else {
 			var dns *net.DNSError
 			if len(r.ips) != 0 || !errors.As(r.err, &dns) || !dns.IsNotFound {
@@ -151,23 +154,27 @@ func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.A
 	// FileConn enabled non-blocking I/O on the shared open file.
 	// Restore the timeout behavior of subsequent raw socket checks.
 	check(syscall.SetNonblock(e.client, false))
+	return resolved
 }
 
 func exerciseDiscovery() {
 	before, err := os.Readlink("/proc/1/ns/net")
 	check(err)
-	a, b := isolatedLoopback(), isolatedLoopback()
+	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
+	a, b := isolatedLoopback(ipA), isolatedLoopback(ipB)
 	after, err := os.Readlink("/proc/1/ns/net")
 	check(err)
 	if syscall.Gettid() != 1 || before != after {
 		panic("guest leader changed namespace")
 	}
-	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
+
 	first, err := discovery.New(netip.MustParsePrefix("10.1.0.0/24"), map[string]netip.Addr{"api": ipA, "db": ipA})
 	check(err)
 	second, err := discovery.New(netip.MustParsePrefix("10.2.0.0/24"), map[string]netip.Addr{"api": ipB})
 	check(err)
-	a.lookup(first, "api", "ip4", ipA)
+	a.app.deny(ipB)
+	b.app.deny(ipA)
+	a.app.verify(a.lookup(first, "api", "ip4", ipA), "first")
 	var probe [1]byte
 	if _, _, err := syscall.Recvfrom(b.server, probe[:], syscall.MSG_DONTWAIT); err != syscall.EAGAIN {
 		panic("peer received foreign traffic")
@@ -185,7 +192,7 @@ func exerciseDiscovery() {
 		panic("unexpected response from retired listener")
 	}
 	check(syscall.Close(a.client))
-	b.lookup(second, "api", "ip4", ipB)
+	b.app.verify(b.lookup(second, "api", "ip4", ipB), "second")
 	b.lookup(second, "api", "ip6", netip.Addr{})
 	second.Retire()
 	check(syscall.Close(b.server))

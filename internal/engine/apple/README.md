@@ -41,10 +41,15 @@ test checks EDNS0 on the wire and the address returned to the caller.
 It also checks that an AAAA lookup for an IPv4-only service returns
 no address after its peer shuts down.
 
+Each namespace also has a private /32 address on its loopback interface.
+Both listen on TCP port 18080 at their own address. A connection to the
+other address must fail with no route. A request to the address returned
+by DNS must reach the local HTTP service and return its expected body.
+The second service must still respond after the first one closes.
+
 Only guest init exchanges these packets. It closes the sockets before
-starting any jobs. This checks loopback isolation and service lookup.
-It does not give jobs network access, route traffic to service addresses
-or publish ports on the host.
+starting any jobs. The test gives jobs no network access and publishes
+no ports on the host.
 
 ## Guest processes
 
