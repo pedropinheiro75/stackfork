@@ -114,7 +114,7 @@ unchanged. The control protocol has no launch operation.
 ## Volume recovery
 
 The optional recovery test needs a trusted local `mke2fs` executable
-and the six additional uncompressed modules in `volume_darwin_arm64_test.go`.
+and the eight additional uncompressed modules in `volume_darwin_arm64_test.go`.
 Use the same kernel package as above. The test formats a new 32 MiB file
 in its private directory. It accepts no existing disk path. Only the
 Linux guest mounts the filesystem.
@@ -134,8 +134,9 @@ the original values and advances its launch records.
 The fourth VM boots a new disk restored from the backup. It must see the
 generation saved before the third boot, both retained values and the
 sleep and stop records. The test checks the original disk and backup
-again after the fourth VM exits. It removes all three files at the end. This exercises guest interruption. It does
-not simulate loss of power to the host.
+again after the fourth VM exits. It removes all three files at the end.
+This exercises guest interruption. It does not simulate loss of power
+to the host.
 
 The guest keeps a private launch record for each project outside its
 data mount. The first boot records one ready job. It leaves the second
@@ -158,6 +159,13 @@ holds an exclusive directory lock until it removes the mount. The test
 requires a second attachment to fail and checks that a failed launch
 releases the lock.
 
-This test uses two fixed directories on a single filesystem. Both draw
-from the same free space. There are no per-volume quotas, user-selected
-paths or host shares.
+The two directories share one ext4 filesystem. Each owner has a hard
+limit of 128 KiB and 16 inodes. The supervisor sets these limits on the
+first boot and checks them on every boot. Each unprivileged job must hit
+both limits with a quota error. The first job leaves its block allocation
+in place across the forced stop. The second job must still write to its
+own volume before the first job frees that allocation on recovery.
+
+These are per-user quotas. They work here because one stable user owns
+each volume. They do not reserve space or cover shared owners. No host
+shares or user-selected paths are attached.
