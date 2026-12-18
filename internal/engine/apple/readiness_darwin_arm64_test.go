@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,14 +20,16 @@ import (
 // The local response reports boot readiness. No HTTP request bytes
 // or client-selected addresses travel over the control channel.
 type readiness struct {
-	admitted atomic.Uint32
-	route    forward.Route
-	proxy    http.Handler
-	path     string
-	started  time.Time
-	pending  chan struct{}
-	ready    chan struct{}
-	results  chan int
+	admitted  atomic.Uint32
+	route     forward.Route
+	transport *http.Transport
+	addr      string
+	path      string
+	started   time.Time
+	wake      chan struct{}
+	pending   chan struct{}
+	ready     chan struct{}
+	results   chan int
 }
 
 func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) {
@@ -46,7 +47,11 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	if r.Method != "GET" || r.Host != "api.localhost" || r.RequestURI != g.path || r.Body != http.NoBody {
 		return
 	}
-	if g.admitted.Add(1) > 2 {
+	switch g.admitted.Add(1) {
+	case 1:
+		close(g.wake)
+	case 2:
+	default:
 		return
 	}
 	select {
@@ -62,33 +67,52 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	}
 }
 
-func (g *readiness) get(ctx context.Context) int {
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, g.path, nil)
-	req.Host = "api.localhost"
-	w := httptest.NewRecorder()
-	g.proxy.ServeHTTP(w, req)
-	return w.Code
+func (g *readiness) get(ctx context.Context, host, path string) int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+g.addr+path, nil)
+	if err != nil {
+		return 0
+	}
+	req.Host = host
+	res, err := g.transport.RoundTrip(req)
+	if err != nil {
+		return 0
+	}
+	res.Body.Close()
+	return res.StatusCode
 }
 
 func (g *readiness) request(t *testing.T, ctx context.Context) {
 	t.Helper()
-	g.started = time.Now()
-	for range 2 {
-		go func() { g.results <- g.get(ctx) }()
+	if g.get(ctx, "other.localhost", g.path) != http.StatusNotFound ||
+		g.get(ctx, "api.localhost", "/health") != http.StatusBadGateway || g.admitted.Load() != 0 {
+		t.Fatal("unrelated request reached the launch gate")
 	}
-	for range 2 {
-		select {
-		case <-g.pending:
-		case code := <-g.results:
-			t.Fatalf("response before boot: %d", code)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
+	g.started = time.Now()
+	get := func() { g.results <- g.get(ctx, "api.localhost", g.path) }
+	go get()
+	select {
+	case <-g.wake:
+		// The first request alone must trigger the launch. Add a second
+		// while the first is pending to exercise concurrent admission.
+		go get()
+	case code := <-g.results:
+		t.Fatalf("response before launch: %d", code)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }
 
 func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 	t.Helper()
+	for range 2 {
+		select {
+		case <-g.pending:
+		case code := <-g.results:
+			t.Fatalf("request failed during launch: %d", code)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
 	select {
 	case code := <-g.results:
 		t.Fatalf("response before readiness: %d", code)
@@ -121,18 +145,40 @@ func TestColdReadiness(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	h, err := proxy.HostHandler(8080, []proxy.Route{{Hostname: "api.localhost", Target: port.Address()}})
+	listener, err := proxy.ListenLoopback(0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer listener.Close()
+	addr := listener.Addr().(*net.TCPAddr)
+	if addr.IP.String() != "127.0.0.1" {
+		t.Fatal("unexpected proxy address")
+	}
+	h, err := proxy.HostHandler(addr.Port, []proxy.Route{{Hostname: "api.localhost", Target: port.Address()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 2 * time.Second, IdleTimeout: 2 * time.Second}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	defer func() {
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := <-done; err != http.ErrServerClosed {
+			t.Error(err)
+		}
+	}()
+	transport := &http.Transport{DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
 	for generation := uint64(1); generation <= 2; generation++ {
 		g := &readiness{
-			route: forward.Route{Service: service, Generation: generation},
-			proxy: h, path: "/" + rand.Text(),
+			route:     forward.Route{Service: service, Generation: generation},
+			transport: transport, addr: addr.String(), wake: make(chan struct{}), path: "/" + rand.Text(),
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
 		before, stop := context.WithTimeout(t.Context(), 3*time.Second)
-		initial := g.get(before)
+		initial := g.get(before, "api.localhost", g.path)
 		stop()
 		if initial != http.StatusBadGateway {
 			t.Fatal("unpublished service answered", initial)
@@ -147,7 +193,7 @@ func TestColdReadiness(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		code := g.get(ctx)
+		code := g.get(ctx, "api.localhost", g.path)
 		cancel()
 		if code != http.StatusBadGateway {
 			t.Fatal("unexpected offline status", code)

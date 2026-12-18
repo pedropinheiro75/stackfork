@@ -49,14 +49,15 @@ The second service must still respond after the first one closes.
 
 Only guest init exchanges these packets. It closes the sockets before
 starting any jobs. Jobs have no network access. Only the cold
-readiness test reserves a host loopback port.
+readiness test reserves two host loopback ports.
 
 ## Cold readiness
 
 Run `go test -tags enginevm -run '^TestColdReadiness$' -count=1 -v ./internal/engine/apple`
-with the diskless inputs above. Two concurrent requests enter the Go proxy
-handler in memory and reach a real temporary loopback port on the Mac.
-The test waits for both requests before starting the VM. The host returns
+with the diskless inputs above. The proxy and service each reserve a temporary
+IPv4 loopback port on the Mac. An unknown host and a health check must
+leave the guest off. The first GET for the random test path triggers
+one launch. A second GET joins the pending launch. The host returns
 204 only after the guest has completed its DNS and HTTP checks and reported two
 running jobs over the authenticated connection.
 
