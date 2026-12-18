@@ -68,8 +68,8 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	if gate != nil {
 		rand.Read(relayKey[:])
 		config := binary.BigEndian.AppendUint64(relayKey[:], gate.route.Generation)
-		if gate.partial {
-			config = append(config, 1)
+		if gate.partial != 0 {
+			config = append(config, gate.partial)
 		}
 		must(os.WriteFile(relayPath, config, 0600))
 		clear(config)
@@ -195,10 +195,10 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			gate.confirm(t, ctx)
 		}
 	}
-	if gate != nil && gate.partial {
+	if gate != nil && gate.partial != 0 {
 		select {
 		case code := <-gate.results:
-			t.Fatal("partial response ended before shutdown", code)
+			t.Fatal("partial exchange ended before shutdown", code)
 		default:
 		}
 	}
@@ -207,7 +207,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	} else {
 		must(client.Shutdown(ctx))
 	}
-	if gate != nil && gate.partial {
+	if gate != nil && gate.partial != 0 {
 		select {
 		case code := <-gate.results:
 			if code != http.StatusBadGateway {

@@ -98,10 +98,13 @@ func main() {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
 	} else {
+		var partial byte
 		input, err := os.ReadFile("/relay")
 		if err == nil {
 			check(os.Remove("/relay"))
-			if len(input) != 40 && !(len(input) == 41 && input[40] == 1) {
+			if len(input) == 41 && (input[40] == 1 || input[40] == 2) {
+				partial = input[40]
+			} else if len(input) != 40 {
 				panic("invalid relay configuration")
 			}
 			copy(relayKey[:], input[:32])
@@ -110,7 +113,7 @@ func main() {
 		} else if !os.IsNotExist(err) {
 			check(err)
 		}
-		app = exerciseDiscovery(err == nil, len(input) == 41)
+		app = exerciseDiscovery(err == nil, partial)
 	}
 	runtime.UnlockOSThread()
 	supervisor, e := guest.New(verifiedSample())

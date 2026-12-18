@@ -23,7 +23,7 @@ const servicePort = 18080
 // Sockets keep the namespace of the thread that created them. Only
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
-	pause         *pausedResponse
+	pause         *pausedExchange
 	listener      net.Listener
 	client, probe int
 	extra         []int
@@ -83,6 +83,10 @@ func (s *service) verify(address netip.Addr, label string) {
 	s.server = &http.Server{
 		ReadTimeout: time.Second, WriteTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.pause != nil && s.pause.upload && r.Method == "POST" && r.Host == "api" && r.RequestURI == "/upload" {
+				s.pause.receiveUpload(r)
+				return
+			}
 			if r.Method != "GET" || r.Host != "api" {
 				http.NotFound(w, r)
 				return
@@ -139,6 +143,9 @@ func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, 
 	defer stop()
 	if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
 		return nil, err
+	}
+	if path == "/partial" && s.pause.upload {
+		return nil, s.pause.sendUpload(ctx, c)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://api"+path, nil)
 	if err != nil {
