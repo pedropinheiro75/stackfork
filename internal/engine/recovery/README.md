@@ -29,3 +29,25 @@ restored disks from old writers and outstanding requests.
 Run `go test -race ./internal/engine/recovery` on macOS or Linux.
 The Apple silicon volume test also checks guest interruption and a full
 filesystem. These records do not track host processes or live containers.
+
+## Offline disk copies
+
+1. Stop the guest cleanly and wait for the launcher to exit. Exclude
+   writers and keep both directories private and stable.
+2. Call `InspectDisk` on the detached disk. Keep the size and SHA-256
+   separately from the backup in trusted storage.
+3. Use `CopyDisk` to make a backup at a new path. To restore, call it
+   again with the same expected identity and another unused path.
+4. Check the restored file with `InspectDisk` before boot. Isolate it
+   from the original VM and outstanding requests.
+
+Use private regular files with mode 0600 and a destination directory
+with mode 0700. The filesystem must support hard links and directory
+sync. Allow space for the full image, including sparse regions. A copy
+error can leave a published file if the last directory sync fails.
+Check the file before deciding whether to use it. An interrupted copy
+can leave a temporary file whose name starts with `.disk-`.
+
+This is an internal helper for a detached guest disk. It does not
+quiesce a VM, encrypt data, establish publisher trust or provide live
+snapshots. A digest from an untrusted backup cannot establish integrity.

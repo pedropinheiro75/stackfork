@@ -59,12 +59,17 @@ func recoverProjects(phase string) *projectStore {
 				panic("accepted stale readiness")
 			}
 			p.records[v] = current
-		case "verify":
+		case "verify", "restore":
 			r, err := store.Recover(k)
 			check(err)
 			want := recovery.Sleeping
 			if v == guest.VolumeB {
 				want = recovery.Stopped
+			}
+			// The source and the backup must both begin at the generation
+			// committed by the recovery boot, before either explicit start.
+			if r.Generation != 3 {
+				panic("unexpected restored generation")
 			}
 			if r.Phase != want {
 				panic("unexpected automatic restart")
@@ -74,8 +79,10 @@ func recoverProjects(phase string) *projectStore {
 			panic("unknown recovery phase")
 		}
 	}
-	if phase == "verify" {
-		p.fullDisk()
+	if phase == "verify" || phase == "restore" {
+		if phase == "verify" {
+			p.fullDisk()
+		}
 		// Both records stayed inactive. Explicit starts let the children
 		// verify the application data after the clean shutdown.
 		p.update(guest.VolumeA, recovery.Starting)

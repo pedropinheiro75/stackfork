@@ -73,7 +73,7 @@ func exerciseData(mode, phase string) {
 			syncDir(dir)
 			stage(dir, "second")
 			commit(dir)
-		case "verify":
+		case "verify", "restore":
 			expect(dir+"/value", "second")
 		default:
 			panic("unknown volume phase")

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
 
 var diskModules = map[string]string{
@@ -54,12 +56,48 @@ func TestGuestVolumeRecovery(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("format test image: %v: %s", err, out)
 	}
-	for _, phase := range []string{"interrupt", "recover", "verify"} {
-		info, err := os.Lstat(disk)
+	run := func(path, phase string) {
+		t.Helper()
+		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Size() != 32<<20 {
 			t.Fatal("invalid temporary disk")
 		}
 		t.Log(phase)
-		boot(t, false, disk, phase)
+		boot(t, false, path, phase)
+	}
+	run(disk, "interrupt")
+	run(disk, "recover")
+
+	// The launcher has exited and the guest unmounted the disk. Keep
+	// the identity outside the backup and let the source move ahead.
+	inspect := func(path string) recovery.Disk {
+		t.Helper()
+		id, err := recovery.InspectDisk(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	pin := inspect(disk)
+	backup := filepath.Join(dir, "snapshot")
+	if err := recovery.CopyDisk(t.Context(), disk, backup, pin); err != nil {
+		t.Fatal(err)
+	}
+	run(disk, "verify")
+	advanced := inspect(disk)
+	if advanced == pin {
+		t.Fatal("source disk did not advance")
+	}
+
+	restored := filepath.Join(dir, "restored.img")
+	if err := recovery.CopyDisk(t.Context(), backup, restored, pin); err != nil {
+		t.Fatal(err)
+	}
+	if inspect(restored) != pin {
+		t.Fatal("restored bytes differ")
+	}
+	run(restored, "restore")
+	if inspect(backup) != pin || inspect(disk) != advanced {
+		t.Fatal("booting the restored disk changed the source or backup")
 	}
 }
