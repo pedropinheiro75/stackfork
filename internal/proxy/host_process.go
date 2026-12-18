@@ -152,7 +152,7 @@ func ServeHost(base, generation string) error {
 	if err != nil {
 		return err
 	}
-	ln, err := listenHost(cfg.Port, net.DialTimeout)
+	ln, err := ListenLoopback(cfg.Port)
 	if err != nil {
 		state.WritePrivate(hostAck(base), "error-"+generation)
 		return err
@@ -228,6 +228,19 @@ func ServeHost(base, generation string) error {
 			}
 		}
 	}
+}
+
+// ListenLoopback reserves an exclusive IPv4 loopback listener. Port zero
+// asks the kernel to select an available port.
+func ListenLoopback(port int) (net.Listener, error) {
+	if port < 0 || port > 65535 {
+		return nil, errors.New("invalid loopback port")
+	}
+	if port == 0 {
+		lc := net.ListenConfig{Control: exclusiveBind}
+		return lc.Listen(context.Background(), "tcp4", HostTarget("host", 0))
+	}
+	return listenHost(port, net.DialTimeout)
 }
 
 // A successful loopback connection also detects an existing wildcard
