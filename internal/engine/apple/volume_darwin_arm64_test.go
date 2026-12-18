@@ -18,6 +18,8 @@ var diskModules = map[string]string{
 	"mbcache.ko":        "c71accfa8faf6a56dc8123f0ca29ae20165dcf6589de30bd86a20caa3c1a0599",
 	"jbd2.ko":           "e7a3b140c33f7e4d7b662a22f6734443d51a0a7517268fe6174a9a9553399946",
 	"crc32c_generic.ko": "2415214bead87252188fc0b352bf3f5bdd6c41b7dade1d7ce4a8ff00fd21824e",
+	"quota_tree.ko":     "bb514de26c1e83953a04d862992c7215ffd87d8aa3d90a9a49f5c7ea08afbecf",
+	"quota_v2.ko":       "61221524cc7dfc83c8c9d1cfad22de0877beaa5b2eb2689ffde133945fd7b2f0",
 	"ext4.ko":           "8b133b63ab70b2f68063634fff4d5916dd2bba874eb5845a32642878276d1381",
 	"virtio_blk.ko":     "186ff9b51253bb4987e92155c2700122ce88e211424dc7aab75d7beb32e30907",
 }
@@ -45,7 +47,7 @@ func TestGuestVolumeRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := filepath.Join(dir, "mke2fs.conf")
-	if err := os.WriteFile(config, []byte("[fs_types]\n ext4 = {\n features = has_journal,extent,filetype\n }\n"), 0600); err != nil {
+	if err := os.WriteFile(config, []byte("[fs_types]\n ext4 = {\n features = has_journal,extent,filetype,quota\n }\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

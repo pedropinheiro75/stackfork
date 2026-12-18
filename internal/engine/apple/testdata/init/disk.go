@@ -29,12 +29,13 @@ func exerciseDisk(phase string) {
 		panic("unexpected disk size")
 	}
 	check(os.Mkdir("/volumes", 0700))
-	check(syscall.Mount("/dev/vda", "/volumes", "ext4", syscall.MS_NOEXEC|syscall.MS_NODEV|syscall.MS_NOSUID, ""))
+	check(syscall.Mount("/dev/vda", "/volumes", "ext4", syscall.MS_NOEXEC|syscall.MS_NODEV|syscall.MS_NOSUID, "usrquota"))
 	if phase == "interrupt" {
 		check(guest.VolumeA.Create())
 		check(guest.VolumeB.Create())
 		syncDir("/volumes")
 	}
+	volumeLimits(phase == "interrupt")
 }
 
 // Only unprivileged children read or write the application data.
@@ -52,6 +53,14 @@ func exerciseData(mode, phase string) {
 	if fs.Flags&required != required {
 		panic("unsafe data mount")
 	}
+	if phase == "recover" && mode == "graceful" {
+		// The other job has already written under its own limits while
+		// this owner still has no room for another block.
+		checkRetainedLimit()
+	}
+	if phase != "interrupt" || mode != "graceful" {
+		exerciseLimits(false)
+	}
 	if mode == "forced" {
 		if phase == "interrupt" {
 			stage(dir, "other")
@@ -65,6 +74,7 @@ func exerciseData(mode, phase string) {
 			commit(dir)
 			// The launcher will force-stop this VM before the rename.
 			stage(dir, "partial")
+			exerciseLimits(true)
 			return
 		case "recover":
 			expect(dir+"/value", "first")

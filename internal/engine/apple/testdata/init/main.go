@@ -54,7 +54,7 @@ func main() {
 	modules := []string{"overlay", "virtio-rng", "vsock", "vmw_vsock_virtio_transport_common", "vmw_vsock_virtio_transport"}
 	phase, err := os.ReadFile("/phase")
 	if err == nil {
-		modules = append(modules, "crc16", "mbcache", "jbd2", "crc32c_generic", "ext4", "virtio_blk")
+		modules = append(modules, "crc16", "mbcache", "jbd2", "crc32c_generic", "quota_tree", "quota_v2", "ext4", "virtio_blk")
 	} else if !os.IsNotExist(err) {
 		check(err)
 	}
