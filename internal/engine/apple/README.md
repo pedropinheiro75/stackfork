@@ -122,14 +122,19 @@ Linux guest mounts the filesystem.
 1. Set `STACKFORK_VM_INPUTS` to the directory with the kernel and modules.
 2. Set `STACKFORK_VM_MKE2FS` to the absolute path of the trusted tool.
 3. Run `go test -tags enginevm -run '^TestGuestVolumeRecovery$' -count=1 -v ./internal/engine/apple`.
-   Check for all three phases. The test skips if the tool variable is unset.
+   Check for interrupt, recover, verify and restore. The test skips if the tool variable is unset.
 
 The first VM writes two independent values to ext4. It syncs a replacement
 file, then the launcher forcibly stops the VM before the rename. The second
 VM checks the last committed values and the interrupted write. It removes
-the incomplete replacement and commits a new one. The third VM checks both
-values after a normal shutdown. Only the temporary disk survives each boot.
-The test removes it at the end. This exercises guest interruption. It does
+the incomplete replacement and commits a new one. After a clean shutdown,
+the host saves a verified copy of the detached disk. The third VM checks
+the original values and advances its launch records.
+
+The fourth VM boots a new disk restored from the backup. It must see the
+generation saved before the third boot, both retained values and the
+sleep and stop records. The test checks the original disk and backup
+again after the fourth VM exits. It removes all three files at the end. This exercises guest interruption. It does
 not simulate loss of power to the host.
 
 The guest keeps a private launch record for each project outside its
