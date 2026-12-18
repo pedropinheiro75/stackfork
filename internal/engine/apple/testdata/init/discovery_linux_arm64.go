@@ -1,11 +1,14 @@
 package main
 
 import (
-	"bytes"
+	"context"
+	"errors"
+	"net"
 	"net/netip"
 	"os"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/discovery"
@@ -69,36 +72,85 @@ func isolatedLoopback() endpoints {
 	return out.pair
 }
 
-func (e endpoints) lookup(z *discovery.Zone, label string, want netip.Addr) {
-	q := []byte{0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, byte(len(label))}
-	q = append(q, label...)
-	q = append(q, 0, 0, 1, 0, 1)
-	// Empty EDNS0 record, as sent by the Go resolver.
-	q = append(q, 0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0)
-	check(syscall.Sendto(e.client, q, 0, nil))
-	var packet [512]byte
+// Always use the connected client inside this namespace. FileConn
+// duplicates the descriptor, so the resolver owns only its copy.
+func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.Addr) {
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "udp" {
+			return nil, errors.New("unsupported transport")
+		}
+		fd, err := syscall.Dup(e.client)
+		if err != nil {
+			return nil, err
+		}
+		syscall.CloseOnExec(fd)
+		f := os.NewFile(uintptr(fd), "guest-dns")
+		defer f.Close()
+		return net.FileConn(f)
+	}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	type result struct {
+		ips []netip.Addr
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ips, err := resolver.LookupNetIP(ctx, network, label+".")
+		done <- result{ips, err}
+	}()
+	var packet [1232]byte
 	n, peer, err := syscall.Recvfrom(e.server, packet[:], 0)
 	check(err)
-	if !bytes.Equal(packet[:n], q) {
-		panic("wrong service question")
+	// The Go resolver sends one uncompressed label and an empty OPT.
+	kind := byte(1)
+	if network == "ip6" {
+		kind = 28
+	}
+	end := 13 + len(label)
+	if n != end+5+11 || int(packet[12]) != len(label) || string(packet[13:end]) != label || packet[end+2] != kind {
+		panic("unexpected resolver question")
+	}
+	if packet[11] != 1 || packet[n-9] != 41 {
+		panic("missing resolver OPT")
 	}
 	reply := z.Answer(packet[:n])
 	if reply == nil {
-		panic("missing service reply")
+		panic("no resolver answer")
 	}
-	check(syscall.Sendto(e.server, reply, 0, peer))
-	n, _, err = syscall.Recvfrom(e.client, packet[:], 0)
-	check(err)
-	if !bytes.Equal(packet[:n], reply) {
-		panic("wrong service reply")
+	if len(reply) < 23 || reply[11] != 1 || reply[len(reply)-9] != 41 {
+		panic("missing response OPT")
 	}
 	if !want.IsValid() {
-		if len(reply) != len(q) || reply[3] != 3 {
-			panic("foreign service visible")
+		rcode := byte(0)
+		if network == "ip4" {
+			rcode = 3
 		}
-	} else if len(reply) != len(q)+16 || !bytes.Equal(reply[len(reply)-15:len(reply)-11], want.AsSlice()) {
-		panic("wrong service address")
+		if reply[3]&15 != rcode || reply[7] != 0 {
+			panic("unexpected negative reply")
+		}
 	}
+	check(syscall.Sendto(e.server, reply, 0, peer))
+	select {
+	case <-ctx.Done():
+		panic("resolver timed out")
+	case r := <-done:
+		if want.IsValid() {
+			check(r.err)
+			if len(r.ips) != 1 || r.ips[0] != want {
+				panic("wrong resolver result")
+			}
+		} else {
+			var dns *net.DNSError
+			if len(r.ips) != 0 || !errors.As(r.err, &dns) || !dns.IsNotFound {
+				panic("invalid negative result")
+			}
+		}
+	}
+	// FileConn enabled non-blocking I/O on the shared open file.
+	// Restore the timeout behavior of subsequent raw socket checks.
+	check(syscall.SetNonblock(e.client, false))
 }
 
 func exerciseDiscovery() {
@@ -115,14 +167,14 @@ func exerciseDiscovery() {
 	check(err)
 	second, err := discovery.New(netip.MustParsePrefix("10.2.0.0/24"), map[string]netip.Addr{"api": ipB})
 	check(err)
-	a.lookup(first, "api", ipA)
+	a.lookup(first, "api", "ip4", ipA)
 	var probe [1]byte
 	if _, _, err := syscall.Recvfrom(b.server, probe[:], syscall.MSG_DONTWAIT); err != syscall.EAGAIN {
 		panic("peer received foreign traffic")
 	}
-	b.lookup(second, "api", ipB)
-	a.lookup(first, "db", ipA)
-	b.lookup(second, "db", netip.Addr{})
+	b.lookup(second, "api", "ip4", ipB)
+	a.lookup(first, "db", "ip4", ipA)
+	b.lookup(second, "db", "ip4", netip.Addr{})
 	first.Retire()
 	check(syscall.Close(a.server))
 	// With no listener left in A, a connected UDP client must get a
@@ -133,7 +185,8 @@ func exerciseDiscovery() {
 		panic("unexpected response from retired listener")
 	}
 	check(syscall.Close(a.client))
-	b.lookup(second, "api", ipB)
+	b.lookup(second, "api", "ip4", ipB)
+	b.lookup(second, "api", "ip6", netip.Addr{})
 	second.Retire()
 	check(syscall.Close(b.server))
 	check(syscall.Close(b.client))

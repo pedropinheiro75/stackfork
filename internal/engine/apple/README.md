@@ -36,6 +36,11 @@ address. A name registered in only one zone must be absent in the
 other. After the first listener closes, its client must get a port
 error while the second zone still answers.
 
+Guest init runs the Go resolver over each connected UDP client. The
+test checks EDNS0 on the wire and the address returned to the caller.
+It also checks that an AAAA lookup for an IPv4-only service returns
+no address after its peer shuts down.
+
 Only guest init exchanges these packets. It closes the sockets before
 starting any jobs. This checks loopback isolation and service lookup.
 It does not give jobs network access, route traffic to service addresses
