@@ -16,8 +16,9 @@ STACKFORK_VM_INPUTS="$input_dir" go test -tags enginevm -count=1 -v ./internal/e
 ```
 
 The guest has two virtual CPUs, 512 MiB of RAM, a console, entropy and one
-virtio socket device. It has no network or shared directories. The two control tests run
-without a disk. Go runs as PID 1. The test exchanges authenticated status messages,
+virtio socket device. It has no external network adapter or shared
+directories. The two control tests run without a disk. Go runs as PID 1.
+The test exchanges authenticated status messages,
 requests shutdown and waits for the guest to power off. It never starts a
 container or uses the active Docker context.
 
@@ -25,6 +26,20 @@ The throwaway initramfs contains a random key used only for this run.
 The test removes the initramfs as soon as the first status reply arrives.
 A forced termination of the test process can leave its private temporary
 directory behind. This delivery method is suitable for disposable tests only.
+
+## Isolated service discovery
+
+On diskless boots, guest init first creates two temporary network
+namespaces. Each binds a UDP socket to 127.0.0.1 on port 1053 inside
+its own namespace and resolves the same service name to a different
+address. A name registered in only one zone must be absent in the
+other. After the first listener closes, its client must get a port
+error while the second zone still answers.
+
+Only guest init exchanges these packets. It closes the sockets before
+starting any jobs. This checks loopback isolation and service lookup.
+It does not give jobs network access, route traffic to service addresses
+or publish ports on the host.
 
 ## Guest processes
 
