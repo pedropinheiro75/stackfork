@@ -71,6 +71,10 @@ func (s *Supervisor) Running() int              { return len(s.children) }
 // Start places a built-in fixture in its group at clone time. The only
 // extra descriptor is a one-way readiness pipe. No host command is accepted.
 func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Volume) (*Child, error) {
+	return s.start(mode, budget, ready, volume, nil)
+}
+
+func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte) (*Child, error) {
 	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
 		return nil, errors.New("cannot start guest process")
 	}
@@ -92,7 +96,7 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Vo
 		return nil, err
 	}
 	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
-	pid, err := child.launch(mode, ready, volume)
+	pid, err := child.launch(mode, ready, volume, secret)
 	if err != nil {
 		// The process never started, so no budget was deducted.
 		child.budget = Budget{}
@@ -108,7 +112,7 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Vo
 	return child, nil
 }
 
-func (c *Child) launch(mode string, ready *os.File, volume Volume) (int, error) {
+func (c *Child) launch(mode string, ready *os.File, volume Volume, secret []byte) (int, error) {
 	for name, value := range map[string]string{
 		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
 		"memory.max":       fmt.Sprint(c.budget.Memory),
@@ -141,6 +145,11 @@ func (c *Child) launch(mode string, ready *os.File, volume Volume) (int, error) 
 	if volume != NoVolume {
 		c.UID, err = c.fs.attach(volume)
 		if err != nil {
+			return 0, err
+		}
+	}
+	if secret != nil {
+		if err := c.fs.installSecret(c.UID, secret); err != nil {
 			return 0, err
 		}
 	}

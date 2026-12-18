@@ -46,6 +46,7 @@ func fixture(mode string) {
 		mode = "pressure"
 	}
 	exerciseData(mode, phase)
+	checkSecret(mode == "graceful" && phase == "")
 	if mode == "orphan" {
 		_, err := syscall.Write(3, []byte{1})
 		check(err)
@@ -161,7 +162,14 @@ func exercise(s *guest.Supervisor, phase string, projects *projectStore) (*guest
 				mode += ":" + phase
 			}
 		}
-		c, err := s.Start(mode, budget, w, volume)
+		var c *guest.Child
+		if mode == "graceful" && phase == "" {
+			value := []byte(fixtureMarker)
+			c, err = s.StartWithSecret(mode, budget, w, value)
+			assertCleared(value)
+		} else {
+			c, err = s.Start(mode, budget, w, volume)
+		}
 		w.Close()
 		check(err)
 		check(r.SetReadDeadline(time.Now().Add(time.Second)))
@@ -177,6 +185,24 @@ func exercise(s *guest.Supervisor, phase string, projects *projectStore) (*guest
 			projects.update(volume, recovery.Ready)
 		}
 		return c
+	}
+	if phase == "" {
+		for _, value := range [][]byte{nil, make([]byte, 4097)} {
+			if len(value) > 0 {
+				value[0] = 1
+			}
+			if _, err := s.StartWithSecret("forced", budget, os.Stdout, value); !errors.Is(err, syscall.EINVAL) {
+				panic("unexpected secret launch result")
+			}
+			assertCleared(value)
+			assertEmpty()
+		}
+		value := []byte(fixtureMarker)
+		if _, err := s.StartWithSecret("bad\x00arg", budget, os.Stdout, value); !errors.Is(err, syscall.EINVAL) {
+			panic("invalid secret launch succeeded")
+		}
+		assertCleared(value)
+		assertEmpty()
 	}
 	// Invalid exec input must roll back the partially configured group.
 	if _, err := s.Start("bad\x00arg", budget, os.Stdout, guest.NoVolume); err == nil {

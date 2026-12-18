@@ -45,6 +45,7 @@ func prepareBase(sample []byte) error {
 }
 
 type jobRoot struct {
+	secret          secretMount
 	dir             string
 	lease           *os.File
 	attached        bool
@@ -80,6 +81,9 @@ func (r *jobRoot) mount() error {
 func (r *jobRoot) close() error {
 	if r.dir == "" {
 		return nil
+	}
+	if err := r.secret.close(); err != nil {
+		return err
 	}
 	if r.attached {
 		if err := syscall.Unmount(r.path()+"/data", 0); err != nil {

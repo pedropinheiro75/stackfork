@@ -69,6 +69,20 @@ building the guest and launcher. This measures readiness for the synthetic
 guest. The local reply carries no application data. No HTTP bytes cross
 the control channel.
 
+## Private file mount
+
+On diskless boots, guest init gives one job a public test marker at
+`/run/secrets/sample`. The file lives on a separate tmpfs with swap
+disabled. The job sees a read-only bind mount with `nodev`, `nosuid`
+and `noexec`. The test checks file ownership, mode and contents. Other
+jobs must see no file. The supervisor clears the input buffer on return
+and unlinks the file during cleanup, including after a failed launch.
+
+This checks the last step of file delivery in a trusted guest. The
+fixture uses no credentials or host input. It does not authorize a job,
+encrypt transport, prevent an authorized reader from copying the file
+or guarantee secure erasure.
+
 ## Guest processes
 
 Use the same inputs to run both shutdown paths.
