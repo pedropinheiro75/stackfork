@@ -141,7 +141,7 @@ func assertEmpty() {
 	}
 }
 
-func exercise(s *guest.Supervisor, phase string, projects *projectStore) (*guest.Child, *guest.Child) {
+func exercise(s *guest.Supervisor, phase string, projects *projectStore, request func(func([]byte) error) error) (*guest.Child, *guest.Child) {
 	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
 	start := func(mode string) *guest.Child {
 		r, w, err := os.Pipe()
@@ -164,9 +164,12 @@ func exercise(s *guest.Supervisor, phase string, projects *projectStore) (*guest
 		}
 		var c *guest.Child
 		if mode == "graceful" && phase == "" {
-			value := []byte(fixtureMarker)
-			c, err = s.StartWithSecret(mode, budget, w, value)
-			assertCleared(value)
+			err = request(func(value []byte) error {
+				var launchErr error
+				c, launchErr = s.StartWithSecret(mode, budget, w, value)
+				assertCleared(value)
+				return launchErr
+			})
 		} else {
 			c, err = s.Start(mode, budget, w, volume)
 		}

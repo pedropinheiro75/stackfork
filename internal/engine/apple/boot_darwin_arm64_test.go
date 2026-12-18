@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 )
 
@@ -51,6 +52,13 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	}
 	must(os.Chmod(private, 0700))
 	entries := []string{"init", "boot-key"}
+	var keys delivery.Keys
+	fileKeyPath := filepath.Join(private, "file-keys")
+	if disk == "" {
+		keys = delivery.NewKeys()
+		must(os.WriteFile(fileKeyPath, keys[:], 0600))
+		entries = append(entries, "file-keys")
+	}
 	entries = append(entries, sampleImage(t, private)...)
 	required := maps.Clone(inputs)
 	if disk != "" {
@@ -102,6 +110,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	must(archive.Close())
 	must(err)
 	must(os.Remove(keyPath))
+	if disk == "" {
+		must(os.Remove(fileKeyPath))
+	}
 
 	// The launcher relays the sole guest connection on inherited fd 3.
 	// There is no named host socket or TCP listener.
@@ -139,6 +150,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			cmd.Wait()
 		}
 	}()
+	if disk == "" {
+		must(keys.Offer(conn))
+	}
 	client, err := control.Connect(ctx, conn, key)
 	must(err)
 	defer client.Close()

@@ -22,7 +22,7 @@ The test exchanges authenticated status messages,
 requests shutdown and waits for the guest to power off. It never starts a
 container or uses the active Docker context.
 
-The throwaway initramfs contains a random key used only for this run.
+The throwaway initramfs contains random keys used only for this run.
 The test removes the initramfs as soon as the first status reply arrives.
 A forced termination of the test process can leave its private temporary
 directory behind. This delivery method is suitable for disposable tests only.
@@ -71,17 +71,27 @@ the control channel.
 
 ## Private file mount
 
-On diskless boots, guest init gives one job a public test marker at
+On diskless boots the host sends a public test marker over the existing
+vsock before the status handshake. The guest requests it once for a
+fixed launch. A separate per-boot key authenticates the random challenge
+and scope with HMAC-SHA256. The host accepts only that scope and replies
+with a fixed-size AES-GCM packet under a third key. The guest must
+reject a second delivery of the same packet. Disk boots skip this step.
+The status and shutdown protocol stays unchanged.
+
+Guest init gives one job the marker at
 `/run/secrets/sample`. The file lives on a separate tmpfs with swap
 disabled. The job sees a read-only bind mount with `nodev`, `nosuid`
 and `noexec`. The test checks file ownership, mode and contents. Other
 jobs must see no file. The supervisor clears the input buffer on return
 and unlinks the file during cleanup, including after a failed launch.
 
-This checks the last step of file delivery in a trusted guest. The
-fixture uses no credentials or host input. It does not authorize a job,
-encrypt transport, prevent an authorized reader from copying the file
-or guarantee secure erasure.
+Run the tagged test `TestFileDelivery` to check truncated messages,
+incorrect keys, a damaged proof and a damaged response in memory.
+The fixture has one trusted launch and no credential lookup or general
+authorization policy. The boot image holds the temporary keys. This
+cannot protect a compromised guest, prevent an authorized reader from
+copying the file or guarantee secure erasure.
 
 ## Guest processes
 

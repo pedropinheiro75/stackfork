@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
@@ -97,38 +98,30 @@ func main() {
 	runtime.UnlockOSThread()
 	supervisor, e := guest.New(verifiedSample())
 	check(e)
-	graceful, forced := exercise(supervisor, string(phase), projects)
-	fd, e := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-	check(e)
-	defer syscall.Close(fd)
-	addr := struct {
-		Family, Reserved uint16
-		Port, CID, Zero  uint32
-	}{Family: afVsock, Port: 7251, CID: 0xffffffff}
-	_, _, errno := syscall.Syscall(syscall.SYS_BIND, uintptr(fd), uintptr(unsafe.Pointer(&addr)), unsafe.Sizeof(addr))
-	if errno != 0 {
-		panic(errno)
-	}
-	check(syscall.Listen(fd, 1))
-	fmt.Println("GUEST_LISTENING")
-	peer := addr
-	size := uint32(unsafe.Sizeof(peer))
-	var conn uintptr
-	for {
-		conn, _, errno = syscall.Syscall6(syscall.SYS_ACCEPT4, uintptr(fd), uintptr(unsafe.Pointer(&peer)), uintptr(unsafe.Pointer(&size)), syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, 0, 0)
-		if errno != syscall.EINTR {
-			break
+	var c *os.File
+	var request func(func([]byte) error) error
+	if len(phase) == 0 {
+		data, err := os.ReadFile("/file-keys")
+		check(err)
+		check(os.Remove("/file-keys"))
+		var keys delivery.Keys
+		if len(data) != len(keys) {
+			panic("invalid delivery keys")
+		}
+		copy(keys[:], data)
+		clear(data)
+		request = func(install func([]byte) error) error {
+			if c != nil {
+				panic("repeated file request")
+			}
+			c = acceptHost()
+			return keys.Request(c, install)
 		}
 	}
-	if errno != 0 {
-		panic(errno)
+	graceful, forced := exercise(supervisor, string(phase), projects, request)
+	if c == nil {
+		c = acceptHost()
 	}
-	if size != uint32(unsafe.Sizeof(peer)) || peer.Family != afVsock || peer.CID != 2 {
-		syscall.Close(int(conn))
-		panic("unexpected peer")
-	}
-	c := os.NewFile(conn, "vsock")
-	fmt.Println("GUEST_ACCEPTED")
 	var running atomic.Uint32
 	running.Store(uint32(supervisor.Running()))
 	result := make(chan error, 1)
@@ -184,4 +177,39 @@ func main() {
 			return
 		}
 	}
+}
+
+func acceptHost() *os.File {
+	fd, e := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	check(e)
+	defer syscall.Close(fd)
+	addr := struct {
+		Family, Reserved uint16
+		Port, CID, Zero  uint32
+	}{Family: afVsock, Port: 7251, CID: 0xffffffff}
+	_, _, errno := syscall.Syscall(syscall.SYS_BIND, uintptr(fd), uintptr(unsafe.Pointer(&addr)), unsafe.Sizeof(addr))
+	if errno != 0 {
+		panic(errno)
+	}
+	check(syscall.Listen(fd, 1))
+	fmt.Println("GUEST_LISTENING")
+	peer := addr
+	size := uint32(unsafe.Sizeof(peer))
+	var conn uintptr
+	for {
+		conn, _, errno = syscall.Syscall6(syscall.SYS_ACCEPT4, uintptr(fd), uintptr(unsafe.Pointer(&peer)), uintptr(unsafe.Pointer(&size)), syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, 0, 0)
+		if errno != syscall.EINTR {
+			break
+		}
+	}
+	if errno != 0 {
+		panic(errno)
+	}
+	if size != uint32(unsafe.Sizeof(peer)) || peer.Family != afVsock || peer.CID != 2 {
+		syscall.Close(int(conn))
+		panic("unexpected peer")
+	}
+	c := os.NewFile(conn, "vsock")
+	fmt.Println("GUEST_ACCEPTED")
+	return c
 }
