@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
 
 func fixture(mode string) {
@@ -139,7 +140,7 @@ func assertEmpty() {
 	}
 }
 
-func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
+func exercise(s *guest.Supervisor, phase string, projects *projectStore) (*guest.Child, *guest.Child) {
 	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
 	start := func(mode string) *guest.Child {
 		r, w, err := os.Pipe()
@@ -154,6 +155,9 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 				volume = guest.VolumeB
 			}
 			if volume != guest.NoVolume {
+				if projects.records[volume].Phase != recovery.Starting {
+					panic("unreserved launch")
+				}
 				mode += ":" + phase
 			}
 		}
@@ -166,6 +170,11 @@ func exercise(s *guest.Supervisor, phase string) (*guest.Child, *guest.Child) {
 		check(err)
 		if b[0] != 1 {
 			panic("guest not ready")
+		}
+		// Simulate a crash after the second job started but before its
+		// readiness update reached disk.
+		if volume != guest.NoVolume && !(phase == "interrupt" && volume == guest.VolumeB) {
+			projects.update(volume, recovery.Ready)
 		}
 		return c
 	}
