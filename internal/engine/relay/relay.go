@@ -66,7 +66,7 @@ type call struct {
 type Link struct {
 	wire          Wire
 	role          Role
-	route         Route
+	route, peer   Route
 	aead          cipher.AEAD
 	control, feed net.Conn
 	pipeMu        sync.Mutex // Serialize deadline changes with pipe retirement.
@@ -83,8 +83,15 @@ type Link struct {
 // Open takes ownership of wire on success. Use a new independent key for
 // every connection. This fixture has no reconnect within a boot.
 func Open(wire Wire, role Role, route Route, key Key) (*Link, error) {
-	if wire == nil || (role != Host && role != Guest) || route.Project == [32]byte{} ||
-		route.Generation == 0 || route.Service == 0 || key == (Key{}) {
+	return open(wire, role, route, Route{}, key)
+}
+
+func (r Route) valid() bool {
+	return r.Project != [32]byte{} && r.Generation != 0 && r.Service != 0
+}
+
+func open(wire Wire, role Role, route, peer Route, key Key) (*Link, error) {
+	if wire == nil || (role != Host && role != Guest) || !route.valid() || key == (Key{}) {
 		return nil, ErrProtocol
 	}
 	block, err := aes.NewCipher(key[:])
@@ -100,7 +107,7 @@ func Open(wire Wire, role Role, route Route, key Key) (*Link, error) {
 	}
 	reader, feed := net.Pipe()
 	life, cancel := context.WithCancel(context.Background())
-	l := &Link{wire: wire, role: role, route: route, aead: aead, control: reader, feed: feed,
+	l := &Link{wire: wire, role: role, route: route, peer: peer, aead: aead, control: reader, feed: feed,
 		life: life, cancel: cancel, writer: make(chan struct{}, 1)}
 	for i := range l.calls {
 		l.calls[i].flow.next = make(chan []byte, 1)
@@ -159,11 +166,17 @@ func (l *Link) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (r Route) appendTo(b []byte) []byte {
+	b = append(b, r.Project[:]...)
+	b = binary.BigEndian.AppendUint64(b, r.Generation)
+	return binary.BigEndian.AppendUint16(b, r.Service)
+}
+
 func (l *Link) binding(sender Role, seq uint64) []byte {
-	b := append([]byte("stackfork/relay/v1"), byte(sender))
-	b = append(b, l.route.Project[:]...)
-	b = binary.BigEndian.AppendUint64(b, l.route.Generation)
-	b = binary.BigEndian.AppendUint16(b, l.route.Service)
+	b := l.route.appendTo(append([]byte("stackfork/relay/v1"), byte(sender)))
+	if l.peer != (Route{}) {
+		b = l.peer.appendTo(b)
+	}
 	return binary.BigEndian.AppendUint64(b, seq)
 }
 

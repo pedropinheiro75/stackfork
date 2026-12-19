@@ -1,0 +1,100 @@
+//go:build enginevm
+
+package apple
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
+)
+
+const firstHost = "first.localhost"
+
+func firstService() forward.Service { return forward.Service{Project: [32]byte{2}, Slot: 1} }
+
+func relayRoute(r forward.Route) relay.Route {
+	return relay.Route{Project: r.Project, Service: r.Slot, Generation: r.Generation}
+}
+
+type projectPair struct {
+	visits atomic.Uint32
+	first  forward.Route
+	port   *forward.Port
+	link   *relay.Projects
+}
+
+func TestSharedProjects(t *testing.T) { runCold(t, probe.TwoProjects) }
+
+func (g *readiness) startPair(t *testing.T, port *forward.Port) {
+	t.Helper()
+	first := forward.Route{Service: firstService(), Generation: probe.PeerGeneration(g.route.Generation)}
+	g.pair = &projectPair{first: first, port: port}
+	if err := port.Activate(first, g.serve); err != nil {
+		t.Fatal(err)
+	}
+	if g.route.Generation > 1 {
+		stale := first
+		stale.Generation--
+		if err := port.Retire(t.Context(), stale); err != forward.ErrRoute {
+			t.Fatal("accepted stale retirement", err)
+		}
+	}
+}
+
+// The first project triggers the launch. The other can use its slot
+// only after the first project's HTTP service and host route retire.
+func (g *readiness) serveProject(ctx context.Context, r forward.Route, c net.Conn, token string) {
+	if r == g.pair.first {
+		if !g.admitted.CompareAndSwap(0, 1) {
+			return
+		}
+		close(g.wake)
+	} else if !g.admitted.CompareAndSwap(2, 3) {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-g.ready:
+	}
+	body, err := g.pair.link.Call(ctx, relayRoute(r), []byte(token))
+	if err == nil {
+		fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+	}
+}
+
+func (g *readiness) confirmProjects(t *testing.T, ctx context.Context) {
+	t.Helper()
+	close(g.ready)
+	select {
+	case code := <-g.results:
+		if code != http.StatusOK {
+			t.Fatal("first project", code)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := g.pair.port.Retire(ctx, g.pair.first); err != nil {
+		t.Fatal(err)
+	}
+	visits := g.pair.visits.Load()
+	path := g.path + strings.Repeat("a", 32)
+	if code := g.get(ctx, firstHost, path); code != http.StatusBadGateway {
+		t.Fatal("retired project", code)
+	}
+	if visits == 0 || g.pair.visits.Load() != visits {
+		t.Fatal("retired route admitted another connection")
+	}
+	g.admitted.Store(2)
+	if code := g.get(ctx, "api.localhost", path); code != http.StatusOK {
+		t.Fatal("surviving project", code)
+	}
+}

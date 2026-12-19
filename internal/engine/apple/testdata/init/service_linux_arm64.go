@@ -24,6 +24,7 @@ const servicePort = 18080
 // Sockets keep the namespace of the thread that created them. Only
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
+	first         *service
 	mode          byte
 	pause         *pausedExchange
 	listener      net.Listener
@@ -34,7 +35,7 @@ type service struct {
 	done          chan error
 }
 
-func newService(fd int, address netip.Addr, keep bool) service {
+func newService(fd int, address netip.Addr, clients int) service {
 	// Add one IPv4 address on the private loopback. No gateway or NIC.
 	set := func(op uintptr, ip [4]byte) {
 		req := struct {
@@ -66,8 +67,8 @@ func newService(fd int, address netip.Addr, keep bool) service {
 	check(file.Close())
 	check(err)
 	s := service{listener: ln, client: socket(), probe: socket()}
-	if keep {
-		s.extra = []int{socket(), socket()}
+	for range clients {
+		s.extra = append(s.extra, socket())
 	}
 	return s
 }
@@ -232,4 +233,30 @@ func (s *service) respond(ctx context.Context, link *relay.Link) error {
 		}()
 	}
 	return errors.Join(<-results, <-results, s.close())
+}
+
+// The shared test keeps one HTTP client per namespace. Close the first
+// listener before returning its reply so the peer must work without it.
+func (s *service) respondProjects(ctx context.Context, link *relay.Projects, first, second relay.Route) error {
+	for _, project := range []struct {
+		app   *service
+		route relay.Route
+	}{{s.first, first}, {s, second}} {
+		app := project.app
+		file := os.NewFile(uintptr(app.extra[0]), "project-client")
+		err := link.Respond(ctx, project.route, func(ctx context.Context, token []byte) ([]byte, error) {
+			if len(token) != 32 {
+				return nil, relay.ErrProtocol
+			}
+			if _, err := hex.DecodeString(string(token)); err != nil {
+				return nil, relay.ErrProtocol
+			}
+			body, err := app.get(ctx, file, "/probe/"+string(token))
+			return body, errors.Join(err, app.close())
+		})
+		if err = errors.Join(err, file.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }

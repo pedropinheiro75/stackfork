@@ -45,12 +45,13 @@ Each namespace also has a private /32 address on its loopback interface.
 Both listen on TCP port 18080 at their own address. A connection to the
 other address must fail with no route. A request to the address returned
 by DNS must reach the local HTTP service and return its expected body.
-The second service must still respond after the first one closes.
+The second service must still respond after the first one closes in
+the single-project tests.
 
 Only guest init exchanges these packets. During the cold readiness test
 it keeps the second HTTP listener and two client sockets open for the
 host probes. The sockets stay in that namespace and close on exec. Jobs
-have no network access. The proxy tests reserve two host loopback ports.
+have no network access. The proxy and each project reserve their own host loopback port.
 
 ## Cold readiness
 
@@ -78,6 +79,24 @@ It excludes building the guest and launcher. This measures a fixed
 request and response in the test VM. The lifecycle parser never reads
 HTTP data. This test sends two bounded probes per launch. It does not
 forward arbitrary application traffic.
+
+## Two projects on one connection
+
+Run the tagged test `TestSharedProjects` with the diskless inputs.
+Guest init keeps one HTTP client and listener in each namespace. Both
+projects call their service `api`. Each project has its own launch
+generation and one request on the shared connection.
+
+The first request to `first.localhost` starts the guest. The first
+service closes before its reply reaches the host. The host retires
+that route and checks that another request gets 502 without entering
+the handler. A request to `api.localhost` must still reach the second
+service and return its label and probe. Status checks continue over
+the same connection. After restarting the VM, the host rejects a
+delayed retirement from the previous launch.
+
+The test assigns both projects in advance. It does not start arbitrary
+workloads or change the route table on a running connection.
 
 ## Shutdown during a response
 

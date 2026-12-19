@@ -10,6 +10,7 @@ const (
 	ClientClose
 	RoundTrip
 	UploadClose
+	TwoProjects
 )
 
 const (
@@ -23,3 +24,6 @@ const (
 func Chunk(token string, n int) string {
 	return fmt.Sprintf("%02d%s%s", n, token, token)
 }
+
+// PeerGeneration distinguishes the second project's launch history.
+func PeerGeneration(generation uint64) uint64 { return generation + 7 }

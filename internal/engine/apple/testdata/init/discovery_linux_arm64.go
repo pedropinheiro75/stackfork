@@ -23,7 +23,7 @@ type endpoints struct {
 // A socket stays in the network namespace where it was created. Use
 // a fresh thread for setup and let Go retire it when the goroutine
 // exits still locked. Guest PID 1 never moves its calling thread.
-func isolatedLoopback(ip netip.Addr, keep bool) endpoints {
+func isolatedLoopback(ip netip.Addr, clients int) endpoints {
 	type setup struct {
 		pair    endpoints
 		failure any
@@ -65,7 +65,7 @@ func isolatedLoopback(ip netip.Addr, keep bool) endpoints {
 		check(syscall.Bind(server, addr))
 		client := open()
 		check(syscall.Connect(client, addr))
-		pair = endpoints{server, client, newService(server, ip, keep)}
+		pair = endpoints{server, client, newService(server, ip, clients)}
 	}()
 	out := <-result
 	if out.failure != nil {
@@ -162,7 +162,13 @@ func exerciseDiscovery(keep bool, partial byte) *service {
 	before, err := os.Readlink("/proc/1/ns/net")
 	check(err)
 	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
-	a, b := isolatedLoopback(ipA, false), isolatedLoopback(ipB, keep)
+	var clientsA, clientsB int
+	if partial == probe.TwoProjects {
+		clientsA, clientsB = 1, 1
+	} else if keep {
+		clientsB = 2
+	}
+	a, b := isolatedLoopback(ipA, clientsA), isolatedLoopback(ipB, clientsB)
 	after, err := os.Readlink("/proc/1/ns/net")
 	check(err)
 	if syscall.Gettid() != 1 || before != after {
@@ -194,7 +200,9 @@ func exerciseDiscovery(keep bool, partial byte) *service {
 	}
 	check(syscall.Close(a.client))
 	b.app.mode = partial
-	if partial != probe.Normal && partial != probe.RoundTrip {
+	if partial == probe.TwoProjects {
+		b.app.first = &a.app
+	} else if partial != probe.Normal && partial != probe.RoundTrip {
 		b.app.pause = &pausedExchange{upload: partial == probe.InterruptUpload || partial == probe.UploadClose, read: make(chan struct{}), closed: make(chan struct{})}
 	}
 	b.app.verify(b.lookup(second, "api", "ip4", ipB), "second")
