@@ -9,6 +9,7 @@ const (
 	InterruptUpload
 	ClientClose
 	RoundTrip
+	UploadClose
 )
 
 const (

@@ -195,7 +195,7 @@ func exerciseDiscovery(keep bool, partial byte) *service {
 	check(syscall.Close(a.client))
 	b.app.mode = partial
 	if partial != probe.Normal && partial != probe.RoundTrip {
-		b.app.pause = &pausedExchange{upload: partial == probe.InterruptUpload, read: make(chan struct{}), closed: make(chan struct{})}
+		b.app.pause = &pausedExchange{upload: partial == probe.InterruptUpload || partial == probe.UploadClose, read: make(chan struct{}), closed: make(chan struct{})}
 	}
 	b.app.verify(b.lookup(second, "api", "ip4", ipB), "second")
 	b.lookup(second, "api", "ip6", netip.Addr{})

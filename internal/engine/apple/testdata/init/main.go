@@ -103,7 +103,7 @@ func main() {
 		input, err := os.ReadFile("/relay")
 		if err == nil {
 			check(os.Remove("/relay"))
-			if len(input) == 41 && input[40] >= probe.InterruptResponse && input[40] <= probe.RoundTrip {
+			if len(input) == 41 && input[40] >= probe.InterruptResponse && input[40] <= probe.UploadClose {
 				partial = input[40]
 			} else if len(input) != 40 {
 				panic("invalid relay configuration")

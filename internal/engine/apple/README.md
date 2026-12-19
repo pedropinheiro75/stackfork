@@ -125,7 +125,13 @@ client checks its own response through EOF.
 The boot configuration selects the method and endpoint. The relay
 waits for each chunk to be consumed. Only the fixed test data crosses
 the VM boundary. Jobs stay offline. These tests do not cover arbitrary
-HTTP bodies, an interrupted upload from the host or full duplex traffic.
+HTTP bodies or full duplex traffic.
+
+Run `TestUploadDisconnect` to interrupt a POST through the same proxy.
+The host client sends four of eight bytes and waits until the guest
+service reads them. It then closes its socket. The host must detect
+the incomplete request. The guest must observe cancellation and an
+unexpected end of input before the second request can finish.
 
 ## Private file mount
 
