@@ -22,7 +22,6 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
-	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
@@ -74,7 +73,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		rand.Read(relayKey[:])
 		launch := probe.Launch{
 			Version: 1, Mode: gate.mode, Primary: relayRoute(gate.route),
-			File: gate.fileScope(), Budget: guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32},
+			File: gate.fileScope(), Budget: gate.budget,
 		}
 		if gate.pair != nil {
 			launch.Peer = relayRoute(gate.pair.first)

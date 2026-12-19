@@ -24,4 +24,4 @@ The synthetic input in `testdata` uses a placeholder image repository.
 From that directory, reproduce the model without pulling an image with
 `docker compose -p sample -f compose.yaml config --no-interpolate --format json`.
 The tests read the saved output and apply Stackfork isolation. No Docker
-daemon is needed. This package has no CLI or runtime integration.
+daemon is needed. Only the opt-in Apple VM tests consume these plans.
