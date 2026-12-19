@@ -4,6 +4,7 @@ package apple
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -59,6 +60,25 @@ func (g *readiness) stream(ctx context.Context, c net.Conn, id byte, token strin
 		if err := c.SetDeadline(deadline); err != nil {
 			return err
 		}
+		if g.mode == probe.UploadClose {
+			var prefix [4]byte
+			if _, err := io.ReadFull(r.Body, prefix[:]); err != nil {
+				return err
+			}
+			if string(prefix[:]) != "part" {
+				return relay.ErrProtocol
+			}
+			if err := s.Send(prefix[:]); err != nil {
+				return err
+			}
+			close(g.accepted)
+			n, err := r.Body.Read(prefix[:])
+			if n == 0 && errors.Is(err, io.ErrUnexpectedEOF) {
+				g.truncated.Store(true)
+				return io.ErrUnexpectedEOF
+			}
+			return relay.ErrProtocol
+		}
 		if g.mode == probe.RoundTrip {
 			var chunk [probe.Size]byte
 			for i := range probe.Chunks {
@@ -90,5 +110,34 @@ func (g *readiness) stream(ctx context.Context, c net.Conn, id byte, token strin
 	})
 	if err == nil {
 		io.WriteString(c, "0\r\n\r\n")
+	}
+}
+
+func TestUploadDisconnect(t *testing.T) { runCold(t, probe.UploadClose) }
+
+func (g *readiness) clientLeaves() bool {
+	return g.mode == probe.ClientClose || g.mode == probe.UploadClose
+}
+
+// Send a prefix through the actual proxy. Close only after the guest
+// service has consumed it and the relay has returned the credit.
+func (g *readiness) abortUpload(ctx context.Context, path string) int {
+	c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", g.addr)
+	if err != nil {
+		return -1
+	}
+	defer c.Close()
+	deadline, _ := ctx.Deadline()
+	if c.SetDeadline(deadline) != nil {
+		return -1
+	}
+	if _, err := fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: api.localhost\r\nContent-Length: 8\r\nConnection: close\r\n\r\npart", path); err != nil {
+		return -1
+	}
+	select {
+	case <-ctx.Done():
+		return -1
+	case <-g.accepted:
+		return closedAfterPrefix
 	}
 }

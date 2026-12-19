@@ -190,9 +190,9 @@ func (s *service) respond(ctx context.Context, link *relay.Link) error {
 	for i, fd := range s.extra {
 		go func() {
 			file := os.NewFile(uintptr(fd), "guest-client")
-			if s.mode == probe.RoundTrip || (s.mode == probe.ClientClose && i == 0) {
+			if s.mode == probe.RoundTrip || ((s.mode == probe.ClientClose || s.mode == probe.UploadClose) && i == 0) {
 				err := s.transfer(ctx, link, byte(i+1), file)
-				if s.mode == probe.ClientClose {
+				if s.mode == probe.ClientClose || s.mode == probe.UploadClose {
 					err = s.pause.check(err, file.Close())
 				} else {
 					err = errors.Join(err, file.Close())
@@ -212,7 +212,7 @@ func (s *service) respond(ctx context.Context, link *relay.Link) error {
 						return s.get(ctx, file, "/partial")
 					}
 					wait := s.pause.read
-					if s.mode == probe.ClientClose {
+					if s.mode == probe.ClientClose || s.mode == probe.UploadClose {
 						wait = s.pause.closed
 					}
 					select {

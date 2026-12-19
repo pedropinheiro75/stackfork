@@ -48,6 +48,9 @@ func (s *service) transfer(ctx context.Context, link *relay.Link, id byte, file 
 		defer c.Close()
 		stop := context.AfterFunc(ctx, func() { c.Close() })
 		defer stop()
+		if s.mode == probe.UploadClose {
+			return s.pause.relayUpload(ctx, c, stream)
+		}
 		if s.mode == probe.ClientClose {
 			if err := stream.Receive(func([]byte) error { return relay.ErrProtocol }); err != nil {
 				return err
@@ -109,4 +112,32 @@ func roundTrip(c net.Conn, token string, stream *relay.Stream) error {
 		}
 	}
 	return stream.Finish()
+}
+
+// Acknowledge the first block only when the service has read it. The
+// client then closes its socket and the relay must cancel this read.
+func (p *pausedExchange) relayUpload(ctx context.Context, c net.Conn, s *relay.Stream) error {
+	if _, err := io.WriteString(c, "POST /upload HTTP/1.1\r\nHost: api\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"); err != nil {
+		return err
+	}
+	accepted := false
+	err := s.Receive(func(b []byte) error {
+		if accepted || string(b) != "part" {
+			return relay.ErrProtocol
+		}
+		if _, err := c.Write(b); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-p.read:
+			accepted = true
+			return nil
+		}
+	})
+	if accepted && err == context.Canceled && ctx.Err() == context.Canceled {
+		return errInterrupted
+	}
+	return errors.New("upload did not end on cancellation")
 }

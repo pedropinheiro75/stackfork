@@ -34,6 +34,8 @@ type readiness struct {
 	path      string
 	started   time.Time
 	wake      chan struct{}
+	accepted  chan struct{}
+	truncated atomic.Bool
 	pending   chan struct{}
 	ready     chan struct{}
 	results   chan int
@@ -55,6 +57,10 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 		if r.Method != "POST" || r.ContentLength != probe.Length {
 			return
 		}
+	} else if g.mode == probe.UploadClose && r.Method == "POST" {
+		if r.ContentLength != 8 {
+			return
+		}
 	} else if r.Method != "GET" || r.Body != http.NoBody {
 		return
 	}
@@ -69,6 +75,9 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 		return
 	}
 	id := g.admitted.Add(1)
+	if g.mode == probe.UploadClose && (id == 1) != (r.Method == "POST") {
+		return
+	}
 	switch id {
 	case 1:
 		close(g.wake)
@@ -85,7 +94,7 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	case <-ctx.Done():
 		return
 	case <-g.ready:
-		if g.mode == probe.RoundTrip || (id == 1 && g.mode == probe.ClientClose) {
+		if g.mode == probe.RoundTrip || (id == 1 && g.clientLeaves()) {
 			g.stream(ctx, c, byte(id), token, r)
 			return
 		}
@@ -140,20 +149,24 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 
 func (g *readiness) request(t *testing.T, ctx context.Context) {
 	t.Helper()
-	probe := func() string {
+	path := func() string {
 		var b [16]byte
 		rand.Read(b[:])
 		return g.path + hex.EncodeToString(b[:])
 	}
-	if g.get(ctx, "other.localhost", probe()) != http.StatusNotFound ||
+	if g.get(ctx, "other.localhost", path()) != http.StatusNotFound ||
 		g.get(ctx, "api.localhost", "/health") != http.StatusBadGateway ||
 		g.get(ctx, "api.localhost", g.path+strings.Repeat("z", 32)) != http.StatusBadGateway ||
 		g.admitted.Load() != 0 {
 		t.Fatal("unrelated request reached the launch gate")
 	}
 	g.started = time.Now()
-	get := func() { g.results <- g.get(ctx, "api.localhost", probe()) }
-	go get()
+	get := func() { g.results <- g.get(ctx, "api.localhost", path()) }
+	if g.mode == probe.UploadClose {
+		go func() { g.results <- g.abortUpload(ctx, path()) }()
+	} else {
+		go get()
+	}
 	select {
 	case <-g.wake:
 		// The first request alone must trigger the launch. Add a second
@@ -194,7 +207,7 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 			if code == -1 {
 				t.Fatal("wrong guest HTTP body")
 			}
-			if g.mode == probe.ClientClose && !closed && code == closedAfterPrefix {
+			if g.clientLeaves() && !closed && code == closedAfterPrefix {
 				closed = true
 				continue
 			}
@@ -205,7 +218,10 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	if g.mode == probe.ClientClose && !closed {
+	if g.mode == probe.UploadClose && !g.truncated.Load() {
+		t.Fatal("expected a truncated upload at the host")
+	}
+	if g.clientLeaves() && !closed {
 		t.Fatal("missing partial response")
 	}
 	if g.mode != probe.Normal {
@@ -265,7 +281,7 @@ func runCold(t *testing.T, mode byte) {
 	for generation := uint64(1); generation <= 2; generation++ {
 		g := &readiness{mode: mode,
 			route:     forward.Route{Service: service, Generation: generation},
-			transport: transport, addr: addr.String(), wake: make(chan struct{}), path: "/" + rand.Text() + "/",
+			transport: transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
 		before, stop := context.WithTimeout(t.Context(), 3*time.Second)
