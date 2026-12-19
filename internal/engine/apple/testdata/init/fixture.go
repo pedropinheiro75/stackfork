@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -169,6 +171,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 			}
 		}
 		var c *guest.Child
+		var pipes *[3]*guest.Probe
 		if mode == "graceful" && phase == "" {
 			err = request(func(value []byte) error {
 				var launchErr error
@@ -177,12 +180,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 				return launchErr
 			})
 		} else if mode == "api" {
-			var pipes *[2]*guest.Probe
 			c, pipes, err = s.StartProbe(budget, w)
-			check(err)
-			for i, p := range pipes {
-				job[i] <- p
-			}
 		} else {
 			c, err = s.Start(mode, budget, w, volume)
 		}
@@ -194,6 +192,23 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		check(err)
 		if b[0] != 1 {
 			panic("guest not ready")
+		}
+		if mode == "api" {
+			// A ready byte alone cannot prove the program can read its
+			// label and serve requests. Keep both client slots private
+			// until a fresh challenge completes on the last pipe pair.
+			var nonce [16]byte
+			rand.Read(nonce[:])
+			token := hex.EncodeToString(nonce[:])
+			if _, err := pipes[2].Exchange(context.Background(), token); err != nil {
+				panic("API readiness exchange failed")
+			}
+			if _, err := pipes[2].Exchange(context.Background(), token); !errors.Is(err, os.ErrClosed) {
+				panic("reused API readiness pipes")
+			}
+			for i := range job {
+				job[i] <- pipes[i]
+			}
 		}
 		// Simulate a crash after the second job started but before its
 		// readiness update reached disk.

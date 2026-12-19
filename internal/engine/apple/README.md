@@ -193,7 +193,13 @@ service and return the job's label and a fresh random probe. Status
 checks continue over the same connection. After restarting the VM,
 the host rejects a delayed retirement from the previous launch.
 
-The API job handles two independent exchanges. Each has a request
+After the API job signals startup, guest init sends a fresh random
+token on a dedicated pair of pipes. The API must read its label and
+return the expected reply within one second. Only then does guest
+init publish the two client slots. This checks readiness once at
+startup. It provides no ongoing health status.
+
+The startup check and each client exchange have a separate request
 pipe for one 32-character hexadecimal token and a response pipe for
 `api:` followed by that token. The job reads the label from its
 read-only image. Both ends check the frame and require EOF. The
@@ -401,7 +407,7 @@ bootstrap under its final user and group IDs. Only the bootstrap receives
 the bounding set on every thread, then clears the remaining sets. The
 bootstrap refuses an unexpected capability range. It checks the
 standard streams and the readiness pipe. Only the API job also keeps
-two pairs of pipes at descriptors 4 through 7. It checks their
+three pairs of pipes at descriptors 4 through 9. It checks their
 directions before and after exec. The bootstrap marks higher descriptors
 close-on-exec and installs a seccomp filter across its threads. It then
 replaces itself with the fixture or the pinned API program. The job stays in its cgroup

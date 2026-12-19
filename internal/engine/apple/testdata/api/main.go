@@ -51,9 +51,13 @@ func main() {
 	pipe(5, syscall.O_WRONLY)
 	pipe(6, syscall.O_RDONLY)
 	pipe(7, syscall.O_WRONLY)
+	pipe(8, syscall.O_RDONLY)
+	pipe(9, syscall.O_WRONLY)
 	signal.Ignore(syscall.SIGTERM)
 	_, err = syscall.Write(3, []byte{1})
 	require(err == nil)
+	// Check the same request path before accepting either client.
+	answer(8)
 	go answer(4)
 	answer(6)
 	time.Sleep(time.Minute)

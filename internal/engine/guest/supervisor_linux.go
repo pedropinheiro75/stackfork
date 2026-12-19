@@ -27,7 +27,7 @@ type Supervisor struct {
 }
 
 type Child struct {
-	probes   *[2]*Probe
+	probes   *[3]*Probe
 	fs       jobRoot
 	dir      string
 	budget   Budget
