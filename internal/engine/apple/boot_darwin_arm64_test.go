@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
@@ -68,8 +69,8 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	if gate != nil {
 		rand.Read(relayKey[:])
 		config := binary.BigEndian.AppendUint64(relayKey[:], gate.route.Generation)
-		if gate.partial != 0 {
-			config = append(config, gate.partial)
+		if gate.mode != probe.Normal {
+			config = append(config, gate.mode)
 		}
 		must(os.WriteFile(relayPath, config, 0600))
 		clear(config)
@@ -195,7 +196,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			gate.confirm(t, ctx)
 		}
 	}
-	if gate != nil && gate.partial != 0 {
+	if gate != nil && gate.interrupted() {
 		select {
 		case code := <-gate.results:
 			t.Fatal("partial exchange ended before shutdown", code)
@@ -207,7 +208,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	} else {
 		must(client.Shutdown(ctx))
 	}
-	if gate != nil && gate.partial != 0 {
+	if gate != nil && gate.interrupted() {
 		select {
 		case code := <-gate.results:
 			if code != http.StatusBadGateway {

@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
 // The second call can proceed only after the guest client or server
@@ -34,12 +36,17 @@ func (p *pausedExchange) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *pausedExchange) readPrefix(ctx context.Context, r io.Reader) error {
+func (p *pausedExchange) readPrefix(ctx context.Context, r io.Reader, stream *relay.Stream) error {
 	var prefix [4]byte
 	if _, err := io.ReadFull(r, prefix[:]); err != nil || string(prefix[:]) != "part" {
 		return errors.New("missing HTTP prefix")
 	}
 	close(p.read)
+	if stream != nil {
+		if err := stream.Send(prefix[:]); err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
+	}
 	n, err := r.Read(prefix[:])
 	if n != 0 || !errors.Is(err, net.ErrClosed) || ctx.Err() != context.Canceled {
 		return errors.New("unexpected end of partial response")

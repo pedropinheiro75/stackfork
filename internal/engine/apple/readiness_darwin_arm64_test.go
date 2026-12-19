@@ -16,15 +16,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
 
-// Only the probe reaches the guest. No client headers or destinations
-// pass through the relay. Closing ready publishes link to both handlers.
+// Only the probe and fixed test chunks reach the guest. No client headers
+// or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
-	partial   byte
+	mode      byte
 	admitted  atomic.Uint32
 	link      *relay.Link
 	route     forward.Route
@@ -50,14 +51,21 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 		return
 	}
 	defer r.Body.Close()
-	if r.Method != "GET" || r.Host != "api.localhost" || !strings.HasPrefix(r.RequestURI, g.path) || r.Body != http.NoBody {
+	if g.mode == probe.RoundTrip {
+		if r.Method != "POST" || r.ContentLength != probe.Length {
+			return
+		}
+	} else if r.Method != "GET" || r.Body != http.NoBody {
 		return
 	}
-	probe := strings.TrimPrefix(r.RequestURI, g.path)
-	if len(probe) != 32 {
+	if r.Host != "api.localhost" || !strings.HasPrefix(r.RequestURI, g.path) {
 		return
 	}
-	if _, err := hex.DecodeString(probe); err != nil {
+	token := strings.TrimPrefix(r.RequestURI, g.path)
+	if len(token) != 32 {
+		return
+	}
+	if _, err := hex.DecodeString(token); err != nil {
 		return
 	}
 	id := g.admitted.Add(1)
@@ -77,7 +85,11 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	case <-ctx.Done():
 		return
 	case <-g.ready:
-		body, err := g.link.Call(ctx, byte(id), []byte(probe))
+		if g.mode == probe.RoundTrip || (id == 1 && g.mode == probe.ClientClose) {
+			g.stream(ctx, c, byte(id), token, r)
+			return
+		}
+		body, err := g.link.Call(ctx, byte(id), []byte(token))
 		if err != nil {
 			return
 		}
@@ -86,7 +98,14 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 }
 
 func (g *readiness) get(ctx context.Context, host, path string) int {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+g.addr+path, nil)
+	method := http.MethodGet
+	var data io.Reader
+	token := strings.TrimPrefix(path, g.path)
+	if g.mode == probe.RoundTrip && len(token) == 32 {
+		method = http.MethodPost
+		data = payload(token)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+g.addr+path, data)
 	if err != nil {
 		return 0
 	}
@@ -97,6 +116,20 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusOK {
+		if g.mode == probe.RoundTrip {
+			if !verifyStream(res.Body, token) {
+				return -1
+			}
+			return res.StatusCode
+		}
+		if g.mode == probe.ClientClose && res.ContentLength < 0 {
+			var b [4]byte
+			if _, err := io.ReadFull(res.Body, b[:]); err != nil || string(b[:]) != "part" {
+				return -1
+			}
+			// Close the incomplete response while the second request is pending.
+			return closedAfterPrefix
+		}
 		body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
 		if err != nil || string(body) != "second:"+strings.TrimPrefix(path, g.path) {
 			return -1
@@ -151,14 +184,19 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 	}
 	close(g.ready)
 	count := 2
-	if g.partial != 0 {
+	if g.interrupted() {
 		count = 1
 	}
+	closed := false
 	for range count {
 		select {
 		case code := <-g.results:
 			if code == -1 {
 				t.Fatal("wrong guest HTTP body")
+			}
+			if g.mode == probe.ClientClose && !closed && code == closedAfterPrefix {
+				closed = true
+				continue
 			}
 			if code != http.StatusOK {
 				t.Fatal("unexpected status", code)
@@ -167,19 +205,25 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	if g.partial != 0 {
+	if g.mode == probe.ClientClose && !closed {
+		t.Fatal("missing partial response")
+	}
+	if g.mode != probe.Normal {
 		return
 	}
 	t.Logf("generation %d, first request to both guest HTTP replies %s", g.route.Generation, time.Since(g.started))
 }
 
-func TestColdReadiness(t *testing.T)       { runCold(t, 0) }
-func TestInterruptedResponse(t *testing.T) { runCold(t, 1) }
+func TestColdReadiness(t *testing.T)       { runCold(t, probe.Normal) }
+func TestInterruptedResponse(t *testing.T) { runCold(t, probe.InterruptResponse) }
 
-func TestInterruptedUpload(t *testing.T) { runCold(t, 2) }
+func TestInterruptedUpload(t *testing.T) { runCold(t, probe.InterruptUpload) }
 
-// The optional boot byte selects a partial response (1) or upload (2).
-func runCold(t *testing.T, partial byte) {
+func (g *readiness) interrupted() bool {
+	return g.mode == probe.InterruptResponse || g.mode == probe.InterruptUpload
+}
+
+func runCold(t *testing.T, mode byte) {
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
 	port, err := forward.Reserve(service, 0)
 	if err != nil {
@@ -219,7 +263,7 @@ func runCold(t *testing.T, partial byte) {
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	for generation := uint64(1); generation <= 2; generation++ {
-		g := &readiness{partial: partial,
+		g := &readiness{mode: mode,
 			route:     forward.Route{Service: service, Generation: generation},
 			transport: transport, addr: addr.String(), wake: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),

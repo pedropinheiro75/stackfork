@@ -11,6 +11,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/discovery"
 )
 
@@ -175,8 +176,8 @@ func exerciseDiscovery(keep bool, partial byte) *service {
 	a.app.deny(ipB)
 	b.app.deny(ipA)
 	a.app.verify(a.lookup(first, "api", "ip4", ipA), "first")
-	var probe [1]byte
-	if _, _, err := syscall.Recvfrom(b.server, probe[:], syscall.MSG_DONTWAIT); err != syscall.EAGAIN {
+	var buffer [1]byte
+	if _, _, err := syscall.Recvfrom(b.server, buffer[:], syscall.MSG_DONTWAIT); err != syscall.EAGAIN {
 		panic("peer received foreign traffic")
 	}
 	b.lookup(second, "api", "ip4", ipB)
@@ -192,8 +193,9 @@ func exerciseDiscovery(keep bool, partial byte) *service {
 		panic("unexpected response from retired listener")
 	}
 	check(syscall.Close(a.client))
-	if partial != 0 {
-		b.app.pause = &pausedExchange{upload: partial == 2, read: make(chan struct{}), closed: make(chan struct{})}
+	b.app.mode = partial
+	if partial != probe.Normal && partial != probe.RoundTrip {
+		b.app.pause = &pausedExchange{upload: partial == probe.InterruptUpload, read: make(chan struct{}), closed: make(chan struct{})}
 	}
 	b.app.verify(b.lookup(second, "api", "ip4", ipB), "second")
 	b.lookup(second, "api", "ip6", netip.Addr{})

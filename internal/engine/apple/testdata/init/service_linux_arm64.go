@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
@@ -23,6 +24,7 @@ const servicePort = 18080
 // Sockets keep the namespace of the thread that created them. Only
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
+	mode          byte
 	pause         *pausedExchange
 	listener      net.Listener
 	client, probe int
@@ -83,6 +85,10 @@ func (s *service) verify(address netip.Addr, label string) {
 	s.server = &http.Server{
 		ReadTimeout: time.Second, WriteTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.mode == probe.RoundTrip && r.Method == "POST" && r.Host == "api" && strings.HasPrefix(r.RequestURI, "/stream/") {
+				serveChunks(w, r)
+				return
+			}
 			if s.pause != nil && s.pause.upload && r.Method == "POST" && r.Host == "api" && r.RequestURI == "/upload" {
 				s.pause.receiveUpload(r)
 				return
@@ -91,7 +97,7 @@ func (s *service) verify(address netip.Addr, label string) {
 				http.NotFound(w, r)
 				return
 			}
-			if s.pause != nil && r.RequestURI == "/partial" {
+			if s.pause != nil && !s.pause.upload && r.RequestURI == "/partial" {
 				s.pause.serve(w, r)
 				return
 			}
@@ -130,7 +136,7 @@ func (s *service) close() error {
 	return nil
 }
 
-func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, error) {
+func (s *service) connect(file *os.File) (net.Conn, error) {
 	if err := syscall.Connect(int(file.Fd()), &syscall.SockaddrInet4{Addr: s.address.As4(), Port: servicePort}); err != nil {
 		return nil, err
 	}
@@ -138,12 +144,21 @@ func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
+	if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, error) {
+	c, err := s.connect(file)
+	if err != nil {
+		return nil, err
+	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
-		return nil, err
-	}
 	if path == "/partial" && s.pause.upload {
 		return nil, s.pause.sendUpload(ctx, c)
 	}
@@ -164,7 +179,7 @@ func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, 
 		return nil, errors.New("service refused request")
 	}
 	if path == "/partial" {
-		return nil, s.pause.readPrefix(ctx, response.Body)
+		return nil, s.pause.readPrefix(ctx, response.Body, nil)
 	}
 	return io.ReadAll(io.LimitReader(response.Body, relay.Limit+1))
 }
@@ -175,25 +190,38 @@ func (s *service) respond(ctx context.Context, link *relay.Link) error {
 	for i, fd := range s.extra {
 		go func() {
 			file := os.NewFile(uintptr(fd), "guest-client")
-			err := link.Respond(ctx, byte(i+1), func(ctx context.Context, probe []byte) ([]byte, error) {
-				if len(probe) != 32 {
+			if s.mode == probe.RoundTrip || (s.mode == probe.ClientClose && i == 0) {
+				err := s.transfer(ctx, link, byte(i+1), file)
+				if s.mode == probe.ClientClose {
+					err = s.pause.check(err, file.Close())
+				} else {
+					err = errors.Join(err, file.Close())
+				}
+				results <- err
+				return
+			}
+			err := link.Respond(ctx, byte(i+1), func(ctx context.Context, token []byte) ([]byte, error) {
+				if len(token) != 32 {
 					return nil, relay.ErrProtocol
 				}
-				if _, err := hex.DecodeString(string(probe)); err != nil {
+				if _, err := hex.DecodeString(string(token)); err != nil {
 					return nil, relay.ErrProtocol
 				}
 				if s.pause != nil {
 					if i == 0 {
 						return s.get(ctx, file, "/partial")
 					}
-					// Do not let the second call finish until the first is in flight.
+					wait := s.pause.read
+					if s.mode == probe.ClientClose {
+						wait = s.pause.closed
+					}
 					select {
-					case <-s.pause.read:
+					case <-wait:
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
 				}
-				return s.get(ctx, file, "/probe/"+string(probe))
+				return s.get(ctx, file, "/probe/"+string(token))
 			})
 			if s.pause != nil && i == 0 {
 				err = s.pause.check(err, file.Close())
