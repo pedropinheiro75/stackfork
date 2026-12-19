@@ -69,6 +69,7 @@ type Link struct {
 	route         Route
 	aead          cipher.AEAD
 	control, feed net.Conn
+	pipeMu        sync.Mutex // Serialize deadline changes with pipe retirement.
 	calls         [2]call
 	life          context.Context
 	cancel        context.CancelFunc
@@ -120,11 +121,19 @@ func (l *Link) close(invalid bool) {
 		l.invalid.Store(invalid)
 		l.cancel()
 		l.wire.Close()
+		// net.Pipe keeps its deadline timers after Close and rejects
+		// later resets. Stop both before waking readers with EOF.
+		l.pipeMu.Lock()
+		l.control.SetReadDeadline(time.Time{})
+		l.feed.SetWriteDeadline(time.Time{})
 		l.feed.Close()
+		l.pipeMu.Unlock()
 	})
 }
 
 func (l *Link) SetDeadline(t time.Time) error {
+	l.pipeMu.Lock()
+	defer l.pipeMu.Unlock()
 	l.deadline.Store(&t)
 	return l.control.SetReadDeadline(t)
 }
@@ -257,7 +266,10 @@ func (l *Link) readLoop() {
 		}
 		p := b[2 : 2+int(b[1])]
 		if b[0] == 0 {
-			if l.feed.SetWriteDeadline(time.Now().Add(timeout)) != nil {
+			l.pipeMu.Lock()
+			err := l.feed.SetWriteDeadline(time.Now().Add(timeout))
+			l.pipeMu.Unlock()
+			if err != nil {
 				return
 			}
 			if _, err := l.feed.Write(p); err != nil {
