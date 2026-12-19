@@ -202,9 +202,9 @@ func exerciseDiscovery(keep bool, launch probe.Launch) *service {
 	}
 	check(syscall.Close(a.client))
 	b.app.mode = partial
-	// Only the primary listener may send one request to the API job.
+	// Only the primary listener may send requests to the API job.
 	if keep && (partial == probe.Normal || partial == probe.TwoProjects) {
-		b.app.job = make(chan *guest.Probe, 1)
+		b.app.job = &apiSlots{make(chan *guest.Probe, 1), make(chan *guest.Probe, 1)}
 	}
 	if probe.Shared(partial) {
 		b.app.first = &a.app

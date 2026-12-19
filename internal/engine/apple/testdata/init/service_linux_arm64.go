@@ -22,12 +22,14 @@ import (
 
 const servicePort = 18080
 
+type apiSlots [2]chan *guest.Probe
+
 var errDestination = errors.New("guest service destination denied")
 
 // Sockets keep the namespace of the thread that created them. Only
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
-	job           chan *guest.Probe
+	job           *apiSlots
 	destination   probe.Destination
 	first         *service
 	mode          byte
@@ -111,9 +113,14 @@ func (s *service) verify(address netip.Addr, label string) {
 				io.WriteString(w, label)
 				return
 			}
-			if token, ok := strings.CutPrefix(r.RequestURI, "/job/"); ok && len(token) == 32 && s.job != nil {
+			if path, ok := strings.CutPrefix(r.RequestURI, "/job/"); ok && s.job != nil {
+				slot, token, ok := strings.Cut(path, "/")
+				if !ok || (slot != "1" && slot != "2") || len(token) != 32 {
+					http.NotFound(w, r)
+					return
+				}
 				select {
-				case job := <-s.job:
+				case job := <-s.job[slot[0]-'1']:
 					body, err := job.Exchange(r.Context(), token)
 					if err != nil {
 						http.Error(w, "job failed", http.StatusBadGateway)
@@ -256,8 +263,9 @@ func (s *service) respond(ctx context.Context, link *relay.Link, route relay.Rou
 						return nil, ctx.Err()
 					}
 				}
-				if s.mode == probe.Normal && i == 0 {
-					return s.get(ctx, route, file, "/job/"+string(token))
+				if s.mode == probe.Normal {
+					path := [2]string{"/job/1/", "/job/2/"}
+					return s.get(ctx, route, file, path[i]+string(token))
 				}
 				return s.get(ctx, route, file, "/probe/"+string(token))
 			})
@@ -317,7 +325,22 @@ func (s *service) respondProjects(ctx context.Context, link *relay.Projects, fir
 			}
 			path := "/probe/"
 			if project.route == second {
-				path = "/job/"
+				// Cancel the unused slot before dispatch. Neither its EOF nor
+				// a retry on the retired pipes may affect the other exchange.
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+				select {
+				case p := <-app.job[0]:
+					if _, err := p.Exchange(canceled, string(token)); err != context.Canceled {
+						return nil, errors.New("slot cancellation failed")
+					}
+					if _, err := p.Exchange(ctx, string(token)); err != os.ErrClosed {
+						return nil, errors.New("retired slot reused")
+					}
+				default:
+					return nil, errors.New("missing first slot")
+				}
+				path = "/job/2/"
 			}
 			body, err := app.get(ctx, project.route, file, path+string(token))
 			return body, errors.Join(err, app.close())

@@ -27,7 +27,7 @@ type Supervisor struct {
 }
 
 type Child struct {
-	probe    *Probe
+	probes   *[2]*Probe
 	fs       jobRoot
 	dir      string
 	budget   Budget
@@ -167,7 +167,9 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	mapping := []syscall.SysProcIDMap{{ContainerID: localID, HostID: int(c.UID), Size: 1}}
 	files := []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()}
 	if ends != nil {
-		files = append(files, ends.input.Fd(), ends.output.Fd())
+		for _, pair := range ends {
+			files = append(files, pair.input.Fd(), pair.output.Fd())
+		}
 	}
 	pid, err := s.forkJob(mode, &syscall.ProcAttr{
 		Dir:   "/",
@@ -209,9 +211,11 @@ func (c *Child) oomKills() (uint64, error) {
 }
 
 func (c *Child) discard() error {
-	if c.probe != nil {
-		c.probe.close()
-		c.probe = nil
+	if c.probes != nil {
+		for _, p := range c.probes {
+			p.close()
+		}
+		c.probes = nil
 	}
 	if c.dir != "" {
 		if err := syscall.Rmdir(c.dir); err != nil {

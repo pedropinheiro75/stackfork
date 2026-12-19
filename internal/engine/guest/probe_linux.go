@@ -2,30 +2,47 @@ package guest
 
 import "os"
 
-type probeEnds struct {
+type probeEnds [2]struct {
 	input, output *os.File
 }
 
-// StartProbe supplies no volume, secret, socket or caller-selected file
-// to the job. The job and the supervisor each close their own ends.
-func (s *Supervisor) StartProbe(budget Budget, ready *os.File) (*Child, *Probe, error) {
-	input, send, err := os.Pipe()
+// StartProbe reserves two independent exchanges. No volume, secret,
+// socket or caller-selected file is available to the job.
+func (s *Supervisor) StartProbe(budget Budget, ready *os.File) (*Child, *[2]*Probe, error) {
+	var ends probeEnds
+	var probes [2]*Probe
+	var child *Child
+	defer func() {
+		for i, pair := range ends {
+			if pair.input != nil {
+				pair.input.Close()
+			}
+			if pair.output != nil {
+				pair.output.Close()
+			}
+			if child == nil && probes[i] != nil {
+				probes[i].close()
+			}
+		}
+	}()
+	for i := range ends {
+		input, send, err := os.Pipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		ends[i].input = input
+		receive, output, err := os.Pipe()
+		if err != nil {
+			send.Close()
+			return nil, nil, err
+		}
+		ends[i].output = output
+		probes[i] = &Probe{request: send, response: receive}
+	}
+	child, err := s.start("api", budget, ready, NoVolume, nil, &ends)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer input.Close()
-	receive, output, err := os.Pipe()
-	if err != nil {
-		send.Close()
-		return nil, nil, err
-	}
-	defer output.Close()
-	child, err := s.start("api", budget, ready, NoVolume, nil, &probeEnds{input, output})
-	if err != nil {
-		send.Close()
-		receive.Close()
-		return nil, nil, err
-	}
-	child.probe = &Probe{request: send, response: receive}
-	return child, child.probe, nil
+	child.probes = &probes
+	return child, &probes, nil
 }

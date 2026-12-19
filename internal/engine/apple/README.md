@@ -91,9 +91,8 @@ The host sends only the 32 hexadecimal characters of each probe through
 a separate slot on the existing VM connection. A fresh key in the
 temporary boot image protects the relay. The guest uses the address
 from its own DNS lookup and makes two GET requests to the second HTTP
-service. The first GET must reach the isolated API job over private
-pipes. The supervisor handles the second GET. Each client must get 200,
-the expected label for its slot and its own probe. The guest selects
+service. Both GETs must reach the same isolated API job. Each client
+must get 200, the label from the image and its own probe. The guest selects
 the internal path. It accepts no address, header or HTTP method from
 the host.
 
@@ -157,14 +156,18 @@ service and return the job's label and a fresh random probe. Status
 checks continue over the same connection. After restarting the VM,
 the host rejects a delayed retirement from the previous launch.
 
-In this test and `TestColdReadiness`, the primary service forwards one
-32-character hexadecimal token over a private pipe to the API job.
-The job reads the label from its read-only image and sends back
-`api:` and the token over a separate pipe. Both ends check the frame
-and require EOF. The supervisor closes the pipes on cancellation or
-after one second. Reusing the same job for another request is refused.
-The job has no network handle, secret or volume. PID 1 still owns the
+The API job handles two independent exchanges. Each has a request
+pipe for one 32-character hexadecimal token and a response pipe for
+`api:` followed by that token. The job reads the label from its
+read-only image. Both ends check the frame and require EOF. The
+supervisor closes that pair on cancellation or after one second.
+The job has no network handle, secret or volume. Guest init owns the
 HTTP listener and handles readiness.
+
+`TestColdReadiness` uses both pairs concurrently. `TestSharedProjects`
+cancels the first exchange before sending a token, checks that it
+cannot reuse those pipes, then uses the other pair for the primary
+service. The peer project never gets access to either pair.
 
 Run `TestStopSharedResponse` with the same inputs to retire a project
 while its service is sending a response. A request to `api.localhost`
@@ -361,7 +364,7 @@ bootstrap under its final user and group IDs. Only the bootstrap receives
 the bounding set on every thread, then clears the remaining sets. The
 bootstrap refuses an unexpected capability range. It checks the
 standard streams and the readiness pipe. Only the API job also keeps
-the request and response pipes at descriptors 4 and 5. It checks their
+two pairs of pipes at descriptors 4 through 7. It checks their
 directions before and after exec. The bootstrap marks higher descriptors
 close-on-exec and installs a seccomp filter across its threads. It then
 replaces itself with the fixture or the pinned API program. The job stays in its cgroup
