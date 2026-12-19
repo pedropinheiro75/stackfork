@@ -20,28 +20,33 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
+	"github.com/pedropinheiro75/stackfork/internal/engine/session"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
 
 // Only the probe and fixed test chunks reach the guest. No client headers
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
-	mode      byte
-	admitted  atomic.Uint32
-	link      *relay.Link
-	pair      *projectPair
-	launch    *launch
-	route     forward.Route
-	transport *http.Transport
-	addr      string
-	path      string
-	started   time.Time
-	wake      chan struct{}
-	accepted  chan struct{}
-	truncated atomic.Bool
-	pending   chan struct{}
-	ready     chan struct{}
-	results   chan int
+	host       *session.Host
+	connection atomic.Pointer[powerConn]
+	suspend    bool
+	changed    atomic.Bool
+	mode       byte
+	admitted   atomic.Uint32
+	link       *relay.Link
+	pair       *projectPair
+	launch     *launch
+	route      forward.Route
+	transport  *http.Transport
+	addr       string
+	path       string
+	started    time.Time
+	wake       chan struct{}
+	accepted   chan struct{}
+	truncated  atomic.Bool
+	pending    chan struct{}
+	ready      chan struct{}
+	results    chan int
 }
 
 func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) {
@@ -84,6 +89,22 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	if _, err := hex.DecodeString(token); err != nil {
 		return
 	}
+	if g.mode == stopPending {
+		g.joinLaunch(ctx, c, token)
+		return
+	}
+	wire := g.connection.Load()
+	if wire == nil || !wire.check() {
+		return
+	}
+	// A refused call closes the upstream without a reply.
+	_ = wire.boot.Run(ctx, relayRoute(route), func(ctx context.Context) error {
+		g.dispatch(ctx, route, c, token, r)
+		return nil
+	})
+}
+
+func (g *readiness) dispatch(ctx context.Context, route forward.Route, c net.Conn, token string, r *http.Request) {
 	if g.pair != nil {
 		g.serveProject(ctx, route, c, token)
 		return
@@ -293,7 +314,11 @@ func reserve(t *testing.T, service forward.Service) *forward.Port {
 	return port
 }
 
-func runCold(t *testing.T, mode byte) {
+func runCold(t *testing.T, mode byte) { runScenario(t, mode, false) }
+
+func runScenario(t *testing.T, mode byte, suspend bool) {
+	var host session.Host
+	var prior *readiness
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
 	port := reserve(t, service)
 	routes := []proxy.Route{{Hostname: "api.localhost", Target: port.Address()}}
@@ -334,7 +359,7 @@ func runCold(t *testing.T, mode byte) {
 		dir, saved, peer = newJournal(t, service.Project)
 	}
 	for generation := uint64(1); generation <= 2; generation++ {
-		g := &readiness{mode: mode,
+		g := &readiness{mode: mode, host: &host, suspend: suspend && generation == 1,
 			route:     forward.Route{Service: service, Generation: generation},
 			transport: transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
@@ -361,6 +386,11 @@ func runCold(t *testing.T, mode byte) {
 			g.stopPending(t)
 		} else {
 			runGuest(t, generation == 1, "", "", g)
+			current := g.connection.Load()
+			if prior != nil && (current.boot == prior.connection.Load().boot || prior.connection.Load().boot.Allows(relayRoute(prior.route))) {
+				t.Fatal("stale boot")
+			}
+			prior = g
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		err := port.Retire(ctx, g.route)
