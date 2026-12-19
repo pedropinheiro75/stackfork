@@ -1,0 +1,201 @@
+//go:build darwin || linux
+
+// Package wake coordinates one guest launch from one saved sleep record.
+package wake
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+)
+
+// Gate belongs to one supervisor. All changes to the project must go
+// through this gate until it retires. Never reuse it after retirement.
+type Gate struct {
+	store   *recovery.Store
+	timeout time.Duration
+	ready   chan struct{}
+	life    context.Context
+	cancel  context.CancelFunc
+
+	mu       sync.Mutex
+	record   recovery.Record
+	deadline time.Time
+	timer    *time.Timer
+	failure  error
+}
+
+// Open checks the supervisor's trusted route against the saved owner.
+// A stale gate cannot reserve a launch even if the project sleeps again.
+func Open(store *recovery.Store, key recovery.Key, timeout time.Duration) (*Gate, error) {
+	if store == nil || timeout <= 0 {
+		return nil, recovery.ErrInvalid
+	}
+	r, err := store.Load(key)
+	if err != nil {
+		return nil, err
+	}
+	if r.Phase != recovery.Sleeping {
+		return nil, recovery.ErrNotSleeping
+	}
+	life, cancel := context.WithCancel(context.Background())
+	return &Gate{store: store, record: r, timeout: timeout, ready: make(chan struct{}), life: life, cancel: cancel}, nil
+}
+
+// Join reserves the launch for the first caller. Only that caller may
+// signal the supervisor. The supervisor owns startup even if it disconnects.
+func (g *Gate) Join(ctx context.Context) (reservation recovery.Record, first bool, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return recovery.Record{}, false, err
+	}
+	if g.failure != nil {
+		return recovery.Record{}, false, g.failure
+	}
+	if g.record.Phase != recovery.Sleeping {
+		return g.record, false, nil
+	}
+	r, err := g.store.Wake(g.record)
+	if err != nil {
+		g.retire(err)
+		return recovery.Record{}, false, err
+	}
+	g.record = r
+	g.deadline = time.Now().Add(g.timeout)
+	g.timer = time.AfterFunc(g.timeout, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.failure == nil && g.record.Phase == recovery.Starting {
+			g.finish(recovery.Stopped, context.DeadlineExceeded)
+		}
+	})
+	return r, true, nil
+}
+
+// Done tells the supervisor to abort startup or tear down this launch.
+func (g *Gate) Done() <-chan struct{} { return g.life.Done() }
+
+// Ready publishes the authenticated launch only after the journal commits.
+func (g *Gate) Ready(r recovery.Record) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failure != nil {
+		return g.failure
+	}
+	if r != g.record || r.Phase != recovery.Starting {
+		return recovery.ErrStale
+	}
+	if time.Now().Before(g.deadline) {
+		ready, err := g.store.Update(r, recovery.Ready)
+		if err != nil {
+			g.finish(recovery.Stopped, err)
+			return g.failure
+		}
+		g.record = ready
+	}
+	if !time.Now().Before(g.deadline) {
+		g.finish(recovery.Stopped, context.DeadlineExceeded)
+		return g.failure
+	}
+	g.timer.Stop()
+	close(g.ready)
+	return nil
+}
+
+// Dispatch waits for readiness and runs one admitted operation without
+// holding the gate lock. The operation must honor cancellation.
+func (g *Gate) Dispatch(ctx context.Context, run func(context.Context, recovery.Record) error) error {
+	g.mu.Lock()
+	unstarted := g.record.Phase == recovery.Sleeping && g.failure == nil
+	g.mu.Unlock()
+	if run == nil || unstarted {
+		return recovery.ErrInvalid
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-g.life.Done():
+	case <-g.ready:
+	}
+	g.mu.Lock()
+	r, err := g.record, g.failure
+	if err == nil {
+		// A read failure rejects this request. Retire the launch only
+		// when a successful read proves that it was superseded.
+		var saved recovery.Record
+		saved, err = g.store.Load(r.Key)
+		if err == nil && saved != r {
+			err = recovery.ErrStale
+			g.retire(err)
+		}
+	}
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(g.life, cancel)
+	defer stop()
+	if g.life.Err() != nil {
+		return context.Canceled
+	}
+	if err := request.Err(); err != nil {
+		return err
+	}
+	return run(request, r)
+}
+
+// Stop also aborts a pending or failed launch. If persistence fails,
+// admission still closes. Reconcile the saved state before another start.
+func (g *Gate) Stop() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failure != nil {
+		if g.record.Phase == recovery.Sleeping && g.failure == context.Canceled {
+			return g.finish(recovery.Stopped, context.Canceled)
+		}
+		if g.record.Phase == recovery.Stopped {
+			return nil
+		}
+		return g.failure
+	}
+	return g.finish(recovery.Stopped, context.Canceled)
+}
+
+// Sleep retires a ready launch. Open a new gate after teardown.
+func (g *Gate) Sleep() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failure != nil {
+		return g.failure
+	}
+	if g.record.Phase != recovery.Ready {
+		return recovery.ErrInvalid
+	}
+	return g.finish(recovery.Sleeping, context.Canceled)
+}
+
+// Caller holds mu. A failed save can leave the old intent on disk.
+func (g *Gate) finish(phase recovery.Phase, cause error) error {
+	r, err := g.store.Update(g.record, phase)
+	if err == nil {
+		g.record = r
+	} else {
+		cause = errors.Join(cause, err)
+	}
+	g.retire(cause)
+	return err
+}
+
+func (g *Gate) retire(cause error) {
+	if g.timer != nil {
+		g.timer.Stop()
+	}
+	g.failure = cause
+	g.cancel()
+}

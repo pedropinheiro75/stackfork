@@ -1,0 +1,35 @@
+# Guest wake admission
+
+The supervisor owns one gate per project and sleep generation. Bind the
+approved host and service to the project and volume before opening it.
+Use a private recovery store. All changes to that project must go through
+the gate while it owns the route.
+
+1. Call `Open` for a sleeping project. Give the gate a startup timeout.
+2. After validating each request, call `Join`. Only the first caller
+   signals a launch. Pass its exact reservation to the supervisor.
+3. Monitor `Done` before and during launch. Abort on cancellation.
+   After authenticating the guest and checking service readiness,
+   call `Ready` with the reservation. Call `Stop` on startup failure.
+4. Call `Dispatch` for each admitted request with its own deadline.
+   Cancelling a client leaves other clients and the launch alone.
+   The callback must honor cancellation. It can already be running
+   when the supervisor stops the project.
+5. Call `Sleep` or `Stop` before teardown. Both cancel active work.
+   Drain the port and stop the job before opening another gate.
+   A manual stop can supersede a completed sleep. A stale stop
+   cannot change a newer reservation.
+
+Each dispatch reads the saved record. A failed read rejects only that
+request. A different record retires the old gate. The supervisor must
+reconcile a failed write before it attempts another state change.
+
+A startup timeout attempts to persist a manual stop. A failed write
+closes admission even if the previous record remains on disk. Check
+the error and reconcile the store before restarting. Never infer
+readiness from a previous boot. The gate cannot roll back a request
+already sent to a service.
+
+Run `go test -race ./internal/engine/wake` on macOS or Linux. This
+package does not manage processes, authenticate HTTP clients or select
+a container engine.
