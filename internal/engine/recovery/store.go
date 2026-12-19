@@ -40,8 +40,9 @@ type Record struct {
 }
 
 var (
-	ErrStale   = errors.New("stale guest launch")
-	ErrInvalid = errors.New("invalid guest recovery state")
+	ErrNotSleeping = errors.New("guest project is not sleeping")
+	ErrStale       = errors.New("stale guest launch")
+	ErrInvalid     = errors.New("invalid guest recovery state")
 )
 
 func (k Key) valid() bool { return k.Volume != 0 && k.Project != [32]byte{} }
@@ -125,16 +126,33 @@ func (s *Store) Load(k Key) (Record, error) {
 	return s.load(k)
 }
 
+// Wake reserves a launch for a request that observed a sleeping project.
+// Update compares the whole record under the writer lock, including the
+// phase. A manual stop can supersede sleep without changing the generation.
+func (s *Store) Wake(prev Record) (Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.update(prev, Starting, wake)
+}
+
 // Update compares the complete saved state before committing a change.
 // Reserve Starting before launching a job. Persist stop or sleep before
 // teardown so an interrupted shutdown cannot cause an automatic restart.
 func (s *Store) Update(prev Record, next Phase) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.update(prev, next, false)
+	return s.update(prev, next, explicit)
 }
 
-func (s *Store) update(prev Record, next Phase, boot bool) (Record, error) {
+type intent uint8
+
+const (
+	explicit intent = iota
+	wake
+	boot
+)
+
+func (s *Store) update(prev Record, next Phase, reason intent) (Record, error) {
 	current, err := s.load(prev.Key)
 	if err != nil {
 		return Record{}, err
@@ -144,7 +162,10 @@ func (s *Store) update(prev Record, next Phase, boot bool) (Record, error) {
 	}
 	switch next {
 	case Starting:
-		if (!boot && current.Phase != Stopped && current.Phase != Sleeping) || current.Generation == ^uint64(0) {
+		if reason == wake && current.Phase != Sleeping {
+			return Record{}, ErrNotSleeping
+		}
+		if (reason != boot && current.Phase != Stopped && current.Phase != Sleeping) || current.Generation == ^uint64(0) {
 			return Record{}, ErrInvalid
 		}
 		current.Generation++
@@ -173,7 +194,7 @@ func (s *Store) Recover(k Key) (Record, error) {
 	if err != nil || r.Phase == Stopped || r.Phase == Sleeping {
 		return r, err
 	}
-	return s.update(r, Starting, true)
+	return s.update(r, Starting, boot)
 }
 
 const magic = "SFR1"

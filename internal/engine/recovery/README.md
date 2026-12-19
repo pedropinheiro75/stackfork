@@ -19,6 +19,16 @@ Jobs must never receive that directory or its file descriptor.
    as errors. After a failed commit, check the saved record
    before retrying. Reopen the store if it closed.
 
+For a URL request, call `Wake` with the sleeping record observed by the
+request. Only one caller can reserve that generation. A stopped or active
+record returns `ErrNotSleeping`. Any superseded record returns `ErrStale`.
+Never substitute an explicit start on refusal. The supervisor must
+coordinate waiters, check readiness against the reservation and retire
+the route on stop. If a manual stop loses a race with a wake, reload
+the record, stop the new generation and tear down any job that started.
+A crash after reservation follows the normal recovery rules for a
+starting job.
+
 The store writes and syncs a temporary file, renames it over the
 committed record and syncs the directory. If the last sync fails, the
 commit outcome is uncertain and the writer closes. A checksum detects
