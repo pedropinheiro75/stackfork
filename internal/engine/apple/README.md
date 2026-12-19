@@ -50,7 +50,7 @@ The second service must still respond after the first one closes.
 Only guest init exchanges these packets. During the cold readiness test
 it keeps the second HTTP listener and two client sockets open for the
 host probes. The sockets stay in that namespace and close on exec. Jobs
-have no network access. Only this test reserves two host loopback ports.
+have no network access. The proxy tests reserve two host loopback ports.
 
 ## Cold readiness
 
@@ -76,8 +76,8 @@ the route is offline between launches and after shutdown.
 The timer covers the first request through both verified responses.
 It excludes building the guest and launcher. This measures a fixed
 request and response in the test VM. The lifecycle parser never reads
-HTTP data. The relay supports two bounded probes per launch. It cannot
-forward arbitrary application traffic or streaming bodies.
+HTTP data. This test sends two bounded probes per launch. It does not
+forward arbitrary application traffic.
 
 ## Shutdown during a response
 
@@ -91,7 +91,7 @@ on the second.
 The interrupted request must return 502. The guest must observe a
 cancelled read and a client disconnect before it closes the HTTP server.
 A complete body, early EOF or read timeout fails the test. The partial
-body stays in the guest. The relay still carries only complete probes.
+body stays in the guest. This mode sends only complete probes.
 
 ## Shutdown during an upload
 
@@ -103,6 +103,29 @@ without receiving another byte. The client must receive no response.
 
 The guest creates the POST internally. No upload bytes cross the VM
 boundary and the service writes nothing to disk.
+
+## Client disconnect and HTTP streams
+
+Run the tagged tests `TestClientDisconnect` and `TestGuestHTTPStream`
+with the same diskless inputs. Each test starts with two requests to
+the loopback proxy. Both requests share one launch.
+
+In the disconnect test the client reads four bytes from the first
+response and closes it. The proxy closes its upstream connection.
+The host cancels that request through the relay. The guest HTTP server
+must observe the disconnect before the second request can finish.
+Status checks continue on the same connection before shutdown.
+
+The stream test sends two synthetic POST requests. Each body has 32
+chunks of 66 bytes. The guest checks the order and request token.
+It constructs its own POST to the private service. The service checks
+the body again and returns the chunks in reverse order. Each host
+client checks its own response through EOF.
+
+The boot configuration selects the method and endpoint. The relay
+waits for each chunk to be consumed. Only the fixed test data crosses
+the VM boundary. Jobs stay offline. These tests do not cover arbitrary
+HTTP bodies, an interrupted upload from the host or full duplex traffic.
 
 ## Private file mount
 

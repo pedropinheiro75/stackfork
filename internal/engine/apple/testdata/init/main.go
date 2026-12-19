@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
@@ -102,7 +103,7 @@ func main() {
 		input, err := os.ReadFile("/relay")
 		if err == nil {
 			check(os.Remove("/relay"))
-			if len(input) == 41 && (input[40] == 1 || input[40] == 2) {
+			if len(input) == 41 && input[40] >= probe.InterruptResponse && input[40] <= probe.RoundTrip {
 				partial = input[40]
 			} else if len(input) != 40 {
 				panic("invalid relay configuration")
