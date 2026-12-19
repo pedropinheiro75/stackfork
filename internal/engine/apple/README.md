@@ -27,6 +27,21 @@ The test removes the initramfs as soon as the first status reply arrives.
 A forced termination of the test process can leave its private temporary
 directory behind. This delivery method is suitable for disposable tests only.
 
+## Diskless relay policy
+
+The test host records its active routes, the per-job budget and the
+file grant in the private boot image. Before setting up networking or
+requesting the sample, guest init checks the entire record against
+the built-in test profile. Each job gets half a CPU, 64 MiB of memory
+and 32 tasks. Only job 1 of the primary project gets the sample.
+The two-project modes require the expected peer and generation.
+Other modes reject any peer.
+
+Run the tagged `TestLaunchPolicy` without VM inputs to check invalid
+profiles and truncated records. This check assumes a trusted boot
+image. The host still checks the pending reservation at delivery.
+The supervisor owns the HTTP services. Jobs remain offline.
+
 ## Isolated service discovery
 
 On diskless boots, guest init first creates two temporary network
