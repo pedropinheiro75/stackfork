@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -92,29 +91,30 @@ func main() {
 		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
 	}
 	var app *service
-	var route relay.Route
+	var launch probe.Launch
 	var relayKey [32]byte
 	var projects *projectStore
 	if len(phase) != 0 {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
 	} else {
-		var partial byte
 		input, err := os.ReadFile("/relay")
 		if err == nil {
 			check(os.Remove("/relay"))
-			if len(input) == 41 && input[40] >= probe.InterruptResponse && input[40] <= probe.StopProject {
-				partial = input[40]
-			} else if len(input) != 40 {
-				panic("invalid relay configuration")
+			if len(input) < len(relayKey) {
+				panic("incomplete relay key")
 			}
-			copy(relayKey[:], input[:32])
-			route = relay.Route{Project: [32]byte{1}, Service: 1, Generation: binary.BigEndian.Uint64(input[32:])}
+			copy(relayKey[:], input)
+			launch, err = probe.Admit(input[len(relayKey):])
 			clear(input)
+			check(err)
+			if relayKey == ([32]byte{}) {
+				panic("missing relay key")
+			}
 		} else if !os.IsNotExist(err) {
 			check(err)
 		}
-		app = exerciseDiscovery(err == nil, partial)
+		app = exerciseDiscovery(err == nil, launch.Mode)
 	}
 	runtime.UnlockOSThread()
 	supervisor, e := guest.New(verifiedSample())
@@ -138,21 +138,25 @@ func main() {
 			c = acceptHost()
 			scope := delivery.ControlScope()
 			if app != nil {
-				scope.Project = route.Project
-				scope.Generation = route.Generation
+				scope = launch.File
 			}
 			return keys.Request(c, scope, install)
 		}
 	}
-	graceful, forced := exercise(supervisor, string(phase), projects, request)
+	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
+	if app != nil {
+		budget = launch.Budget
+	}
+	graceful, forced := exercise(supervisor, budget, string(phase), projects, request)
 	if c == nil {
 		c = acceptHost()
 	}
 	var stream control.Stream = c
 	var respond func(context.Context) error
 	if app != nil {
+		route := launch.Primary
 		if probe.Shared(app.mode) {
-			first := relay.Route{Project: [32]byte{2}, Service: 1, Generation: probe.PeerGeneration(app.mode, route.Generation)}
+			first := launch.Peer
 			link, err := relay.OpenProjects(c, relay.Guest, first, route, relayKey)
 			clear(relayKey[:])
 			check(err)

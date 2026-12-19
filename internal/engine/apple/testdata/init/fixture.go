@@ -141,8 +141,7 @@ func assertEmpty() {
 	}
 }
 
-func exercise(s *guest.Supervisor, phase string, projects *projectStore, request func(func([]byte) error) error) (*guest.Child, *guest.Child) {
-	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
+func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error) (*guest.Child, *guest.Child) {
 	start := func(mode string) *guest.Child {
 		r, w, err := os.Pipe()
 		check(err)
