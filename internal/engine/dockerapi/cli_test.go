@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
+	"github.com/pedropinheiro75/stackfork/internal/engine/session"
 )
 
 func runClient(t *testing.T, handle http.HandlerFunc, forced string, args ...string) (string, error) {
@@ -200,5 +201,21 @@ func TestComposePS(t *testing.T) {
 	}
 	if rows := ps("sf-other"); len(rows) != 0 || inspections.Load() != 1 {
 		t.Fatal("foreign project", rows)
+	}
+}
+
+func TestDockerLaunch(t *testing.T) {
+	f := startFixture(t, &session.Host{})
+	h := f.view(t, func(context.Context) error { return nil })
+	list := func() (string, error) { return runClient(t, h.ServeHTTP, "", "ps", "--no-trunc", "--quiet") }
+	id, err := list()
+	if err != nil || id != listedID(t, h) {
+		t.Fatal(id, err)
+	}
+	if err := f.gate.Sleep(); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := list(); err == nil || !strings.Contains(out, "guest service unavailable") || strings.Contains(out, id) {
+		t.Fatal(out, err)
 	}
 }

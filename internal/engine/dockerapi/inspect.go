@@ -28,11 +28,14 @@ type inspection struct {
 
 // Compose follows a filtered list with an inspection for each full ID.
 // Answer only from the same snapshot, with no host paths or process data.
-func inspect(w http.ResponseWriter, r *http.Request, entries []summary) {
+func inspect(w http.ResponseWriter, r *http.Request, entries []summary, check admission) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || r.RequestURI != r.URL.Path ||
 		r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.Header.Get("Upgrade") != "" {
 		reject(w, http.StatusBadRequest, "unsupported inspection request")
+		return
+	}
+	if !check.allowed(w, r) {
 		return
 	}
 	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix+"/containers/"), "/json")
