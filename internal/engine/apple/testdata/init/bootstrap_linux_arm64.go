@@ -14,6 +14,7 @@ func bootstrap(mode string) {
 	if os.Getpid() != 1 || os.Getppid() != 0 || os.Getuid() != 1001 || os.Getgid() != 1001 {
 		panic("unexpected bootstrap identity")
 	}
+	dropCapabilities()
 	for fd := 0; fd < 3; fd++ {
 		var st syscall.Stat_t
 		check(syscall.Fstat(fd, &st))
@@ -51,6 +52,7 @@ func readyPipe(fd int) bool {
 }
 
 func assertBootstrap(mode string) {
+	assertEmptyBounds()
 	const (
 		getSeccomp = 21
 		filterMode = 2

@@ -308,7 +308,10 @@ handle signals and reap its own children while running. These fixtures
 do not establish that arbitrary programs can serve as init.
 
 The supervisor keeps its VM socket. Each job starts in a trusted Go
-bootstrap under its final user and group IDs. The bootstrap checks the
+bootstrap under its final user and group IDs. Only the bootstrap receives
+`CAP_SETPCAP` in the job's user namespace. It drops every capability from
+the bounding set on every thread, then clears the remaining sets. The
+bootstrap refuses an unexpected capability range. It checks the
 standard streams and the readiness pipe, marks all higher descriptors
 close-on-exec and installs a seccomp filter across its threads. It then
 replaces itself with the built-in fixture. The job stays in its cgroup
@@ -316,16 +319,16 @@ and keeps its PID.
 
 The arm64 filter allows the calls used by these Go fixtures and returns
 `EPERM` for other calls. It checks the exact flags for Go runtime threads
-and the child launched by `ForkExec`. The only permitted `prctl` query
-reads the filter mode. A change to the Go toolchain may require updating
-the list.
+and the child launched by `ForkExec`. The only permitted `prctl` queries
+read the filter mode and the capability bounding set. A change to the
+Go toolchain may require updating the list.
 
-The fixture checks the filter at entry and again in a descendant. The
-checks cover device operations, namespace changes, sockets, io_uring,
-pidfd_getfd and a harmless call outside the list. The root must have
+The fixture checks the filter and empty bounding set at entry and again
+in a descendant. The checks cover device operations, namespace changes,
+sockets, io_uring, pidfd_getfd and a call outside the list. The root needs
 `nodev` and `nosuid` set. A deliberately duplicated pipe descriptor must
-disappear on exec. The supervisor checks the filter mode of the live
-peers' threads.
+disappear on exec. For each thread of both live peers, PID 1 checks
+the filter mode, `no_new_privs` and all five empty capability sets.
 
 Before creating a job, PID 1 attaches a Linux cgroup device program
 that denies new device opens and device node creation. The job keeps
@@ -336,8 +339,7 @@ cannot load or attach, the job cannot start.
 
 Only trusted built-in programs may run. Seccomp allows file access
 and exec inside each job's root. It does not validate program paths.
-The capability bounding set remains unchanged. The control protocol
-has no launch operation.
+The control protocol has no launch operation.
 
 ## Volume recovery
 
