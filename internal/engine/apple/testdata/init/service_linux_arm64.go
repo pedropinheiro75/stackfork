@@ -88,9 +88,6 @@ func (s service) deny(peer netip.Addr) {
 
 func (s *service) verify(address netip.Addr, label string) {
 	s.address = address
-	if s.mode == probe.TwoProjects {
-		s.job = make(chan *guest.Probe, 1)
-	}
 	s.server = &http.Server{
 		ReadTimeout: time.Second, WriteTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -114,21 +111,21 @@ func (s *service) verify(address netip.Addr, label string) {
 				io.WriteString(w, label)
 				return
 			}
-			if probe, ok := strings.CutPrefix(r.RequestURI, "/probe/"); ok && len(probe) == 32 {
-				if s.job != nil {
-					select {
-					case job := <-s.job:
-						body, err := job.Exchange(r.Context(), probe)
-						if err != nil {
-							http.Error(w, "job failed", http.StatusBadGateway)
-							return
-						}
-						w.Write(body)
-					default:
-						http.Error(w, "job unavailable", http.StatusServiceUnavailable)
+			if token, ok := strings.CutPrefix(r.RequestURI, "/job/"); ok && len(token) == 32 && s.job != nil {
+				select {
+				case job := <-s.job:
+					body, err := job.Exchange(r.Context(), token)
+					if err != nil {
+						http.Error(w, "job failed", http.StatusBadGateway)
+						return
 					}
-					return
+					w.Write(body)
+				default:
+					http.Error(w, "job unavailable", http.StatusServiceUnavailable)
 				}
+				return
+			}
+			if probe, ok := strings.CutPrefix(r.RequestURI, "/probe/"); ok && len(probe) == 32 {
 				io.WriteString(w, label+":"+probe)
 				return
 			}
@@ -259,6 +256,9 @@ func (s *service) respond(ctx context.Context, link *relay.Link, route relay.Rou
 						return nil, ctx.Err()
 					}
 				}
+				if s.mode == probe.Normal && i == 0 {
+					return s.get(ctx, route, file, "/job/"+string(token))
+				}
 				return s.get(ctx, route, file, "/probe/"+string(token))
 			})
 			if s.pause != nil && i == 0 {
@@ -315,7 +315,11 @@ func (s *service) respondProjects(ctx context.Context, link *relay.Projects, fir
 			if _, err := hex.DecodeString(string(token)); err != nil {
 				return nil, relay.ErrProtocol
 			}
-			body, err := app.get(ctx, project.route, file, "/probe/"+string(token))
+			path := "/probe/"
+			if project.route == second {
+				path = "/job/"
+			}
+			body, err := app.get(ctx, project.route, file, path+string(token))
 			return body, errors.Join(err, app.close())
 		})
 		if err = errors.Join(err, file.Close()); err != nil {
