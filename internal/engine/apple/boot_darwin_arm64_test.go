@@ -175,11 +175,16 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	}
 	var stream control.Stream = conn
 	if gate != nil {
-		route := relay.Route{Project: gate.route.Project, Service: gate.route.Slot, Generation: gate.route.Generation}
-		gate.link, err = relay.Open(conn, relay.Host, route, relayKey)
+		route := relayRoute(gate.route)
+		if gate.pair != nil {
+			gate.pair.link, err = relay.OpenProjects(conn, relay.Host, relayRoute(gate.pair.first), route, relayKey)
+			stream = gate.pair.link
+		} else {
+			gate.link, err = relay.Open(conn, relay.Host, route, relayKey)
+			stream = gate.link
+		}
 		clear(relayKey[:])
 		must(err)
-		stream = gate.link
 	}
 	client, err := control.Connect(ctx, stream, key)
 	must(err)

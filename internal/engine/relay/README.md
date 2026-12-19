@@ -58,3 +58,16 @@ until its deadline. The three-second call budget covers both bodies.
 
 The fixture uses synthetic data. It has no general HTTP forwarding,
 persistent connections or support for untrusted workloads.
+
+## Two projects
+
+Use `OpenProjects` with two distinct projects in the same order on both
+ends. Every record binds both project identities, generations and service
+numbers, including the first control record. A mismatch closes the link.
+Only the trusted supervisors choose these routes. Each must check its own
+launch records before opening the link.
+
+Each project gets one single-message call. Supply the complete route to
+`Call` and `Respond`. A local mismatch leaves both slots available. The
+table is fixed until shutdown. This mode has no streaming or dynamic
+registration.

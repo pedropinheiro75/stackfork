@@ -28,6 +28,7 @@ type readiness struct {
 	mode      byte
 	admitted  atomic.Uint32
 	link      *relay.Link
+	pair      *projectPair
 	route     forward.Route
 	transport *http.Transport
 	addr      string
@@ -45,7 +46,14 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	if route != g.route || c.SetDeadline(deadline) != nil {
+	host := "api.localhost"
+	if g.pair != nil && route == g.pair.first {
+		g.pair.visits.Add(1)
+		host = firstHost
+	} else if route != g.route {
+		return
+	}
+	if c.SetDeadline(deadline) != nil {
 		return
 	}
 	r, err := http.ReadRequest(bufio.NewReader(c))
@@ -64,7 +72,7 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	} else if r.Method != "GET" || r.Body != http.NoBody {
 		return
 	}
-	if r.Host != "api.localhost" || !strings.HasPrefix(r.RequestURI, g.path) {
+	if r.Host != host || !strings.HasPrefix(r.RequestURI, g.path) {
 		return
 	}
 	token := strings.TrimPrefix(r.RequestURI, g.path)
@@ -72,6 +80,10 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 		return
 	}
 	if _, err := hex.DecodeString(token); err != nil {
+		return
+	}
+	if g.pair != nil {
+		g.serveProject(ctx, route, c, token)
 		return
 	}
 	id := g.admitted.Add(1)
@@ -140,7 +152,11 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 			return closedAfterPrefix
 		}
 		body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
-		if err != nil || string(body) != "second:"+strings.TrimPrefix(path, g.path) {
+		label := "second:"
+		if host == firstHost {
+			label = "first:"
+		}
+		if err != nil || string(body) != label+strings.TrimPrefix(path, g.path) {
 			return -1
 		}
 	}
@@ -159,6 +175,20 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 		g.get(ctx, "api.localhost", g.path+strings.Repeat("z", 32)) != http.StatusBadGateway ||
 		g.admitted.Load() != 0 {
 		t.Fatal("unrelated request reached the launch gate")
+	}
+	if g.pair != nil {
+		if g.get(ctx, firstHost, g.path+strings.Repeat("z", 32)) != http.StatusBadGateway || g.admitted.Load() != 0 {
+			t.Fatal("malformed first project probe triggered launch")
+		}
+		go func() { g.results <- g.get(ctx, firstHost, path()) }()
+		select {
+		case <-g.wake:
+		case code := <-g.results:
+			t.Fatalf("first project failed before launch: %d", code)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return
 	}
 	g.started = time.Now()
 	get := func() { g.results <- g.get(ctx, "api.localhost", path()) }
@@ -181,6 +211,10 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 
 func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 	t.Helper()
+	if g.pair != nil {
+		g.confirmProjects(t, ctx)
+		return
+	}
 	for range 2 {
 		select {
 		case <-g.pending:
@@ -239,19 +273,31 @@ func (g *readiness) interrupted() bool {
 	return g.mode == probe.InterruptResponse || g.mode == probe.InterruptUpload
 }
 
-func runCold(t *testing.T, mode byte) {
-	service := forward.Service{Project: [32]byte{1}, Slot: 1}
+func reserve(t *testing.T, service forward.Service) *forward.Port {
+	t.Helper()
 	port, err := forward.Reserve(service, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		if err := port.Close(ctx); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	return port
+}
+
+func runCold(t *testing.T, mode byte) {
+	service := forward.Service{Project: [32]byte{1}, Slot: 1}
+	port := reserve(t, service)
+	routes := []proxy.Route{{Hostname: "api.localhost", Target: port.Address()}}
+	var first *forward.Port
+	if mode == probe.TwoProjects {
+		first = reserve(t, firstService())
+		routes = append(routes, proxy.Route{Hostname: firstHost, Target: first.Address()})
+	}
 	listener, err := proxy.ListenLoopback(0)
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +307,7 @@ func runCold(t *testing.T, mode byte) {
 	if addr.IP.String() != "127.0.0.1" {
 		t.Fatal("unexpected proxy address")
 	}
-	h, err := proxy.HostHandler(addr.Port, []proxy.Route{{Hostname: "api.localhost", Target: port.Address()}})
+	h, err := proxy.HostHandler(addr.Port, routes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,6 +335,9 @@ func runCold(t *testing.T, mode byte) {
 		stop()
 		if initial != http.StatusBadGateway {
 			t.Fatal("unpublished service answered", initial)
+		}
+		if first != nil {
+			g.startPair(t, first)
 		}
 		if err := port.Activate(g.route, g.serve); err != nil {
 			t.Fatal(err)

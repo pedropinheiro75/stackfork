@@ -103,7 +103,7 @@ func main() {
 		input, err := os.ReadFile("/relay")
 		if err == nil {
 			check(os.Remove("/relay"))
-			if len(input) == 41 && input[40] >= probe.InterruptResponse && input[40] <= probe.UploadClose {
+			if len(input) == 41 && input[40] >= probe.InterruptResponse && input[40] <= probe.TwoProjects {
 				partial = input[40]
 			} else if len(input) != 40 {
 				panic("invalid relay configuration")
@@ -144,12 +144,22 @@ func main() {
 		c = acceptHost()
 	}
 	var stream control.Stream = c
-	var link *relay.Link
+	var respond func(context.Context) error
 	if app != nil {
-		link, e = relay.Open(c, relay.Guest, route, relayKey)
-		clear(relayKey[:])
-		check(e)
-		stream = link
+		if app.mode == probe.TwoProjects {
+			first := relay.Route{Project: [32]byte{2}, Service: 1, Generation: probe.PeerGeneration(route.Generation)}
+			link, err := relay.OpenProjects(c, relay.Guest, first, route, relayKey)
+			clear(relayKey[:])
+			check(err)
+			stream = link
+			respond = func(ctx context.Context) error { return app.respondProjects(ctx, link, first, route) }
+		} else {
+			link, err := relay.Open(c, relay.Guest, route, relayKey)
+			clear(relayKey[:])
+			check(err)
+			stream = link
+			respond = func(ctx context.Context) error { return app.respond(ctx, link) }
+		}
 	}
 	var running atomic.Uint32
 	running.Store(uint32(supervisor.Running()))
@@ -162,7 +172,7 @@ func main() {
 			// The first status request authenticated the control peer.
 			if app != nil && replies == nil {
 				replies = make(chan error, 1)
-				go func() { replies <- app.respond(ctx, link) }()
+				go func() { replies <- respond(ctx) }()
 			}
 			var info syscall.Sysinfo_t
 			if syscall.Sysinfo(&info) != nil {
