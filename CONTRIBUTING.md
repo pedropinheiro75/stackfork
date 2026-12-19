@@ -108,3 +108,16 @@ Use `--preflight` for the checks before Go vet. Run `--macos` for Swift
 changes and `--live` for disposable proxy integration tests with Compose.
 Run `.harness/check_test.sh` to check the refusal paths in a temporary repo.
 Keep local reports and screenshots under `.harness-run/`.
+
+The two engine checks run preflight and their own tagged tests. Run the
+default offline suite separately. Missing or skipped cases fail the check.
+
+- Run `.harness/check.sh --engine-cli` on macOS or Linux with Docker and
+  standalone `docker-compose` on PATH. The clients use private test sockets.
+  On Linux, install a C compiler for the Go race detector.
+- For `.harness/check.sh --engine-vm`, use an Apple silicon Mac. Follow the
+  [guest setup](internal/engine/apple/README.md) to set `STACKFORK_VM_INPUTS`
+  and `STACKFORK_VM_MKE2FS` for the kernel, modules and disk tests.
+
+The live check needs a running local Docker daemon. It covers the dashboard
+proxy and idle wake through both Caddy and the host proxy.

@@ -26,7 +26,7 @@ expect_error() {
 # A clean branch must reach tool discovery. Hide all tools except the
 # utilities the report check needs, regardless of the machine's PATH.
 mkdir bin
-for tool in sh dirname git; do ln -s "$(command -v "$tool")" "bin/$tool"; done
+for tool in sh dirname git bash; do ln -s "$(command -v "$tool")" "bin/$tool"; done
 (export PATH="$scratch/bin"; expect_error clean "Install actionlint")
 fixture_git checkout -qb side
 mkdir .harness-run
@@ -40,3 +40,56 @@ expect_error removed 'Remove local reports'
 fixture_git checkout -q main
 fixture_git merge --no-ff -qm merge side
 expect_error merged 'Remove local reports'
+
+export STACKFORK_CHECK_BASE=HEAD
+# Stub the tools after preflight's git checks. Never boot a VM, invoke
+# Docker or depend on the workstation's installed Go version here.
+for tool in actionlint gitleaks node docker docker-compose; do
+  printf '#!/bin/sh\nexit 0\n' >"bin/$tool"
+  chmod +x "bin/$tool"
+done
+mkdir -p scripts
+touch install.sh scripts/build-macos-app.sh
+cat >bin/go <<'STUB'
+#!/bin/sh
+case "$*" in
+  'env GOHOSTOS') echo darwin ;;
+  'env GOHOSTARCH') echo arm64 ;;
+  *' -tags enginecli '*)
+    for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestEngineInventory; do
+      echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      fail) exit 1 ;;
+    esac ;;
+  *' -tags enginevm '*) echo 'ok' ;;
+  *' -run '*)
+    [ "$STACKFORK_LIVE" = 1 ] || exit 1
+    name="$*"
+    name=${name##*^}
+    name=${name%?}
+    echo "$name" >> live
+    echo "--- PASS: $name (0s)" ;;
+esac
+STUB
+chmod +x bin/go
+export PATH="$scratch/bin:$PATH"
+unset STACKFORK_VM_INPUTS STACKFORK_VM_MKE2FS
+sh .harness/check.sh --engine-cli >out
+for mode in skip fail; do
+  if CASE=$mode sh .harness/check.sh --engine-cli >out 2>&1; then
+    echo "Accepted $mode" >&2
+    exit 1
+  fi
+done
+if sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
+grep -q STACKFORK_VM_INPUTS out
+if STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
+grep -q 'Missing passing test TestGuestControl' out
+sh .harness/check.sh --live >out
+printf '%s\n' TestLiveDashboardProxyIntegration TestLiveIdleWake TestLiveHostIdleWake >expected
+diff -u expected live
+rm bin/docker-compose
+if PATH="$scratch/bin" sh .harness/check.sh --engine-cli >out 2>&1; then exit 1; fi
+grep -q 'Install docker-compose' out
