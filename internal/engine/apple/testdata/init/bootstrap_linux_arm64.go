@@ -9,7 +9,7 @@ const probeFD = 100
 const badReadyPipe = 78
 
 // bootstrap runs inside the job's root and cgroup with its final identity.
-// It can only replace itself with the same trusted, read-only program.
+// Only the dedicated pipe job can enter the pinned application.
 func bootstrap(mode string) {
 	if os.Getpid() != 1 || os.Getppid() != 0 || os.Getuid() != 1001 || os.Getgid() != 1001 {
 		panic("unexpected bootstrap identity")
@@ -43,6 +43,10 @@ func bootstrap(mode string) {
 		panic(errno)
 	}
 	restrictFixture()
+	if mode == "api" {
+		check(syscall.Exec("/api", []string{"/api"}, []string{"GOMAXPROCS=1"}))
+		panic("API exec returned")
+	}
 	check(syscall.Exec("/init", []string{"/init", "fixture", mode}, []string{"GOMAXPROCS=1"}))
 }
 
@@ -65,9 +69,6 @@ func pipeEnd(fd int, direction uintptr) bool {
 
 func assertBootstrap(mode string) {
 	assertEmptyBounds()
-	if mode == "api" {
-		assertProbePipes()
-	}
 	const (
 		getSeccomp = 21
 		filterMode = 2

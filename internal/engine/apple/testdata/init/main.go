@@ -116,7 +116,13 @@ func main() {
 		}
 		app = exerciseDiscovery(err == nil, launch)
 	}
-	supervisor, e := guest.New(verifiedSample())
+	var application guest.Application
+	if app != nil && app.job != nil {
+		application, e = guest.LoadApplication(context.Background(), os.DirFS("/application"), "/")
+		check(e)
+		check(os.RemoveAll("/application"))
+	}
+	supervisor, e := guest.New(verifiedSample(), application)
 	check(e)
 	var c *os.File
 	var request func(func([]byte) error) error

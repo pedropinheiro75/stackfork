@@ -68,6 +68,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	var relayKey [32]byte
 	relayPath := filepath.Join(private, "relay")
 	if gate != nil {
+		if gate.mode == probe.Normal || gate.mode == probe.TwoProjects {
+			entries = append(entries, packApplication(t, private)...)
+		}
 		rand.Read(relayKey[:])
 		launch := probe.Launch{
 			Version: 1, Mode: gate.mode, Primary: relayRoute(gate.route),
