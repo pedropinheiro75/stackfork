@@ -96,7 +96,7 @@ func TestEngineInventory(t *testing.T) {
 		t.Fatalf("inventory: %v %v", rows, err)
 	}
 	api := rows[0]
-	if api.Project != project || api.Service != "api" || api.State != "running" || api.Name != "sf-sample-api-1" || api.ID != strings.Repeat("a", 12) || len(api.Publishers) != 1 {
+	if api.Project != project || api.Service != "api" || api.Health != "" || api.ExitCode != nil || api.State != "running" || api.Name != "sf-sample-api-1" || api.ID != strings.Repeat("a", 12) || len(api.Publishers) != 1 {
 		t.Fatal(api)
 	}
 	port := api.Publishers[0]
@@ -112,6 +112,13 @@ func TestEngineInventory(t *testing.T) {
 	}
 	if states, err := lifecycle.DockerStates("sf-other"); err != nil || len(states) != 0 {
 		t.Fatal(states, err)
+	}
+	for observed, want := range map[string]string{"starting": "health: starting", "healthy": "healthy", "unhealthy": "unhealthy"} {
+		publish(dockerapi.Container{Project: project, Service: "api", ID: strings.Repeat("a", 64), Running: true, Health: observed})
+		rows, err := listContainers()
+		if err != nil || len(rows) != 1 || rows[0].Health != want || rows[0].HealthDetail != "" || rows[0].State != "running" {
+			t.Fatal(observed, rows, err)
+		}
 	}
 	publish()
 	if rows, err := listContainers(); err != nil || len(rows) != 0 {

@@ -30,6 +30,7 @@ var (
 type Container struct {
 	Project, Service, ID string
 	ConfigHash           string
+	Health               string // Optional observed status. Never include health check output.
 	Running              bool
 	ExitCode             uint8
 	Target, Published    uint16
@@ -41,6 +42,7 @@ type mapping struct {
 }
 
 type summary struct {
+	health        string
 	exitCode      uint8
 	ID            string `json:"Id"`
 	Names         []string
@@ -94,6 +96,18 @@ func projectView(project string, observations []Container, check admission) (htt
 		}
 		if c.Running {
 			row.State, row.Status = "running", "Up"
+			row.health = c.Health
+			switch c.Health {
+			case "":
+			case "starting":
+				row.Status += " (health: starting)"
+			case "healthy", "unhealthy":
+				row.Status += " (" + c.Health + ")"
+			default:
+				return nil, errSnapshot
+			}
+		} else if c.Health != "" {
+			return nil, errSnapshot
 		}
 		if c.Published != 0 {
 			ports[c.Published] = true
