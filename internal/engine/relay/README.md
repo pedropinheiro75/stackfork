@@ -12,8 +12,8 @@ a key would allow replay across connections.
 
 Use the host link with the control client and the guest link with the
 control server. After authentication, call slots 1 and 2 at most once
-each. Each guest handler owns one slot. A request or response holds 1
-to 126 bytes. There is no client-selected address or retry. A cancelled
+each. Each guest handler owns one slot. A single message holds 1 to
+126 bytes. There is no client-selected address or retry. A cancelled
 call consumes its slot. After a complete request, the host attempts one
 cancellation record for that slot if the caller leaves or times out.
 The guest cancels the handler context or skips a pending handler.
@@ -35,10 +35,26 @@ Each service slot buffers one message per direction. The reader never
 waits for a service consumer. A write in progress can delay control
 traffic by up to three seconds. A partial record, stalled control reader
 or blocked write has the same limit. A failed write or invalid record
-closes the connection. A quiet connection needs no polling. The guest waits for a
-request, cancellation or link closure. The three-second handler budget
+closes the connection. A quiet connection needs no polling. The guest
+waits for a request, cancellation or link closure. The three-second handler budget
 starts when the handler takes the request. Handlers
 must honor cancellation and their deadline.
 
-This fixed exchange is for synthetic probes. It does not support general
-HTTP traffic, streaming, persistent connections or untrusted workloads.
+## Bounded streams
+
+Use Exchange and ServeExchange instead of Call and Respond for a
+streaming slot. The host sends a probe, then zero to 128 chunks.
+Finish the upload before reading the response. The guest consumes the
+upload and replies under the same limits. Call Finish even for an
+empty body. Return the first error and honor the callback context.
+Use each Stream serially within its callback.
+
+Each direction allows up to 16,128 bytes. Send waits for the receiver
+to consume a chunk before it returns. The link queues at most one
+chunk per slot. Missing credit, a second end marker or data in the
+wrong direction closes the connection. A host callback error requests
+cancellation of the guest handler. If the guest fails without a reply, the host waits
+until its deadline. The three-second call budget covers both bodies.
+
+The fixture uses synthetic data. It has no general HTTP forwarding,
+persistent connections or support for untrusted workloads.
