@@ -121,9 +121,20 @@ forward arbitrary application traffic.
 ## Verified API application
 
 The cold and two-project tests build a second, static Linux arm64 Go
-program from `testdata/api`. Use Go 1.26.10 with its default arm64 target.
-Run the tagged `TestApplicationImage` without VM inputs to check the
-image and the rejection cases. A different build can change both pins.
+program from `testdata/api`. Use Go 1.26.10. The tagged test embeds one
+source file and writes it and a fixed module declaration to a private
+directory. The build uses the test toolchain, a fresh home and cache,
+a GOMAXPROCS limit of two and a one-minute timeout. It ignores caller
+flags, workspaces and user Go settings. Module and toolchain downloads
+are disabled. Each launch gets a copy of the same compiled bytes.
+
+This build trusts the host compiler and the bundled source. It provides
+no OS sandbox for user builds. Guest init and the Swift launcher still
+use the normal host build environment.
+
+Run the tagged `TestApplicationBuild` and `TestApplicationImage` without
+VM inputs to check the build, image and rejection cases.
+A different build can change both pins.
 Review the source, toolchain, config and generated layer before changing
 either digest.
 
