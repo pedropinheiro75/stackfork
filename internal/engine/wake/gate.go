@@ -21,11 +21,12 @@ type Gate struct {
 	life    context.Context
 	cancel  context.CancelFunc
 
-	mu       sync.Mutex
-	record   recovery.Record
-	deadline time.Time
-	timer    *time.Timer
-	failure  error
+	mu          sync.Mutex
+	record      recovery.Record
+	deadline    time.Time
+	timer       *time.Timer
+	failure     error
+	interrupted bool
 }
 
 // Open checks the supervisor's trusted route against the saved owner.
@@ -156,7 +157,7 @@ func (g *Gate) Stop() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.failure != nil {
-		if g.record.Phase == recovery.Sleeping && g.failure == context.Canceled {
+		if !g.interrupted && g.record.Phase == recovery.Sleeping && g.failure == context.Canceled {
 			return g.finish(recovery.Stopped, context.Canceled)
 		}
 		if g.record.Phase == recovery.Stopped {
@@ -198,4 +199,16 @@ func (g *Gate) retire(cause error) {
 	}
 	g.failure = cause
 	g.cancel()
+}
+
+// Interrupt abandons this gate on host suspend or transport replacement.
+// Preserve the recorded intent for Recover after the old VM exits. The
+// supervisor must reconcile any earlier write failure separately.
+func (g *Gate) Interrupt() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.interrupted = true
+	if g.failure == nil {
+		g.retire(context.Canceled)
+	}
 }
