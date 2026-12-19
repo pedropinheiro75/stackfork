@@ -58,3 +58,22 @@ The test exercises the project's status parser against Compose output
 from a private test socket. Only the synthetic API service has the
 config hash label. The CLI should find that service and its loopback
 mapping. A different project should have no rows.
+
+## Check one running service
+
+On macOS and Linux, a trusted supervisor can build one `LaunchView` for
+an admitted single-service plan. It must associate the plan with the
+correct boot, route and wake gate. The client cannot select that route.
+Each view gets a fresh container ID, even if a restored journal repeats
+a generation. Keep the same view for the life of the launch.
+
+A list or inspection checks the boot and saved ready generation before
+and after a running check. The check must honor cancellation and has a
+three-second budget. If the observation fails or the launch retires,
+the request gets 503. A response admitted before retirement can still
+finish. A replacement view returns 404 for the previous ID.
+
+The view reports only a running service. It has no port mapping, health,
+exit history or Compose config hash. Use the opt-in Docker CLI command
+above with `-run TestDockerLaunch` to check that sleep makes a list fail
+instead of returning stale rows.

@@ -1,6 +1,7 @@
 package dockerapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,20 @@ type summary struct {
 // and authorizes the project before constructing the handler. Requests
 // cannot switch scope or refresh the snapshot.
 func ProjectView(project string, observations []Container) (http.Handler, error) {
+	return projectView(project, observations, nil)
+}
+
+type admission func(context.Context) error
+
+func (check admission) allowed(w http.ResponseWriter, r *http.Request) bool {
+	if check != nil && check(r.Context()) != nil {
+		reject(w, http.StatusServiceUnavailable, "guest service unavailable")
+		return false
+	}
+	return true
+}
+
+func projectView(project string, observations []Container, check admission) (http.Handler, error) {
 	if !namePattern.MatchString(project) || len(observations) > 16 {
 		return nil, errSnapshot
 	}
@@ -88,7 +103,7 @@ func ProjectView(project string, observations []Container) (http.Handler, error)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path != listPath && strings.HasPrefix(r.URL.Path, prefix+"/containers/") && strings.HasSuffix(r.URL.Path, "/json") {
-			inspect(w, r, entries)
+			inspect(w, r, entries, check)
 			return
 		}
 		if r.URL.Path != listPath || r.Method != http.MethodGet {
@@ -100,6 +115,9 @@ func ProjectView(project string, observations []Container) (http.Handler, error)
 		if !ok || r.URL.ForceQuery || r.URL.RawPath != "" || r.RequestURI != r.URL.RequestURI() ||
 			r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.Header.Get("Upgrade") != "" {
 			reject(w, http.StatusBadRequest, "unsupported container query")
+			return
+		}
+		if !check.allowed(w, r) {
 			return
 		}
 		visible := make([]summary, 0, len(entries))
