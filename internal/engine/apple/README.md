@@ -327,10 +327,17 @@ pidfd_getfd and a harmless call outside the list. The root must have
 disappear on exec. The supervisor checks the filter mode of the live
 peers' threads.
 
-Only trusted built-in programs may run. The filter allows file access
-and exec inside each job's root. It does not validate program paths or
-provide a general device policy. The capability bounding set remains
-unchanged. The control protocol has no launch operation.
+Before creating a job, PID 1 attaches a Linux cgroup device program
+that denies new device opens and device node creation. The job keeps
+the standard descriptors that PID 1 opened on the null device. PID 1
+checks the program count on both live job cgroups. The test requires
+Linux arm64 with support for the cgroup device hook. If the program
+cannot load or attach, the job cannot start.
+
+Only trusted built-in programs may run. Seccomp allows file access
+and exec inside each job's root. It does not validate program paths.
+The capability bounding set remains unchanged. The control protocol
+has no launch operation.
 
 ## Volume recovery
 

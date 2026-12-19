@@ -328,6 +328,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		panic("reused guest identity")
 	}
 	for _, child := range []*guest.Child{a, b} {
+		check(child.CheckDevicePolicy())
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", child.PID))
 		check(err)
 		if !strings.Contains(string(data), fmt.Sprintf("NSpid:\t%d\t1\n", child.PID)) {
