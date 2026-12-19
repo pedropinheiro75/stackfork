@@ -118,6 +118,13 @@ Sleep and stop must make both reads fail before the control link closes.
 The second launch must reject the old container ID. The test opens no
 Docker API socket and reports no published port for the sample.
 
+`TestAPILoss` checks the running inventory before releasing either
+request. After both replies on the first boot, guest init kills the
+API and verifies its exit signal. Its peer must keep running. Listing
+and inspection must each query the guest and return 503 before sleep.
+The next launch must serve both probes and reject the previous ID.
+This exercises replacement on wake, without an automatic restart.
+
 Run the tagged test `TestStopPendingWake` to stop a launch while both
 clients wait. Both must receive 502 without reaching a service. This
 case uses the loopback proxy and journal without starting a VM.

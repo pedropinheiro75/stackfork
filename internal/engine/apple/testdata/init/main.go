@@ -156,6 +156,16 @@ func main() {
 	if app != nil {
 		job = app.job
 	}
+	var loseAPI chan struct{}
+	if marker, err := os.ReadFile("/lose-api"); err == nil {
+		if job == nil || app.mode != probe.Normal || string(marker) != "\x01" {
+			panic("invalid API loss scenario")
+		}
+		check(os.Remove("/lose-api"))
+		loseAPI = make(chan struct{}, 1)
+	} else if !os.IsNotExist(err) {
+		check(err)
+	}
 	graceful, forced := exercise(supervisor, budget, string(phase), projects, request, job)
 	if c == nil {
 		c = acceptHost()
@@ -190,16 +200,23 @@ func main() {
 			// The first status request authenticated the control peer.
 			if app != nil && replies == nil {
 				replies = make(chan error, 1)
-				go func() { replies <- respond(ctx) }()
+				go func() {
+					err := respond(ctx)
+					if err == nil && loseAPI != nil {
+						loseAPI <- struct{}{}
+					}
+					replies <- err
+				}()
 			}
 			var info syscall.Sysinfo_t
-			if job != nil && !apiExecutable(forced.PID) {
+			count := running.Load()
+			if job != nil && !(loseAPI != nil && count == 1) && !apiExecutable(forced.PID) {
 				return control.Status{}
 			}
 			if syscall.Sysinfo(&info) != nil {
 				return control.Status{}
 			}
-			return control.Status{Running: running.Load(), MemoryBytes: (info.Totalram - info.Freeram) * uint64(info.Unit)}
+			return control.Status{Running: count, MemoryBytes: (info.Totalram - info.Freeram) * uint64(info.Unit)}
 		})
 		cancel()
 		if app != nil {
@@ -211,13 +228,26 @@ func main() {
 		}
 		result <- err
 	}()
+	killSent := false
 	for {
 		select {
+		case <-loseAPI:
+			// Only this loop reaps children. The PID still belongs to the API.
+			if supervisor.Running() != 2 {
+				panic("job exited before API loss")
+			}
+			check(syscall.Kill(forced.PID, syscall.SIGKILL))
+			killSent = true
 		case <-supervisor.Changed():
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			_, err := supervisor.Reap(ctx)
 			cancel()
 			check(err)
+			if loseAPI != nil && supervisor.Running() != 2 {
+				if !killSent || supervisor.Running() != 1 || forced.Status.Signal() != syscall.SIGKILL {
+					panic("unexpected job exit")
+				}
+			}
 			running.Store(uint32(supervisor.Running()))
 		case err := <-result:
 			if string(phase) == "interrupt" {

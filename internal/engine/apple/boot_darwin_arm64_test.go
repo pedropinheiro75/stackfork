@@ -70,6 +70,10 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		if gate.mode == probe.Normal || gate.mode == probe.TwoProjects {
 			entries = append(entries, packApplication(t, private)...)
 		}
+		if gate.loseAPI {
+			must(os.WriteFile(filepath.Join(private, "lose-api"), []byte{1}, 0600))
+			entries = append(entries, "lose-api")
+		}
 		rand.Read(relayKey[:])
 		launch := probe.Launch{
 			Version: 1, Mode: gate.mode, Primary: relayRoute(gate.route),
@@ -219,14 +223,19 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	defer client.Close()
 	t.Logf("process start to first authenticated status %s", time.Since(start))
 	must(os.Remove(ramdisk))
+	wantRunning := uint32(2)
 	for i := range 100 {
 		s, err := client.Status(ctx)
 		must(err)
-		if s.Running != 2 || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
+		if s.Running != wantRunning || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
 			t.Fatalf("unexpected status: %+v", s)
 		}
 		if i == 0 && gate != nil {
-			gate.confirm(t, ctx)
+			gate.confirm(t, ctx, client)
+			if gate.loseAPI {
+				awaitAPILoss(t, ctx, client)
+				wantRunning = 1
+			}
 		}
 	}
 	if gate != nil && gate.interrupted() {
@@ -241,7 +250,11 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		if gate.launch.served.Load() != 2 {
 			t.Fatal("incorrect dispatch count")
 		}
-		gate.inventory.checkRunning(t, ctx, gate, client)
+		if gate.loseAPI {
+			gate.inventory.checkLost(t, ctx)
+		} else {
+			gate.inventory.checkRunning(t, ctx, gate, client)
+		}
 		gate.finishLaunch(t, ctx, disconnect)
 		gate.inventory.checkRetired(t, ctx)
 	}
