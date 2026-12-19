@@ -96,7 +96,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 		return nil, err
 	}
 	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
-	pid, err := child.launch(mode, ready, volume, secret)
+	pid, err := s.launch(child, mode, ready, volume, secret)
 	if err != nil {
 		// The process never started, so no budget was deducted.
 		child.budget = Budget{}
@@ -112,7 +112,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 	return child, nil
 }
 
-func (c *Child) launch(mode string, ready *os.File, volume Volume, secret []byte) (int, error) {
+func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte) (int, error) {
 	for name, value := range map[string]string{
 		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
 		"memory.max":       fmt.Sprint(c.budget.Memory),
@@ -159,7 +159,7 @@ func (c *Child) launch(mode string, ready *os.File, volume Volume, secret []byte
 	const localID = 1001
 	const capSetPCAP = 8
 	mapping := []syscall.SysProcIDMap{{ContainerID: localID, HostID: int(c.UID), Size: 1}}
-	pid, err := syscall.ForkExec("/init", []string{"/init", "bootstrap", mode}, &syscall.ProcAttr{
+	pid, err := s.forkJob(mode, &syscall.ProcAttr{
 		Dir:   "/",
 		Env:   []string{"GOMAXPROCS=1"},
 		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},

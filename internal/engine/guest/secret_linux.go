@@ -22,8 +22,7 @@ type secretMount struct {
 }
 
 // The supervisor keeps a writable view outside the job root so it can
-// unlink the file after the cgroup empties, even if a peer namespace
-// still has an inaccessible copy of the mount.
+// unlink the file after the cgroup empties and before unmounting.
 func (r *jobRoot) installSecret(uid uint32, value []byte) error {
 	source := r.dir + "/private"
 	target := r.path() + "/run/secrets"

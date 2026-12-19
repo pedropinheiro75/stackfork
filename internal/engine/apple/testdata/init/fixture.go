@@ -291,6 +291,18 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		}
 	}
 	assertEmpty()
+	// An untracked mount must block the fork and roll back the new root
+	// and cgroup without disturbing the supervisor's mount.
+	const stale = "/fixture-jobs/stale"
+	check(os.Mkdir(stale, 0700))
+	check(syscall.Mount("tmpfs", stale, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "size=4k"))
+	if _, err := s.Start("forced", budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EBUSY) {
+		panic("unexpected stale mount admission")
+	}
+	check(syscall.Unmount(stale, 0))
+	check(os.Remove(stale))
+	assertEmpty()
+
 	probe := start("retire")
 	var a, b *guest.Child
 	// Reverse the launch order to catch identities assigned by sequence.
@@ -300,6 +312,16 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		a, b = start("graceful"), start("forced")
 	}
 	verifyReclaim(s, probe)
+	// Both roots must still be mounted for PID 1. A failed fork
+	// after detaching the peers must roll back only the new job.
+	if _, err := s.Start("bad\x00arg", budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
+		panic("unexpected fork result with peers")
+	}
+	roots, err = filepath.Glob("/fixture-jobs/*/root/sample")
+	check(err)
+	if len(roots) != 2 || s.Running() != 2 {
+		panic("lost supervisor mounts")
+	}
 	if phase != "" {
 		for _, volume := range []guest.Volume{guest.VolumeA, guest.VolumeB} {
 			if _, err := s.Start("forced", budget, os.Stdout, volume); !errors.Is(err, syscall.EWOULDBLOCK) {

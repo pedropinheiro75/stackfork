@@ -292,9 +292,13 @@ test checks that two concurrent edits stay separate and that cleanup
 can resume after an open file blocks an unmount. The jobs have no
 proc, sysfs or device tree.
 
-Each child inherits a snapshot of the guest mounts. A sibling's
-mounts are outside its root. Cleanup must remove the job directory
-after unmounting or a peer can keep the temporary storage allocated.
+Before each fork, PID 1 creates a private mount namespace on a
+disposable thread. It detaches the other jobs' mount trees there and
+checks the thread's mount table before the child enters its own root.
+The test leaves an extra mount in the jobs directory. Launch must fail
+and release the new root and cgroup. A failed fork with two peers must
+leave both roots mounted for PID 1.
+
 A fixture fills its writable layer and exits while two peers keep
 running. The test requires the write to hit the space limit and at
 least 5 MiB of shared memory to return within one second of the stop
