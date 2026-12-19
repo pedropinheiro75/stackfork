@@ -15,11 +15,18 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/compose"
 )
 
 func runClient(t *testing.T, handle http.HandlerFunc, forced string, args ...string) (string, error) {
 	t.Helper()
-	docker, err := exec.LookPath("docker")
+	return runTool(t, handle, "docker", forced, args...)
+}
+
+func runTool(t *testing.T, handle http.HandlerFunc, tool, forced string, args ...string) (string, error) {
+	t.Helper()
+	docker, err := exec.LookPath(tool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,10 +63,13 @@ func runClient(t *testing.T, handle http.HandlerFunc, forced string, args ...str
 	host := "unix://" + path
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, docker, append([]string{"--host", host}, args...)...)
+	if tool == "docker" {
+		args = append([]string{"--host", host}, args...)
+	}
+	cmd := exec.CommandContext(ctx, docker, args...)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
-	cmd.Env = []string{"HOME=" + dir, "DOCKER_CONFIG=" + config, "DOCKER_HOST=" + host}
+	cmd.Env = []string{"HOME=" + dir, "DOCKER_CONFIG=" + config, "DOCKER_HOST=" + host, "COMPOSE_DISABLE_ENV_FILE=1"}
 	if forced != "" {
 		cmd.Env = append(cmd.Env, "DOCKER_API_VERSION="+forced)
 	}
@@ -145,5 +155,50 @@ func TestDockerList(t *testing.T) {
 	}
 	if out := ps("-a", "--filter", "label="+projectLabel+"=sf-other", "--format", "json"); out != "" {
 		t.Fatal(out)
+	}
+}
+
+func TestComposePS(t *testing.T) {
+	src := sample()
+	src[0].ConfigHash = strings.Repeat("c", 64)
+	h, err := ProjectView("sf-sample", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := filepath.Abs("../composeplan/testdata/compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inspections atomic.Int32
+	handle := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.RequestURI == prefix+"/containers/"+src[0].ID+"/json" {
+			inspections.Add(1)
+		}
+		h.ServeHTTP(w, r)
+	}
+	ps := func(project string) []compose.StatusRow {
+		t.Helper()
+		out, err := runTool(t, handle, "docker-compose", "", "-p", project, "--env-file", os.DevNull, "-f", config, "--profile", "*", "ps", "--all", "--format", "json")
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		rows, err := compose.PublicStatus(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	rows := ps("sf-sample")
+	if len(rows) != 1 || rows[0].Service != "api" || rows[0].State != "running" || rows[0].Name != "sf-sample-api-1" {
+		t.Fatal(rows)
+	}
+	if port, ok := compose.PublishedHostPort(rows, "api", 18080); !ok || port != 42001 {
+		t.Fatal(port, ok)
+	}
+	if inspections.Load() != 1 {
+		t.Fatal("missing container inspection")
+	}
+	if rows := ps("sf-other"); len(rows) != 0 || inspections.Load() != 1 {
+		t.Fatal("foreign project", rows)
 	}
 }

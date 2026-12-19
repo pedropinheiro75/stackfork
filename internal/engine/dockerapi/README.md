@@ -27,9 +27,10 @@ loopback. The root label is present with an empty value to keep host
 paths private. Image details, timestamps, health and resource usage
 are outside the profile. Ignore other CLI columns that display defaults.
 
-Only `GET /v1.51/containers/json` is added. The default is running
+Use `GET /v1.51/containers/json` to list the snapshot. The default is running
 services. The endpoint accepts `all=1` and the Docker CLI's canonical
-label equality filters for a project and a service. It rejects other
+label equality filters for a project and a service. It also accepts a
+check for the Compose config hash label. It rejects other
 encodings and options. A foreign project filter returns an empty list.
 
 Use the same opt-in command with `-run TestDockerList` to check the
@@ -41,3 +42,19 @@ to exercise the existing inventory and cascade readers with the same CLI.
 The test checks running and exited services, port mappings, project
 filters and the difference between an empty project and a failed query.
 It uses a private Unix socket and a temporary client configuration.
+
+## Compose status
+
+Compose can inspect a container returned by the list using
+`GET /v1.51/containers/<full-id>/json`. Both calls see the same snapshot.
+Inspection includes only the ID, name, public labels, state, exit code
+and loopback ports. Short IDs, names and foreign IDs get 404. There is
+no lookup outside this view. Filtering on the host checkout path is
+unsupported, so this view cannot replace the existing checkout guard.
+
+With the standalone `docker-compose` CLI available, run
+`go test -race -tags enginecli -count=1 -run TestComposePS ./internal/engine/dockerapi`.
+The test exercises the project's status parser against Compose output
+from a private test socket. Only the synthetic API service has the
+config hash label. The CLI should find that service and its loopback
+mapping. A different project should have no rows.
