@@ -7,41 +7,59 @@ import (
 )
 
 const (
+	apiBase    = "/fixture-api"
 	lower      = "/fixture-base"
 	jobs       = "/fixture-jobs"
 	mountFlags = syscall.MS_NOSUID | syscall.MS_NODEV
 )
 
-// The VM owns this synthetic base for one boot. Only the built-in init
-// binary can run. No archive paths, modes or host mounts enter the base.
-func prepareBase(sample []byte) error {
+// Create separate immutable bases. Only the API job receives the
+// verified program. No archive path, mode or host mount enters a base.
+func prepareBase(sample []byte, app Application) error {
 	if err := syscall.Mount("", "/", "", syscall.MS_PRIVATE|syscall.MS_REC, ""); err != nil {
 		return err
 	}
 	if err := os.Mkdir(jobs, 0700); err != nil {
 		return err
 	}
-	if err := os.Mkdir(lower, 0755); err != nil {
-		return err
-	}
-	if err := syscall.Mount("tmpfs", lower, "tmpfs", mountFlags, "size=16m,mode=755"); err != nil {
-		return err
-	}
 	init, err := os.ReadFile("/init")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(lower+"/init", init, 0555); err != nil {
+	if err := base(lower, init, func() error {
+		// Writable to each fixture through copy-up only.
+		if err := os.WriteFile(lower+"/sample", sample, 0600); err != nil {
+			return err
+		}
+		return os.Chmod(lower+"/sample", 0666)
+	}); err != nil {
 		return err
 	}
-	if err := os.WriteFile(lower+"/sample", sample, 0600); err != nil {
+	if app.program == nil {
+		return nil
+	}
+	return base(apiBase, init, func() error {
+		if err := os.WriteFile(apiBase+"/api", app.program, 0555); err != nil {
+			return err
+		}
+		return os.WriteFile(apiBase+"/label", app.label, 0444)
+	})
+}
+
+func base(path string, init []byte, populate func() error) error {
+	if err := os.Mkdir(path, 0755); err != nil {
 		return err
 	}
-	// Writable to each fixture through copy-up only.
-	if err := os.Chmod(lower+"/sample", 0666); err != nil {
+	if err := syscall.Mount("tmpfs", path, "tmpfs", mountFlags, "size=16m,mode=755"); err != nil {
 		return err
 	}
-	return syscall.Mount("", lower, "", syscall.MS_REMOUNT|syscall.MS_RDONLY|mountFlags, "")
+	if err := os.WriteFile(path+"/init", init, 0555); err != nil {
+		return err
+	}
+	if err := populate(); err != nil {
+		return err
+	}
+	return syscall.Mount("", path, "", syscall.MS_REMOUNT|syscall.MS_RDONLY|mountFlags, "")
 }
 
 type jobRoot struct {
@@ -54,7 +72,7 @@ type jobRoot struct {
 
 func (r *jobRoot) path() string { return r.dir + "/root" }
 
-func (r *jobRoot) mount() error {
+func (r *jobRoot) mount(api bool) error {
 	dir, err := os.MkdirTemp(jobs, "job-")
 	if err != nil {
 		return err
@@ -69,8 +87,12 @@ func (r *jobRoot) mount() error {
 			return err
 		}
 	}
-	opts := "lowerdir=" + lower + ",upperdir=" + dir + "/upper,workdir=" + dir + "/work"
-	if err := syscall.Mount("overlay", r.path(), "overlay", mountFlags, opts); err != nil {
+	source, flags := lower, uintptr(mountFlags)
+	if api {
+		source, flags = apiBase, flags|syscall.MS_RDONLY
+	}
+	opts := "lowerdir=" + source + ",upperdir=" + dir + "/upper,workdir=" + dir + "/work"
+	if err := syscall.Mount("overlay", r.path(), "overlay", flags, opts); err != nil {
 		return err
 	}
 	r.merged = true

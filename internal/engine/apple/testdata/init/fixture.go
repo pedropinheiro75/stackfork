@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -54,7 +53,7 @@ func fixture(mode string) {
 		time.Sleep(time.Minute)
 		return
 	}
-	for _, name := range []string{"/proc", "/sys", "/dev", "/fixture-jobs", "/fixture-base", "/blobs", "/image-cache", "/inspection", "/boot-key", "/volumes", "/phase", "/overlay.ko", "../../sys"} {
+	for _, name := range []string{"/api", "/label", "/application", "/proc", "/sys", "/dev", "/fixture-jobs", "/fixture-base", "/blobs", "/image-cache", "/inspection", "/boot-key", "/volumes", "/phase", "/overlay.ko", "../../sys"} {
 		if _, err := os.Lstat(name); !os.IsNotExist(err) {
 			panic("guest path visible")
 		}
@@ -99,16 +98,13 @@ func fixture(mode string) {
 	case "graceful":
 		signal.Notify(term, syscall.SIGTERM)
 	case "pressure": // Allocate after sending readiness.
-	case "forced", "api":
+	case "forced":
 		signal.Ignore(syscall.SIGTERM)
 	default:
 		panic("unknown fixture")
 	}
 	_, err = syscall.Write(3, []byte{1})
 	check(err)
-	if mode == "api" {
-		answerProbe()
-	}
 	if mode == "pressure" {
 		data := make([]byte, 96<<20)
 		for i := 0; i < len(data); i += 4096 {
@@ -126,24 +122,6 @@ func fixture(mode string) {
 		panic("fixture timed out")
 	}
 	os.Exit(23)
-}
-
-func answerProbe() {
-	input := os.NewFile(4, "request")
-	output := os.NewFile(5, "response")
-	token, err := io.ReadAll(io.LimitReader(input, 33))
-	check(input.Close())
-	check(err)
-	if len(token) != 32 {
-		panic("bad job request length")
-	}
-	_, err = hex.DecodeString(string(token))
-	check(err)
-	label, err := os.ReadFile("/sample")
-	check(err)
-	_, err = output.Write(append(append(label, ':'), token...))
-	check(err)
-	check(output.Close())
 }
 
 func assertEmpty() {
@@ -361,7 +339,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	if _, err := s.Start("bad\x00arg", budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
 		panic("unexpected fork result with peers")
 	}
-	roots, err = filepath.Glob("/fixture-jobs/*/root/sample")
+	roots, err = filepath.Glob("/fixture-jobs/*/root/init")
 	check(err)
 	if len(roots) != 2 || s.Running() != 2 {
 		panic("lost supervisor mounts")
@@ -376,10 +354,21 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	if _, err := s.Start("forced", guest.Budget{CPU: 501, Memory: 64 << 20, Tasks: 32}, os.Stdout, guest.NoVolume); err == nil {
 		panic("overcommitted guest")
 	}
+	secondFile := "sample"
+	if job != nil {
+		secondFile = "label"
+		exe, err := os.Stat(fmt.Sprintf("/proc/%d/exe", b.PID))
+		check(err)
+		program, err := os.Stat(fmt.Sprintf("/proc/%d/root/api", b.PID))
+		check(err)
+		if !os.SameFile(exe, program) {
+			panic("unexpected API executable")
+		}
+	}
 	for path, want := range map[string]string{
-		"/fixture-base/sample":                     "from the verified layer",
-		fmt.Sprintf("/proc/%d/root/sample", a.PID): "graceful",
-		fmt.Sprintf("/proc/%d/root/sample", b.PID): second,
+		"/fixture-base/sample":                             "from the verified layer",
+		fmt.Sprintf("/proc/%d/root/sample", a.PID):         "graceful",
+		fmt.Sprintf("/proc/%d/root/%s", b.PID, secondFile): second,
 	} {
 		got, err := os.ReadFile(path)
 		check(err)

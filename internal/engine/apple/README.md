@@ -119,6 +119,29 @@ request and response in the test VM. The lifecycle parser never reads
 HTTP data. This test sends two bounded probes per launch. It does not
 forward arbitrary application traffic.
 
+## Verified API application
+
+The cold and two-project tests build a second, static Linux arm64 Go
+program from `testdata/api`. Use Go 1.26.10 with its default arm64 target.
+Run the tagged `TestApplicationImage` without VM inputs to check the
+image and the rejection cases. A different build can change both pins.
+Review the source, toolchain, config and generated layer before changing
+either digest.
+
+The host packs the program and a label into one USTAR layer. The guest
+pins the entire OCI manifest, including the digests of the layer and
+config. It checks the executable digest separately. It never interprets
+commands, permissions or environment settings from image metadata.
+Inspection files stay non-executable. The supervisor copies the approved
+bytes into a separate read-only base with its trusted bootstrap. Only the
+API job uses that base. It gets a fresh read-only overlay, no volume,
+no secret and no socket.
+
+The bootstrap executes `/api` with no arguments and only `GOMAXPROCS=1`
+in its environment. The job checks its identity, pipes, filter, capability
+bounds and mount flags. PID 1 checks the running executable against the
+file in the job root. This fixture cannot run user-supplied images.
+
 ## Two projects on one connection
 
 Run the tagged test `TestSharedProjects` with the diskless inputs.
@@ -136,7 +159,7 @@ the host rejects a delayed retirement from the previous launch.
 
 In this test and `TestColdReadiness`, the primary service forwards one
 32-character hexadecimal token over a private pipe to the API job.
-The job reads the label from its own writable layer and sends back
+The job reads the label from its read-only image and sends back
 `api:` and the token over a separate pipe. Both ends check the frame
 and require EOF. The supervisor closes the pipes on cancellation or
 after one second. Reusing the same job for another request is refused.
@@ -341,7 +364,7 @@ standard streams and the readiness pipe. Only the API job also keeps
 the request and response pipes at descriptors 4 and 5. It checks their
 directions before and after exec. The bootstrap marks higher descriptors
 close-on-exec and installs a seccomp filter across its threads. It then
-replaces itself with the built-in fixture. The job stays in its cgroup
+replaces itself with the fixture or the pinned API program. The job stays in its cgroup
 and keeps its PID.
 
 The arm64 filter allows the calls used by these Go fixtures and returns
@@ -364,7 +387,7 @@ checks the program count on both live job cgroups. The test requires
 Linux arm64 with support for the cgroup device hook. If the program
 cannot load or attach, the job cannot start.
 
-Only trusted built-in programs may run. Seccomp allows file access
+Only the built-in fixtures and the pinned API program may run. Seccomp allows file access
 and exec inside each job's root. It does not validate program paths.
 The control protocol has no launch operation.
 
