@@ -157,6 +157,7 @@ func (c *Child) launch(mode string, ready *os.File, volume Volume, secret []byte
 		}
 	}
 	const localID = 1001
+	const capSetPCAP = 8
 	mapping := []syscall.SysProcIDMap{{ContainerID: localID, HostID: int(c.UID), Size: 1}}
 	pid, err := syscall.ForkExec("/init", []string{"/init", "bootstrap", mode}, &syscall.ProcAttr{
 		Dir:   "/",
@@ -164,6 +165,9 @@ func (c *Child) launch(mode string, ready *os.File, volume Volume, secret []byte
 		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},
 		Sys: &syscall.SysProcAttr{
 			Chroot: c.fs.path(),
+			// Only the trusted bootstrap in the new user namespace needs
+			// CAP_SETPCAP. It clears all capabilities before the final exec.
+			AmbientCaps: []uintptr{capSetPCAP},
 			// A PID namespace must be selected when creating the child.
 			// Unsharing it later would affect only the child's descendants.
 			Cloneflags:  syscall.CLONE_NEWPID | syscall.CLONE_NEWUSER,

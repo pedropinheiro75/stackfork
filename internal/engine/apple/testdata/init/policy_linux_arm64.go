@@ -60,7 +60,7 @@ func restrictFixture() {
 		rules = append(rules, block...)
 	}
 	allowFirstArg(syscall.SYS_CLONE, thread, child)
-	allowFirstArg(syscall.SYS_PRCTL, syscall.PR_GET_SECCOMP)
+	allowFirstArg(syscall.SYS_PRCTL, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
 
 	for _, nr := range []uint32{
 		// Runtime memory, scheduling, time and signals.
@@ -108,7 +108,7 @@ func assertFixturePolicy() {
 	if syscall.Uname(&uts) != syscall.EPERM {
 		panic("unexpected default action")
 	}
-	for _, option := range []uintptr{syscall.PR_GET_DUMPABLE, 1<<32 | syscall.PR_GET_SECCOMP} {
+	for _, option := range []uintptr{syscall.PR_GET_DUMPABLE, syscall.PR_CAPBSET_DROP, 1<<32 | syscall.PR_GET_SECCOMP} {
 		if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, option, 0, 0); errno != syscall.EPERM {
 			panic("unexpected prctl policy")
 		}

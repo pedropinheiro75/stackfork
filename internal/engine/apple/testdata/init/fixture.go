@@ -349,14 +349,14 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 			if !strings.Contains(string(status), "Seccomp:\t2\n") {
 				panic("missing fixture filter")
 			}
-		}
-		for _, field := range []string{"CapInh:", "CapPrm:", "CapEff:", "CapAmb:"} {
-			if !strings.Contains(string(data), field+"\t0000000000000000\n") {
-				panic("guest capabilities")
+			for _, field := range []string{"CapInh:", "CapPrm:", "CapEff:", "CapAmb:", "CapBnd:"} {
+				if !strings.Contains(string(status), field+"\t0000000000000000\n") {
+					panic("guest capabilities")
+				}
 			}
-		}
-		if !strings.Contains(string(data), "NoNewPrivs:\t1\n") {
-			panic("missing no_new_privs")
+			if !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
+				panic("missing no_new_privs")
+			}
 		}
 		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", child.PID))
 		check(err)
