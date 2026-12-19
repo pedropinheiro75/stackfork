@@ -42,10 +42,11 @@ func NewKey() Key {
 type Role byte
 
 const (
-	Host    Role = 1
-	Guest   Role = 2
-	Limit        = 126
-	timeout      = 3 * time.Second
+	Host       Role = 1
+	Guest      Role = 2
+	Limit           = 126
+	timeout         = 3 * time.Second
+	cancelFlag byte = 0x80
 	// Both directions use the same key. Together they stay below 2^32.
 	maxSequence = 1<<31 - 1
 )
@@ -53,9 +54,11 @@ const (
 var ErrProtocol = errors.New("invalid guest relay exchange")
 
 type call struct {
-	used atomic.Bool
-	sent atomic.Bool
-	in   chan []byte
+	used   atomic.Bool
+	sent   atomic.Bool
+	in     chan []byte
+	remote context.Context
+	cancel context.CancelFunc
 }
 
 // Link implements the lifecycle stream. Calls use separate, bounded slots.
@@ -99,6 +102,7 @@ func Open(wire Wire, role Role, route Route, key Key) (*Link, error) {
 		life: life, cancel: cancel, writer: make(chan struct{}, 1)}
 	for i := range l.calls {
 		l.calls[i].in = make(chan []byte, 1)
+		l.calls[i].remote, l.calls[i].cancel = context.WithCancel(life)
 	}
 	go l.readLoop()
 	return l, nil
@@ -169,6 +173,13 @@ func (l *Link) send(ctx context.Context, id byte, p []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Once a service record starts, finish it even if its caller leaves.
+	// Cutting a record in half would also lose the peer and lifecycle stream.
+	if id != 0 {
+		var finish context.CancelFunc
+		ctx, finish = context.WithTimeout(l.life, timeout)
+		defer finish()
+	}
 	deadline, _ := ctx.Deadline()
 	if err := l.wire.SetWriteDeadline(deadline); err != nil {
 		l.Close()
@@ -183,7 +194,7 @@ func (l *Link) send(ctx context.Context, id byte, p []byte) error {
 	plain[0], plain[1] = id, byte(len(p))
 	copy(plain[2:], p)
 	packet := l.aead.Seal(nil, nil, plain[:], l.binding(l.role, l.sequence))
-	if id != 0 && l.role == Host {
+	if id != 0 && id <= byte(len(l.calls)) && l.role == Host {
 		l.calls[id-1].sent.Store(true)
 	}
 	interrupted := make(chan struct{})
@@ -207,7 +218,7 @@ func (l *Link) send(ctx context.Context, id byte, p []byte) error {
 func (l *Link) readLoop() {
 	cleanEOF := false
 	defer func() { l.close(!cleanEOF) }()
-	var seen [2]bool
+	var seen, cancelled [2]bool
 	packet := make([]byte, 2+Limit+l.aead.Overhead())
 	for seq := uint64(1); seq <= maxSequence; seq++ {
 		// Idle sessions need no heartbeat. Bound the rest of a started record.
@@ -238,8 +249,19 @@ func (l *Link) readLoop() {
 			}
 			continue
 		}
-		i := int(b[0]) - 1
-		if i >= len(seen) || seen[i] || (l.role == Host && !l.calls[i].sent.Load()) {
+		i := int(b[0]&^cancelFlag) - 1
+		if i < 0 || i >= len(seen) {
+			return
+		}
+		if b[0]&cancelFlag != 0 {
+			if l.role != Guest || !seen[i] || cancelled[i] || len(p) != 1 || p[0] != 0 {
+				return
+			}
+			cancelled[i] = true
+			l.calls[i].cancel()
+			continue
+		}
+		if seen[i] || (l.role == Host && !l.calls[i].sent.Load()) {
 			return
 		}
 		seen[i] = true
@@ -286,7 +308,20 @@ func (l *Link) Call(ctx context.Context, id byte, p []byte) ([]byte, error) {
 	if err := l.send(ctx, id, p); err != nil {
 		return nil, err
 	}
-	return l.wait(ctx, id)
+	reply, err := l.wait(ctx, id)
+	if err != nil && ctx.Err() != nil {
+		// At most one notification per slot. A blocked wire cannot hold
+		// the caller past its deadline.
+		go func() {
+			// A timeout waiting for the writer leaves the wire intact.
+			// send closes the link itself if an actual write fails.
+			if err := l.send(l.life, id|cancelFlag, []byte{0}); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				l.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+	return reply, err
 }
 
 // Respond runs the trusted handler once. The handler must honor ctx.
@@ -304,8 +339,12 @@ func (l *Link) Respond(ctx context.Context, id byte, handle func(context.Context
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	stop := context.AfterFunc(l.life, cancel)
+	remote := l.calls[id-1].remote
+	stop := context.AfterFunc(remote, cancel)
 	defer stop()
+	if remote.Err() != nil {
+		return context.Canceled
+	}
 	out, err := handle(ctx, p)
 	if err != nil {
 		return err

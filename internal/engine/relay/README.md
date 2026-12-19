@@ -14,21 +14,30 @@ Use the host link with the control client and the guest link with the
 control server. After authentication, call slots 1 and 2 at most once
 each. Each guest handler owns one slot. A request or response holds 1
 to 126 bytes. There is no client-selected address or retry. A cancelled
-call consumes its slot. A late reply stays in that slot until teardown.
+call consumes its slot. After a complete request, the host attempts one
+cancellation record for that slot if the caller leaves or times out.
+The guest cancels the handler context or skips a pending handler.
+If the writer stays busy for three seconds, the host drops the
+notification. The running handler then relies on its own deadline.
+A late reply stays in its original slot until teardown.
+
+A service record already in flight can take up to three seconds to
+finish, even after cancellation. The link closes on transport failure.
 Cancellation cannot undo work already admitted by the guest.
 
 Each fixed record contains the slot, length and padded bytes. AES-GCM
 authenticates the record and binds it to the route, direction and next
 sequence number. The lifecycle stream uses slot zero and retains its
-own handshake and frame checks. Each direction allows at most 2^31 minus one records per key.
+own handshake and frame checks. Each direction allows at most 2^31 minus
+one records per key.
 
 Each service slot buffers one message per direction. The reader never
 waits for a service consumer. A write in progress can delay control
 traffic by up to three seconds. A partial record, stalled control reader
 or blocked write has the same limit. A failed write or invalid record
-closes the connection. A quiet connection needs no polling. The guest waits until a request
-arrives, the caller cancels or the link closes. Only then does the
-three-second handler budget start for an admitted request. Handlers
+closes the connection. A quiet connection needs no polling. The guest waits for a
+request, cancellation or link closure. The three-second handler budget
+starts when the handler takes the request. Handlers
 must honor cancellation and their deadline.
 
 This fixed exchange is for synthetic probes. It does not support general

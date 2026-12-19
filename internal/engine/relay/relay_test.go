@@ -83,31 +83,38 @@ func TestControlDuringCalls(t *testing.T) {
 }
 
 func TestCancel(t *testing.T) {
-	h, g := pair(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	result := make(chan error, 1)
-	go func() { _, err := h.Call(ctx, 1, []byte{1}); result <- err }()
-	err := g.Respond(t.Context(), 1, func(_ context.Context, p []byte) ([]byte, error) {
-		cancel()
-		if err := <-result; !errors.Is(err, context.Canceled) {
-			t.Error(err)
+	synctest.Test(t, func(t *testing.T) {
+		h, g := pair(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := make(chan error, 1)
+		go func() { _, err := h.Call(ctx, 1, []byte{1}); result <- err }()
+		err := g.Respond(t.Context(), 1, func(handler context.Context, p []byte) ([]byte, error) {
+			cancel()
+			if err := <-result; !errors.Is(err, context.Canceled) {
+				t.Error(err)
+			}
+			<-handler.Done()
+			if handler.Err() != context.Canceled {
+				t.Error("request still active until deadline", handler.Err())
+			}
+			return p, nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("late response sent", err)
 		}
-		return p, nil
+		if _, err := h.Call(t.Context(), 1, []byte{2}); err != ErrProtocol {
+			t.Fatal("slot reused")
+		}
+		if _, err := g.Write([]byte{7}); err != nil {
+			t.Fatal(err)
+		}
+		var b [1]byte
+		if _, err := io.ReadFull(h, b[:]); err != nil || b[0] != 7 {
+			t.Fatal("late reply leaked into control", err)
+		}
+		echo(t, h, g, 2)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.Call(t.Context(), 1, []byte{2}); err != ErrProtocol {
-		t.Fatal("slot reused")
-	}
-	if _, err := g.Write([]byte{7}); err != nil {
-		t.Fatal(err)
-	}
-	var b [1]byte
-	if _, err := io.ReadFull(h, b[:]); err != nil || b[0] != 7 {
-		t.Fatal("late reply leaked into control", err)
-	}
 }
 
 func TestReject(t *testing.T) {
@@ -326,4 +333,179 @@ func TestControlLimits(t *testing.T) {
 	if _, err := h.Write([]byte{1}); err != ErrProtocol {
 		t.Fatal("key limit", err)
 	}
+}
+
+func echo(t *testing.T, h, g *Link, id byte) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		done <- g.Respond(t.Context(), id, func(_ context.Context, b []byte) ([]byte, error) { return b, nil })
+	}()
+	reply, err := h.Call(t.Context(), id, []byte("peer"))
+	if err != nil || string(reply) != "peer" {
+		t.Fatal("lost peer", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelBeforeHandler(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, g := pair(t)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := h.Call(ctx, 2, []byte("request")); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		err := g.Respond(t.Context(), 2, func(context.Context, []byte) ([]byte, error) { t.Fatal("ran after cancellation"); return nil, nil })
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		echo(t, h, g, 1)
+	})
+}
+
+func TestMalformedCancel(t *testing.T) {
+	for _, kind := range []string{"direction", "early", "duplicate", "length", "payload", "slot", "zero"} {
+		t.Run(kind, func(t *testing.T) {
+			h, g := pair(t)
+			if kind == "direction" {
+				h, g = g, h
+				g.calls[0].sent.Store(true)
+			}
+			if kind != "early" {
+				if err := h.send(t.Context(), 1, []byte("call")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id, p := byte(1), []byte{0}
+			switch kind {
+			case "length":
+				p = []byte{0, 0}
+			case "payload":
+				p[0] = 1
+			case "slot":
+				id = 3
+			case "zero":
+				id = 0
+			case "duplicate":
+				if err := h.send(t.Context(), id|cancelFlag, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := h.send(t.Context(), id|cancelFlag, p); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-g.life.Done():
+				if !g.invalid.Load() {
+					t.Fatal("malformed cancellation accepted")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("link still open")
+			}
+		})
+	}
+}
+
+func TestCancelDuringWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := net.Pipe()
+		key := NewKey()
+		h := link(t, a, Host, route, key)
+		ctx, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() { _, err := h.Call(ctx, 1, []byte("call")); result <- err }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		g := link(t, b, Guest, route, key)
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if g.calls[0].remote.Err() != context.Canceled {
+			t.Fatal("missing cancellation")
+		}
+		echo(t, h, g, 2)
+	})
+}
+
+func TestCancelWriterBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, g := pair(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { _, err := h.Call(ctx, 1, []byte{1}); done <- err }()
+		<-g.calls[0].in
+		// Simulate other writers owning the wire throughout the notification budget.
+		h.writer <- struct{}{}
+		cancel()
+		if err := <-done; err != context.Canceled {
+			t.Fatal(err)
+		}
+		time.Sleep(timeout + time.Second)
+		synctest.Wait()
+		<-h.writer
+		if h.life.Err() != nil || g.calls[0].remote.Err() != nil {
+			t.Fatal("busy writer retired the link")
+		}
+		echo(t, h, g, 2)
+	})
+}
+
+func TestCancelWithLivePeer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, g := pair(t)
+		started, release := make(chan struct{}), make(chan struct{})
+		done := make(chan error, 2)
+		go func() {
+			done <- g.Respond(t.Context(), 2, func(ctx context.Context, p []byte) ([]byte, error) {
+				close(started)
+				<-release
+				return p, ctx.Err()
+			})
+		}()
+		go func() {
+			p, err := h.Call(t.Context(), 2, []byte("peer"))
+			if err == nil && string(p) != "peer" {
+				err = ErrProtocol
+			}
+			done <- err
+		}()
+		<-started
+		ctx, cancel := context.WithCancel(t.Context())
+		first := make(chan error, 1)
+		go func() { _, err := h.Call(ctx, 1, []byte{1}); first <- err }()
+		<-g.calls[0].in
+		cancel()
+		if err := <-first; err != context.Canceled {
+			t.Fatal(err)
+		}
+		<-g.calls[0].remote.Done()
+		// A reply already on its way can cross the cancellation.
+		if err := g.send(t.Context(), 1, []byte("late")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Call(t.Context(), 1, []byte{2}); err != ErrProtocol {
+			t.Fatal("slot reused", err)
+		}
+		for _, ends := range [][2]*Link{{h, g}, {g, h}} {
+			if _, err := ends[0].Write([]byte{9}); err != nil {
+				t.Fatal(err)
+			}
+			var b [1]byte
+			if _, err := io.ReadFull(ends[1], b[:]); err != nil || b[0] != 9 {
+				t.Fatal("control disrupted", err)
+			}
+		}
+		close(release)
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
