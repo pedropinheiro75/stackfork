@@ -91,9 +91,11 @@ The host sends only the 32 hexadecimal characters of each probe through
 a separate slot on the existing VM connection. A fresh key in the
 temporary boot image protects the relay. The guest uses the address
 from its own DNS lookup and makes two GET requests to the second HTTP
-service. Each client must get 200 and a body with the correct service
-label and its own probe. The guest accepts no address, header or HTTP
-method from the host.
+service. The first GET must reach the isolated API job over private
+pipes. The supervisor handles the second GET. Each client must get 200,
+the expected label for its slot and its own probe. The guest selects
+the internal path. It accepts no address, header or HTTP method from
+the host.
 
 The host keeps a temporary launch journal. Only the first valid GET
 reserves a new generation. The host commits readiness after checking
@@ -132,8 +134,8 @@ service and return the job's label and a fresh random probe. Status
 checks continue over the same connection. After restarting the VM,
 the host rejects a delayed retirement from the previous launch.
 
-Only in this test, the second HTTP handler sends one 32-character
-hexadecimal token over a private pipe to the primary project's API job.
+In this test and `TestColdReadiness`, the primary service forwards one
+32-character hexadecimal token over a private pipe to the API job.
 The job reads the label from its own writable layer and sends back
 `api:` and the token over a separate pipe. Both ends check the frame
 and require EOF. The supervisor closes the pipes on cancellation or

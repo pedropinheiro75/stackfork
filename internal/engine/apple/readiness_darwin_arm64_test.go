@@ -146,6 +146,16 @@ func (g *readiness) dispatch(ctx context.Context, route forward.Route, c net.Con
 }
 
 func (g *readiness) get(ctx context.Context, host, path string) int {
+	label := "second:"
+	if host == firstHost {
+		label = "first:"
+	} else if g.mode == probe.TwoProjects {
+		label = "api:"
+	}
+	return g.expect(ctx, host, path, label)
+}
+
+func (g *readiness) expect(ctx context.Context, host, path, label string) int {
 	method := http.MethodGet
 	var data io.Reader
 	token := strings.TrimPrefix(path, g.path)
@@ -179,12 +189,6 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 			return closedAfterPrefix
 		}
 		body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
-		label := "second:"
-		if host == firstHost {
-			label = "first:"
-		} else if g.mode == probe.TwoProjects {
-			label = "api:"
-		}
 		if err != nil || string(body) != label+strings.TrimPrefix(path, g.path) {
 			return -1
 		}
@@ -225,7 +229,10 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 	}
 	g.started = time.Now()
 	get := func() { g.results <- g.get(ctx, "api.localhost", path()) }
-	if g.mode == probe.UploadClose {
+	if g.mode == probe.Normal {
+		// This request reserves the launch and owns relay slot 1.
+		go func() { g.results <- g.expect(ctx, "api.localhost", path(), "api:") }()
+	} else if g.mode == probe.UploadClose {
 		go func() { g.results <- g.abortUpload(ctx, path()) }()
 	} else {
 		go get()

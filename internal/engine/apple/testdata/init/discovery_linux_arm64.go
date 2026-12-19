@@ -13,6 +13,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/discovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
 type endpoints struct {
@@ -201,6 +202,10 @@ func exerciseDiscovery(keep bool, launch probe.Launch) *service {
 	}
 	check(syscall.Close(a.client))
 	b.app.mode = partial
+	// Only the primary listener may send one request to the API job.
+	if keep && (partial == probe.Normal || partial == probe.TwoProjects) {
+		b.app.job = make(chan *guest.Probe, 1)
+	}
 	if probe.Shared(partial) {
 		b.app.first = &a.app
 		if partial == probe.StopProject {
