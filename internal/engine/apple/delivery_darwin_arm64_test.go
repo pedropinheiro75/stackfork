@@ -3,13 +3,16 @@
 package apple
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/grant"
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
 
 type damagedStream struct {
@@ -26,14 +29,21 @@ func (s damagedStream) Write(b []byte) (int, error) {
 }
 
 func TestFileDelivery(t *testing.T) {
-	for _, kind := range []string{"ok", "bad proof", "bad tag", "wrong key", "short request", "short response"} {
+	for _, kind := range []string{"ok", "other project", "other generation", "other job", "bad proof", "bad tag", "wrong key", "short request", "short response"} {
 		t.Run(kind, func(t *testing.T) {
 			host, guest := net.Pipe()
 			defer host.Close()
 			defer guest.Close()
 			a := delivery.NewKeys()
 			b := a
+			scope := delivery.ControlScope()
 			switch kind {
+			case "other project":
+				scope.Project[0]++
+			case "other generation":
+				scope.Generation++
+			case "other job":
+				scope.Job++
 			case "bad proof", "short request":
 				guest = damagedStream{guest, kind == "short request"}
 			case "bad tag", "short response":
@@ -43,12 +53,12 @@ func TestFileDelivery(t *testing.T) {
 			}
 			result := make(chan error, 1)
 			go func() {
-				err := a.Offer(host)
+				err := a.Offer(host, delivery.ControlScope(), func() bool { return true })
 				host.Close()
 				result <- err
 			}()
 			calls := 0
-			err := b.Request(guest, func(value []byte) error {
+			err := b.Request(guest, scope, func(value []byte) error {
 				calls++
 				if string(value) != delivery.Marker {
 					t.Error("wrong marker")
@@ -65,7 +75,7 @@ func TestFileDelivery(t *testing.T) {
 			switch kind {
 			case "ok":
 				wantCalls = 1
-			case "bad proof":
+			case "bad proof", "other project", "other generation", "other job":
 				wantHost, wantGuest = grant.ErrDenied, io.EOF
 			case "short request":
 				wantHost, wantGuest = io.ErrUnexpectedEOF, io.ErrShortWrite
@@ -78,5 +88,132 @@ func TestFileDelivery(t *testing.T) {
 				t.Fatalf("installs %d, offer %v, request %v", calls, sent, err)
 			}
 		})
+	}
+}
+
+// Exercise the authorization point after the host reads the full request.
+func TestWakeFileAdmission(t *testing.T) {
+	for _, kind := range []string{"starting", "stop", "cancel", "superseded", "closed", "wrong project", "wrong generation", "unreserved generation", "wrong service", "wrong volume", "missing gate", "ready"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			g := &readiness{route: forward.Route{Service: forward.Service{Project: [32]byte{1}, Slot: 1}}}
+			dir, r, peer := newJournal(t, g.route.Project)
+			g.prepareLaunch(t, dir, r, peer)
+			l := g.launch
+			got, first, err := l.gate.Join(ctx)
+			if err != nil || !first || got != l.expected {
+				t.Fatal("reservation", got, first, err)
+			}
+			host, guest := net.Pipe()
+			defer host.Close()
+			defer guest.Close()
+			a := delivery.NewKeys()
+			b := a
+			scope := g.fileScope()
+			if scope.Project != r.Project || scope.Generation != got.Generation || scope.Job != 1 {
+				t.Fatal("wrong file scope")
+			}
+			if kind == "unreserved generation" {
+				// Both sides agree on the proof. Only the journal can
+				// show that this generation was never reserved.
+				g.route.Generation++
+				scope = g.fileScope()
+			}
+			done := make(chan error, 1)
+			var called bool
+			go func() {
+				done <- b.Request(guest, scope, func([]byte) error { called = true; return nil })
+				guest.Close()
+			}()
+			checked := false
+			var changeErr error
+			offered := a.Offer(host, scope, func() bool {
+				checked = true
+				switch kind {
+				case "stop":
+					changeErr = l.gate.Stop()
+				case "cancel":
+					cancel()
+				case "superseded":
+					_, changeErr = l.store.Recover(got.Key)
+				case "closed":
+					changeErr = l.store.Close()
+				case "wrong project":
+					g.route.Project[0]++
+				case "wrong generation":
+					g.route.Generation++
+				case "wrong service":
+					g.route.Slot++
+				case "wrong volume":
+					l.expected.Volume++
+				case "missing gate":
+					g.launch = nil
+				case "ready":
+					changeErr = l.gate.Ready(got)
+				}
+				return g.authorizeFile(ctx, scope)
+			})
+			host.Close()
+			received := <-done
+			if changeErr != nil || !checked || a != (delivery.Keys{}) || b != (delivery.Keys{}) {
+				t.Fatal("setup or cleanup", changeErr)
+			}
+			if kind == "starting" {
+				if offered != nil || received != nil || !called {
+					t.Fatal(offered, received, called)
+				}
+			} else if offered != grant.ErrDenied || received != io.EOF || called {
+				t.Fatal("unexpected delivery", offered, received, called)
+			}
+			if kind == "superseded" || kind == "closed" {
+				if err := l.gate.Stop(); err == nil {
+					t.Fatal("retirement unexpectedly saved")
+				}
+			}
+		})
+	}
+}
+
+// The relay boots reserve the sample for the primary service only.
+// Control-only boots have no route and keep their fixed fixture identity.
+func (g *readiness) fileScope() grant.Scope {
+	scope := delivery.ControlScope()
+	if g != nil {
+		scope.Project = g.route.Project
+		scope.Generation = g.route.Generation
+	}
+	return scope
+}
+
+// No packet fields select a project. Recheck the host's reservation
+// after the proof arrives. A later stop still requires guest teardown.
+func (g *readiness) authorizeFile(ctx context.Context, scope grant.Scope) bool {
+	if ctx.Err() != nil || scope != g.fileScope() {
+		return false
+	}
+	if g == nil {
+		return true
+	}
+	if g.route.Project != ([32]byte{1}) || g.route.Slot != 1 || g.route.Generation == 0 {
+		return false
+	}
+	if g.launch == nil {
+		return !journalMode(g.mode)
+	}
+	l := g.launch
+	want := l.expected
+	if want.Phase != recovery.Starting || want.Project != g.route.Project || want.Generation != g.route.Generation || want.Volume != 1 {
+		return false
+	}
+	saved, err := l.store.Load(want.Key)
+	if err != nil || saved != want || ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-l.gate.Done():
+		return false
+	default:
+		return true
 	}
 }

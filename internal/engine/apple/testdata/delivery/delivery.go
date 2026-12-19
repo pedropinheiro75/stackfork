@@ -30,12 +30,11 @@ func NewKeys() Keys {
 	return keys
 }
 
-func scope() grant.Scope {
+func ControlScope() grant.Scope {
 	return grant.Scope{Project: sha256.Sum256([]byte("diskless")), Generation: 1, Job: 1}
 }
 
-func (k *Keys) proof(ch grant.Challenge) []byte {
-	s := scope()
+func (k *Keys) proof(s grant.Scope, ch grant.Challenge) []byte {
 	mac := hmac.New(sha256.New, k[:32])
 	mac.Write([]byte("stackfork/test/sample-request/v1"))
 	mac.Write(s.Project[:])
@@ -54,7 +53,7 @@ func send(c Stream, b []byte) error {
 }
 
 // Offer runs once on the host. An invalid proof gets no reply.
-func (k *Keys) Offer(c Stream) error {
+func (k *Keys) Offer(c Stream, scope grant.Scope, authorize func() bool) error {
 	defer clear(k[:])
 	if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
@@ -64,10 +63,10 @@ func (k *Keys) Offer(c Stream) error {
 		return err
 	}
 	ch := grant.Challenge(request[:32])
-	if [32]byte(k[:32]) == [32]byte{} || !hmac.Equal(request[32:], k.proof(ch)) {
+	if [32]byte(k[:32]) == [32]byte{} || !hmac.Equal(request[32:], k.proof(scope, ch)) || authorize == nil || !authorize() {
 		return grant.ErrDenied
 	}
-	packet, err := grant.Seal(grant.Key(k[32:]), scope(), ch, []byte(Marker))
+	packet, err := grant.Seal(grant.Key(k[32:]), scope, ch, []byte(Marker))
 	if err != nil {
 		return err
 	}
@@ -75,7 +74,7 @@ func (k *Keys) Offer(c Stream) error {
 }
 
 // Request runs in guest init. Only a verified reply may start the job.
-func (k *Keys) Request(c Stream, install func([]byte) error) error {
+func (k *Keys) Request(c Stream, scope grant.Scope, install func([]byte) error) error {
 	defer clear(k[:])
 	if [32]byte(k[:32]) == [32]byte{} {
 		return grant.ErrDenied
@@ -86,11 +85,11 @@ func (k *Keys) Request(c Stream, install func([]byte) error) error {
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	ch, receive, err := grant.Expect(ctx, grant.Key(k[32:]), scope(), install)
+	ch, receive, err := grant.Expect(ctx, grant.Key(k[32:]), scope, install)
 	if err != nil {
 		return err
 	}
-	if err := send(c, append(ch[:], k.proof(ch)...)); err != nil {
+	if err := send(c, append(ch[:], k.proof(scope, ch)...)); err != nil {
 		return err
 	}
 	// The response always carries the fixed marker, 12-byte nonce and 16-byte tag.

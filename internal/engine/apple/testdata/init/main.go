@@ -136,7 +136,12 @@ func main() {
 				panic("repeated file request")
 			}
 			c = acceptHost()
-			return keys.Request(c, install)
+			scope := delivery.ControlScope()
+			if app != nil {
+				scope.Project = route.Project
+				scope.Generation = route.Generation
+			}
+			return keys.Request(c, scope, install)
 		}
 	}
 	graceful, forced := exercise(supervisor, string(phase), projects, request)
