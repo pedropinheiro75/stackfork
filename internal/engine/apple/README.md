@@ -118,6 +118,22 @@ request and response in the test VM. The lifecycle parser never reads
 HTTP data. This test sends two bounded probes per launch. It does not
 forward arbitrary application traffic.
 
+## Compose admission for the API fixture
+
+Before opening a port or creating a launch journal, the cold and
+two-project tests isolate the saved Compose sample in a temporary
+checkout and plan its services. The host requires exactly one `api`
+service with the pinned image, TCP target 18080 and the fixture's
+resource limits. It uses the planned name for the loopback route and
+the planned budget for both jobs. Guest init checks the launch record
+and image independently. The checkout path and Compose data stay on
+the host. The peer service remains a separate built-in fixture.
+
+Run the tagged `TestComposeApplication` without a VM to check admission.
+A change to the API image requires updating the synthetic Compose
+reference and its saved rendering too. There is no general Compose
+launcher or user image support.
+
 ## Verified API application
 
 The cold and two-project tests build a second, static Linux arm64 Go

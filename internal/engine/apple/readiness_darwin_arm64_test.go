@@ -18,6 +18,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/engine/session"
@@ -27,6 +28,7 @@ import (
 // Only the probe and fixed test chunks reach the guest. No client headers
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
+	budget     guest.Budget
 	host       *session.Host
 	connection atomic.Pointer[powerConn]
 	suspend    bool
@@ -320,11 +322,16 @@ func reserve(t *testing.T, service forward.Service) *forward.Port {
 func runCold(t *testing.T, mode byte) { runScenario(t, mode, false) }
 
 func runScenario(t *testing.T, mode byte, suspend bool) {
+	hostname, budget := "api.localhost", fixtureBudget()
+	if mode == probe.Normal || mode == probe.TwoProjects {
+		api := plannedAPI(t)
+		hostname, budget = api.Name+".localhost", api.Budget
+	}
 	var host session.Host
 	var prior *readiness
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
 	port := reserve(t, service)
-	routes := []proxy.Route{{Hostname: "api.localhost", Target: port.Address()}}
+	routes := []proxy.Route{{Hostname: hostname, Target: port.Address()}}
 	var first *forward.Port
 	if probe.Shared(mode) {
 		first = reserve(t, firstService())
@@ -362,7 +369,7 @@ func runScenario(t *testing.T, mode byte, suspend bool) {
 		dir, saved, peer = newJournal(t, service.Project)
 	}
 	for generation := uint64(1); generation <= 2; generation++ {
-		g := &readiness{mode: mode, host: &host, suspend: suspend && generation == 1,
+		g := &readiness{mode: mode, budget: budget, host: &host, suspend: suspend && generation == 1,
 			route:     forward.Route{Service: service, Generation: generation},
 			transport: transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
