@@ -335,3 +335,75 @@ func TestWriteFailureClosesAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestInterruptedWake(t *testing.T) {
+	for _, ready := range []bool{false, true} {
+		dir := t.TempDir()
+		s := journal(t, dir)
+		g, sleep := project(t, s, 1)
+		peer, other := project(t, s, 2)
+		check(t, peer.Stop())
+		other.Phase = recovery.Stopped
+		r := start(t, g)
+		if ready {
+			check(t, g.Ready(r))
+			r.Phase = recovery.Ready
+		}
+		g.Interrupt()
+		if err := g.Ready(r); err != context.Canceled {
+			t.Fatal(err)
+		}
+		if err := g.Dispatch(t.Context(), func(context.Context, recovery.Record) error { t.Fatal("old dispatch"); return nil }); err != context.Canceled {
+			t.Fatal(err)
+		}
+		check(t, s.Close())
+		s = journal(t, dir)
+		if got, err := s.Load(sleep.Key); err != nil || got != r {
+			t.Fatal(got, err)
+		}
+		got, err := s.Recover(sleep.Key)
+		if err != nil || got.Generation != r.Generation+1 || got.Phase != recovery.Starting {
+			t.Fatal(got, err)
+		}
+		if got, err := s.Recover(other.Key); err != nil || got != other {
+			t.Fatal(got, err)
+		}
+	}
+}
+
+func TestInterruptKeepsWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	s := journal(t, dir)
+	g, _ := project(t, s, 1)
+	r := start(t, g)
+	check(t, os.WriteFile(filepath.Join(dir, "pending"), nil, 0600))
+	if err := g.Stop(); !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	g.Interrupt()
+	if err := g.Stop(); !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	if saved, err := s.Load(r.Key); err != nil || saved != r {
+		t.Fatal(saved, err)
+	}
+}
+
+func TestInterruptedSleeperRejectsLateStop(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		s := journal(t, t.TempDir())
+		g, r := project(t, s, 1)
+		if started {
+			check(t, g.Ready(start(t, g)))
+			check(t, g.Sleep())
+			r.Generation++
+		}
+		g.Interrupt()
+		if err := g.Stop(); err != context.Canceled {
+			t.Fatal("accepted stop from interrupted gate", err)
+		}
+		if saved, err := s.Load(r.Key); err != nil || saved != r {
+			t.Fatal(saved, err)
+		}
+	}
+}
