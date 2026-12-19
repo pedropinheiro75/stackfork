@@ -152,6 +152,14 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		if g.link == nil {
 			return recovery.ErrStale
 		}
+		// Observe the live API before either request can trigger its loss.
+		if g.loseAPI {
+			select {
+			case <-g.ready:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		l.served.Add(1)
 		body, err := g.link.Call(ctx, byte(id), []byte(token))
 		if err != nil {

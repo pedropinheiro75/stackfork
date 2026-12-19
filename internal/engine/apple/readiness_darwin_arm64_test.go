@@ -18,6 +18,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
+	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
@@ -34,6 +35,7 @@ type readiness struct {
 	host       *session.Host
 	connection atomic.Pointer[powerConn]
 	suspend    bool
+	loseAPI    bool
 	changed    atomic.Bool
 	mode       byte
 	admitted   atomic.Uint32
@@ -247,7 +249,7 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 	}
 }
 
-func (g *readiness) confirm(t *testing.T, ctx context.Context) {
+func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.Client) {
 	t.Helper()
 	if g.mode == probe.StopProject {
 		g.stopResponse(t, ctx)
@@ -260,6 +262,9 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 	g.waitPending(t, ctx)
 	if g.launch != nil {
 		g.checkReady(t)
+		if g.loseAPI {
+			g.inventory.checkRunning(t, ctx, g, client)
+		}
 	}
 	close(g.ready)
 	count := 2
@@ -321,9 +326,19 @@ func reserve(t *testing.T, service forward.Service) *forward.Port {
 	return port
 }
 
-func runCold(t *testing.T, mode byte) { runScenario(t, mode, false) }
+type firstBootFault byte
 
-func runScenario(t *testing.T, mode byte, suspend bool) {
+const (
+	noFault firstBootFault = iota
+	suspendHost
+	loseAPI
+)
+
+func TestAPILoss(t *testing.T) { runScenario(t, probe.Normal, loseAPI) }
+
+func runCold(t *testing.T, mode byte) { runScenario(t, mode, noFault) }
+
+func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 	var plan composeplan.Plan
 	hostname, budget := "api.localhost", fixtureBudget()
 	if mode == probe.Normal || mode == probe.TwoProjects {
@@ -373,7 +388,9 @@ func runScenario(t *testing.T, mode byte, suspend bool) {
 		dir, saved, peer = newJournal(t, service.Project)
 	}
 	for generation := uint64(1); generation <= 2; generation++ {
-		g := &readiness{mode: mode, budget: budget, host: &host, suspend: suspend && generation == 1,
+		g := &readiness{mode: mode, budget: budget, host: &host,
+			suspend:   fault == suspendHost && generation == 1,
+			loseAPI:   fault == loseAPI && generation == 1,
 			route:     forward.Route{Service: service, Generation: generation},
 			transport: transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),

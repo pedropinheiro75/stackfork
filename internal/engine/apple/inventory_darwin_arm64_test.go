@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
@@ -40,9 +41,8 @@ func (v *launchInventory) read(t *testing.T, ctx context.Context, path string, w
 	return w.Body.Bytes()
 }
 
-// Both API requests have returned their own tokens. The only jobs left
-// are the API and its peer. Guest init checks the API executable on
-// every status, and this fixture cannot replace a job during the boot.
+// The API and its peer are the only two jobs. Guest init checks the
+// executable while both are present and cannot replace the API in place.
 func (v *launchInventory) checkRunning(t *testing.T, ctx context.Context, g *readiness, client *control.Client) {
 	t.Helper()
 	running := func(ctx context.Context) error {
@@ -83,6 +83,40 @@ func (v *launchInventory) checkRunning(t *testing.T, ctx context.Context, g *rea
 	if v.previous != nil {
 		v.previous.checkRetired(t, ctx)
 		v.read(t, ctx, v.previous.id+"/json", 404)
+	}
+}
+
+func awaitAPILoss(t *testing.T, ctx context.Context, client *control.Client) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for {
+		s, err := client.Status(ctx)
+		if err != nil {
+			t.Fatal("waiting for API exit", err)
+		}
+		if s.Running == 1 && s.MemoryBytes != 0 {
+			return
+		}
+		// The executable can disappear before PID 1 finishes cleanup.
+		if s.Running != 2 && s != (control.Status{}) {
+			t.Fatal("unexpected status during API exit", s)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("API exit not observed")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func (v *launchInventory) checkLost(t *testing.T, ctx context.Context) {
+	t.Helper()
+	before := v.observations.Load()
+	v.read(t, ctx, "json", 503)
+	v.read(t, ctx, v.id+"/json", 503)
+	if v.observations.Load() != before+2 {
+		t.Fatal("missing live observations after API exit")
 	}
 }
 

@@ -151,7 +151,7 @@ func (c *powerConn) retire(t *testing.T) {
 }
 
 // Change only the sampled timestamp. The Mac stays awake.
-func TestHostSuspend(t *testing.T) { runScenario(t, probe.InterruptResponse, true) }
+func TestHostSuspend(t *testing.T) { runScenario(t, probe.InterruptResponse, suspendHost) }
 
 func (g *readiness) powerSample() (powerState, error) {
 	state, err := macPower()
