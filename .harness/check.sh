@@ -4,11 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 unset STACKFORK_LIVE STACKFORK_UPDATE_GOLDEN GOFLAGS GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
 usage() {
-  echo "usage: .harness/check.sh [--preflight|--macos|--live]" >&2
+  echo "usage: .harness/check.sh [--preflight|--macos|--live|--engine-cli|--engine-vm]" >&2
   exit 2
 }
 case ${1:-} in
-  ''|--macos|--live|--preflight) ;;
+  ''|--macos|--live|--preflight|--engine-cli|--engine-vm) ;;
   *) usage ;;
 esac
 [ "$#" -le 1 ] || usage
@@ -40,6 +40,50 @@ sh -n install.sh
 bash -n scripts/build-macos-app.sh
 [ "${1:-}" != --preflight ] || exit 0
 
+# The tagged suites are opt-in. A missing or skipped case must not
+# count as a successful integration run.
+run_cases() {
+  required=$1
+  shift
+  if ! result=$(go test -v -count=1 "$@" 2>&1); then
+    printf '%s\n' "$result" >&2
+    return 1
+  fi
+  printf '%s\n' "$result"
+  if printf '%s\n' "$result" | grep -qE '^[[:space:]]*--- SKIP:'; then
+    echo "An integration test was skipped." >&2
+    return 1
+  fi
+  for name in $required; do
+    printf '%s\n' "$result" | grep -q "^--- PASS: $name " || {
+      echo "Missing passing test $name" >&2
+      return 1
+    }
+  done
+}
+
+case ${1:-} in
+  --engine-cli)
+    require docker
+    require docker-compose
+    run_cases 'TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestEngineInventory' \
+      -race -tags enginecli -run '^Test(DockerClient|DockerList|ComposePS|DockerLaunch|EngineInventory)$' \
+      ./internal/engine/dockerapi ./internal/inventory
+    exit 0
+    ;;
+  --engine-vm)
+    [ "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64 ] || {
+      echo "The guest tests need an Apple silicon Mac." >&2
+      exit 1
+    }
+    : "${STACKFORK_VM_INPUTS:?Set the kernel and module directory}"
+    : "${STACKFORK_VM_MKE2FS:?Set the absolute path to mke2fs}"
+    run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery' \
+      -race -tags enginevm ./internal/engine/apple
+    exit 0
+    ;;
+esac
+
 go vet ./...
 GOOS=windows go vet ./...
 go test -timeout 30m ./...
@@ -47,20 +91,22 @@ case ${1:-} in
   --macos)
     require swift
     swift build --package-path desktop/macos
-    swift test --package-path desktop/macos
+    set -- --package-path desktop/macos
+    # The standalone Command Line Tools place TestingMacros in a subdirectory.
+    clt=/Library/Developer/CommandLineTools
+    plugins=$clt/usr/lib/swift/host/plugins/testing
+    if [ "$(xcode-select -p)" = "$clt" ] && [ -f "$plugins/libTestingMacros.dylib" ]; then
+      set -- "$@" -Xswiftc -plugin-path -Xswiftc "$plugins"
+    fi
+    swift test "$@"
     ;;
   --live)
     require docker
     docker compose version
     # Only run disposable integration cases, never the whole live suite.
-    tests=TestLiveDashboardProxyIntegration
-    if [ -f internal/dashboard/idle.go ]; then tests="$tests TestLiveIdleWake"; fi
-    available=$(go test -list '^TestLive' ./internal/cli)
-    for name in $tests; do
-      echo "$available" | grep -Fxq "$name" || { echo "Missing live test $name" >&2; exit 1; }
-    done
-    for name in $tests; do
-      STACKFORK_LIVE=1 go test -count=1 -timeout 10m ./internal/cli -run "^$name$"
+    export STACKFORK_LIVE=1
+    for name in TestLiveDashboardProxyIntegration TestLiveIdleWake TestLiveHostIdleWake; do
+      run_cases "$name" -timeout 10m ./internal/cli -run "^$name$"
     done
     ;;
 esac
