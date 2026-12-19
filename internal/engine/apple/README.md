@@ -179,11 +179,19 @@ unexpected end of input before the second request can finish.
 
 On diskless boots the host sends a public test marker over the existing
 vsock before the status handshake. The guest requests it once for a
-fixed launch. A separate per-boot key authenticates the random challenge
+fixed job. A separate per-boot key authenticates the random challenge
 and scope with HMAC-SHA256. The host accepts only that scope and replies
 with a fixed-size AES-GCM packet under a third key. The guest must
 reject a second delivery of the same packet. Disk boots skip this step.
 The status and shutdown protocol stays unchanged.
+
+On relay boots the host and guest use the primary project's identity
+and generation. Control-only boots use a fixed test identity. No
+request field selects the project. On a journal-backed boot the host
+checks the saved launch after verifying the proof. Only the matching
+starting record can authorize the sample. The guest has no journal
+access. A stop after authorization cannot recall an admitted file.
+The supervisor must still tear down the guest.
 
 Guest init gives one job the marker at
 `/run/secrets/sample`. The file lives on a separate tmpfs with swap
@@ -193,7 +201,9 @@ jobs must see no file. The supervisor clears the input buffer on return
 and unlinks the file during cleanup, including after a failed launch.
 
 Run the tagged test `TestFileDelivery` to check truncated messages,
-incorrect keys, a damaged proof and a damaged response in memory.
+mismatched identities, incorrect keys and damaged messages in memory.
+Run `TestWakeFileAdmission` to check cancellation, a superseded launch,
+a closed journal and a manual stop before delivery.
 The fixture has one trusted launch and no credential lookup or general
 authorization policy. The boot image holds the temporary keys. This
 cannot protect a compromised guest, prevent an authorized reader from

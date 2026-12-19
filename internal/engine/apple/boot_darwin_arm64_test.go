@@ -187,7 +187,8 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		}
 	}()
 	if disk == "" {
-		must(keys.Offer(conn))
+		scope := gate.fileScope()
+		must(keys.Offer(conn, scope, func() bool { return gate.authorizeFile(ctx, scope) }))
 	}
 	var stream control.Stream = conn
 	if gate != nil {
