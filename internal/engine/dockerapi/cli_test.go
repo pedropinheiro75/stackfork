@@ -161,6 +161,7 @@ func TestDockerList(t *testing.T) {
 
 func TestComposePS(t *testing.T) {
 	src := sample()
+	src[0].Health = "healthy"
 	src[0].ConfigHash = strings.Repeat("c", 64)
 	h, err := ProjectView("sf-sample", src)
 	if err != nil {
@@ -190,7 +191,7 @@ func TestComposePS(t *testing.T) {
 		return rows
 	}
 	rows := ps("sf-sample")
-	if len(rows) != 1 || rows[0].Service != "api" || rows[0].State != "running" || rows[0].Name != "sf-sample-api-1" {
+	if len(rows) != 1 || rows[0].Service != "api" || rows[0].State != "running" || rows[0].Health != "healthy" || rows[0].Name != "sf-sample-api-1" {
 		t.Fatal(rows)
 	}
 	if port, ok := compose.PublishedHostPort(rows, "api", 18080); !ok || port != 42001 {

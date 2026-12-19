@@ -14,6 +14,8 @@ type binding struct {
 	HostPort string
 }
 
+type healthState struct{ Status string }
+
 type inspection struct {
 	ID     string `json:"Id"`
 	Name   string
@@ -22,6 +24,7 @@ type inspection struct {
 		Status   string
 		Running  bool
 		ExitCode uint8
+		Health   *healthState `json:"Health,omitempty"`
 	}
 	NetworkSettings struct{ Ports map[string][]binding }
 }
@@ -47,6 +50,9 @@ func inspect(w http.ResponseWriter, r *http.Request, entries []summary, check ad
 		v.ID, v.Name = row.ID, row.Names[0]
 		v.Config.Labels = row.Labels
 		v.State.Status, v.State.Running, v.State.ExitCode = row.State, row.State == "running", row.exitCode
+		if row.health != "" {
+			v.State.Health = &healthState{Status: row.health}
+		}
 		v.NetworkSettings.Ports = make(map[string][]binding)
 		for _, p := range row.Ports {
 			key := strconv.Itoa(int(p.PrivatePort)) + "/tcp"

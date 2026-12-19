@@ -24,8 +24,14 @@ This experiment covers the fields used by Stackfork inventory and
 cascade checks. It returns names, IDs, Compose project and service
 labels, running or exited status and an optional TCP mapping on IPv4
 loopback. The root label is present with an empty value to keep host
-paths private. Image details, timestamps, health and resource usage
+paths private. Image details, timestamps and resource usage
 are outside the profile. Ignore other CLI columns that display defaults.
+
+A running service can have an observed health state of `starting`,
+`healthy` or `unhealthy`. Without an observation, inspection omits
+`State.Health`. The handler never runs a check or returns its output.
+The inventory reader can request details for an unhealthy service by
+short ID. The handler refuses that lookup, so the detail stays empty.
 
 Use `GET /v1.51/containers/json` to list the snapshot. The default is running
 services. The endpoint accepts `all=1` and the Docker CLI's canonical
@@ -47,10 +53,11 @@ It uses a private Unix socket and a temporary client configuration.
 
 Compose can inspect a container returned by the list using
 `GET /v1.51/containers/<full-id>/json`. Both calls see the same snapshot.
-Inspection includes only the ID, name, public labels, state, exit code
-and loopback ports. Short IDs, names and foreign IDs get 404. There is
-no lookup outside this view. Filtering on the host checkout path is
-unsupported, so this view cannot replace the existing checkout guard.
+Inspection includes only the ID, name, public labels, state, exit code,
+observed health status when available and loopback ports. Short IDs,
+names and foreign IDs get 404. There is no lookup outside this view.
+The view cannot filter by checkout path, so it cannot replace the
+existing checkout guard.
 
 With the standalone `docker-compose` CLI available, run
 `go test -race -tags enginecli -count=1 -run TestComposePS ./internal/engine/dockerapi`.
