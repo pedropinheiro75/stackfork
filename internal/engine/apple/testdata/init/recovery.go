@@ -67,7 +67,7 @@ func recoverProjects(phase string) *projectStore {
 				want = recovery.Stopped
 			}
 			// The source and the backup must both begin at the generation
-			// committed by the recovery boot, before either explicit start.
+			// committed by the recovery boot, before either job starts.
 			if r.Generation != 3 {
 				panic("unexpected restored generation")
 			}
@@ -83,9 +83,23 @@ func recoverProjects(phase string) *projectStore {
 		if phase == "verify" {
 			p.fullDisk()
 		}
-		// Both records stayed inactive. Explicit starts let the children
-		// verify the application data after the clean shutdown.
-		p.update(guest.VolumeA, recovery.Starting)
+		// A simulated request can wake only the sleeping project.
+		r, err := store.Wake(p.records[guest.VolumeA])
+		check(err)
+		if r.Generation != 4 || r.Phase != recovery.Starting {
+			panic("unexpected wake reservation")
+		}
+		p.records[guest.VolumeA] = r
+		stopped := p.records[guest.VolumeB]
+		if _, err := store.Wake(stopped); !errors.Is(err, recovery.ErrNotSleeping) {
+			panic("accepted wake after manual stop")
+		}
+		saved, err := store.Load(stopped.Key)
+		check(err)
+		if saved != stopped {
+			panic("changed stopped peer")
+		}
+		// Only an explicit start can launch B to verify its data.
 		p.update(guest.VolumeB, recovery.Starting)
 	}
 	return p
@@ -138,7 +152,13 @@ func (p *projectStore) fullDisk() {
 }
 
 func expectFull(s *recovery.Store, prev recovery.Record) {
-	if _, err := s.Update(prev, recovery.Starting); !errors.Is(err, syscall.ENOSPC) {
+	var err error
+	if prev.Phase == recovery.Sleeping {
+		_, err = s.Wake(prev)
+	} else {
+		_, err = s.Update(prev, recovery.Starting)
+	}
+	if !errors.Is(err, syscall.ENOSPC) {
 		panic("expected full disk refusal")
 	}
 	got, err := s.Load(prev.Key)

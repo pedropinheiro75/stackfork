@@ -298,8 +298,13 @@ Before a clean shutdown the supervisor records sleep for one project and
 a manual stop for the other. The next boot checks that both stay inactive.
 It exhausts the inodes on the disposable disk and the data blocks on a
 separate one-page tmpfs. Both failed updates must preserve the last
-committed record. It then frees the test allocations and explicitly
-starts both jobs to check their data.
+committed record. This boot frees the test allocations before the
+wake check.
+
+On both the original and restored disks the supervisor simulates a
+wake request for each project. Only the sleeping project
+can start. The stopped project must keep its exact record until the
+supervisor explicitly starts it to verify the data.
 
 Each of the two long-running fixtures gets one directory on that disk,
 mounted at `/data` with `noexec`, `nosuid` and `nodev`. The fixtures write
