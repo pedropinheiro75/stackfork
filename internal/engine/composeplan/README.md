@@ -25,3 +25,42 @@ From that directory, reproduce the model without pulling an image with
 `docker compose -p sample -f compose.yaml config --no-interpolate --format json`.
 The tests read the saved output and apply Stackfork isolation. No Docker
 daemon is needed. Only the opt-in Apple VM tests consume these plans.
+
+## Evaluate dependencies offline
+
+Use `PlanLaunch` to retain required dependencies from a rendered model.
+The original `FromIsolated` entry point still rejects dependencies.
+Both profiles keep the same image, port and resource limits. Neither
+accepts health check commands. Optional edges, restart rules, cycles
+and references to missing services are unsupported.
+
+1. Supply the saved nonzero generation when planning. Keep the returned
+   launch handle with the jobs for that attempt, even after a restore.
+2. Call `Check` with the current project, generation, target service and
+   one fresh snapshot of observations. Record manual stops as `stopped`.
+   Only natural exits have an exit code.
+3. Check the error first. A foreign launch, duplicate service or invalid
+   state invalidates the whole snapshot. Missing observations block
+   the corresponding dependencies. Blockers appear in service name order.
+
+`service_started` requires a running process. `service_healthy` also
+requires a positive health observation. `service_completed_successfully`
+requires a natural exit with code zero. The decision covers direct
+dependencies at that instant. The supervisor must enforce each service's
+own prerequisites and discard decisions after a state change.
+
+Run `go test -run TestLaunch ./internal/engine/composeplan` to exercise
+the offline checks. The application launcher still accepts only the
+independent API sample.
+
+The dependency sample uses a placeholder image and does not run it.
+To reproduce the fixture, run the following command from
+`testdata/dependencies` and compare its output with `rendered.json`.
+
+```sh
+docker compose -p sample -f compose.yaml config --no-interpolate --format json
+```
+
+This profile checks current state. A service that already exited cannot
+satisfy `service_started`, even if it previously ran. Use the completion
+condition for a setup job. A trusted observer must supply health.

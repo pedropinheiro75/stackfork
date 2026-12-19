@@ -1,0 +1,18 @@
+services:
+  api: &service
+    image: local.invalid/sample@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    read_only: true
+    cpus: 0.5
+    mem_limit: 64m
+    pids_limit: 32
+    ports: ["127.0.0.1::18080"]
+  web:
+    <<: *service
+    depends_on:
+      api:
+        condition: service_healthy
+      setup:
+        condition: service_completed_successfully
+  setup:
+    <<: *service
+    depends_on: [api]

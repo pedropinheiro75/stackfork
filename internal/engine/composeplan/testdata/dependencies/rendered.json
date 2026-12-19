@@ -1,0 +1,80 @@
+{
+  "name": "sample",
+  "networks": {
+    "default": {
+      "name": "sample_default"
+    }
+  },
+  "services": {
+    "api": {
+      "cpus": 0.5,
+      "image": "local.invalid/sample@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mem_limit": "64m",
+      "networks": {
+        "default": null
+      },
+      "pids_limit": 32,
+      "ports": [
+        {
+          "host_ip": "127.0.0.1",
+          "mode": "ingress",
+          "protocol": "tcp",
+          "target": 18080
+        }
+      ],
+      "read_only": true
+    },
+    "setup": {
+      "cpus": 0.5,
+      "depends_on": {
+        "api": {
+          "condition": "service_started",
+          "required": true
+        }
+      },
+      "image": "local.invalid/sample@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mem_limit": "64m",
+      "networks": {
+        "default": null
+      },
+      "pids_limit": 32,
+      "ports": [
+        {
+          "host_ip": "127.0.0.1",
+          "mode": "ingress",
+          "protocol": "tcp",
+          "target": 18080
+        }
+      ],
+      "read_only": true
+    },
+    "web": {
+      "cpus": 0.5,
+      "depends_on": {
+        "api": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "setup": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "image": "local.invalid/sample@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mem_limit": "64m",
+      "networks": {
+        "default": null
+      },
+      "pids_limit": 32,
+      "ports": [
+        {
+          "host_ip": "127.0.0.1",
+          "mode": "ingress",
+          "protocol": "tcp",
+          "target": 18080
+        }
+      ],
+      "read_only": true
+    }
+  }
+}
