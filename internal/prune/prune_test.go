@@ -96,7 +96,7 @@ func TestOneOffContainersAreOwned(t *testing.T) {
 }
 
 func TestIdleSleepIsNotManualStop(t *testing.T) {
-	c := []Candidate{{Project: "sf-sleep", Sleeping: true}, {Project: "sf-off"}}
+	c := []Candidate{{Project: "sf-sleep", Sleeping: true}, {Project: "sf-pending", IdlePending: true}, {Project: "sf-off"}}
 	if got := Select(c, Scopes{Stopped: true}, 0, time.Now()); len(got) != 1 || got[0].Project != "sf-off" {
 		t.Fatalf("unexpected prune: %v", got)
 	}

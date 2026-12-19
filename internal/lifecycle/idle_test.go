@@ -58,11 +58,11 @@ func TestIdleLocksAndWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	if busy, err := busyWork(dir); err != nil || !busy {
+	if busy, err := IdleWorkActive(dir); err != nil || !busy {
 		t.Fatal("missed parallel work")
 	}
 	release2()
-	if busy, err := busyWork(dir); err != nil || busy {
+	if busy, err := IdleWorkActive(dir); err != nil || busy {
 		t.Fatal("work still held")
 	}
 	hold, err := runs.Hold(dir)

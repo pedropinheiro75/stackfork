@@ -197,7 +197,7 @@ stackfork runs show --step seed
 Each run is stored in the instance directory: `runs/<id>.json` holds the run (steps, states, reasons, durations and the retry command), and `runs/<id>/<step>.log` holds one step's output. Files are 0600 and directories 0700. The last 20 runs are kept. A step log keeps its first and last 512 KiB and marks the bytes it dropped in between.
 
 ### prune
-Remove whole instances and their Docker resources: containers, networks, stackfork-built images (`<project>-<service>:dev`), state, proxy routes, and volumes unless `--keep-volumes`. **Dry run by default**: a table of what would go (project, state, checkout, branch, legacy, volumes, images, last activity) plus a best-effort disk estimate. `--orphaned` = checkout/branch gone (never a running one); `--stopped` = no running container, excluding sleepers; `--all` = everything, running ones stopped first, plus the proxy container. No scope flag: the dry run shows all three groups. `--older-than 7d|48h|2w` filters by last activity (newest of manifest/state mtime and container finish time; running = now). Deleting needs `--yes` or an interactive `y/N` (typing `prune` when running instances or `--all` are involved); without a TTY and `--yes` it prints the dry run and exits 1. Only objects labelled `io.stackfork.root` (or the legacy `idv` equivalent), or exactly matching a known instance's compose project, are touched; never `docker system prune`. Covers legacy `idv-` instances. Agents may run the dry run only; the guard blocks `--yes` and `--all`.
+Remove whole instances and their Docker resources: containers, networks, stackfork-built images (`<project>-<service>:dev`), state, proxy routes, and volumes unless `--keep-volumes`. **Dry run by default**: a table of what would go (project, state, checkout, branch, legacy, volumes, images, last activity) plus a best-effort disk estimate. `--orphaned` = checkout/branch gone (never a running one); `--stopped` = no running container, excluding sleeping branches and pending sleep or wake operations; `--all` = everything, running ones stopped first, plus the proxy container. No scope flag: the dry run shows all three groups. `--older-than 7d|48h|2w` filters by last activity (newest of manifest/state mtime and container finish time; running = now). Deleting needs `--yes` or an interactive `y/N` (typing `prune` when running instances or `--all` are involved); without a TTY and `--yes` it prints the dry run and exits 1. Only objects labelled `io.stackfork.root` (or the legacy `idv` equivalent), or exactly matching a known instance's compose project, are touched; never `docker system prune`. Covers legacy `idv-` instances. Agents may run the dry run only; the guard blocks `--yes` and `--all`.
 Flags: `--orphaned`, `--stopped`, `--all`, `--older-than`, `--keep-volumes`, `--yes`, `--json`
 ```sh
 stackfork prune                       # dry run, all groups
@@ -225,8 +225,10 @@ selected backend and port. Use `proxy status` to check the listener, `proxy relo
 to refresh routes and `proxy down` before changing ports. After a host restart,
 run `proxy up` again. To return to Caddy, run `proxy down` and `proxy up --caddy`.
 
-Keep the dashboard running for automatic wake. While all managed environments
-sleep, the host proxy can keep their URLs available without a proxy container.
+Keep the dashboard running for automatic wake. When at least one branch sleeps and
+the rest are asleep or confirmed stopped, the host proxy keeps the sleeping
+branches' URLs available without a proxy container. A manual stop never
+enables URL wake. An unknown or busy branch keeps Docker checks active.
 The dashboard reads saved state and displays **Docker idle**. Changes made
 outside Stackfork may stay invisible until the next wake. A request can wake
 a sleeping VM only if the local Docker endpoint starts it on demand. If the
@@ -294,6 +296,19 @@ To return to manual starts, use **Start manually** on a sleeping branch and run
 `stackfork idle off`. After preparing the branch without those mounts, you can
 run `stackfork idle on` again.
 Stackfork skips a stop if it cannot confirm the route, branch or container state.
+It checks the services and profiles selected by the last whole-stack start,
+including required dependencies. A setup job that must finish successfully
+requires a manual start. URL wake cannot safely repeat it.
+
+After upgrading, start a branch manually once if its previous start used
+profiles or a subset of services. Older records lack that selection.
+Stackfork protects pending branches from `prune --stopped`, including
+sleep records from older versions that still need confirmation.
+
+A pending sleep or wake keeps Docker checks active. After an interruption,
+Stackfork rechecks the saved containers before marking the branch asleep.
+If only some services stopped, visit the URL to retry wake. If containers
+are missing or have changed, start the branch manually.
 
 If wake fails or takes too long, the proxy returns 503. Retry after five seconds.
 If the checkout, inputs or containers changed, check the branch and use **Start manually**.

@@ -532,7 +532,7 @@
     openApp = pickOpenApp(inst.apps, inst.entry_none);
 
     var items = "";
-    if (inst.state === "partial" && !inst.sleeping) items += menuItem(inst.project + "/menu/up", "Start stopped services", "", ' data-action="up" data-project="' + p + '"');
+    if (inst.state === "partial" && !inst.sleeping && !inst.idle_pending) items += menuItem(inst.project + "/menu/up", "Start stopped services", "", ' data-action="up" data-project="' + p + '"');
     if (live) {
       items += menuItem(inst.project + "/menu/restart", "Restart", "", ' data-action="restart" data-project="' + p + '"');
       items += menuItem(inst.project + "/menu/down", "Stop", "", ' data-action="down" data-project="' + p + '"', "mobile-only");
@@ -540,7 +540,7 @@
     function idleItem(action, label) {
       return menuItem(inst.project + "/menu/" + action, label, "", ' data-action="' + action + '" data-project="' + p + '"');
     }
-    if (inst.sleeping) {
+    if (inst.sleeping || inst.idle_pending) {
       items += idleItem("up", "Start manually");
       if (!live) items += idleItem("down", "Stop and disable wake");
     } else if (inst.idle_minutes) {

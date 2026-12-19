@@ -37,14 +37,15 @@ func (s Scopes) Any() bool { return s.Orphaned || s.Stopped || s.All }
 
 // Candidate is one instance and everything that would be removed with it.
 type Candidate struct {
-	Project  string `json:"project"`
-	State    string `json:"state"`
-	Root     string `json:"root"`
-	Branch   string `json:"branch"`
-	Legacy   bool   `json:"legacy"`
-	Running  bool   `json:"running"`
-	Sleeping bool   `json:"sleeping,omitempty"`
-	Orphaned bool   `json:"orphaned"`
+	Project     string `json:"project"`
+	State       string `json:"state"`
+	Root        string `json:"root"`
+	Branch      string `json:"branch"`
+	Legacy      bool   `json:"legacy"`
+	Running     bool   `json:"running"`
+	IdlePending bool   `json:"idle_pending,omitempty"`
+	Sleeping    bool   `json:"sleeping,omitempty"`
+	Orphaned    bool   `json:"orphaned"`
 
 	StateDir   string   `json:"state_dir"`
 	Containers []string `json:"containers,omitempty"` // ids
@@ -80,7 +81,7 @@ func (p Plan) Groups(now time.Time) (orphaned, stopped, all int) {
 func Select(all []Candidate, s Scopes, olderThan time.Duration, now time.Time) []Candidate {
 	var out []Candidate
 	for _, c := range all {
-		ok := s.All || (s.Stopped && !c.Running && !c.Sleeping) || (s.Orphaned && c.Orphaned && !c.Running)
+		ok := s.All || (s.Stopped && !c.Running && !c.Sleeping && !c.IdlePending) || (s.Orphaned && c.Orphaned && !c.Running)
 		if !ok {
 			continue
 		}
@@ -228,7 +229,7 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 		dir := filepath.Join(base, inst.Project)
 		c := Candidate{
 			Project: inst.Project, State: inst.State, Root: inst.Root, Branch: inst.Branch,
-			Legacy: inst.Legacy, StateDir: dir, Sleeping: inst.Sleeping,
+			Legacy: inst.Legacy, StateDir: dir, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
 			Orphaned: inst.State == inventory.StateMissingCheckout || inst.State == inventory.StateMissingBranch,
 		}
 		last := newest(mtime(filepath.Join(dir, "manifest.json")), mtime(dir))

@@ -556,6 +556,8 @@ func cmdList(stdout io.Writer, subArgs []string, newStateBase, legacyStateBase s
 		status := i.State
 		if i.Sleeping && status == inventory.StateStopped {
 			status = "sleeping"
+		} else if i.IdlePending && status == inventory.StateStopped {
+			status = "idle pending"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", i.Project, status, i.Branch, legacy, i.Root)
 	}
@@ -896,6 +898,7 @@ func cmdPrepare(stdout, stderr io.Writer, subArgs []string, root, branch, projec
 	if previous != nil {
 		info.SeedOnce, info.SeedService, info.Seeded, info.SeedPending = previous.SeedOnce, previous.SeedService, previous.Seeded, previous.SeedPending
 		info.WantRunning = previous.WantRunning
+		info.UpServices, info.UpProfiles = previous.UpServices, previous.UpProfiles
 	}
 	if err := state.WritePrivate(configPath, model); err != nil {
 		return err

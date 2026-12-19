@@ -283,7 +283,7 @@ func groupsOf(c prune.Candidate) string {
 	if c.Orphaned && !c.Running {
 		g = append(g, "orphaned")
 	}
-	if !c.Running && !c.Sleeping {
+	if !c.Running && !c.Sleeping && !c.IdlePending {
 		g = append(g, "stopped")
 	}
 	g = append(g, "all")

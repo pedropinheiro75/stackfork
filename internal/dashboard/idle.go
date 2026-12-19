@@ -167,7 +167,7 @@ func (g *idleGateway) ready(ctx context.Context, t *traffic, dir string, active 
 				t.mu.Unlock()
 				return false
 			}
-			if !p.Sleeping() {
+			if !p.Reserved() {
 				t.mu.Unlock()
 				return true
 			}
@@ -216,7 +216,7 @@ func (g *idleGateway) begin(t *traffic, dir string, wake bool) *transition {
 func (g *idleGateway) tick() {
 	for _, dir := range lifecycle.InstanceDirs(g.s.NewStateBase, g.s.LegacyStateBase) {
 		p, err := state.ReadIdle(dir)
-		if err != nil || !p.Eligible(time.Now()) {
+		if err != nil || !p.Pending && !p.Eligible(time.Now()) {
 			continue
 		}
 		project := filepath.Base(dir)

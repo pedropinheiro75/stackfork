@@ -11,16 +11,21 @@ import (
 // Idle is separate from the manifest so a prepare cannot discard sleep intent.
 // Only a completed explicit start or stop, or a successful wake, clears it.
 type Idle struct {
-	Minutes    int      `json:"minutes"`
-	Pinned     bool     `json:"pinned,omitempty"`
-	Until      int64    `json:"active_until,omitempty"`
-	Containers []string `json:"containers,omitempty"`
-	Snapshot   string   `json:"snapshot,omitempty"`
+	Minutes    int               `json:"minutes"`
+	Pinned     bool              `json:"pinned,omitempty"`
+	Until      int64             `json:"active_until,omitempty"`
+	Containers []string          `json:"containers,omitempty"`
+	Snapshot   string            `json:"snapshot,omitempty"`
+	Services   map[string]string `json:"services,omitempty"`
+	Pending    bool              `json:"pending,omitempty"`
 }
 
-func (p Idle) Sleeping() bool { return len(p.Containers) > 0 }
+// Reserved also covers a partial stop or wake. Only a confirmed stop
+// allows inventory to defer Docker checks.
+func (p Idle) Reserved() bool { return len(p.Containers) > 0 }
+func (p Idle) Sleeping() bool { return p.Reserved() && !p.Pending }
 func (p Idle) Eligible(now time.Time) bool {
-	return p.Minutes > 0 && !p.Pinned && !p.Sleeping() && now.Unix() >= p.Until
+	return p.Minutes > 0 && !p.Pinned && !p.Reserved() && now.Unix() >= p.Until
 }
 
 func ReadIdle(dir string) (Idle, error) {
@@ -32,14 +37,32 @@ func ReadIdle(dir string) (Idle, error) {
 	if err != nil {
 		return p, err
 	}
-	err = json.Unmarshal(b, &p)
+	var record idleRecord
+	err = json.Unmarshal(b, &record)
+	p = record.Idle
+	// Older versions wrote IDs before stop and never recorded the result.
+	if p.Reserved() && !record.Confirmed {
+		p.Pending = true
+	}
+	if p.Pending && !p.Reserved() {
+		return Idle{}, errors.New("invalid idle reservation")
+	}
 	return p, err
 }
 
-func (p Idle) Save(dir string) error { return WritePrivate(filepath.Join(dir, "idle.json"), p) }
+type idleRecord struct {
+	Idle
+	Confirmed bool `json:"confirmed,omitempty"`
+}
+
+func (p Idle) Save(dir string) error {
+	return WritePrivate(filepath.Join(dir, "idle.json"), idleRecord{p, p.Sleeping()})
+}
 
 func (p Idle) Awake(dir string) error {
 	p.Containers = nil
+	p.Services = nil
+	p.Pending = false
 	p.Snapshot = ""
 	return p.Save(dir)
 }

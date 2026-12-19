@@ -203,10 +203,10 @@ func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, er
 			dir := filepath.Dir(m)
 			idle, _ := state.ReadIdle(dir)
 			enrolled := gateway != 0 && idle.Minutes > 0 && info.WantRunning && info.Project == filepath.Base(dir) && identity.InstancePattern.MatchString(info.Project) && len(info.HostProcs)+len(info.Routes) == 0
-			if idle.Sleeping() && !enrolled {
+			if idle.Reserved() && !enrolled {
 				continue
 			}
-			if enrolled && idle.Sleeping() {
+			if enrolled && idle.Reserved() {
 				if hostname, err := identity.BrowserHostname(info.Project, info.Hostname); err == nil {
 					routes = append(routes, proxy.Route{Hostname: hostname, Target: proxy.HostTarget(mode, gateway), IdleProject: info.Project})
 				}

@@ -433,6 +433,9 @@ func scopeOf(s pruneScopeName) (sc prune.Scopes) {
 }
 
 func TestIdlePrunePreviewMatchesSelection(t *testing.T) {
+	if got := groupsOf(prune.Candidate{IdlePending: true}); got != "all" {
+		t.Fatalf("pending groups %q", got)
+	}
 	if got := groupsOf(prune.Candidate{Sleeping: true}); got != "all" {
 		t.Fatalf("sleeping groups %q", got)
 	}
