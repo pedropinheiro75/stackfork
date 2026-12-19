@@ -4,6 +4,7 @@ package dockerapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -16,7 +17,8 @@ import (
 	"time"
 )
 
-func TestDockerClient(t *testing.T) {
+func runClient(t *testing.T, handle http.HandlerFunc, forced string, args ...string) (string, error) {
+	t.Helper()
 	docker, err := exec.LookPath("docker")
 	if err != nil {
 		t.Fatal(err)
@@ -40,18 +42,6 @@ func TestDockerClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Require a versioned request after the ping. A successful reply
-	// from /version alone would not prove negotiation.
-	var step atomic.Int32
-	handle := func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == "HEAD" && r.RequestURI == "/_ping":
-			step.CompareAndSwap(0, 1)
-		case r.Method == "GET" && r.RequestURI == "/v1.51/version":
-			step.CompareAndSwap(1, 2)
-		}
-		Handshake(w, r)
-	}
 	server := &http.Server{Handler: http.HandlerFunc(handle), ReadHeaderTimeout: time.Second, WriteTimeout: time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
@@ -64,6 +54,35 @@ func TestDockerClient(t *testing.T) {
 		}
 	}()
 	host := "unix://" + path
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, docker, append([]string{"--host", host}, args...)...)
+	cmd.WaitDelay = time.Second
+	cmd.Dir = dir
+	cmd.Env = []string{"HOME=" + dir, "DOCKER_CONFIG=" + config, "DOCKER_HOST=" + host}
+	if forced != "" {
+		cmd.Env = append(cmd.Env, "DOCKER_API_VERSION="+forced)
+	}
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
+	}
+	return strings.TrimSpace(string(out)), err
+}
+
+func TestDockerClient(t *testing.T) {
+	// Require a versioned request after the ping. A successful reply
+	// from /version alone would not prove negotiation.
+	var step atomic.Int32
+	handle := func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "HEAD" && r.RequestURI == "/_ping":
+			step.CompareAndSwap(0, 1)
+		case r.Method == "GET" && r.RequestURI == "/v1.51/version":
+			step.CompareAndSwap(1, 2)
+		}
+		Handshake(w, r)
+	}
 	for _, tc := range []struct {
 		name, forced string
 		args         []string
@@ -75,22 +94,56 @@ func TestDockerClient(t *testing.T) {
 		{"unsupported", "", []string{"ps", "--format", "json"}, "unsupported Docker operation", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, docker, append([]string{"--host", host}, tc.args...)...)
-			cmd.WaitDelay = time.Second
-			cmd.Dir = dir
-			cmd.Env = []string{"HOME=" + dir, "DOCKER_CONFIG=" + config, "DOCKER_HOST=" + host}
-			if tc.forced != "" {
-				cmd.Env = append(cmd.Env, "DOCKER_API_VERSION="+tc.forced)
-			}
-			out, err := cmd.CombinedOutput()
+			out, err := runClient(t, handle, tc.forced, tc.args...)
 			if tc.success && step.Load() != 2 {
 				t.Fatal("missing version negotiation")
 			}
-			if ctx.Err() != nil || (err == nil) != tc.success || !strings.Contains(string(out), tc.want) {
+			if (err == nil) != tc.success || !strings.Contains(out, tc.want) {
 				t.Fatalf("unexpected client result: %v %q", err, out)
 			}
 		})
+	}
+}
+
+func TestDockerList(t *testing.T) {
+	h, err := ProjectView("sf-sample", sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := func(args ...string) string {
+		t.Helper()
+		out, err := runClient(t, h.ServeHTTP, "", append([]string{"ps"}, args...)...)
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		return out
+	}
+	if out := ps("--format", "{{.Names}}"); out != "sf-sample-api-1" {
+		t.Fatal(out)
+	}
+	rows := ps("--all", "--format", "json")
+	lines := strings.Split(rows, "\n")
+	if len(lines) != 2 {
+		t.Fatal("expected two services")
+	}
+	var listed [2]struct{ Names, Labels, State, Status, Ports string }
+	for i, line := range lines {
+		if err := json.Unmarshal([]byte(line), &listed[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if listed[0].Names != "sf-sample-api-1" || listed[0].State != "running" || listed[0].Ports != "127.0.0.1:42001->18080/tcp" ||
+		!strings.Contains(listed[0].Labels, "io.stackfork.root=") || listed[1].Names != "sf-sample-worker-1" || listed[1].State != "exited" || listed[1].Status != "Exited (0)" || listed[1].Ports != "" {
+		t.Fatal(listed)
+	}
+	format := `{{.Label "com.docker.compose.service"}} {{.State}} {{.Status}}`
+	if out := ps("-a", "--filter", "label="+projectLabel+"=sf-sample", "--format", format); out != "api running Up\nworker exited Exited (0)" {
+		t.Fatal(out)
+	}
+	if out := ps("-q", "--no-trunc", "--filter", "label="+projectLabel+"=sf-sample", "--filter", "label="+serviceLabel+"=api"); out != strings.Repeat("a", 64) {
+		t.Fatal(out)
+	}
+	if out := ps("-a", "--filter", "label="+projectLabel+"=sf-other", "--format", "json"); out != "" {
+		t.Fatal(out)
 	}
 }
