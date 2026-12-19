@@ -141,7 +141,7 @@ func assertEmpty() {
 	}
 }
 
-func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error, job chan *guest.Probe) (*guest.Child, *guest.Child) {
+func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error, job *apiSlots) (*guest.Child, *guest.Child) {
 	second := "forced"
 	if job != nil {
 		if phase != "" {
@@ -177,10 +177,12 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 				return launchErr
 			})
 		} else if mode == "api" {
-			var pipe *guest.Probe
-			c, pipe, err = s.StartProbe(budget, w)
+			var pipes *[2]*guest.Probe
+			c, pipes, err = s.StartProbe(budget, w)
 			check(err)
-			job <- pipe
+			for i, p := range pipes {
+				job[i] <- p
+			}
 		} else {
 			c, err = s.Start(mode, budget, w, volume)
 		}

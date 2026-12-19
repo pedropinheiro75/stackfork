@@ -29,11 +29,11 @@ func bootstrap(mode string) {
 		// Simulate a descriptor opened without O_CLOEXEC by the bootstrap.
 		check(syscall.Dup3(3, probeFD, 0))
 	}
-	// The API job alone receives a separate request and response pipe.
+	// The API job alone receives two request and response pairs.
 	firstUnused := uintptr(4)
 	if mode == "api" {
 		assertProbePipes()
-		firstUnused = 6
+		firstUnused = 8
 	}
 	const (
 		closeRange        = 436
@@ -51,7 +51,8 @@ func bootstrap(mode string) {
 }
 
 func assertProbePipes() {
-	if !pipeEnd(4, syscall.O_RDONLY) || !pipeEnd(5, syscall.O_WRONLY) {
+	if !pipeEnd(4, syscall.O_RDONLY) || !pipeEnd(5, syscall.O_WRONLY) ||
+		!pipeEnd(6, syscall.O_RDONLY) || !pipeEnd(7, syscall.O_WRONLY) {
 		panic("invalid API pipes")
 	}
 }

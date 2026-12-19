@@ -152,7 +152,7 @@ func main() {
 	if app != nil {
 		budget = launch.Budget
 	}
-	var job chan *guest.Probe
+	var job *apiSlots
 	if app != nil {
 		job = app.job
 	}

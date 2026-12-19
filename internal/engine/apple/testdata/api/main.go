@@ -1,9 +1,10 @@
 // The trusted API fixture runs as PID 1 in a private job root.
-// Its only input is a bounded token on an anonymous pipe.
+// Each pair of anonymous pipes carries a single bounded exchange.
 package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
@@ -48,19 +49,32 @@ func main() {
 	pipe(3, syscall.O_WRONLY)
 	pipe(4, syscall.O_RDONLY)
 	pipe(5, syscall.O_WRONLY)
+	pipe(6, syscall.O_RDONLY)
+	pipe(7, syscall.O_WRONLY)
 	signal.Ignore(syscall.SIGTERM)
 	_, err = syscall.Write(3, []byte{1})
 	require(err == nil)
-	input := os.NewFile(4, "request")
-	output := os.NewFile(5, "response")
+	go answer(4)
+	answer(6)
+	time.Sleep(time.Minute)
+	os.Exit(78)
+}
+
+func answer(fd uintptr) {
+	input := os.NewFile(fd, "request")
+	output := os.NewFile(fd+1, "response")
 	token, err := io.ReadAll(io.LimitReader(input, 33))
-	require(input.Close() == nil && err == nil && len(token) == 32)
+	require(input.Close() == nil && err == nil)
+	// A canceled exchange can close either pipe before the job replies.
+	if len(token) == 0 {
+		require(output.Close() == nil)
+		return
+	}
+	require(len(token) == 32)
 	_, err = hex.DecodeString(string(token))
 	require(err == nil)
 	label, err := os.ReadFile("/label")
 	require(err == nil && string(label) == "api")
 	_, err = output.Write(append(append(label, ':'), token...))
-	require(output.Close() == nil && err == nil)
-	time.Sleep(time.Minute)
-	os.Exit(78)
+	require(output.Close() == nil && (err == nil || errors.Is(err, syscall.EPIPE)))
 }
