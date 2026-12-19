@@ -70,9 +70,21 @@ service. Each client must get 200 and a body with the correct service
 label and its own probe. The guest accepts no address, header or HTTP
 method from the host.
 
-The first VM loses its control connection. The second uses the same
-reserved port and shuts down normally. The proxy must return 502 while
-the route is offline between launches and after shutdown.
+The host keeps a temporary launch journal. Only the first valid GET
+reserves a new generation. The host commits readiness after checking
+the guest status and before forwarding either probe. The guest never
+receives the journal. Its own volume tests run separately.
+
+The host records sleep before disconnecting the first VM. It reopens
+the journal and uses the same port for the second launch. A late
+readiness notice must fail. The host records a manual stop before
+shutdown. A valid probe must get 502 after each retirement, even while
+the port still accepts connections. A stopped peer stays inactive
+across both launches.
+
+Run the tagged test `TestStopPendingWake` to stop a launch while both
+clients wait. Both must receive 502 without reaching a service. This
+case uses the loopback proxy and journal without starting a VM.
 
 The timer covers the first request through both verified responses.
 It excludes building the guest and launcher. This measures a fixed

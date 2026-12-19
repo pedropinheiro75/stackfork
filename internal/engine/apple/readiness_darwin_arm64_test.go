@@ -18,6 +18,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
@@ -29,6 +30,7 @@ type readiness struct {
 	admitted  atomic.Uint32
 	link      *relay.Link
 	pair      *projectPair
+	launch    *launch
 	route     forward.Route
 	transport *http.Transport
 	addr      string
@@ -84,6 +86,10 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 	}
 	if g.pair != nil {
 		g.serveProject(ctx, route, c, token)
+		return
+	}
+	if g.launch != nil {
+		g.joinLaunch(ctx, c, token)
 		return
 	}
 	id := g.admitted.Add(1)
@@ -215,19 +221,9 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 		g.confirmProjects(t, ctx)
 		return
 	}
-	for range 2 {
-		select {
-		case <-g.pending:
-		case code := <-g.results:
-			t.Fatalf("request failed during launch: %d", code)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
-	select {
-	case code := <-g.results:
-		t.Fatalf("response before readiness: %d", code)
-	default:
+	g.waitPending(t, ctx)
+	if g.launch != nil {
+		g.checkReady(t)
 	}
 	close(g.ready)
 	count := 2
@@ -324,6 +320,11 @@ func runCold(t *testing.T, mode byte) {
 	}()
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
+	var dir string
+	var saved, peer recovery.Record
+	if journalMode(mode) {
+		dir, saved, peer = newJournal(t, service.Project)
+	}
 	for generation := uint64(1); generation <= 2; generation++ {
 		g := &readiness{mode: mode,
 			route:     forward.Route{Service: service, Generation: generation},
@@ -339,10 +340,17 @@ func runCold(t *testing.T, mode byte) {
 		if first != nil {
 			g.startPair(t, first)
 		}
+		if dir != "" {
+			g.prepareLaunch(t, dir, saved, peer)
+		}
 		if err := port.Activate(g.route, g.serve); err != nil {
 			t.Fatal(err)
 		}
-		runGuest(t, generation == 1, "", "", g)
+		if mode == stopPending {
+			g.stopPending(t)
+		} else {
+			runGuest(t, generation == 1, "", "", g)
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		err := port.Retire(ctx, g.route)
 		if err != nil {
@@ -354,5 +362,36 @@ func runCold(t *testing.T, mode byte) {
 		if code != http.StatusBadGateway {
 			t.Fatal("unexpected offline status", code)
 		}
+		if g.launch != nil {
+			if err := g.launch.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			saved = g.launch.expected
+			if generation == 1 && mode != stopPending {
+				saved.Phase = recovery.Sleeping
+			} else {
+				saved.Phase = recovery.Stopped
+				reopen(t, dir, saved, peer)
+				return
+			}
+		}
+	}
+}
+
+func (g *readiness) waitPending(t *testing.T, ctx context.Context) {
+	t.Helper()
+	for range 2 {
+		select {
+		case <-g.pending:
+		case code := <-g.results:
+			t.Fatalf("request failed during launch: %d", code)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	select {
+	case code := <-g.results:
+		t.Fatalf("response before readiness: %d", code)
+	default:
 	}
 }

@@ -160,6 +160,22 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	cmd.ExtraFiles = []*os.File{peer}
 	if gate != nil {
 		gate.request(t, ctx)
+		if gate.launch != nil {
+			gate.checkStarting(t)
+			// If the reservation expires before readiness, abort the
+			// launcher. After publication, use the normal shutdown path.
+			go func() {
+				select {
+				case <-ctx.Done():
+				case <-gate.launch.gate.Done():
+					select {
+					case <-gate.ready:
+					default:
+						cancel()
+					}
+				}
+			}()
+		}
 	}
 	start := time.Now()
 	must(cmd.Start())
@@ -207,6 +223,13 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			t.Fatal("partial exchange ended before shutdown", code)
 		default:
 		}
+	}
+	if gate != nil && gate.launch != nil {
+		gate.launch.checkDispatch(t, ctx, nil)
+		if gate.launch.served.Load() != 2 {
+			t.Fatal("incorrect dispatch count")
+		}
+		gate.finishLaunch(t, ctx, disconnect)
 	}
 	if disconnect || phase == "interrupt" {
 		must(client.Close())
