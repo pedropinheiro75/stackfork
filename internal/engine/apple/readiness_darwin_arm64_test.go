@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
@@ -28,6 +29,7 @@ import (
 // Only the probe and fixed test chunks reach the guest. No client headers
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
+	inventory  *launchInventory
 	budget     guest.Budget
 	host       *session.Host
 	connection atomic.Pointer[powerConn]
@@ -322,9 +324,11 @@ func reserve(t *testing.T, service forward.Service) *forward.Port {
 func runCold(t *testing.T, mode byte) { runScenario(t, mode, false) }
 
 func runScenario(t *testing.T, mode byte, suspend bool) {
+	var plan composeplan.Plan
 	hostname, budget := "api.localhost", fixtureBudget()
 	if mode == probe.Normal || mode == probe.TwoProjects {
-		api := plannedAPI(t)
+		plan = plannedAPI(t)
+		api := plan.Services[0]
 		hostname, budget = api.Name+".localhost", api.Budget
 	}
 	var host session.Host
@@ -382,6 +386,12 @@ func runScenario(t *testing.T, mode byte, suspend bool) {
 		}
 		if dir != "" {
 			g.prepareLaunch(t, dir, saved, peer)
+			if mode == probe.Normal {
+				g.inventory = &launchInventory{plan: plan}
+				if prior != nil {
+					g.inventory.previous = prior.inventory
+				}
+			}
 		}
 		if first != nil {
 			g.startPair(t, first)

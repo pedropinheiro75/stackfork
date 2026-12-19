@@ -359,11 +359,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	secondFile := "sample"
 	if job != nil {
 		secondFile = "label"
-		exe, err := os.Stat(fmt.Sprintf("/proc/%d/exe", b.PID))
-		check(err)
-		program, err := os.Stat(fmt.Sprintf("/proc/%d/root/api", b.PID))
-		check(err)
-		if !os.SameFile(exe, program) {
+		if !apiExecutable(b.PID) {
 			panic("unexpected API executable")
 		}
 	}
@@ -541,4 +537,14 @@ func rejectReadEnd(s *guest.Supervisor, budget guest.Budget) {
 	if child.Status.ExitStatus() != badReadyPipe {
 		panic("read end accepted for readiness")
 	}
+}
+
+// The fixture launches no replacements while the control link is open.
+func apiExecutable(pid int) bool {
+	exe, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return false
+	}
+	program, err := os.Stat(fmt.Sprintf("/proc/%d/root/api", pid))
+	return err == nil && os.SameFile(exe, program)
 }

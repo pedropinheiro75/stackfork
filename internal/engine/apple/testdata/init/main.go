@@ -193,6 +193,9 @@ func main() {
 				go func() { replies <- respond(ctx) }()
 			}
 			var info syscall.Sysinfo_t
+			if job != nil && !apiExecutable(forced.PID) {
+				return control.Status{}
+			}
 			if syscall.Sysinfo(&info) != nil {
 				return control.Status{}
 			}

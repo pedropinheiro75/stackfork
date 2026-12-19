@@ -241,7 +241,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		if gate.launch.served.Load() != 2 {
 			t.Fatal("incorrect dispatch count")
 		}
+		gate.inventory.checkRunning(t, ctx, gate, client)
 		gate.finishLaunch(t, ctx, disconnect)
+		gate.inventory.checkRetired(t, ctx)
 	}
 	if gate != nil && gate.suspend {
 		gate.changed.Store(true)

@@ -19,7 +19,7 @@ func fixtureBudget() guest.Budget {
 
 // This is the only Compose input to the test. No checkout or model is
 // copied into the guest. The fixture keeps its fixed guest project ID.
-func plannedAPI(t *testing.T) composeplan.Service {
+func plannedAPI(t *testing.T) composeplan.Plan {
 	t.Helper()
 	data, err := os.ReadFile("../composeplan/testdata/rendered.json")
 	if err != nil {
@@ -43,11 +43,11 @@ func plannedAPI(t *testing.T) composeplan.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := selectAPI(plan)
+	_, err = selectAPI(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return service
+	return plan
 }
 
 // A valid offline plan can describe workloads this fixture must never run.
@@ -60,7 +60,7 @@ func selectAPI(plan composeplan.Plan) (composeplan.Service, error) {
 }
 
 func TestComposeApplication(t *testing.T) {
-	api := plannedAPI(t)
+	api := plannedAPI(t).Services[0]
 	for name, edit := range map[string]func(*composeplan.Service){
 		"service":    func(s *composeplan.Service) { s.Name = "db" },
 		"repository": func(s *composeplan.Service) { s.Image = "other.invalid/api@" + guest.ApplicationPin },

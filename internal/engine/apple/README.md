@@ -108,6 +108,16 @@ shutdown. A valid probe must get 502 after each retirement, even while
 the port still accepts connections. A stopped peer stays inactive
 across both launches.
 
+After both API replies, the host lists and inspects the service through
+the experimental Docker handler in memory. Each read requires a fresh
+authenticated status. Guest init checks that the API process still runs
+the executable in its own root. The two jobs cannot restart during this
+test. This check says nothing about application health.
+
+Sleep and stop must make both reads fail before the control link closes.
+The second launch must reject the old container ID. The test opens no
+Docker API socket and reports no published port for the sample.
+
 Run the tagged test `TestStopPendingWake` to stop a launch while both
 clients wait. Both must receive 502 without reaching a service. This
 case uses the loopback proxy and journal without starting a VM.
