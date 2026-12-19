@@ -35,3 +35,9 @@ encodings and options. A foreign project filter returns an empty list.
 Use the same opt-in command with `-run TestDockerList` to check the
 running list, all services, ports, exit status and filters. All records
 are synthetic. Only the opt-in test opens a private socket.
+
+Run `go test -race -tags enginecli -count=1 -run TestEngineInventory ./internal/inventory`
+to exercise the existing inventory and cascade readers with the same CLI.
+The test checks running and exited services, port mappings, project
+filters and the difference between an empty project and a failed query.
+It uses a private Unix socket and a temporary client configuration.
