@@ -134,6 +134,9 @@ func (c *Child) launch(mode string, ready *os.File, volume Volume, secret []byte
 		return 0, err
 	}
 	defer group.Close()
+	if err := denyDevices(group); err != nil {
+		return 0, err
+	}
 	null, err := os.OpenFile("/dev/null", os.O_RDWR, 0)
 	if err != nil {
 		return 0, err
