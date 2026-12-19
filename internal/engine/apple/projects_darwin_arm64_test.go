@@ -4,10 +4,11 @@ package apple
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -101,7 +102,9 @@ func (g *readiness) confirmProjects(t *testing.T, ctx context.Context) {
 		t.Fatal(err)
 	}
 	visits := g.pair.visits.Load()
-	path := g.path + strings.Repeat("a", 32)
+	var token [16]byte
+	rand.Read(token[:])
+	path := g.path + hex.EncodeToString(token[:])
 	if code := g.get(ctx, firstHost, path); code != http.StatusBadGateway {
 		t.Fatal("retired project", code)
 	}

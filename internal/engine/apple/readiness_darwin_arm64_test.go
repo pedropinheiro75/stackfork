@@ -182,6 +182,8 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 		label := "second:"
 		if host == firstHost {
 			label = "first:"
+		} else if g.mode == probe.TwoProjects {
+			label = "api:"
 		}
 		if err != nil || string(body) != label+strings.TrimPrefix(path, g.path) {
 			return -1

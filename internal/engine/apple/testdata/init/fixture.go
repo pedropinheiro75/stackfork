@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -98,13 +99,16 @@ func fixture(mode string) {
 	case "graceful":
 		signal.Notify(term, syscall.SIGTERM)
 	case "pressure": // Allocate after sending readiness.
-	case "forced":
+	case "forced", "api":
 		signal.Ignore(syscall.SIGTERM)
 	default:
 		panic("unknown fixture")
 	}
 	_, err = syscall.Write(3, []byte{1})
 	check(err)
+	if mode == "api" {
+		answerProbe()
+	}
 	if mode == "pressure" {
 		data := make([]byte, 96<<20)
 		for i := 0; i < len(data); i += 4096 {
@@ -124,6 +128,24 @@ func fixture(mode string) {
 	os.Exit(23)
 }
 
+func answerProbe() {
+	input := os.NewFile(4, "request")
+	output := os.NewFile(5, "response")
+	token, err := io.ReadAll(io.LimitReader(input, 33))
+	check(input.Close())
+	check(err)
+	if len(token) != 32 {
+		panic("bad job request length")
+	}
+	_, err = hex.DecodeString(string(token))
+	check(err)
+	label, err := os.ReadFile("/sample")
+	check(err)
+	_, err = output.Write(append(append(label, ':'), token...))
+	check(err)
+	check(output.Close())
+}
+
 func assertEmpty() {
 	jobs, err := os.ReadDir("/fixture-jobs")
 	check(err)
@@ -141,7 +163,14 @@ func assertEmpty() {
 	}
 }
 
-func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error) (*guest.Child, *guest.Child) {
+func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error, job chan *guest.Probe) (*guest.Child, *guest.Child) {
+	second := "forced"
+	if job != nil {
+		if phase != "" {
+			panic("API job requires a diskless boot")
+		}
+		second = "api"
+	}
 	start := func(mode string) *guest.Child {
 		r, w, err := os.Pipe()
 		check(err)
@@ -169,6 +198,11 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 				assertCleared(value)
 				return launchErr
 			})
+		} else if mode == "api" {
+			var pipe *guest.Probe
+			c, pipe, err = s.StartProbe(budget, w)
+			check(err)
+			job <- pipe
 		} else {
 			c, err = s.Start(mode, budget, w, volume)
 		}
@@ -299,6 +333,16 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	if _, err := s.Start("forced", budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EBUSY) {
 		panic("unexpected stale mount admission")
 	}
+	if job != nil {
+		for _, mode := range []string{"api", "api:verify"} {
+			if _, err := s.Start(mode, budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
+				panic("API job without pipes")
+			}
+		}
+		if _, pipe, err := s.StartProbe(budget, os.Stdout); !errors.Is(err, syscall.EBUSY) || pipe != nil {
+			panic("failed launch returned API pipes")
+		}
+	}
 	check(syscall.Unmount(stale, 0))
 	check(os.Remove(stale))
 	assertEmpty()
@@ -309,7 +353,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	if phase == "recover" {
 		b, a = start("forced"), start("graceful")
 	} else {
-		a, b = start("graceful"), start("forced")
+		a, b = start("graceful"), start(second)
 	}
 	verifyReclaim(s, probe)
 	// Both roots must still be mounted for PID 1. A failed fork
@@ -335,7 +379,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	for path, want := range map[string]string{
 		"/fixture-base/sample":                     "from the verified layer",
 		fmt.Sprintf("/proc/%d/root/sample", a.PID): "graceful",
-		fmt.Sprintf("/proc/%d/root/sample", b.PID): "forced",
+		fmt.Sprintf("/proc/%d/root/sample", b.PID): second,
 	} {
 		got, err := os.ReadFile(path)
 		check(err)
