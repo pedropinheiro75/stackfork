@@ -28,6 +28,7 @@ var (
 // service can have one loopback mapping. Exited services have no mapping.
 type Container struct {
 	Project, Service, ID string
+	ConfigHash           string
 	Running              bool
 	ExitCode             uint8
 	Target, Published    uint16
@@ -39,6 +40,7 @@ type mapping struct {
 }
 
 type summary struct {
+	exitCode      uint8
 	ID            string `json:"Id"`
 	Names         []string
 	Labels        map[string]string
@@ -56,6 +58,9 @@ func ProjectView(project string, observations []Container) (http.Handler, error)
 	entries := make([]summary, 0, len(observations))
 	names, ids, ports := map[string]bool{}, map[string]bool{}, map[uint16]bool{}
 	for _, c := range observations {
+		if c.ConfigHash != "" && !idPattern.MatchString(c.ConfigHash) {
+			return nil, errSnapshot
+		}
 		if c.Project != project || !namePattern.MatchString(c.Service) || !idPattern.MatchString(c.ID) ||
 			names[c.Service] || ids[c.ID] ||
 			(c.Running && c.ExitCode != 0) || (c.Target == 0) != (c.Published == 0) ||
@@ -68,6 +73,10 @@ func ProjectView(project string, observations []Container) (http.Handler, error)
 		row := summary{ID: c.ID, Names: []string{"/" + project + "-" + c.Service + "-1"},
 			Labels: map[string]string{projectLabel: project, serviceLabel: c.Service, identity.LabelRoot: ""},
 			State:  "exited", Status: fmt.Sprintf("Exited (%d)", c.ExitCode), Ports: []mapping{}}
+		row.exitCode = c.ExitCode
+		if c.ConfigHash != "" {
+			row.Labels[hashLabel] = c.ConfigHash
+		}
 		if c.Running {
 			row.State, row.Status = "running", "Up"
 		}
@@ -78,6 +87,10 @@ func ProjectView(project string, observations []Container) (http.Handler, error)
 		entries = append(entries, row)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path != listPath && strings.HasPrefix(r.URL.Path, prefix+"/containers/") && strings.HasSuffix(r.URL.Path, "/json") {
+			inspect(w, r, entries)
+			return
+		}
 		if r.URL.Path != listPath || r.Method != http.MethodGet {
 			Handshake(w, r)
 			return
@@ -91,6 +104,9 @@ func ProjectView(project string, observations []Container) (http.Handler, error)
 		}
 		visible := make([]summary, 0, len(entries))
 		for _, row := range entries {
+			if q.requireHash && row.Labels[hashLabel] == "" {
+				continue
+			}
 			if !q.all && row.State != "running" || q.project != "" && q.project != project ||
 				q.service != "" && q.service != row.Labels[serviceLabel] {
 				continue
@@ -103,6 +119,7 @@ func ProjectView(project string, observations []Container) (http.Handler, error)
 }
 
 type query struct {
+	requireHash      bool
 	all              bool
 	project, service string
 }
@@ -138,6 +155,10 @@ func parseQuery(raw string) (query, bool) {
 				return query{}, false
 			}
 			for k, v := range f["label"] {
+				if k == hashLabel && v {
+					q.requireHash = true
+					continue
+				}
 				key, value, ok := strings.Cut(k, "=")
 				if !v || !ok || !namePattern.MatchString(value) {
 					return query{}, false
