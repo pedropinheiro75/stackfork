@@ -29,8 +29,8 @@ func check(err error) {
 
 const afVsock = 40
 
-// Keep the guest leader on the original thread until network setup
-// finishes. Go can park that thread permanently instead of retiring it.
+// Reserve the original thread for PID 1. Network and mount setup must
+// run on disposable threads. Go can park the original one indefinitely.
 func init() {
 	if os.Getpid() == 1 && len(os.Args) == 1 {
 		runtime.LockOSThread()
@@ -116,7 +116,6 @@ func main() {
 		}
 		app = exerciseDiscovery(err == nil, launch.Mode)
 	}
-	runtime.UnlockOSThread()
 	supervisor, e := guest.New(verifiedSample())
 	check(e)
 	var c *os.File

@@ -1,0 +1,86 @@
+package guest
+
+import (
+	"errors"
+	"os"
+	"runtime"
+	"strings"
+	"syscall"
+)
+
+// The event loop waits through ForkExec, so the peer list and the
+// supervisor's mounts stay fixed until the child has its own namespace.
+func (s *Supervisor) forkJob(mode string, attr *syscall.ProcAttr) (int, error) {
+	type result struct {
+		pid int
+		err error
+	}
+	done := make(chan result)
+	go func() {
+		// Exit locked so the runtime retires this thread and its mount
+		// namespace. The original thread stays with the guest leader.
+		runtime.LockOSThread()
+		if err := s.privateMounts(attr.Sys.Chroot); err != nil {
+			done <- result{err: err}
+			return
+		}
+		pid, err := syscall.ForkExec("/init", []string{"/init", "bootstrap", mode}, attr)
+		done <- result{pid, err}
+	}()
+	r := <-done
+	return r.pid, r.err
+}
+
+func (s *Supervisor) privateMounts(rootPath string) error {
+	if syscall.Gettid() == 1 {
+		return errors.New("cannot isolate mounts on the guest leader")
+	}
+	if err := syscall.Unshare(syscall.CLONE_NEWNS); err != nil {
+		return err
+	}
+	// prepareBase made the entire tree private before the first job.
+	// Check the namespace before detaching anything from this copy.
+	const self = "/proc/thread-self"
+	ns, err := os.Readlink(self + "/ns/mnt")
+	if err != nil {
+		return err
+	}
+	leader, err := os.Readlink("/proc/1/ns/mnt")
+	if err != nil {
+		return err
+	}
+	if ns == leader {
+		return errors.New("shared supervisor mount namespace")
+	}
+	for _, peer := range s.children {
+		if err := syscall.Unmount(peer.fs.dir, syscall.MNT_DETACH); err != nil {
+			return err
+		}
+	}
+
+	// Inspect the full tree before chroot hides the other mount points.
+	// All job paths are generated here and contain no escaped characters.
+	data, err := os.ReadFile(self + "/mountinfo")
+	if err != nil {
+		return err
+	}
+	found := false
+	dir := strings.TrimSuffix(rootPath, "/root")
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			return errors.New("invalid guest mount table")
+		}
+		path := fields[4]
+		if strings.HasPrefix(path, jobs+"/") && path != dir && !strings.HasPrefix(path, dir+"/") {
+			return syscall.EBUSY
+		}
+		if path == rootPath {
+			found = true
+		}
+	}
+	if !found {
+		return errors.New("missing job root mount")
+	}
+	return nil
+}
