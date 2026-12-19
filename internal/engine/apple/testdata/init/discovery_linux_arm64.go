@@ -158,7 +158,8 @@ func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.A
 	return resolved
 }
 
-func exerciseDiscovery(keep bool, partial byte) *service {
+func exerciseDiscovery(keep bool, launch probe.Launch) *service {
+	partial := launch.Mode
 	before, err := os.Readlink("/proc/1/ns/net")
 	check(err)
 	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
@@ -214,6 +215,14 @@ func exerciseDiscovery(keep bool, partial byte) *service {
 	check(syscall.Close(b.server))
 	check(syscall.Close(b.client))
 	if keep {
+		// The primary is the service that survives the first zone's
+		// retirement. Only shared launches retain a route to the first.
+		b.app.destination, err = launch.Destination(launch.Primary)
+		check(err)
+		if b.app.first != nil {
+			a.app.destination, err = launch.Destination(launch.Peer)
+			check(err)
+		}
 		return &b.app
 	}
 	return nil

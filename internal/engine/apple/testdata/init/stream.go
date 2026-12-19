@@ -35,18 +35,18 @@ func serveChunks(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *service) transfer(ctx context.Context, link *relay.Link, id byte, file *os.File) error {
+func (s *service) transfer(ctx context.Context, link *relay.Link, id byte, route relay.Route, file *os.File) error {
 	return link.ServeExchange(ctx, id, func(ctx context.Context, p []byte, stream *relay.Stream) error {
-		return s.exchange(ctx, file, p, stream)
+		return s.exchange(ctx, route, file, p, stream)
 	})
 }
 
-func (s *service) exchange(ctx context.Context, file *os.File, p []byte, stream *relay.Stream) error {
+func (s *service) exchange(ctx context.Context, route relay.Route, file *os.File, p []byte, stream *relay.Stream) error {
 	token := string(p)
 	if _, err := hex.DecodeString(token); len(token) != 32 || err != nil {
 		return relay.ErrProtocol
 	}
-	c, err := s.connect(file)
+	c, err := s.connect(route, file)
 	if err != nil {
 		return err
 	}
