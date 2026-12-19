@@ -146,7 +146,11 @@ func main() {
 	if app != nil {
 		budget = launch.Budget
 	}
-	graceful, forced := exercise(supervisor, budget, string(phase), projects, request)
+	var job chan *guest.Probe
+	if app != nil {
+		job = app.job
+	}
+	graceful, forced := exercise(supervisor, budget, string(phase), projects, request, job)
 	if c == nil {
 		c = acceptHost()
 	}

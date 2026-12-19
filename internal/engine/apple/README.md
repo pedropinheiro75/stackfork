@@ -128,9 +128,18 @@ The first request to `first.localhost` starts the guest. The first
 service closes before its reply reaches the host. The host retires
 that route and checks that another request gets 502 without entering
 the handler. A request to `api.localhost` must still reach the second
-service and return its label and probe. Status checks continue over
-the same connection. After restarting the VM, the host rejects a
-delayed retirement from the previous launch.
+service and return the job's label and a fresh random probe. Status
+checks continue over the same connection. After restarting the VM,
+the host rejects a delayed retirement from the previous launch.
+
+Only in this test, the second HTTP handler sends one 32-character
+hexadecimal token over a private pipe to the primary project's API job.
+The job reads the label from its own writable layer and sends back
+`api:` and the token over a separate pipe. Both ends check the frame
+and require EOF. The supervisor closes the pipes on cancellation or
+after one second. Reusing the same job for another request is refused.
+The job has no network handle, secret or volume. PID 1 still owns the
+HTTP listener and handles readiness.
 
 Run `TestStopSharedResponse` with the same inputs to retire a project
 while its service is sending a response. A request to `api.localhost`
@@ -326,7 +335,9 @@ bootstrap under its final user and group IDs. Only the bootstrap receives
 `CAP_SETPCAP` in the job's user namespace. It drops every capability from
 the bounding set on every thread, then clears the remaining sets. The
 bootstrap refuses an unexpected capability range. It checks the
-standard streams and the readiness pipe, marks all higher descriptors
+standard streams and the readiness pipe. Only the API job also keeps
+the request and response pipes at descriptors 4 and 5. It checks their
+directions before and after exec. The bootstrap marks higher descriptors
 close-on-exec and installs a seccomp filter across its threads. It then
 replaces itself with the built-in fixture. The job stays in its cgroup
 and keeps its PID.

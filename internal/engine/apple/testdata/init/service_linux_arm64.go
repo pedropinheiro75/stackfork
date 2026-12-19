@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
@@ -26,6 +27,7 @@ var errDestination = errors.New("guest service destination denied")
 // Sockets keep the namespace of the thread that created them. Only
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
+	job           chan *guest.Probe
 	destination   probe.Destination
 	first         *service
 	mode          byte
@@ -86,6 +88,9 @@ func (s service) deny(peer netip.Addr) {
 
 func (s *service) verify(address netip.Addr, label string) {
 	s.address = address
+	if s.mode == probe.TwoProjects {
+		s.job = make(chan *guest.Probe, 1)
+	}
 	s.server = &http.Server{
 		ReadTimeout: time.Second, WriteTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +115,20 @@ func (s *service) verify(address netip.Addr, label string) {
 				return
 			}
 			if probe, ok := strings.CutPrefix(r.RequestURI, "/probe/"); ok && len(probe) == 32 {
+				if s.job != nil {
+					select {
+					case job := <-s.job:
+						body, err := job.Exchange(r.Context(), probe)
+						if err != nil {
+							http.Error(w, "job failed", http.StatusBadGateway)
+							return
+						}
+						w.Write(body)
+					default:
+						http.Error(w, "job unavailable", http.StatusServiceUnavailable)
+					}
+					return
+				}
 				io.WriteString(w, label+":"+probe)
 				return
 			}

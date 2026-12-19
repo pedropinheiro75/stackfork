@@ -14,7 +14,7 @@ func (s *Supervisor) StartWithSecret(mode string, budget Budget, ready *os.File,
 	if len(value) == 0 || len(value) > 4096 {
 		return nil, syscall.EINVAL
 	}
-	return s.start(mode, budget, ready, NoVolume, value)
+	return s.start(mode, budget, ready, NoVolume, value, nil)
 }
 
 type secretMount struct {

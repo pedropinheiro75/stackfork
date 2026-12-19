@@ -29,30 +29,45 @@ func bootstrap(mode string) {
 		// Simulate a descriptor opened without O_CLOEXEC by the bootstrap.
 		check(syscall.Dup3(3, probeFD, 0))
 	}
-	// Preserve runtime descriptors until exec. Only standard streams
-	// and the readiness pipe may cross the boundary.
+	// The API job alone receives a separate request and response pipe.
+	firstUnused := uintptr(4)
+	if mode == "api" {
+		assertProbePipes()
+		firstUnused = 6
+	}
 	const (
 		closeRange        = 436
 		closeRangeCloexec = 1 << 2
 	)
-	if _, _, errno := syscall.Syscall(closeRange, 4, 0xffffffff, closeRangeCloexec); errno != 0 {
+	if _, _, errno := syscall.Syscall(closeRange, firstUnused, 0xffffffff, closeRangeCloexec); errno != 0 {
 		panic(errno)
 	}
 	restrictFixture()
 	check(syscall.Exec("/init", []string{"/init", "fixture", mode}, []string{"GOMAXPROCS=1"}))
 }
 
-func readyPipe(fd int) bool {
+func assertProbePipes() {
+	if !pipeEnd(4, syscall.O_RDONLY) || !pipeEnd(5, syscall.O_WRONLY) {
+		panic("invalid API pipes")
+	}
+}
+
+func readyPipe(fd int) bool { return pipeEnd(fd, syscall.O_WRONLY) }
+
+func pipeEnd(fd int, direction uintptr) bool {
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
 		return false
 	}
 	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFL, 0)
-	return errno == 0 && flags&syscall.O_ACCMODE == syscall.O_WRONLY
+	return errno == 0 && flags&syscall.O_ACCMODE == direction
 }
 
 func assertBootstrap(mode string) {
 	assertEmptyBounds()
+	if mode == "api" {
+		assertProbePipes()
+	}
 	const (
 		getSeccomp = 21
 		filterMode = 2

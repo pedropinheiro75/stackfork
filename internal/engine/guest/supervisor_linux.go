@@ -27,6 +27,7 @@ type Supervisor struct {
 }
 
 type Child struct {
+	probe    *Probe
 	fs       jobRoot
 	dir      string
 	budget   Budget
@@ -71,10 +72,15 @@ func (s *Supervisor) Running() int              { return len(s.children) }
 // Start places a built-in fixture in its group at clone time. The only
 // extra descriptor is a one-way readiness pipe. No host command is accepted.
 func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Volume) (*Child, error) {
-	return s.start(mode, budget, ready, volume, nil)
+	return s.start(mode, budget, ready, volume, nil, nil)
 }
 
-func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte) (*Child, error) {
+func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (*Child, error) {
+	// The fixture splits disk phases at the first colon. Never let a
+	// suffixed mode select the API job without its dedicated pipes.
+	if strings.HasPrefix(mode, "api:") || (mode == "api") != (ends != nil) {
+		return nil, syscall.EINVAL
+	}
 	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
 		return nil, errors.New("cannot start guest process")
 	}
@@ -96,7 +102,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 		return nil, err
 	}
 	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
-	pid, err := s.launch(child, mode, ready, volume, secret)
+	pid, err := s.launch(child, mode, ready, volume, secret, ends)
 	if err != nil {
 		// The process never started, so no budget was deducted.
 		child.budget = Budget{}
@@ -112,7 +118,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 	return child, nil
 }
 
-func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte) (int, error) {
+func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (int, error) {
 	for name, value := range map[string]string{
 		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
 		"memory.max":       fmt.Sprint(c.budget.Memory),
@@ -159,10 +165,14 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	const localID = 1001
 	const capSetPCAP = 8
 	mapping := []syscall.SysProcIDMap{{ContainerID: localID, HostID: int(c.UID), Size: 1}}
+	files := []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()}
+	if ends != nil {
+		files = append(files, ends.input.Fd(), ends.output.Fd())
+	}
 	pid, err := s.forkJob(mode, &syscall.ProcAttr{
 		Dir:   "/",
 		Env:   []string{"GOMAXPROCS=1"},
-		Files: []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()},
+		Files: files,
 		Sys: &syscall.SysProcAttr{
 			Chroot: c.fs.path(),
 			// Only the trusted bootstrap in the new user namespace needs
@@ -181,6 +191,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 		},
 	})
 	runtime.KeepAlive(ready)
+	runtime.KeepAlive(ends)
 	return pid, err
 }
 
@@ -198,6 +209,10 @@ func (c *Child) oomKills() (uint64, error) {
 }
 
 func (c *Child) discard() error {
+	if c.probe != nil {
+		c.probe.close()
+		c.probe = nil
+	}
 	if c.dir != "" {
 		if err := syscall.Rmdir(c.dir); err != nil {
 			return err
