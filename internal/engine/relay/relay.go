@@ -1,4 +1,4 @@
-// Package relay carries lifecycle traffic and two one-shot service calls
+// Package relay carries lifecycle traffic and two bounded service calls
 // over one private connection. It is limited to the trusted VM fixture.
 package relay
 
@@ -54,6 +54,7 @@ const (
 var ErrProtocol = errors.New("invalid guest relay exchange")
 
 type call struct {
+	flow   flow
 	used   atomic.Bool
 	sent   atomic.Bool
 	in     chan []byte
@@ -101,6 +102,7 @@ func Open(wire Wire, role Role, route Route, key Key) (*Link, error) {
 	l := &Link{wire: wire, role: role, route: route, aead: aead, control: reader, feed: feed,
 		life: life, cancel: cancel, writer: make(chan struct{}, 1)}
 	for i := range l.calls {
+		l.calls[i].flow.next = make(chan []byte, 1)
 		l.calls[i].in = make(chan []byte, 1)
 		l.calls[i].remote, l.calls[i].cancel = context.WithCancel(life)
 	}
@@ -202,6 +204,20 @@ func (l *Link) send(ctx context.Context, id byte, p []byte) error {
 		l.wire.SetWriteDeadline(time.Now())
 		close(interrupted)
 	})
+	// Advertise credit only after acquiring the shared writer.
+	if slot := int(id&0xf) - 1; slot >= 0 && slot < len(l.calls) {
+		f := &l.calls[slot].flow
+		switch id & 0xf0 {
+		case dataFrame:
+			f.expect.Store(wantAck)
+		case ackFrame:
+			f.expect.Store(wantBody)
+		case endFrame:
+			if l.role == Host {
+				f.expect.Store(wantBody)
+			}
+		}
+	}
 	n, err := l.wire.Write(packet)
 	if !stop() {
 		<-interrupted
@@ -249,11 +265,12 @@ func (l *Link) readLoop() {
 			}
 			continue
 		}
-		i := int(b[0]&^cancelFlag) - 1
+		kind := b[0] & 0xf0
+		i := int(b[0]&0xf) - 1
 		if i < 0 || i >= len(seen) {
 			return
 		}
-		if b[0]&cancelFlag != 0 {
+		if kind == cancelFlag {
 			if l.role != Guest || !seen[i] || cancelled[i] || len(p) != 1 || p[0] != 0 {
 				return
 			}
@@ -261,7 +278,21 @@ func (l *Link) readLoop() {
 			l.calls[i].cancel()
 			continue
 		}
-		if seen[i] || (l.role == Host && !l.calls[i].sent.Load()) {
+		f := &l.calls[i].flow
+		if kind != 0 && kind != openFrame {
+			if cancelled[i] || !f.active.Load() || !f.deliver(kind, p) {
+				return
+			}
+			continue
+		}
+		if kind == openFrame {
+			if l.role != Guest || seen[i] {
+				return
+			}
+			f.active.Store(true)
+			f.expect.Store(wantBody)
+		}
+		if seen[i] || (l.role == Host && (!l.calls[i].sent.Load() || f.active.Load())) {
 			return
 		}
 		seen[i] = true
@@ -310,18 +341,22 @@ func (l *Link) Call(ctx context.Context, id byte, p []byte) ([]byte, error) {
 	}
 	reply, err := l.wait(ctx, id)
 	if err != nil && ctx.Err() != nil {
-		// At most one notification per slot. A blocked wire cannot hold
-		// the caller past its deadline.
-		go func() {
-			// A timeout waiting for the writer leaves the wire intact.
-			// send closes the link itself if an actual write fails.
-			if err := l.send(l.life, id|cancelFlag, []byte{0}); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-				l.Close()
-			}
-		}()
+		l.notifyCancel(id)
 		return nil, ctx.Err()
 	}
 	return reply, err
+}
+
+func (l *Link) notifyCancel(id byte) {
+	// At most one notification per slot. A blocked wire cannot hold
+	// the caller past its deadline.
+	go func() {
+		// A timeout waiting for the writer leaves the wire intact.
+		// send closes the link itself if an actual write fails.
+		if err := l.send(l.life, id|cancelFlag, []byte{0}); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			l.Close()
+		}
+	}()
 }
 
 // Respond runs the trusted handler once. The handler must honor ctx.
@@ -329,6 +364,16 @@ func (l *Link) Respond(ctx context.Context, id byte, handle func(context.Context
 	if handle == nil {
 		return ErrProtocol
 	}
+	return l.handle(ctx, id, false, func(ctx context.Context, p []byte) error {
+		out, err := handle(ctx, p)
+		if err != nil {
+			return err
+		}
+		return l.send(ctx, id, out)
+	})
+}
+
+func (l *Link) handle(ctx context.Context, id byte, streaming bool, run func(context.Context, []byte) error) error {
 	if err := l.claim(id, Guest); err != nil {
 		return err
 	}
@@ -345,9 +390,8 @@ func (l *Link) Respond(ctx context.Context, id byte, handle func(context.Context
 	if remote.Err() != nil {
 		return context.Canceled
 	}
-	out, err := handle(ctx, p)
-	if err != nil {
-		return err
+	if l.calls[id-1].flow.active.Load() != streaming {
+		return ErrProtocol
 	}
-	return l.send(ctx, id, out)
+	return run(ctx, p)
 }
