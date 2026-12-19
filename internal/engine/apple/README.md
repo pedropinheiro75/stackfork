@@ -121,6 +121,29 @@ peer's saved generation and continues to query guest status.
 Both tests assign the projects in advance. Neither starts arbitrary
 workloads or changes the route table on a running connection.
 
+## Host suspension
+
+Run the tagged test `TestHostSuspend` with the diskless inputs. It
+changes a sampled wake timestamp while a response is pending. The old
+connection must fail and the client must get 502 before the host
+closes the control client or asks for status. The next boot uses
+the same loopback port with new keys. The test never suspends the Mac.
+
+The relay fixtures compare the kernel sleep and wake timestamps on
+admission, before writing and after receiving bytes. A change or read
+failure revokes the boot and interrupts any pending wake. Detection
+occurs at the next check. There is no background polling. The checks
+cannot recall bytes already sent or detect a restored host snapshot
+with identical timestamps and memory.
+
+Run `TestPowerBoundary` and `TestPowerTimestamp` to check late bytes,
+unreadable timestamps and padding. The journal tests use pipes.
+`TestSuspendDuringProof` interrupts a blocked file offer and checks
+that retirement waits for it to finish. `TestWakeFileAdmission`
+covers suspension after the proof arrives.
+A pending launch keeps its saved intent for recovery. A host suspend
+does not request project sleep or a manual stop.
+
 ## Shutdown during a response
 
 Run the tagged test `TestInterruptedResponse` with the same diskless

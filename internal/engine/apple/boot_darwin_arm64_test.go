@@ -159,6 +159,10 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	cmd.Env = []string{"HOME=" + private}
 	cmd.ExtraFiles = []*os.File{peer}
 	if gate != nil {
+		bound, err := gate.openSession(conn, gate.powerSample)
+		must(err)
+		defer bound.retire(t)
+		conn = bound
 		gate.request(t, ctx)
 		if gate.launch != nil {
 			gate.checkStarting(t)
@@ -187,8 +191,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		}
 	}()
 	if disk == "" {
-		scope := gate.fileScope()
-		must(keys.Offer(conn, scope, func() bool { return gate.authorizeFile(ctx, scope) }))
+		must(gate.offerFile(ctx, conn, &keys))
 	}
 	var stream control.Stream = conn
 	if gate != nil {
@@ -232,20 +235,40 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		}
 		gate.finishLaunch(t, ctx, disconnect)
 	}
+	if gate != nil && gate.suspend {
+		gate.changed.Store(true)
+		// Observe the interrupted request before any control operation
+		// can close the relay as a side effect of its own failure.
+		if gate.connection.Load().check() {
+			t.Fatal("session survived host suspend")
+		}
+		gate.awaitInterruption(t, ctx)
+		if _, err := client.Status(ctx); err == nil {
+			t.Fatal("status survived host suspend")
+		}
+	}
 	if disconnect || phase == "interrupt" {
 		must(client.Close())
 	} else {
 		must(client.Shutdown(ctx))
 	}
-	if gate != nil && gate.interrupted() {
-		select {
-		case code := <-gate.results:
-			if code != http.StatusBadGateway {
-				t.Fatal("unexpected interrupted status", code)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
+	if gate != nil && gate.interrupted() && !gate.suspend {
+		gate.awaitInterruption(t, ctx)
 	}
 	must(cmd.Wait())
+	if gate != nil && gate.suspend {
+		gate.resume(t, ctx)
+	}
+}
+
+func (g *readiness) awaitInterruption(t *testing.T, ctx context.Context) {
+	t.Helper()
+	select {
+	case code := <-g.results:
+		if code != http.StatusBadGateway {
+			t.Fatal("unexpected interrupted status", code)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 }

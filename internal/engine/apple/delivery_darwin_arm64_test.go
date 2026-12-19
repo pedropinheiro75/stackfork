@@ -8,11 +8,14 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/delivery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/grant"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/session"
 )
 
 type damagedStream struct {
@@ -93,7 +96,7 @@ func TestFileDelivery(t *testing.T) {
 
 // Exercise the authorization point after the host reads the full request.
 func TestWakeFileAdmission(t *testing.T) {
-	for _, kind := range []string{"starting", "stop", "cancel", "superseded", "closed", "wrong project", "wrong generation", "unreserved generation", "wrong service", "wrong volume", "missing gate", "ready"} {
+	for _, kind := range []string{"starting", "stop", "cancel", "superseded", "closed", "suspend", "wrong project", "wrong generation", "unreserved generation", "wrong service", "wrong volume", "missing gate", "ready"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -120,6 +123,12 @@ func TestWakeFileAdmission(t *testing.T) {
 				g.route.Generation++
 				scope = g.fileScope()
 			}
+			g.host = &session.Host{}
+			bound, err := g.openSession(host, g.powerSample)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer bound.retire(t)
 			done := make(chan error, 1)
 			var called bool
 			go func() {
@@ -128,9 +137,11 @@ func TestWakeFileAdmission(t *testing.T) {
 			}()
 			checked := false
 			var changeErr error
-			offered := a.Offer(host, scope, func() bool {
+			offered := a.Offer(bound, scope, func() bool {
 				checked = true
 				switch kind {
+				case "suspend":
+					g.changed.Store(true)
 				case "stop":
 					changeErr = l.gate.Stop()
 				case "cancel":
@@ -154,7 +165,7 @@ func TestWakeFileAdmission(t *testing.T) {
 				}
 				return g.authorizeFile(ctx, scope)
 			})
-			host.Close()
+			bound.Close()
 			received := <-done
 			if changeErr != nil || !checked || a != (delivery.Keys{}) || b != (delivery.Keys{}) {
 				t.Fatal("setup or cleanup", changeErr)
@@ -165,6 +176,15 @@ func TestWakeFileAdmission(t *testing.T) {
 				}
 			} else if offered != grant.ErrDenied || received != io.EOF || called {
 				t.Fatal("unexpected delivery", offered, received, called)
+			}
+			if kind == "suspend" {
+				g.resume(t, ctx)
+				if saved, err := l.store.Load(got.Key); err != nil || saved != got {
+					t.Fatal("suspend changed intent", saved, err)
+				}
+				if err := l.gate.Ready(got); err != context.Canceled {
+					t.Fatal("stale readiness", err)
+				}
 			}
 			if kind == "superseded" || kind == "closed" {
 				if err := l.gate.Stop(); err == nil {
@@ -195,6 +215,10 @@ func (g *readiness) authorizeFile(ctx context.Context, scope grant.Scope) bool {
 	if g == nil {
 		return true
 	}
+	wire := g.connection.Load()
+	if wire == nil || !wire.check() || !wire.boot.Allows(relayRoute(g.route)) {
+		return false
+	}
 	if g.route.Project != ([32]byte{1}) || g.route.Slot != 1 || g.route.Generation == 0 {
 		return false
 	}
@@ -216,4 +240,83 @@ func (g *readiness) authorizeFile(ctx context.Context, scope grant.Scope) bool {
 	default:
 		return true
 	}
+}
+
+// Keep the offer in the drain set, including the wait for the proof.
+func (g *readiness) offerFile(ctx context.Context, conn net.Conn, keys *delivery.Keys) error {
+	defer clear(keys[:])
+	scope := g.fileScope()
+	offer := func(ctx context.Context) error {
+		return keys.Offer(conn, scope, func() bool { return g.authorizeFile(ctx, scope) })
+	}
+	if g == nil {
+		return offer(ctx)
+	}
+	return g.connection.Load().boot.Run(ctx, relayRoute(g.route), offer)
+}
+
+// Delay the return from Read after the transport has unblocked it.
+// Retirement must still wait for the offer to finish clearing its keys.
+type heldProof struct {
+	net.Conn
+	started, unblocked, release chan struct{}
+}
+
+func (p heldProof) Read(b []byte) (int, error) {
+	close(p.started)
+	n, err := p.Conn.Read(b)
+	close(p.unblocked)
+	<-p.release
+	return n, err
+}
+
+func TestSuspendDuringProof(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &readiness{host: &session.Host{}, route: forward.Route{Service: forward.Service{Project: [32]byte{1}, Slot: 1}}}
+		dir, r, peer := newJournal(t, g.route.Project)
+		g.prepareLaunch(t, dir, r, peer)
+		l := g.launch
+		saved, first, err := l.gate.Join(t.Context())
+		if err != nil || !first || saved != l.expected {
+			t.Fatal("reservation", err)
+		}
+		host, guest := net.Pipe()
+		defer guest.Close()
+		p := heldProof{host, make(chan struct{}), make(chan struct{}), make(chan struct{})}
+		defer close(p.release)
+		bound, err := g.openSession(p, g.powerSample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := delivery.NewKeys()
+		done := make(chan error, 1)
+		go func() { done <- g.offerFile(t.Context(), bound, &keys) }()
+		<-p.started
+		synctest.Wait()
+		g.changed.Store(true)
+		if bound.check() {
+			t.Fatal("offer survived suspend")
+		}
+		select {
+		case <-p.unblocked:
+		case <-time.After(time.Second):
+			t.Fatal("proof read still blocked")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := bound.boot.Retire(ctx); err != context.DeadlineExceeded {
+			t.Fatal("retired before offer drained", err)
+		}
+		p.release <- struct{}{}
+		if err := <-done; err != session.ErrRetired || keys != (delivery.Keys{}) {
+			t.Fatal("offer survived or kept keys", err)
+		}
+		g.resume(t, t.Context())
+		if got, err := l.store.Load(saved.Key); err != nil || got != saved {
+			t.Fatal("changed launch", got, err)
+		}
+		if err := l.gate.Ready(saved); err != context.Canceled {
+			t.Fatal("stale readiness", err)
+		}
+	})
 }
