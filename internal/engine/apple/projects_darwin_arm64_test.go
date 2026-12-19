@@ -13,6 +13,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
@@ -26,6 +27,8 @@ func relayRoute(r forward.Route) relay.Route {
 
 type projectPair struct {
 	visits atomic.Uint32
+	peer   recovery.Record
+	sleep  bool
 	first  forward.Route
 	port   *forward.Port
 	link   *relay.Projects
@@ -35,7 +38,7 @@ func TestSharedProjects(t *testing.T) { runCold(t, probe.TwoProjects) }
 
 func (g *readiness) startPair(t *testing.T, port *forward.Port) {
 	t.Helper()
-	first := forward.Route{Service: firstService(), Generation: probe.PeerGeneration(g.route.Generation)}
+	first := forward.Route{Service: firstService(), Generation: probe.PeerGeneration(g.mode, g.route.Generation)}
 	g.pair = &projectPair{first: first, port: port}
 	if err := port.Activate(first, g.serve); err != nil {
 		t.Fatal(err)
@@ -49,10 +52,22 @@ func (g *readiness) startPair(t *testing.T, port *forward.Port) {
 	}
 }
 
-// The first project triggers the launch. The other can use its slot
-// only after the first project's HTTP service and host route retire.
+// The surviving project can use its slot only after the host has
+// retired the initiating project. The two modes reverse their roles.
 func (g *readiness) serveProject(ctx context.Context, r forward.Route, c net.Conn, token string) {
-	if r == g.pair.first {
+	if g.mode == probe.StopProject {
+		if r != g.pair.first {
+			g.joinLaunch(ctx, c, token)
+			return
+		}
+		if !g.admitted.CompareAndSwap(2, 3) {
+			return
+		}
+		saved, err := g.launch.store.Load(g.pair.peer.Key)
+		if err != nil || saved != g.pair.peer {
+			return
+		}
+	} else if r == g.pair.first {
 		if !g.admitted.CompareAndSwap(0, 1) {
 			return
 		}

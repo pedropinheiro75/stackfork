@@ -107,8 +107,19 @@ service and return its label and probe. Status checks continue over
 the same connection. After restarting the VM, the host rejects a
 delayed retirement from the previous launch.
 
-The test assigns both projects in advance. It does not start arbitrary
-workloads or change the route table on a running connection.
+Run `TestStopSharedResponse` with the same inputs to retire a project
+while its service is sending a response. A request to `api.localhost`
+wakes the primary. The host explicitly starts the peer. Both launches
+use the same temporary journal. Once the relay receives four of eight
+bytes, the host records sleep on the first boot and a manual stop on
+the second. The host keeps the prefix in the relay and closes the
+upstream connection. The proxy must return 502.
+The guest must see the interrupted read and close the primary listener
+before `first.localhost` can return its own probe. The host checks the
+peer's saved generation and continues to query guest status.
+
+Both tests assign the projects in advance. Neither starts arbitrary
+workloads or changes the route table on a running connection.
 
 ## Shutdown during a response
 

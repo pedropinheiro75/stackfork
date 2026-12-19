@@ -11,6 +11,7 @@ const (
 	RoundTrip
 	UploadClose
 	TwoProjects
+	StopProject
 )
 
 const (
@@ -26,4 +27,13 @@ func Chunk(token string, n int) string {
 }
 
 // PeerGeneration distinguishes the second project's launch history.
-func PeerGeneration(generation uint64) uint64 { return generation + 7 }
+func PeerGeneration(mode byte, generation uint64) uint64 {
+	if mode == StopProject {
+		// The peer starts explicitly from Stopped. The primary already
+		// advanced once before it went to sleep.
+		return generation - 1
+	}
+	return generation + 7
+}
+
+func Shared(mode byte) bool { return mode == TwoProjects || mode == StopProject }

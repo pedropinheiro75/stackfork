@@ -224,7 +224,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		default:
 		}
 	}
-	if gate != nil && gate.launch != nil {
+	if gate != nil && gate.launch != nil && gate.pair == nil {
 		gate.launch.checkDispatch(t, ctx, nil)
 		if gate.launch.served.Load() != 2 {
 			t.Fatal("incorrect dispatch count")

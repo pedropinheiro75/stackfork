@@ -67,7 +67,8 @@ numbers, including the first control record. A mismatch closes the link.
 Only the trusted supervisors choose these routes. Each must check its own
 launch records before opening the link.
 
-Each project gets one single-message call. Supply the complete route to
-`Call` and `Respond`. A local mismatch leaves both slots available. The
-table is fixed until shutdown. This mode has no streaming or dynamic
-registration.
+Each project gets one request. Supply the complete route to `Call` and
+`Respond` for a single message or to `Exchange` and `ServeExchange` for a
+bounded stream. A local route mismatch leaves both slots available.
+Cancellation consumes only the matching slot. The table stays fixed
+until shutdown.

@@ -37,28 +37,32 @@ func serveChunks(w http.ResponseWriter, r *http.Request) {
 
 func (s *service) transfer(ctx context.Context, link *relay.Link, id byte, file *os.File) error {
 	return link.ServeExchange(ctx, id, func(ctx context.Context, p []byte, stream *relay.Stream) error {
-		token := string(p)
-		if _, err := hex.DecodeString(token); len(token) != 32 || err != nil {
-			return relay.ErrProtocol
-		}
-		c, err := s.connect(file)
-		if err != nil {
+		return s.exchange(ctx, file, p, stream)
+	})
+}
+
+func (s *service) exchange(ctx context.Context, file *os.File, p []byte, stream *relay.Stream) error {
+	token := string(p)
+	if _, err := hex.DecodeString(token); len(token) != 32 || err != nil {
+		return relay.ErrProtocol
+	}
+	c, err := s.connect(file)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	if s.mode == probe.UploadClose {
+		return s.pause.relayUpload(ctx, c, stream)
+	}
+	if s.mode == probe.ClientClose || s.mode == probe.StopProject {
+		if err := stream.Receive(func([]byte) error { return relay.ErrProtocol }); err != nil {
 			return err
 		}
-		defer c.Close()
-		stop := context.AfterFunc(ctx, func() { c.Close() })
-		defer stop()
-		if s.mode == probe.UploadClose {
-			return s.pause.relayUpload(ctx, c, stream)
-		}
-		if s.mode == probe.ClientClose {
-			if err := stream.Receive(func([]byte) error { return relay.ErrProtocol }); err != nil {
-				return err
-			}
-			return s.partialResponse(ctx, c, stream)
-		}
-		return roundTrip(c, token, stream)
-	})
+		return s.partialResponse(ctx, c, stream)
+	}
+	return roundTrip(c, token, stream)
 }
 
 func (s *service) partialResponse(ctx context.Context, c net.Conn, stream *relay.Stream) error {

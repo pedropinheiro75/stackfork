@@ -103,7 +103,7 @@ func main() {
 		input, err := os.ReadFile("/relay")
 		if err == nil {
 			check(os.Remove("/relay"))
-			if len(input) == 41 && input[40] >= probe.InterruptResponse && input[40] <= probe.TwoProjects {
+			if len(input) == 41 && input[40] >= probe.InterruptResponse && input[40] <= probe.StopProject {
 				partial = input[40]
 			} else if len(input) != 40 {
 				panic("invalid relay configuration")
@@ -146,8 +146,8 @@ func main() {
 	var stream control.Stream = c
 	var respond func(context.Context) error
 	if app != nil {
-		if app.mode == probe.TwoProjects {
-			first := relay.Route{Project: [32]byte{2}, Service: 1, Generation: probe.PeerGeneration(route.Generation)}
+		if probe.Shared(app.mode) {
+			first := relay.Route{Project: [32]byte{2}, Service: 1, Generation: probe.PeerGeneration(app.mode, route.Generation)}
 			link, err := relay.OpenProjects(c, relay.Guest, first, route, relayKey)
 			clear(relayKey[:])
 			check(err)

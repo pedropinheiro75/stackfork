@@ -238,10 +238,23 @@ func (s *service) respond(ctx context.Context, link *relay.Link) error {
 // The shared test keeps one HTTP client per namespace. Close the first
 // listener before returning its reply so the peer must work without it.
 func (s *service) respondProjects(ctx context.Context, link *relay.Projects, first, second relay.Route) error {
-	for _, project := range []struct {
+	projects := []struct {
 		app   *service
 		route relay.Route
-	}{{s.first, first}, {s, second}} {
+	}{{s.first, first}, {s, second}}
+	if s.mode == probe.StopProject {
+		// The peer can answer only after the primary service has
+		// observed cancellation and closed its listener.
+		file := os.NewFile(uintptr(s.extra[0]), "primary-client")
+		err := link.ServeExchange(ctx, second, func(ctx context.Context, token []byte, stream *relay.Stream) error {
+			return s.exchange(ctx, file, token, stream)
+		})
+		if err = errors.Join(s.pause.check(err, file.Close()), s.close()); err != nil {
+			return err
+		}
+		projects = projects[:1]
+	}
+	for _, project := range projects {
 		app := project.app
 		file := os.NewFile(uintptr(app.extra[0]), "project-client")
 		err := link.Respond(ctx, project.route, func(ctx context.Context, token []byte) ([]byte, error) {
