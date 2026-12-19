@@ -2,15 +2,15 @@ package guest
 
 import "os"
 
-type probeEnds [2]struct {
+type probeEnds [3]struct {
 	input, output *os.File
 }
 
-// StartProbe reserves two independent exchanges. No volume, secret,
-// socket or caller-selected file is available to the job.
-func (s *Supervisor) StartProbe(budget Budget, ready *os.File) (*Child, *[2]*Probe, error) {
+// StartProbe reserves two client exchanges and a startup check.
+// No volume, secret, socket or caller-selected file is available to the job.
+func (s *Supervisor) StartProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
 	var ends probeEnds
-	var probes [2]*Probe
+	var probes [3]*Probe
 	var child *Child
 	defer func() {
 		for i, pair := range ends {
