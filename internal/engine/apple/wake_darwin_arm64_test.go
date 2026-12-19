@@ -1,0 +1,249 @@
+//go:build enginevm
+
+package apple
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
+)
+
+// The host owns this test journal. The diskless guest gets only the
+// reserved generation, never a filesystem path or project selector.
+type launch struct {
+	store     *recovery.Store
+	gate      *wake.Gate
+	expected  recovery.Record
+	refused   atomic.Uint32
+	served    atomic.Uint32
+	completed chan error
+}
+
+func newJournal(t *testing.T, project [32]byte) (string, recovery.Record, recovery.Record) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := recovery.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	peer, err := s.Create(recovery.Key{Project: firstService().Project, Volume: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Create(recovery.Key{Project: project, Volume: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = s.Update(r, recovery.Starting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = s.Update(r, recovery.Sleeping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, r, peer
+}
+
+func reopen(t *testing.T, dir string, project, peer recovery.Record) *recovery.Store {
+	t.Helper()
+	s, err := recovery.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			t.Error(err)
+		}
+	})
+	for _, want := range []recovery.Record{project, peer} {
+		got, err := s.Recover(want.Key)
+		if err != nil || got != want {
+			t.Fatal("unexpected recovered record", got, err)
+		}
+		if want.Phase == recovery.Stopped {
+			if _, err := wake.Open(s, want.Key, time.Second); err != recovery.ErrNotSleeping {
+				t.Fatal("manual stop ignored", err)
+			}
+		}
+	}
+	return s
+}
+
+func (g *readiness) prepareLaunch(t *testing.T, dir string, sleep, peer recovery.Record) {
+	s := reopen(t, dir, sleep, peer)
+	gate, err := wake.Open(s, sleep.Key, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := sleep
+	expected.Generation++
+	expected.Phase = recovery.Starting
+	g.route.Generation = expected.Generation
+	g.launch = &launch{store: s, gate: gate, expected: expected, completed: make(chan error, 2)}
+	t.Cleanup(func() {
+		select {
+		case <-gate.Done():
+		default:
+			if err := gate.Stop(); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+}
+
+func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
+	l := g.launch
+	r, first, err := l.gate.Join(ctx)
+	if err != nil {
+		if err == context.Canceled && ctx.Err() == nil {
+			l.refused.Add(1)
+		}
+		return
+	}
+	if r != l.expected || r.Project != g.route.Project || r.Generation != g.route.Generation {
+		return
+	}
+	id := g.admitted.Add(1)
+	if id > 2 {
+		return
+	}
+	if first {
+		close(g.wake)
+	}
+	select {
+	case g.pending <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+	// An admission error closes the upstream without a reply. The proxy
+	// reports 502 to the caller.
+	l.completed <- l.gate.Dispatch(ctx, func(ctx context.Context, ready recovery.Record) error {
+		want := l.expected
+		want.Phase = recovery.Ready
+		if ready != want || g.link == nil {
+			return recovery.ErrStale
+		}
+		l.served.Add(1)
+		body, err := g.link.Call(ctx, byte(id), []byte(token))
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+		return err
+	})
+}
+
+func (g *readiness) finishLaunch(t *testing.T, ctx context.Context, sleep bool) {
+	t.Helper()
+	l := g.launch
+	var err error
+	if sleep {
+		err = l.gate.Sleep()
+	} else {
+		err = l.gate.Stop()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-l.gate.Done():
+	default:
+		t.Fatal("retired gate is still active")
+	}
+	if err := l.gate.Ready(l.expected); err != context.Canceled {
+		t.Fatal("accepted late readiness", err)
+	}
+	// The port is still active. Require refusal by the journal gate.
+	before := l.refused.Load()
+	if code := g.get(ctx, "api.localhost", g.path+strings.Repeat("0", 32)); code != http.StatusBadGateway || l.refused.Load() != before+1 {
+		t.Fatal("expected refusal by retired gate, got HTTP", code)
+	}
+}
+
+const stopPending byte = 255 // Host only. Never pack this mode for the guest.
+
+func TestStopPendingWake(t *testing.T) { runCold(t, stopPending) }
+
+func (g *readiness) stopPending(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	g.request(t, ctx)
+	g.waitPending(t, ctx)
+	g.finishLaunch(t, ctx, false)
+	for range 2 {
+		select {
+		case code := <-g.results:
+			if code != http.StatusBadGateway {
+				t.Fatal("stopped request", code)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	g.launch.checkDispatch(t, ctx, context.Canceled)
+	if g.launch.served.Load() != 0 {
+		t.Fatal("dispatched cancelled request")
+	}
+}
+
+func (l *launch) checkDispatch(t *testing.T, ctx context.Context, want error) {
+	t.Helper()
+	for range 2 {
+		select {
+		case err := <-l.completed:
+			if err != want {
+				t.Fatalf("dispatch returned %v, want %v", err, want)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+func (g *readiness) checkStarting(t *testing.T) {
+	l := g.launch
+	saved, err := l.store.Load(l.expected.Key)
+	if err != nil || saved != l.expected || l.served.Load() != 0 {
+		t.Fatal("expected one durable launch before readiness", saved, err)
+	}
+	select {
+	case <-l.gate.Done():
+		t.Fatal("launch cancelled")
+	default:
+	}
+}
+
+func (g *readiness) checkReady(t *testing.T) {
+	l := g.launch
+	g.checkStarting(t)
+	old := l.expected
+	old.Generation--
+	if err := l.gate.Ready(old); err != recovery.ErrStale {
+		t.Fatal("stale launch accepted", err)
+	}
+	if err := l.gate.Ready(l.expected); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func journalMode(mode byte) bool { return mode == probe.Normal || mode == stopPending }
