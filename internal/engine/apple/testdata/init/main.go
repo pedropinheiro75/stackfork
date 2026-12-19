@@ -114,7 +114,7 @@ func main() {
 		} else if !os.IsNotExist(err) {
 			check(err)
 		}
-		app = exerciseDiscovery(err == nil, launch.Mode)
+		app = exerciseDiscovery(err == nil, launch)
 	}
 	supervisor, e := guest.New(verifiedSample())
 	check(e)
@@ -166,7 +166,7 @@ func main() {
 			clear(relayKey[:])
 			check(err)
 			stream = link
-			respond = func(ctx context.Context) error { return app.respond(ctx, link) }
+			respond = func(ctx context.Context) error { return app.respond(ctx, link, route) }
 		}
 	}
 	var running atomic.Uint32

@@ -21,9 +21,12 @@ import (
 
 const servicePort = 18080
 
+var errDestination = errors.New("guest service destination denied")
+
 // Sockets keep the namespace of the thread that created them. Only
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
+	destination   probe.Destination
 	first         *service
 	mode          byte
 	pause         *pausedExchange
@@ -116,7 +119,10 @@ func (s *service) verify(address netip.Addr, label string) {
 	s.done = make(chan error, 1)
 	go func() { s.done <- s.server.Serve(s.listener) }()
 	file := os.NewFile(uintptr(s.client), "direct")
-	body, err := s.get(context.Background(), file, "/ready")
+	// This supervisor-only probe runs before any relay route is bound.
+	c, err := dialService(file, netip.AddrPortFrom(s.address, servicePort))
+	check(err)
+	body, err := s.fetch(context.Background(), c, "/ready")
 	check(file.Close())
 	check(err)
 	if string(body) != label {
@@ -137,8 +143,16 @@ func (s *service) close() error {
 	return nil
 }
 
-func (s *service) connect(file *os.File) (net.Conn, error) {
-	if err := syscall.Connect(int(file.Fd()), &syscall.SockaddrInet4{Addr: s.address.As4(), Port: servicePort}); err != nil {
+func (s *service) connect(route relay.Route, file *os.File) (net.Conn, error) {
+	target := netip.AddrPortFrom(s.address, servicePort)
+	if !s.destination.Allows(route, "api", "tcp4", target) {
+		return nil, errDestination
+	}
+	return dialService(file, target)
+}
+
+func dialService(file *os.File, target netip.AddrPort) (net.Conn, error) {
+	if err := syscall.Connect(int(file.Fd()), &syscall.SockaddrInet4{Addr: target.Addr().As4(), Port: int(target.Port())}); err != nil {
 		return nil, err
 	}
 	c, err := net.FileConn(file)
@@ -152,11 +166,15 @@ func (s *service) connect(file *os.File) (net.Conn, error) {
 	return c, nil
 }
 
-func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, error) {
-	c, err := s.connect(file)
+func (s *service) get(ctx context.Context, route relay.Route, file *os.File, path string) ([]byte, error) {
+	c, err := s.connect(route, file)
 	if err != nil {
 		return nil, err
 	}
+	return s.fetch(ctx, c, path)
+}
+
+func (s *service) fetch(ctx context.Context, c net.Conn, path string) ([]byte, error) {
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
@@ -186,13 +204,13 @@ func (s *service) get(ctx context.Context, file *os.File, path string) ([]byte, 
 }
 
 // Use only the two sockets created inside the verified service namespace.
-func (s *service) respond(ctx context.Context, link *relay.Link) error {
+func (s *service) respond(ctx context.Context, link *relay.Link, route relay.Route) error {
 	results := make(chan error, 2)
 	for i, fd := range s.extra {
 		go func() {
 			file := os.NewFile(uintptr(fd), "guest-client")
 			if s.mode == probe.RoundTrip || ((s.mode == probe.ClientClose || s.mode == probe.UploadClose) && i == 0) {
-				err := s.transfer(ctx, link, byte(i+1), file)
+				err := s.transfer(ctx, link, byte(i+1), route, file)
 				if s.mode == probe.ClientClose || s.mode == probe.UploadClose {
 					err = s.pause.check(err, file.Close())
 				} else {
@@ -210,7 +228,7 @@ func (s *service) respond(ctx context.Context, link *relay.Link) error {
 				}
 				if s.pause != nil {
 					if i == 0 {
-						return s.get(ctx, file, "/partial")
+						return s.get(ctx, route, file, "/partial")
 					}
 					wait := s.pause.read
 					if s.mode == probe.ClientClose || s.mode == probe.UploadClose {
@@ -222,7 +240,7 @@ func (s *service) respond(ctx context.Context, link *relay.Link) error {
 						return nil, ctx.Err()
 					}
 				}
-				return s.get(ctx, file, "/probe/"+string(token))
+				return s.get(ctx, route, file, "/probe/"+string(token))
 			})
 			if s.pause != nil && i == 0 {
 				err = s.pause.check(err, file.Close())
@@ -247,7 +265,7 @@ func (s *service) respondProjects(ctx context.Context, link *relay.Projects, fir
 		// observed cancellation and closed its listener.
 		file := os.NewFile(uintptr(s.extra[0]), "primary-client")
 		err := link.ServeExchange(ctx, second, func(ctx context.Context, token []byte, stream *relay.Stream) error {
-			return s.exchange(ctx, file, token, stream)
+			return s.exchange(ctx, second, file, token, stream)
 		})
 		if err = errors.Join(s.pause.check(err, file.Close()), s.close()); err != nil {
 			return err
@@ -257,6 +275,20 @@ func (s *service) respondProjects(ctx context.Context, link *relay.Projects, fir
 	for _, project := range projects {
 		app := project.app
 		file := os.NewFile(uintptr(app.extra[0]), "project-client")
+		// Try the other project's route on the same socket first. Only
+		// the policy error is acceptable, and the authorized dial below
+		// must still be able to use the untouched socket.
+		other := second
+		if project.route == second {
+			other = first
+		}
+		if c, err := app.connect(other, file); err != errDestination {
+			if c != nil {
+				c.Close()
+			}
+			file.Close()
+			return errors.New("expected cross-project destination denial")
+		}
 		err := link.Respond(ctx, project.route, func(ctx context.Context, token []byte) ([]byte, error) {
 			if len(token) != 32 {
 				return nil, relay.ErrProtocol
@@ -264,7 +296,7 @@ func (s *service) respondProjects(ctx context.Context, link *relay.Projects, fir
 			if _, err := hex.DecodeString(string(token)); err != nil {
 				return nil, relay.ErrProtocol
 			}
-			body, err := app.get(ctx, file, "/probe/"+string(token))
+			body, err := app.get(ctx, project.route, file, "/probe/"+string(token))
 			return body, errors.Join(err, app.close())
 		})
 		if err = errors.Join(err, file.Close()); err != nil {

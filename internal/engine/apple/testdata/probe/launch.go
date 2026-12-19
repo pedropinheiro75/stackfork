@@ -26,24 +26,28 @@ var errLaunch = errors.New("invalid guest launch policy")
 func Admit(raw []byte) (Launch, error) {
 	var p Launch
 	n, err := binary.Decode(raw, binary.BigEndian, &p)
-	if err != nil || n != len(raw) || p.Version != 1 || p.Mode > StopProject {
+	if err != nil || n != len(raw) || !p.valid() {
 		return Launch{}, errLaunch
+	}
+	return p, nil
+}
+
+func (p Launch) valid() bool {
+	if p.Version != 1 || p.Mode > StopProject {
+		return false
 	}
 	generation := p.Primary.Generation
 	if generation == 0 || p.Primary.Project != ([32]byte{1}) || p.Primary.Service != 1 {
-		return Launch{}, errLaunch
+		return false
 	}
 	var peer relay.Route
 	if Shared(p.Mode) {
 		if (p.Mode == StopProject && generation < 2) || (p.Mode == TwoProjects && generation > math.MaxUint64-7) {
-			return Launch{}, errLaunch
+			return false
 		}
 		peer = relay.Route{Project: [32]byte{2}, Generation: PeerGeneration(p.Mode, generation), Service: 1}
 	}
 	scope := grant.Scope{Project: p.Primary.Project, Generation: generation, Job: 1}
 	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
-	if p.Peer != peer || p.File != scope || p.Budget != budget {
-		return Launch{}, errLaunch
-	}
-	return p, nil
+	return p.Peer == peer && p.File == scope && p.Budget == budget
 }

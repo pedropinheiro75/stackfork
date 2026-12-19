@@ -63,6 +63,16 @@ by DNS must reach the local HTTP service and return its expected body.
 The second service must still respond after the first one closes in
 the single-project tests.
 
+For relay traffic, guest init binds each admitted route to the fixed
+IPv4 address of its own `api` service on TCP port 18080. Before connecting
+it checks the project, generation, service and resolved destination.
+The supervisor's initial readiness probe runs separately. In the shared
+test, each client must reject the other project's route and then reach
+its own service on the same socket. No job receives network access.
+
+Run the tagged `TestServiceDestination` without VM inputs to check
+incorrect routes, protocols, names, addresses and ports.
+
 Only guest init exchanges these packets. During the cold readiness test
 it keeps the second HTTP listener and two client sockets open for the
 host probes. The sockets stay in that namespace and close on exec. Jobs
