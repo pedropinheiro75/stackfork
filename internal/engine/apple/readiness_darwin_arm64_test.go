@@ -186,7 +186,11 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 		if g.get(ctx, firstHost, g.path+strings.Repeat("z", 32)) != http.StatusBadGateway || g.admitted.Load() != 0 {
 			t.Fatal("malformed first project probe triggered launch")
 		}
-		go func() { g.results <- g.get(ctx, firstHost, path()) }()
+		host := firstHost
+		if g.mode == probe.StopProject {
+			host = "api.localhost"
+		}
+		go func() { g.results <- g.get(ctx, host, path()) }()
 		select {
 		case <-g.wake:
 		case code := <-g.results:
@@ -217,6 +221,10 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 
 func (g *readiness) confirm(t *testing.T, ctx context.Context) {
 	t.Helper()
+	if g.mode == probe.StopProject {
+		g.stopResponse(t, ctx)
+		return
+	}
 	if g.pair != nil {
 		g.confirmProjects(t, ctx)
 		return
@@ -290,7 +298,7 @@ func runCold(t *testing.T, mode byte) {
 	port := reserve(t, service)
 	routes := []proxy.Route{{Hostname: "api.localhost", Target: port.Address()}}
 	var first *forward.Port
-	if mode == probe.TwoProjects {
+	if probe.Shared(mode) {
 		first = reserve(t, firstService())
 		routes = append(routes, proxy.Route{Hostname: firstHost, Target: first.Address()})
 	}
@@ -337,11 +345,14 @@ func runCold(t *testing.T, mode byte) {
 		if initial != http.StatusBadGateway {
 			t.Fatal("unpublished service answered", initial)
 		}
-		if first != nil {
-			g.startPair(t, first)
-		}
 		if dir != "" {
 			g.prepareLaunch(t, dir, saved, peer)
+		}
+		if first != nil {
+			g.startPair(t, first)
+			if mode == probe.StopProject {
+				g.startPeer(t, peer, generation == 1)
+			}
 		}
 		if err := port.Activate(g.route, g.serve); err != nil {
 			t.Fatal(err)
@@ -365,6 +376,10 @@ func runCold(t *testing.T, mode byte) {
 		if g.launch != nil {
 			if err := g.launch.store.Close(); err != nil {
 				t.Fatal(err)
+			}
+			if mode == probe.StopProject {
+				peer = g.pair.peer
+				peer.Phase = recovery.Stopped
 			}
 			saved = g.launch.expected
 			if generation == 1 && mode != stopPending {

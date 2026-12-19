@@ -163,7 +163,7 @@ func exerciseDiscovery(keep bool, partial byte) *service {
 	check(err)
 	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
 	var clientsA, clientsB int
-	if partial == probe.TwoProjects {
+	if probe.Shared(partial) {
 		clientsA, clientsB = 1, 1
 	} else if keep {
 		clientsB = 2
@@ -200,8 +200,11 @@ func exerciseDiscovery(keep bool, partial byte) *service {
 	}
 	check(syscall.Close(a.client))
 	b.app.mode = partial
-	if partial == probe.TwoProjects {
+	if probe.Shared(partial) {
 		b.app.first = &a.app
+		if partial == probe.StopProject {
+			b.app.pause = &pausedExchange{read: make(chan struct{}), closed: make(chan struct{})}
+		}
 	} else if partial != probe.Normal && partial != probe.RoundTrip {
 		b.app.pause = &pausedExchange{upload: partial == probe.InterruptUpload || partial == probe.UploadClose, read: make(chan struct{}), closed: make(chan struct{})}
 	}

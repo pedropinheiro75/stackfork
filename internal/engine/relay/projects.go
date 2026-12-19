@@ -44,3 +44,13 @@ func (p *Projects) Call(ctx context.Context, r Route, data []byte) ([]byte, erro
 func (p *Projects) Respond(ctx context.Context, r Route, handle func(context.Context, []byte) ([]byte, error)) error {
 	return p.link.Respond(ctx, p.slot(r), handle)
 }
+
+// Exchange consumes this project's only slot for a bounded stream.
+func (p *Projects) Exchange(ctx context.Context, r Route, data []byte, run func(context.Context, *Stream) error) error {
+	return p.link.Exchange(ctx, p.slot(r), data, run)
+}
+
+// ServeExchange accepts a stream only on the assigned project route.
+func (p *Projects) ServeExchange(ctx context.Context, r Route, run func(context.Context, []byte, *Stream) error) error {
+	return p.link.ServeExchange(ctx, p.slot(r), run)
+}

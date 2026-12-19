@@ -120,6 +120,9 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		}
 		return
 	}
+	if g.mode == probe.StopProject && !first {
+		return
+	}
 	if r != l.expected || r.Project != g.route.Project || r.Generation != g.route.Generation {
 		return
 	}
@@ -140,7 +143,13 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 	l.completed <- l.gate.Dispatch(ctx, func(ctx context.Context, ready recovery.Record) error {
 		want := l.expected
 		want.Phase = recovery.Ready
-		if ready != want || g.link == nil {
+		if ready != want {
+			return recovery.ErrStale
+		}
+		if g.mode == probe.StopProject {
+			return g.holdResponse(ctx, token)
+		}
+		if g.link == nil {
 			return recovery.ErrStale
 		}
 		l.served.Add(1)
@@ -246,4 +255,6 @@ func (g *readiness) checkReady(t *testing.T) {
 	}
 }
 
-func journalMode(mode byte) bool { return mode == probe.Normal || mode == stopPending }
+func journalMode(mode byte) bool {
+	return mode == probe.Normal || mode == stopPending || mode == probe.StopProject
+}
