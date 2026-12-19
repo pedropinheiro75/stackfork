@@ -1,0 +1,8 @@
+services:
+  api:
+    image: local.invalid/api@sha256:ca7b551d293a415591aa58050fcf6e63d88799235307b4f81ed792cb244f79cd
+    read_only: true
+    cpus: 0.5
+    mem_limit: 64m
+    pids_limit: 32
+    ports: ["127.0.0.1::18080"]
