@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
@@ -671,6 +672,7 @@ func TestSleepingHostInventorySkipsDaemon(t *testing.T) {
 	root := gitRepo(t, "main")
 	writeInstance(t, base, "sf-test", root, "main", []string{"web"}, nil)
 	dir := filepath.Join(base, "sf-test")
+	state.SetWantRunning(dir, true)
 	if err := (state.Idle{Minutes: 30, Containers: []string{"id"}}).Save(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -691,6 +693,50 @@ func TestSleepingHostInventorySkipsDaemon(t *testing.T) {
 	}
 	if _, err := os.Stat(os.Getenv("MARK")); !os.IsNotExist(err) {
 		t.Fatal("queried Docker")
+	}
+	writeInstance(t, base, "sf-down", gitRepo(t, "main"), "main", []string{"db"}, nil)
+	stopped := filepath.Join(base, "sf-down")
+	if AllSleeping(opts) {
+		t.Fatal("treated unknown intent as a completed stop")
+	}
+	path := filepath.Join(stopped, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Stopped = true
+	if err := state.WritePrivate(path, m); err != nil {
+		t.Fatal(err)
+	}
+	inv, err = Collect(opts)
+	if err != nil || !inv.Docker.Deferred || len(inv.Instances) != 2 {
+		t.Fatal("polled Docker for a stopped peer", err)
+	}
+	for _, instance := range inv.Instances {
+		if instance.Sleeping != (instance.Project == "sf-test") {
+			t.Fatal("wrong sleep status", instance.Project)
+		}
+	}
+	if _, err := os.Stat(os.Getenv("MARK")); !os.IsNotExist(err) {
+		t.Fatal("queried Docker")
+	}
+	lock, err := state.AcquireLock(filepath.Join(stopped, ".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := AllSleeping(opts)
+	lock.Release()
+	if locked {
+		t.Fatal("ignored a locked instance")
+	}
+	release, err := lifecycle.HoldWork(stopped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deferred := AllSleeping(opts)
+	release()
+	if deferred || !AllSleeping(opts) {
+		t.Fatal("one-off work did not suspend deferral")
 	}
 	if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
 		t.Fatal(err)

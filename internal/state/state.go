@@ -69,6 +69,12 @@ type Manifest struct {
 	// cleared by a down. Resume starts the ones that want to run after a
 	// reboot took the containers away.
 	WantRunning bool `json:"want_running,omitempty"`
+	// Stopped is positive evidence from a completed down or final stop.
+	// An instance that was only prepared has no such evidence.
+	Stopped bool `json:"stopped,omitempty"`
+	// The last whole-stack up can select only part of the prepared model.
+	UpServices []string `json:"up_services,omitempty"`
+	UpProfiles []string `json:"up_profiles,omitempty"`
 }
 
 // SetWantRunning records whether the person wants the instance running. It
@@ -82,6 +88,7 @@ func SetWantRunning(instanceDir string, v bool) {
 		return
 	}
 	m.WantRunning = v
+	m.Stopped = false
 	_ = WritePrivate(path, m)
 }
 

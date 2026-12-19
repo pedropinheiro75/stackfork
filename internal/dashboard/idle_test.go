@@ -171,3 +171,19 @@ func TestIdleCardAndResume(t *testing.T) {
 		}
 	}
 }
+
+func TestIdlePendingRecoveryMenu(t *testing.T) {
+	for _, status := range []string{inventory.StateStopped, inventory.StatePartial} {
+		in := inventory.Instance{Project: "sf-pending", App: "Store", Branch: "feature", State: status, WantRunning: true, IdlePending: true, IdleMinutes: 30}
+		if len(resumable([]inventory.Instance{in})) != 0 {
+			t.Fatal("resumed a pending branch")
+		}
+		var b bytes.Buffer
+		if err := indexTemplate.ExecuteTemplate(&b, "project", buildProjects([]inventory.Instance{in})[0]); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(b.String(), "/menu/up\"") != 1 || !strings.Contains(b.String(), "Start manually") || strings.Contains(b.String(), "Pin to keep awake") {
+			t.Fatal("missing or duplicate recovery action", status)
+		}
+	}
+}

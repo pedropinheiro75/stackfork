@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -33,7 +34,7 @@ func ConfigureIdle(dir, op string, minutes int) error {
 	if err != nil {
 		return err
 	}
-	if p.Sleeping() {
+	if p.Reserved() {
 		return errors.New("wake the environment first")
 	}
 	switch op {
@@ -132,10 +133,10 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 	if err != nil {
 		return err
 	}
-	if wake != p.Sleeping() {
+	if wake != p.Reserved() && !p.Pending {
 		return errors.New("sleep state changed")
 	}
-	busy, err := busyWork(dir)
+	busy, err := IdleWorkActive(dir)
 	if err != nil {
 		return err
 	}
@@ -145,7 +146,7 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		}
 		return nil
 	}
-	if !wake {
+	if !wake && !p.Pending {
 		if !p.Eligible(time.Now()) {
 			return nil
 		}
@@ -207,14 +208,22 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		return errors.New("cannot verify containers")
 	}
 	var ids, services []string
+	byService := make(map[string]string)
 	for _, row := range rows {
-		if row.ID == "" || row.Service == "" || strings.HasPrefix(row.Service, "-") || slices.Contains(services, row.Service) || (!wake && (row.State != "running" || row.Health != "" && row.Health != "healthy")) {
+		if row.ID == "" || row.Service == "" || strings.HasPrefix(row.Service, "-") || byService[row.Service] != "" || slices.Contains(ids, row.ID) || (!wake && !p.Pending && (row.State != "running" || row.Health != "" && row.Health != "healthy")) {
 			return errors.New("requires healthy, unscaled services")
 		}
+		byService[row.Service] = row.ID
 		ids = append(ids, row.ID)
 		services = append(services, row.Service)
 	}
 	slices.Sort(ids)
+	if p.Reserved() && (m.ConfigSHA256 != p.Snapshot || !slices.Equal(ids, p.Containers) || p.Services != nil && !maps.Equal(byService, p.Services)) {
+		return errors.New("containers changed, start manually")
+	}
+	if !idleSelection(dir, m, byService) {
+		return errors.New("cannot verify the complete service set, start manually")
+	}
 	mapped := func(rows []compose.StatusRow) bool {
 		found := false
 		for _, a := range m.Ports {
@@ -225,7 +234,7 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		}
 		return found
 	}
-	if !wake {
+	if !wake && !p.Pending {
 		if !mapped(rows) {
 			return errors.New("entry port changed")
 		}
@@ -234,7 +243,11 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		if err != nil {
 			return err
 		}
-		for _, line := range strings.Split(info, "\n") {
+		lines := strings.Split(info, "\n")
+		if len(lines) != len(ids) {
+			return errors.New("incomplete container inspection")
+		}
+		for _, line := range lines {
 			if strings.HasPrefix(line, "always|") || !strings.HasSuffix(strings.ToLower(line), "|false") {
 				return errors.New("one-off container or always restart policy")
 			}
@@ -243,15 +256,25 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 			}
 		}
 		p.Snapshot = m.ConfigSHA256
-		p.Containers = ids
+		p.Containers, p.Services, p.Pending = ids, byService, true
 		if err = p.Save(dir); err != nil {
 			return err
 		}
-		_, err = run(append([]string{"stop"}, services...)...)
-		return err // even a partial stop needs recovery, never a blind resume
+		_, stopErr := run(append([]string{"stop"}, services...)...)
+		raw, err := run("ps", "--all", "--format", "json")
+		if err != nil {
+			return errors.Join(stopErr, err)
+		}
+		after, err := compose.PublicStatus(raw)
+		if err != nil {
+			return errors.Join(stopErr, err)
+		}
+		return errors.Join(stopErr, reconcileStop(dir, p, after))
 	}
-	if m.ConfigSHA256 != p.Snapshot || !slices.Equal(ids, p.Containers) {
-		return errors.New("containers changed, start manually")
+	if !wake {
+		// After an interruption, observe only. Never repeat the stop.
+		p.Services = byService
+		return reconcileStop(dir, p, rows)
 	}
 	for _, label := range []string{identity.LabelRoot, identity.LegacyLabelRoot} {
 		active, err := docker("ps", "--filter", "label="+label+"="+m.Root, "--format", `{{.Label "com.docker.compose.project"}}`)
@@ -264,15 +287,22 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 			}
 		}
 	}
+	p.Services, p.Pending = byService, true
+	if err := p.Save(dir); err != nil {
+		return err
+	}
 	if _, err = run(append([]string{"start", "--wait", "--wait-timeout", "60"}, services...)...); err != nil {
 		return err
 	}
-	raw, err = run("ps", "--format", "json")
+	raw, err = run("ps", "--all", "--format", "json")
 	if err != nil {
 		return err
 	}
 	up, err := compose.PublicStatus(raw)
-	if err != nil || !mapped(up) {
+	if err != nil || !sameState(up, byService, "running") {
+		return errors.New("incomplete wake, check the services and start manually")
+	}
+	if !mapped(up) {
 		return errors.New("entry port missing after start")
 	}
 	// A service without a health check may still be binding its socket.
@@ -303,7 +333,7 @@ func holdWork(dir string, allowSleeping bool) (func(), error) {
 		return nil, err
 	}
 	defer gate.Release()
-	if p, err := state.ReadIdle(dir); err != nil || (!allowSleeping && p.Sleeping()) {
+	if p, err := state.ReadIdle(dir); err != nil || (p.Pending || !allowSleeping && p.Reserved()) {
 		return nil, errors.New("check idle state and wake the environment first")
 	}
 	f, err := os.CreateTemp(dir, ".active-*")
@@ -319,7 +349,9 @@ func holdWork(dir string, allowSleeping bool) (func(), error) {
 	return func() { l.Release(); os.Remove(f.Name()) }, nil
 }
 
-func busyWork(dir string) (bool, error) {
+// IdleWorkActive reports one-off work protected from automatic sleep.
+// Such work uses a separate lease and never changes the stack's intent.
+func IdleWorkActive(dir string) (bool, error) {
 	files, err := filepath.Glob(filepath.Join(dir, ".active-*"))
 	for _, f := range files {
 		if state.Held(f) {

@@ -148,7 +148,7 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		}
 		var out bytes.Buffer
 		var cascaded []string
-		opts := lifecycle.Options{Cascaded: &cascaded, LockWant: true}
+		opts := lifecycle.Options{Cascaded: &cascaded, Locked: true}
 		// service-start/service-stop (fix 5) are distinct action names
 		// from the stack-level up/down since they act on one container,
 		// not the whole instance; they run through lifecycle.Execute's
@@ -176,6 +176,12 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		}
 		main := repos.MainOrSelf(root)
 		compose := func(so, se io.Writer) (int, error) {
+			// Serialize Compose and its intent changes with CLI operations.
+			lock, err := state.AcquireLock(filepath.Join(instanceDir, ".lock"))
+			if err != nil {
+				return 0, err
+			}
+			defer lock.Release()
 			return lifecycle.Execute(so, se, lifecycleAction, root, branch, req.Project, instanceDir,
 				s.NewStateBase, s.LegacyStateBase, opts)
 		}
@@ -227,14 +233,6 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 				if opts.Secrets, perr = lifecycle.StartSecrets(&out, root, instanceDir, []string{opts.Service}, true); perr != nil {
 					return actionResponse{Message: out.String() + perr.Error()}
 				}
-			}
-			if idle, _ := state.ReadIdle(instanceDir); idle.Minutes > 0 {
-				lock, err := state.AcquireLock(filepath.Join(instanceDir, ".lock"))
-				if err != nil {
-					return actionResponse{Message: err.Error()}
-				}
-				defer lock.Release()
-				opts.Locked, opts.LockWant = true, false
 			}
 			code, err = compose(&out, &out)
 		}

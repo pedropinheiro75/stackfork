@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,9 +54,6 @@ type Options struct {
 	// effective reference the set lacks or holds with another reference. Nil
 	// (a bare `run`) resolves the references itself.
 	Secrets SecretValues
-	// LockWant: take the instance lock around the want_running write (the
-	// dashboard calls Execute without it; the CLI already holds it).
-	LockWant bool
 	// WholeStack: this up starts what the mode starts even though it names
 	// Services (start-env's own up), so it records want_running.
 	WholeStack bool
@@ -360,9 +358,19 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 	if action == "stop" && !opts.KeepWant || action == "down" {
 		if idle, err := state.ReadIdle(instanceDir); err != nil {
 			return 0, err
-		} else if idle.Sleeping() {
+		} else if idle.Reserved() {
 			state.SetWantRunning(instanceDir, false)
 			if err = idle.Awake(instanceDir); err != nil {
+				return 0, err
+			}
+		}
+	}
+	// A failed start can still leave a container running.
+	switch action {
+	case "up", "apply", "start", "restart":
+		if info.Stopped {
+			info.Stopped = false
+			if err := state.WritePrivate(filepath.Join(instanceDir, "manifest.json"), info); err != nil {
 				return 0, err
 			}
 		}
@@ -422,8 +430,9 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 			}
 		}
 	}
+	var intentErr error
 	if runErr == nil {
-		recordWant(action, instanceDir, project, root, opts)
+		intentErr = recordWant(action, instanceDir, project, root, opts)
 	}
 	// Task 9.2, design.md D7 layer 3: `up`, `down`, and now a per-service
 	// `start`/`stop` (fix 5) are exactly the points where which containers
@@ -439,7 +448,7 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 		if cascadeNote != "" {
 			fmt.Fprintln(stdout, cascadeNote)
 		}
-		return 0, nil
+		return 0, intentErr
 	}
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {
@@ -570,7 +579,7 @@ func ForgetInstance(stderr io.Writer, instanceDir, newStateBase, legacyStateBase
 // recordWant keeps the person's last word on the instance: a whole-stack up
 // wants it running, down does not, and a stop that leaves nothing running
 // does not either. up SERVICE says nothing about the rest.
-func recordWant(action, instanceDir, project, root string, opts Options) {
+func recordWant(action, instanceDir, project, root string, opts Options) error {
 	var want bool
 	switch {
 	case action == "up" && (len(opts.Services) == 0 || opts.WholeStack):
@@ -578,14 +587,22 @@ func recordWant(action, instanceDir, project, root string, opts Options) {
 	case action == "down":
 	case action == "stop" && !opts.KeepWant && !composeRunning(instanceDir, project, root):
 	default:
-		return
+		return nil
 	}
-	if opts.LockWant {
-		if l, err := state.AcquireLock(filepath.Join(instanceDir, ".lock")); err == nil {
-			defer l.Release()
-		}
+	path := filepath.Join(instanceDir, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil || m == nil {
+		return err
 	}
-	state.SetWantRunning(instanceDir, want)
+	if !want {
+		opts.Services, opts.Profiles = nil, nil
+	}
+	if m.Stopped == !want && m.WantRunning == want && slices.Equal(m.UpServices, opts.Services) && slices.Equal(m.UpProfiles, opts.Profiles) {
+		return nil
+	}
+	m.Stopped = !want
+	m.WantRunning, m.UpServices, m.UpProfiles = want, opts.Services, opts.Profiles
+	return state.WritePrivate(path, m)
 }
 
 // composeRunning reports whether Compose still has a running container (true

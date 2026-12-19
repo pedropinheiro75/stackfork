@@ -44,6 +44,23 @@ func TestWantRunningSetByUpClearedByDown(t *testing.T) {
 	if wantRunning(t, dir) {
 		t.Fatal("down must clear want_running")
 	}
+	stopped := func() bool {
+		m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+		if err != nil || m == nil {
+			t.Fatal("missing manifest", err)
+		}
+		return m.Stopped
+	}
+	if !stopped() {
+		t.Fatal("down did not record a completed stop")
+	}
+	if _, stderr, code := runCLI(t, "--root", root, "--state-dir", stateDir, "run", "db", "true"); code != 0 || !stopped() {
+		t.Fatal("one-off work changed the stopped stack", stderr)
+	}
+	t.Setenv("DOCKER_FAKE_EXIT", "1")
+	if _, _, code := runCLI(t, "--root", root, "--state-dir", stateDir, "up", "--service", "db"); code == 0 || stopped() {
+		t.Fatal("failed up left a stale stop confirmation")
+	}
 }
 
 func TestWantRunningStaysWhenUpFails(t *testing.T) {

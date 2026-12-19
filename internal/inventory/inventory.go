@@ -253,6 +253,7 @@ type Instance struct {
 	WantRunning bool   `json:"-"`
 	IdleMinutes int    `json:"idle_minutes,omitempty"`
 	Pinned      bool   `json:"pinned,omitempty"`
+	IdlePending bool   `json:"idle_pending,omitempty"`
 	Sleeping    bool   `json:"sleeping,omitempty"`
 	Protected   bool   `json:"protected,omitempty"`
 	Memory      string `json:"memory,omitempty"`
@@ -282,13 +283,28 @@ func AllSleeping(opts Options) bool {
 		return false
 	}
 	dirs := lifecycle.InstanceDirs(opts.NewStateBase, opts.LegacyStateBase)
+	sleepers := false
 	for _, dir := range dirs {
 		p, err := state.ReadIdle(dir)
-		if err != nil || !p.Sleeping() || state.Held(filepath.Join(dir, ".lock")) {
+		if err != nil || p.Pending || runs.Busy(dir) || state.Held(filepath.Join(dir, ".lock")) || state.Held(filepath.Join(dir, ".idle.lock")) {
+			return false
+		}
+		m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+		if err != nil || m == nil || m.Project != filepath.Base(dir) || len(m.HostProcs)+len(m.Routes) > 0 {
+			return false
+		}
+		if busy, err := lifecycle.IdleWorkActive(dir); err != nil || busy {
+			return false
+		}
+		if p.Sleeping() && m.WantRunning && !m.Stopped {
+			sleepers = true
+			continue
+		}
+		if !m.Stopped || m.WantRunning || p.Reserved() {
 			return false
 		}
 	}
-	return len(dirs) > 0
+	return sleepers
 }
 
 // Collect builds the Inventory (task 1.1): both state directories, one
@@ -350,7 +366,7 @@ func Collect(opts Options) (Inventory, error) {
 	snap := &psSnapshot{}
 	for _, e := range entries {
 		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap)
-		if inst.Sleeping && inv.Proxy.Running && inst.State == StateStopped && lifecycle.GatewayPort(opts.NewStateBase) != 0 {
+		if (inst.Sleeping || inst.IdlePending) && inv.Proxy.Running && inst.State == StateStopped && lifecycle.GatewayPort(opts.NewStateBase) != 0 {
 			inst.WakeURL = knowledge.ProxyURL(inst.Hostname, false, inv.Proxy.Port)
 			if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {
 				inst.WakeURL += k.Entry.Path
@@ -414,6 +430,7 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 	inst.SeedOnce, inst.SeedService = info.SeedOnce, info.SeedService
 	inst.WantRunning = info.WantRunning
 	if p, err := state.ReadIdle(filepath.Dir(manifestPath)); err == nil {
+		inst.IdlePending = p.Pending
 		inst.Sleeping, inst.IdleMinutes, inst.Pinned, inst.Protected = p.Sleeping(), p.Minutes, p.Pinned, p.Until > time.Now().Unix()
 	}
 	fillSeed(&inst, info, filepath.Dir(manifestPath))
