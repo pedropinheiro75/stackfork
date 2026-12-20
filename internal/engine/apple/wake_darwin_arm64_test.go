@@ -123,7 +123,13 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 	if g.mode == probe.StopProject && !first {
 		return
 	}
-	if r != l.expected || r.Project != g.route.Project || r.Generation != g.route.Generation {
+	// The second probe on a restored checkout arrives after the
+	// first response. Join must return the same launch, now ready.
+	expected := l.expected
+	if g.warmProbe && !first {
+		expected.Phase = recovery.Ready
+	}
+	if r != expected || r.Project != g.route.Project || r.Generation != g.route.Generation {
 		return
 	}
 	id := g.admitted.Add(1)

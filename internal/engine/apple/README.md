@@ -50,7 +50,13 @@ controls sleep and stop.
 2. Wake on the same disk. Guest init checks the project marker and previous
    generation before serving requests. Save sleep again and shut down cleanly.
 3. Back up the detached disk, restore it to a new file and verify its digest.
-   Wake from that file, check the newer generation and stop manually.
+   Wake from that file and check the newer generation. Wait for the first
+   response before sending the second request. Check that it reaches the
+   same ready API and that a third request gets a 502. Stop manually.
+
+The first two boots exercise concurrent cold requests. On the restored
+boot the test logs the first and second request times separately. Both
+timers exclude the CLI build, checkout preparation and disk copy.
 
 Only guest init uses this disk. It stores a digest of the project name and
 the launch generation. The API still has a read-only root and no data volume.

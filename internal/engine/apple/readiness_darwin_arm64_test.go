@@ -35,6 +35,7 @@ type readiness struct {
 	budget          guest.Budget
 	host            *session.Host
 	connection      atomic.Pointer[powerConn]
+	warmProbe       bool
 	suspend         bool
 	loseAPI         bool
 	changed         atomic.Bool
@@ -200,13 +201,15 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 	return res.StatusCode
 }
 
+func (g *readiness) probePath() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return g.path + hex.EncodeToString(b[:])
+}
+
 func (g *readiness) request(t *testing.T, ctx context.Context) {
 	t.Helper()
-	path := func() string {
-		var b [16]byte
-		rand.Read(b[:])
-		return g.path + hex.EncodeToString(b[:])
-	}
+	path := g.probePath
 	if g.get(ctx, g.other, path()) != http.StatusNotFound ||
 		g.get(ctx, g.hostname, "/health") != http.StatusBadGateway ||
 		g.get(ctx, g.hostname, g.path+strings.Repeat("z", 32)) != http.StatusBadGateway ||
@@ -240,9 +243,10 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 	}
 	select {
 	case <-g.wake:
-		// The first request alone must trigger the launch. Add a second
-		// while the first is pending to exercise concurrent admission.
-		go get()
+		// On a restored disk, wait for the first reply before sending the second probe.
+		if !g.warmProbe {
+			go get()
+		}
 	case code := <-g.results:
 		t.Fatalf("response before launch: %d", code)
 	case <-ctx.Done():
@@ -269,7 +273,7 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 	}
 	close(g.ready)
 	count := 2
-	if g.interrupted() {
+	if g.interrupted() || g.warmProbe {
 		count = 1
 	}
 	closed := false
@@ -297,6 +301,19 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 		t.Fatal("missing partial response")
 	}
 	if g.mode != probe.Normal {
+		return
+	}
+	if g.warmProbe {
+		cold := time.Since(g.started)
+		path := g.probePath()
+		start := time.Now()
+		if code := g.get(ctx, g.hostname, path); code != http.StatusOK {
+			t.Fatal("unexpected warm API response", code)
+		}
+		t.Logf("generation %d, first reply %s, warm reply %s", g.route.Generation, cold, time.Since(start))
+		if code := g.get(ctx, g.hostname, g.probePath()); code != http.StatusBadGateway || g.admitted.Load() != 3 || g.launch.served.Load() != 2 {
+			t.Fatal("unexpected response after both probes", code)
+		}
 		return
 	}
 	t.Logf("generation %d, first request to both guest HTTP replies %s", g.route.Generation, time.Since(g.started))
@@ -409,6 +426,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		generation := uint64(i + 1)
 		g := &readiness{mode: mode, budget: budget, host: &host,
 			hostname: profile.hostname, other: profile.other,
+			warmProbe: phase == "checkout-restore",
 			suspend:   fault == suspendHost && generation == 1,
 			loseAPI:   fault == loseAPI && generation == 1,
 			route:     forward.Route{Service: service, Generation: generation},
@@ -488,7 +506,11 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 
 func (g *readiness) waitPending(t *testing.T, ctx context.Context) {
 	t.Helper()
-	for range 2 {
+	count := 2
+	if g.warmProbe {
+		count = 1
+	}
+	for range count {
 		select {
 		case <-g.pending:
 		case code := <-g.results:
