@@ -10,11 +10,12 @@ import (
 	"time"
 )
 
-// Probe is a single request to the diskless API fixture. It owns only
+// Probe is a single request to the API fixture. It owns only
 // the supervisor ends of two anonymous pipes.
 type Probe struct {
 	request, response *os.File
 	used              atomic.Bool
+	previous          bool // Only the second pipe after a checkout restart.
 }
 
 func (p *Probe) close() {
@@ -54,12 +55,22 @@ func (p *Probe) Exchange(ctx context.Context, token string) ([]byte, error) {
 		return nil, err
 	}
 	want := "api:" + token
-	body, err := io.ReadAll(io.LimitReader(p.response, int64(len(want)+1)))
+	size := len(want)
+	if p.previous {
+		size += 1 + 32
+	}
+	body, err := io.ReadAll(io.LimitReader(p.response, int64(size+1)))
 	if err != nil {
 		return nil, err
 	}
-	if string(body) != want {
+	if len(body) != size || string(body[:len(want)]) != want {
 		return nil, errors.New("unexpected job response")
+	}
+	if p.previous {
+		// The host checks the saved value against its previous request.
+		if _, err := hex.DecodeString(string(body[len(want)+1:])); err != nil || body[len(want)] != ':' {
+			return nil, errors.New("invalid previous API value")
+		}
 	}
 	return body, ctx.Err()
 }

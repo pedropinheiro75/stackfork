@@ -24,7 +24,7 @@ const (
 
 // Only guest PID 1 configures quotas, before jobs start. Each fixture
 // has its own stable outer UID and no access to the other data directory.
-func volumeLimits(firstBoot bool) {
+func volumeLimits(firstBoot bool, dirs ...string) {
 	const (
 		getUser = 0x800007 << 8 // QCMD(Q_GETQUOTA, USRQUOTA)
 		setUser = 0x800008 << 8 // QCMD(Q_SETQUOTA, USRQUOTA)
@@ -38,7 +38,7 @@ func volumeLimits(firstBoot bool) {
 			panic(errno)
 		}
 	}
-	for i, dir := range []string{"/volumes/a", "/volumes/b"} {
+	for i, dir := range dirs {
 		var st syscall.Stat_t
 		check(syscall.Lstat(dir, &st))
 		if st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Uid != 2_000_001+uint32(i) {

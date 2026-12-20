@@ -145,11 +145,21 @@ func assertEmpty() {
 
 func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error, job *apiSlots) (*guest.Child, *guest.Child) {
 	second := "forced"
+	startProbe := s.StartProbe
+	checkout := job != nil && phase != ""
 	if job != nil {
-		if phase != "" {
-			panic("API job requires a diskless boot")
-		}
 		second = "api"
+	}
+	if checkout {
+		if phase != "checkout-interrupt" && phase != "checkout-recover" && phase != "checkout-restore" {
+			panic("unexpected API disk")
+		}
+		fresh := phase == "checkout-interrupt"
+		startProbe = func(b guest.Budget, w *os.File) (*guest.Child, *[3]*guest.Probe, error) {
+			return s.StartCheckoutProbe(b, w, fresh)
+		}
+		// Other fixtures never get the API volume.
+		phase = ""
 	}
 	start := func(mode string) *guest.Child {
 		r, w, err := os.Pipe()
@@ -180,7 +190,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 				return launchErr
 			})
 		} else if mode == "api" {
-			c, pipes, err = s.StartProbe(budget, w)
+			c, pipes, err = startProbe(budget, w)
 		} else {
 			c, err = s.Start(mode, budget, w, volume)
 		}
@@ -329,12 +339,12 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		panic("unexpected stale mount admission")
 	}
 	if job != nil {
-		for _, mode := range []string{"api", "api:verify"} {
+		for _, mode := range []string{"api", "api:verify", "api:create", "api:resume"} {
 			if _, err := s.Start(mode, budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
 				panic("API job without pipes")
 			}
 		}
-		if _, pipe, err := s.StartProbe(budget, os.Stdout); !errors.Is(err, syscall.EBUSY) || pipe != nil {
+		if _, pipe, err := startProbe(budget, os.Stdout); !errors.Is(err, syscall.EBUSY) || pipe != nil {
 			panic("failed launch returned API pipes")
 		}
 	}
@@ -360,6 +370,11 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	check(err)
 	if len(roots) != 2 || s.Running() != 2 {
 		panic("lost supervisor mounts")
+	}
+	if checkout {
+		if _, err := s.Start("forced", budget, os.Stdout, guest.VolumeA); !errors.Is(err, syscall.EWOULDBLOCK) {
+			panic("missing exclusive API lease")
+		}
 	}
 	if phase != "" {
 		for _, volume := range []guest.Volume{guest.VolumeA, guest.VolumeB} {

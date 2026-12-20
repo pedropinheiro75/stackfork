@@ -33,7 +33,7 @@ func probePair(t *testing.T) (*Probe, *os.File, *os.File) {
 func TestProbeFrames(t *testing.T) {
 	token := strings.Repeat("ab", 16)
 	good := "api:" + token
-	for _, body := range []string{good, "", good[:35], good + "x", "api:" + strings.Repeat("cd", 16)} {
+	for _, body := range []string{good, "", good[:35], good + "x", good + ":" + token, "api:" + strings.Repeat("cd", 16)} {
 		p, in, reply := probePair(t)
 		if _, err := io.WriteString(reply, body); err != nil {
 			t.Fatal(err)
@@ -85,5 +85,28 @@ func TestProbeCancellation(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("canceled exchange stuck")
+	}
+}
+
+func TestPreviousValueReply(t *testing.T) {
+	token, previous := strings.Repeat("ab", 16), strings.Repeat("cd", 16)
+	good := "api:" + token + ":" + previous
+	for _, body := range []string{good, "api:" + token, good[:len(good)-1], good + "0", "api:" + previous + ":" + token, "api:" + token + "-" + previous, good[:len(good)-1] + "z"} {
+		p, _, reply := probePair(t)
+		p.previous = true
+		if _, err := io.WriteString(reply, body); err != nil {
+			t.Fatal(err)
+		}
+		if err := reply.Close(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := p.Exchange(t.Context(), token)
+		if body == good {
+			if err != nil || string(got) != good {
+				t.Fatal("missing prior API value", err)
+			}
+		} else if err == nil || len(got) != 0 {
+			t.Fatal("accepted invalid prior API value")
+		}
 	}
 }

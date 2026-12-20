@@ -31,7 +31,8 @@ func bootstrap(mode string) {
 	}
 	// The API job alone receives three request and response pairs.
 	firstUnused := uintptr(4)
-	if mode == "api" {
+	api := mode == "api" || mode == "api:create" || mode == "api:resume"
+	if api {
 		assertProbePipes()
 		firstUnused = 10
 	}
@@ -43,8 +44,12 @@ func bootstrap(mode string) {
 		panic(errno)
 	}
 	restrictFixture()
-	if mode == "api" {
-		check(syscall.Exec("/api", []string{"/api"}, []string{"GOMAXPROCS=1"}))
+	if api {
+		args := []string{"/api"}
+		if mode != "api" {
+			args = append(args, mode)
+		}
+		check(syscall.Exec("/api", args, []string{"GOMAXPROCS=1"}))
 		panic("API exec returned")
 	}
 	check(syscall.Exec("/init", []string{"/init", "fixture", mode}, []string{"GOMAXPROCS=1"}))
