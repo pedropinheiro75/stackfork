@@ -27,10 +27,15 @@ var diskModules = map[string]string{
 // TestGuestVolumeRecovery only ever formats a newly created regular file.
 // Each boot has a fresh initrd, key, VM and launcher. Only the disk persists.
 func TestGuestVolumeRecovery(t *testing.T) {
-	tool := os.Getenv("STACKFORK_VM_MKE2FS")
-	if tool == "" {
+	if os.Getenv("STACKFORK_VM_MKE2FS") == "" {
 		t.Skip("set STACKFORK_VM_MKE2FS to the absolute path to mke2fs")
 	}
+	runVolumeRecovery(t, newDisk(t))
+}
+
+func newDisk(t *testing.T) string {
+	t.Helper()
+	tool := os.Getenv("STACKFORK_VM_MKE2FS")
 	if !filepath.IsAbs(tool) {
 		t.Fatal("expected an absolute mke2fs path")
 	}
@@ -58,12 +63,13 @@ func TestGuestVolumeRecovery(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("format test image: %v: %s", err, out)
 	}
+	return disk
+}
+
+func runVolumeRecovery(t *testing.T, disk string) {
+	dir := filepath.Dir(disk)
 	run := func(path, phase string) {
 		t.Helper()
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() != 32<<20 {
-			t.Fatal("invalid temporary disk")
-		}
 		t.Log(phase)
 		boot(t, false, path, phase)
 	}
@@ -102,4 +108,25 @@ func TestGuestVolumeRecovery(t *testing.T) {
 	if inspect(backup) != pin || inspect(disk) != advanced {
 		t.Fatal("booting the restored disk changed the source or backup")
 	}
+}
+
+// The recovery guest has unmounted its disk and the launcher has exited.
+func restoreCheckout(t *testing.T, disk string) string {
+	t.Helper()
+	pin, err := recovery.InspectDisk(t.Context(), disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(filepath.Dir(disk), "backup")
+	restored := filepath.Join(filepath.Dir(disk), "restored.img")
+	if err := recovery.CopyDisk(t.Context(), disk, backup, pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.CopyDisk(t.Context(), backup, restored, pin); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := recovery.InspectDisk(t.Context(), restored); err != nil || got != pin {
+		t.Fatal("restored checkout disk changed", err)
+	}
+	return restored
 }

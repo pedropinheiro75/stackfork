@@ -94,7 +94,8 @@ func main() {
 	var launch probe.Launch
 	var relayKey [32]byte
 	var projects *projectStore
-	if len(phase) != 0 {
+	checkout := string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || string(phase) == "checkout-restore"
+	if len(phase) != 0 && !checkout {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
 	} else {
@@ -114,6 +115,12 @@ func main() {
 		} else if !os.IsNotExist(err) {
 			check(err)
 		}
+		if checkout {
+			if err != nil || launch.Mode != probe.Normal {
+				panic("expected a checkout launch")
+			}
+			checkoutDisk(string(phase), launch.Primary.Generation)
+		}
 		app = exerciseDiscovery(err == nil, launch)
 	}
 	var application guest.Application
@@ -126,7 +133,7 @@ func main() {
 	check(e)
 	var c *os.File
 	var request func(func([]byte) error) error
-	if len(phase) == 0 {
+	if len(phase) == 0 || checkout {
 		data, err := os.ReadFile("/file-keys")
 		check(err)
 		check(os.Remove("/file-keys"))
@@ -166,7 +173,12 @@ func main() {
 	} else if !os.IsNotExist(err) {
 		check(err)
 	}
-	graceful, forced := exercise(supervisor, budget, string(phase), projects, request, job)
+	// The checkout disk belongs to PID 1. Jobs keep the diskless profile.
+	jobPhase := string(phase)
+	if checkout {
+		jobPhase = ""
+	}
+	graceful, forced := exercise(supervisor, budget, jobPhase, projects, request, job)
 	if c == nil {
 		c = acceptHost()
 	}
@@ -250,7 +262,7 @@ func main() {
 			}
 			running.Store(uint32(supervisor.Running()))
 		case err := <-result:
-			if string(phase) == "interrupt" {
+			if string(phase) == "interrupt" || string(phase) == "checkout-interrupt" {
 				if !errors.Is(err, io.EOF) {
 					panic("expected disconnect")
 				}

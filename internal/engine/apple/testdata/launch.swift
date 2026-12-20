@@ -80,7 +80,7 @@ monitor.fileHandleForReading.readabilityHandler = { handle in
   DispatchQueue.main.async {
     console = String((console + text).suffix(4096))
     if console.contains("FAILED") || console.contains("Kernel panic") { exit(4) }
-    if CommandLine.arguments.contains("interrupt") {
+    if CommandLine.arguments.contains("interrupt") || CommandLine.arguments.contains("checkout-interrupt") {
       if !stopping && console.contains("GUEST_INTERRUPT") {
         stopping = true
         vm.stop { error in exit(error == nil ? 0 : 9) }

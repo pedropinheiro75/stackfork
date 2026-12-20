@@ -109,7 +109,7 @@ changes and `--live` for disposable proxy integration tests with Compose.
 Run `.harness/check_test.sh` to check the refusal paths in a temporary repo.
 Keep local reports and screenshots under `.harness-run/`.
 
-The two engine checks run preflight and their own tagged tests. Run the
+The engine checks run preflight and their own tagged tests. Run the
 default offline suite separately. Missing or skipped cases fail the check.
 
 - Run `.harness/check.sh --engine-cli` on macOS or Linux with Docker and
@@ -118,6 +118,9 @@ default offline suite separately. Missing or skipped cases fail the check.
 - For `.harness/check.sh --engine-vm`, use an Apple silicon Mac. Follow the
   [guest setup](internal/engine/apple/README.md) to set `STACKFORK_VM_INPUTS`
   and `STACKFORK_VM_MKE2FS` for the kernel, modules and disk tests.
+- Run `.harness/check.sh --engine-checkout` with both sets of prerequisites.
+  It prepares two temporary branches with the built CLI and checks guest
+  recovery through each branch's loopback URL.
 
 The live check needs a running local Docker daemon. It covers the dashboard
 proxy and idle wake through both Caddy and the host proxy.
