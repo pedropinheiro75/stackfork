@@ -30,36 +30,38 @@ import (
 // Only the probe and fixed test chunks reach the guest. No client headers
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
-	inventory  *launchInventory
-	budget     guest.Budget
-	host       *session.Host
-	connection atomic.Pointer[powerConn]
-	suspend    bool
-	loseAPI    bool
-	changed    atomic.Bool
-	mode       byte
-	admitted   atomic.Uint32
-	link       *relay.Link
-	pair       *projectPair
-	launch     *launch
-	route      forward.Route
-	transport  *http.Transport
-	addr       string
-	path       string
-	started    time.Time
-	wake       chan struct{}
-	accepted   chan struct{}
-	truncated  atomic.Bool
-	pending    chan struct{}
-	ready      chan struct{}
-	results    chan int
+	hostname, other string
+	inventory       *launchInventory
+	budget          guest.Budget
+	host            *session.Host
+	connection      atomic.Pointer[powerConn]
+	warmProbe       bool
+	suspend         bool
+	loseAPI         bool
+	changed         atomic.Bool
+	mode            byte
+	admitted        atomic.Uint32
+	link            *relay.Link
+	pair            *projectPair
+	launch          *launch
+	route           forward.Route
+	transport       *http.Transport
+	addr            string
+	path            string
+	started         time.Time
+	wake            chan struct{}
+	accepted        chan struct{}
+	truncated       atomic.Bool
+	pending         chan struct{}
+	ready           chan struct{}
+	results         chan int
 }
 
 func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	host := "api.localhost"
+	host := g.hostname
 	if g.pair != nil && route == g.pair.first {
 		g.pair.visits.Add(1)
 		host = firstHost
@@ -199,16 +201,18 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 	return res.StatusCode
 }
 
+func (g *readiness) probePath() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return g.path + hex.EncodeToString(b[:])
+}
+
 func (g *readiness) request(t *testing.T, ctx context.Context) {
 	t.Helper()
-	path := func() string {
-		var b [16]byte
-		rand.Read(b[:])
-		return g.path + hex.EncodeToString(b[:])
-	}
-	if g.get(ctx, "other.localhost", path()) != http.StatusNotFound ||
-		g.get(ctx, "api.localhost", "/health") != http.StatusBadGateway ||
-		g.get(ctx, "api.localhost", g.path+strings.Repeat("z", 32)) != http.StatusBadGateway ||
+	path := g.probePath
+	if g.get(ctx, g.other, path()) != http.StatusNotFound ||
+		g.get(ctx, g.hostname, "/health") != http.StatusBadGateway ||
+		g.get(ctx, g.hostname, g.path+strings.Repeat("z", 32)) != http.StatusBadGateway ||
 		g.admitted.Load() != 0 {
 		t.Fatal("unrelated request reached the launch gate")
 	}
@@ -218,7 +222,7 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 		}
 		host := firstHost
 		if g.mode == probe.StopProject {
-			host = "api.localhost"
+			host = g.hostname
 		}
 		go func() { g.results <- g.get(ctx, host, path()) }()
 		select {
@@ -231,7 +235,7 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 		return
 	}
 	g.started = time.Now()
-	get := func() { g.results <- g.get(ctx, "api.localhost", path()) }
+	get := func() { g.results <- g.get(ctx, g.hostname, path()) }
 	if g.mode == probe.UploadClose {
 		go func() { g.results <- g.abortUpload(ctx, path()) }()
 	} else {
@@ -239,9 +243,10 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 	}
 	select {
 	case <-g.wake:
-		// The first request alone must trigger the launch. Add a second
-		// while the first is pending to exercise concurrent admission.
-		go get()
+		// On a restored disk, wait for the first reply before sending the second probe.
+		if !g.warmProbe {
+			go get()
+		}
 	case code := <-g.results:
 		t.Fatalf("response before launch: %d", code)
 	case <-ctx.Done():
@@ -268,7 +273,7 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 	}
 	close(g.ready)
 	count := 2
-	if g.interrupted() {
+	if g.interrupted() || g.warmProbe {
 		count = 1
 	}
 	closed := false
@@ -296,6 +301,19 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 		t.Fatal("missing partial response")
 	}
 	if g.mode != probe.Normal {
+		return
+	}
+	if g.warmProbe {
+		cold := time.Since(g.started)
+		path := g.probePath()
+		start := time.Now()
+		if code := g.get(ctx, g.hostname, path); code != http.StatusOK {
+			t.Fatal("unexpected warm API response", code)
+		}
+		t.Logf("generation %d, first reply %s, warm reply %s", g.route.Generation, cold, time.Since(start))
+		if code := g.get(ctx, g.hostname, g.probePath()); code != http.StatusBadGateway || g.admitted.Load() != 3 || g.launch.served.Load() != 2 {
+			t.Fatal("unexpected response after both probes", code)
+		}
 		return
 	}
 	t.Logf("generation %d, first request to both guest HTTP replies %s", g.route.Generation, time.Since(g.started))
@@ -339,18 +357,35 @@ func TestAPILoss(t *testing.T) { runScenario(t, probe.Normal, loseAPI) }
 func runCold(t *testing.T, mode byte) { runScenario(t, mode, noFault) }
 
 func runScenario(t *testing.T, mode byte, fault firstBootFault) {
-	var plan composeplan.Plan
-	hostname, budget := "api.localhost", fixtureBudget()
+	profile := coldProfile{hostname: "api.localhost", other: "other.localhost"}
 	if mode == probe.Normal || mode == probe.TwoProjects {
-		plan = plannedAPI(t)
-		api := plan.Services[0]
-		hostname, budget = api.Name+".localhost", api.Budget
+		profile.plan = plannedAPI(t)
+		profile.hostname = profile.plan.Services[0].Name + ".localhost"
+	}
+	runProfile(t, mode, fault, profile)
+}
+
+type coldProfile struct {
+	plan            composeplan.Plan
+	hostname, other string
+	disk            string
+}
+
+func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfile) {
+	budget := fixtureBudget()
+	if len(profile.plan.Services) > 0 {
+		budget = profile.plan.Services[0].Budget
+	}
+	// Only the checkout test recovers a disk and then boots its backup.
+	phases := []string{"", ""}
+	if profile.disk != "" {
+		phases = []string{"checkout-interrupt", "checkout-recover", "checkout-restore"}
 	}
 	var host session.Host
 	var prior *readiness
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
 	port := reserve(t, service)
-	routes := []proxy.Route{{Hostname: hostname, Target: port.Address()}}
+	routes := []proxy.Route{{Hostname: profile.hostname, Target: port.Address()}}
 	var first *forward.Port
 	if probe.Shared(mode) {
 		first = reserve(t, firstService())
@@ -387,8 +422,11 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 	if journalMode(mode) {
 		dir, saved, peer = newJournal(t, service.Project)
 	}
-	for generation := uint64(1); generation <= 2; generation++ {
+	for i, phase := range phases {
+		generation := uint64(i + 1)
 		g := &readiness{mode: mode, budget: budget, host: &host,
+			hostname: profile.hostname, other: profile.other,
+			warmProbe: phase == "checkout-restore",
 			suspend:   fault == suspendHost && generation == 1,
 			loseAPI:   fault == loseAPI && generation == 1,
 			route:     forward.Route{Service: service, Generation: generation},
@@ -396,7 +434,7 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
 		before, stop := context.WithTimeout(t.Context(), 3*time.Second)
-		initial := g.get(before, "api.localhost", g.path+strings.Repeat("0", 32))
+		initial := g.get(before, g.hostname, g.path+strings.Repeat("0", 32))
 		stop()
 		if initial != http.StatusBadGateway {
 			t.Fatal("unpublished service answered", initial)
@@ -404,7 +442,7 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 		if dir != "" {
 			g.prepareLaunch(t, dir, saved, peer)
 			if mode == probe.Normal {
-				g.inventory = &launchInventory{plan: plan}
+				g.inventory = &launchInventory{plan: profile.plan}
 				if prior != nil {
 					g.inventory.previous = prior.inventory
 				}
@@ -422,7 +460,13 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 		if mode == stopPending {
 			g.stopPending(t)
 		} else {
-			runGuest(t, generation == 1, "", "", g)
+			if phase == "checkout-restore" {
+				profile.disk = restoreCheckout(t, profile.disk)
+			}
+			if phase != "" {
+				t.Log(phase)
+			}
+			runGuest(t, generation == 1, profile.disk, phase, g)
 			current := g.connection.Load()
 			if prior != nil && (current.boot == prior.connection.Load().boot || prior.connection.Load().boot.Allows(relayRoute(prior.route))) {
 				t.Fatal("stale boot")
@@ -435,7 +479,7 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 			cancel()
 			t.Fatal(err)
 		}
-		code := g.get(ctx, "api.localhost", g.path+strings.Repeat("0", 32))
+		code := g.get(ctx, g.hostname, g.path+strings.Repeat("0", 32))
 		cancel()
 		if code != http.StatusBadGateway {
 			t.Fatal("unexpected offline status", code)
@@ -449,7 +493,7 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 				peer.Phase = recovery.Stopped
 			}
 			saved = g.launch.expected
-			if generation == 1 && mode != stopPending {
+			if i+1 < len(phases) && mode != stopPending {
 				saved.Phase = recovery.Sleeping
 			} else {
 				saved.Phase = recovery.Stopped
@@ -462,7 +506,11 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 
 func (g *readiness) waitPending(t *testing.T, ctx context.Context) {
 	t.Helper()
-	for range 2 {
+	count := 2
+	if g.warmProbe {
+		count = 1
+	}
+	for range count {
 		select {
 		case <-g.pending:
 		case code := <-g.results:

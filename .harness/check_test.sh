@@ -63,6 +63,8 @@ case "$*" in
       skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       fail) exit 1 ;;
     esac ;;
+  *' -tags enginevm,enginecli -run ^TestPreparedCheckouts$ '*)
+    echo '--- PASS: TestPreparedCheckouts (0s)' ;;
   *' -tags enginevm '*) echo 'ok' ;;
   *' -run '*)
     [ "$STACKFORK_LIVE" = 1 ] || exit 1
@@ -87,6 +89,7 @@ if sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
 grep -q STACKFORK_VM_INPUTS out
 if STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
 grep -q 'Missing passing test TestGuestControl' out
+STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out
 sh .harness/check.sh --live >out
 printf '%s\n' TestLiveDashboardProxyIntegration TestLiveIdleWake TestLiveHostIdleWake >expected
 diff -u expected live

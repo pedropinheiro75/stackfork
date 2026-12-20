@@ -123,7 +123,13 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 	if g.mode == probe.StopProject && !first {
 		return
 	}
-	if r != l.expected || r.Project != g.route.Project || r.Generation != g.route.Generation {
+	// The second probe on a restored checkout arrives after the
+	// first response. Join must return the same launch, now ready.
+	expected := l.expected
+	if g.warmProbe && !first {
+		expected.Phase = recovery.Ready
+	}
+	if r != expected || r.Project != g.route.Project || r.Generation != g.route.Generation {
 		return
 	}
 	id := g.admitted.Add(1)
@@ -192,7 +198,7 @@ func (g *readiness) finishLaunch(t *testing.T, ctx context.Context, sleep bool) 
 	}
 	// The port is still active. Require refusal by the journal gate.
 	before := l.refused.Load()
-	if code := g.get(ctx, "api.localhost", g.path+strings.Repeat("0", 32)); code != http.StatusBadGateway || l.refused.Load() != before+1 {
+	if code := g.get(ctx, g.hostname, g.path+strings.Repeat("0", 32)); code != http.StatusBadGateway || l.refused.Load() != before+1 {
 		t.Fatal("expected refusal by retired gate, got HTTP", code)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"os"
 	"strings"
 	"syscall"
@@ -9,9 +10,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
-// Only the volume test attaches a device. Refuse a different device,
-// including a system disk on a machine with an unexpected configuration.
-func exerciseDisk(phase string) {
+// Refuse any device without the expected test serial and size.
+func mountDisk() {
 	deadline := time.Now().Add(time.Second)
 	for {
 		serial, err := os.ReadFile("/sys/block/vda/serial")
@@ -30,6 +30,10 @@ func exerciseDisk(phase string) {
 	}
 	check(os.Mkdir("/volumes", 0700))
 	check(syscall.Mount("/dev/vda", "/volumes", "ext4", syscall.MS_NOEXEC|syscall.MS_NODEV|syscall.MS_NOSUID, "usrquota"))
+}
+
+func exerciseDisk(phase string) {
+	mountDisk()
 	if phase == "interrupt" {
 		check(guest.VolumeA.Create())
 		check(guest.VolumeB.Create())
@@ -124,4 +128,41 @@ func stage(dir, value string) {
 func commit(dir string) {
 	check(os.Rename(dir+"/pending", dir+"/value"))
 	syncDir(dir)
+}
+
+// Keep a branch marker and the last launch generation on the test disk.
+// The supervisor checks them before opening a service or requesting a file.
+func checkoutDisk(phase string, generation uint64) {
+	marker, err := os.ReadFile("/checkout")
+	check(err)
+	check(os.Remove("/checkout"))
+	if len(marker) != 32 {
+		panic("bad checkout marker")
+	}
+	mountDisk()
+	const dir = "/volumes/checkout"
+	record := func(n uint64) string { return string(binary.BigEndian.AppendUint64(marker, n)) }
+	// The host journal starts stopped at 1 and sleeps at 2 before the first URL.
+	switch phase {
+	case "checkout-interrupt":
+		if generation != 3 {
+			panic("wrong initial generation")
+		}
+		check(os.Mkdir(dir, 0700))
+		syncDir("/volumes")
+	case "checkout-recover":
+		if generation != 4 {
+			panic("wrong recovery generation")
+		}
+		expect(dir+"/value", record(3))
+	case "checkout-restore":
+		if generation != 5 {
+			panic("wrong restore generation")
+		}
+		expect(dir+"/value", record(4))
+	default:
+		panic("unexpected checkout phase")
+	}
+	stage(dir, record(generation))
+	commit(dir)
 }

@@ -17,7 +17,7 @@ STACKFORK_VM_INPUTS="$input_dir" go test -tags enginevm -count=1 -v ./internal/e
 
 The guest has two virtual CPUs, 512 MiB of RAM, a console, entropy and one
 virtio socket device. It has no external network adapter or shared
-directories. The control and readiness tests run without a disk. Go runs as PID 1.
+directories. The basic control and readiness tests run without a disk. Go runs as PID 1.
 The test exchanges authenticated status messages,
 requests shutdown and waits for the guest to power off. It never starts a
 container or uses the active Docker context.
@@ -27,7 +27,44 @@ The test removes the initramfs as soon as the first status reply arrives.
 A forced termination of the test process can leave its private temporary
 directory behind. This delivery method is suitable for disposable tests only.
 
-## Diskless relay policy
+## Prepared checkouts
+
+Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
+Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
+root, run `.harness/check.sh --engine-checkout`. Expect the `main` and
+`topic` cases to pass with three boots each.
+
+The test builds Stackfork and runs `prepare --random-ports` on two branches
+of a temporary Git repository, one at a time. The CLI uses a private home
+and state directory. Compose renders the pinned API source with Docker
+pointing at an absent socket. No daemon or image pull is needed.
+
+The test harness checks each saved snapshot against the checkout, branch,
+source, manifest and fixed API profile before reserving a port. It serves
+the prepared hostname on loopback and refuses the other branch's hostname.
+Each boot must answer both requests and report the prepared project in
+inventory. The CLI prepares the snapshot. The harness owns the VM and
+controls sleep and stop.
+
+1. Save sleep and force the guest off with its temporary disk mounted.
+2. Wake on the same disk. Guest init checks the project marker and previous
+   generation before serving requests. Save sleep again and shut down cleanly.
+3. Back up the detached disk, restore it to a new file and verify its digest.
+   Wake from that file and check the newer generation. Wait for the first
+   response before sending the second request. Check that it reaches the
+   same ready API and that a third request gets a 502. Stop manually.
+
+The first two boots exercise concurrent cold requests. On the restored
+boot the test logs the first and second request times separately. Both
+timers exclude the CLI build, checkout preparation and disk copy.
+
+Only guest init uses this disk. It stores a digest of the project name and
+the launch generation. The API still has a read-only root and no data volume.
+Each branch has its own disk and host journal. The relay keeps its fixed
+test identity. If the source pin fails, check the sample and its image pin
+before updating the expected digest in the checkout test.
+
+## Relay policy
 
 The test host records its active routes, the per-job budget and the
 file grant in the private boot image. Before setting up networking or
@@ -148,7 +185,7 @@ the host. The peer service remains a separate built-in fixture.
 
 Run the tagged `TestComposeApplication` without a VM to check admission.
 A change to the API image requires updating the synthetic Compose
-reference and its saved rendering too. There is no general Compose
+reference, saved rendering and checkout source pin together. There is no general Compose
 launcher or user image support.
 
 ## Verified API application
@@ -312,12 +349,12 @@ unexpected end of input before the second request can finish.
 
 ## Private file mount
 
-On diskless boots the host sends a public test marker over the existing
-vsock before the status handshake. The guest requests it once for a
+On diskless and prepared checkout boots the host sends a public test
+marker over the existing vsock before the status handshake. The guest requests it once for a
 fixed job. A separate per-boot key authenticates the random challenge
 and scope with HMAC-SHA256. The host accepts only that scope and replies
 with a fixed-size AES-GCM packet under a third key. The guest must
-reject a second delivery of the same packet. Disk boots skip this step.
+reject a second delivery of the same packet. The separate volume recovery test skips this step.
 The status and shutdown protocol stays unchanged.
 
 On relay boots the host and guest use the primary project's identity

@@ -58,8 +58,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	must(os.Chmod(private, 0700))
 	entries := []string{"init", "boot-key"}
 	var keys delivery.Keys
+	deliver := disk == "" || gate != nil
 	fileKeyPath := filepath.Join(private, "file-keys")
-	if disk == "" {
+	if deliver {
 		keys = delivery.NewKeys()
 		must(os.WriteFile(fileKeyPath, keys[:], 0600))
 		entries = append(entries, "file-keys")
@@ -92,6 +93,18 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	required := maps.Clone(inputs)
 	if disk != "" {
 		maps.Copy(required, diskModules)
+		if gate != nil {
+			if gate.mode != probe.Normal || gate.inventory == nil || gate.inventory.plan.Project == "" {
+				t.Fatal("missing checkout identity")
+			}
+			marker := sha256.Sum256([]byte(gate.inventory.plan.Project))
+			must(os.WriteFile(filepath.Join(private, "checkout"), marker[:], 0600))
+			entries = append(entries, "checkout")
+		}
+		info, err := os.Lstat(disk)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != 32<<20 {
+			t.Fatal("invalid temporary disk")
+		}
 		must(os.Link(disk, filepath.Join(private, "volume.img")))
 		must(os.WriteFile(filepath.Join(private, "phase"), []byte(phase), 0600))
 		entries = append(entries, "phase")
@@ -142,7 +155,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	if gate != nil {
 		must(os.Remove(relayPath))
 	}
-	if disk == "" {
+	if deliver {
 		must(os.Remove(fileKeyPath))
 	}
 
@@ -202,7 +215,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			cmd.Wait()
 		}
 	}()
-	if disk == "" {
+	if deliver {
 		must(gate.offerFile(ctx, conn, &keys))
 	}
 	var stream control.Stream = conn
@@ -255,7 +268,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		} else {
 			gate.inventory.checkRunning(t, ctx, gate, client)
 		}
-		gate.finishLaunch(t, ctx, disconnect)
+		gate.finishLaunch(t, ctx, disconnect || phase == "checkout-recover")
 		gate.inventory.checkRetired(t, ctx)
 	}
 	if gate != nil && gate.suspend {

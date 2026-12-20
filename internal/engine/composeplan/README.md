@@ -64,3 +64,16 @@ docker compose -p sample -f compose.yaml config --no-interpolate --format json
 This profile checks current state. A service that already exited cannot
 satisfy `service_started`, even if it previously ran. Use the completion
 condition for a setup job. A trusted observer must supply health.
+
+## Plan a prepared snapshot
+
+Use `FromSnapshot` for a private `compose.json` written by
+`stackfork prepare --random-ports`. Check the source files, manifest
+identity and saved digest first. The snapshot must use Stackfork's
+canonical JSON format and fit in 1 MiB.
+
+Compose can emit null command and entrypoint fields, an empty IPAM
+object and a decimal memory limit in bytes. The snapshot reader accepts
+these defaults and requires exact whole MiB. Empty command arrays and
+custom IPAM settings remain unsupported. The original in-memory planner
+still requires the narrower model.

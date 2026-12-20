@@ -4,11 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 unset STACKFORK_LIVE STACKFORK_UPDATE_GOLDEN GOFLAGS GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
 usage() {
-  echo "usage: .harness/check.sh [--preflight|--macos|--live|--engine-cli|--engine-vm]" >&2
+  echo "usage: .harness/check.sh [--preflight|--macos|--live|--engine-cli|--engine-vm|--engine-checkout]" >&2
   exit 2
 }
 case ${1:-} in
-  ''|--macos|--live|--preflight|--engine-cli|--engine-vm) ;;
+  ''|--macos|--live|--preflight|--engine-cli|--engine-vm|--engine-checkout) ;;
   *) usage ;;
 esac
 [ "$#" -le 1 ] || usage
@@ -71,15 +71,22 @@ case ${1:-} in
       ./internal/engine/dockerapi ./internal/inventory
     exit 0
     ;;
-  --engine-vm)
+  --engine-vm|--engine-checkout)
     [ "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64 ] || {
       echo "The guest tests need an Apple silicon Mac." >&2
       exit 1
     }
     : "${STACKFORK_VM_INPUTS:?Set the kernel and module directory}"
     : "${STACKFORK_VM_MKE2FS:?Set the absolute path to mke2fs}"
-    run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery' \
-      -race -tags enginevm ./internal/engine/apple
+    if [ "$1" = --engine-checkout ]; then
+      require docker
+      require docker-compose
+      run_cases 'TestPreparedCheckouts' -race -tags enginevm,enginecli \
+        -run '^TestPreparedCheckouts$' ./internal/engine/apple
+    else
+      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery' \
+        -race -tags enginevm ./internal/engine/apple
+    fi
     exit 0
     ;;
 esac
