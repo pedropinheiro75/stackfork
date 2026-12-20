@@ -72,7 +72,7 @@ type jobRoot struct {
 
 func (r *jobRoot) path() string { return r.dir + "/root" }
 
-func (r *jobRoot) mount(api bool) error {
+func (r *jobRoot) mount(api, data bool) error {
 	dir, err := os.MkdirTemp(jobs, "job-")
 	if err != nil {
 		return err
@@ -84,6 +84,13 @@ func (r *jobRoot) mount(api bool) error {
 	r.scratch = true
 	for _, name := range []string{"upper", "work", "root"} {
 		if err := os.Mkdir(dir+"/"+name, 0755); err != nil {
+			return err
+		}
+	}
+	// Prepare the mount point before making the API overlay read-only.
+	// The immutable base is shared with diskless jobs, so keep it untouched.
+	if data {
+		if err := os.Mkdir(dir+"/upper/data", 0755); err != nil {
 			return err
 		}
 	}

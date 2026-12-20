@@ -21,7 +21,7 @@ import (
 )
 
 // Pin the source before passing it to Compose, which can read other files.
-const checkoutPin = "f3ac601c2cc4fe0bf14c7e4a94299b8932e5dd5267b453603a669dfd537594d9"
+const checkoutPin = "cc33fa8668e2f6630befc50844d9dc71c3329031d58a420c3c24b4d75eaa262c"
 
 func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 

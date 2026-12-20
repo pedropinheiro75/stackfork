@@ -58,11 +58,25 @@ The first two boots exercise concurrent cold requests. On the restored
 boot the test logs the first and second request times separately. Both
 timers exclude the CLI build, checkout preparation and disk copy.
 
-Only guest init uses this disk. It stores a digest of the project name and
-the launch generation. The API still has a read-only root and no data volume.
-Each branch has its own disk and host journal. The relay keeps its fixed
-test identity. If the source pin fails, check the sample and its image pin
-before updating the expected digest in the checkout test.
+Each branch has its own disk and host journal. Guest init stores the project
+digest and generation outside the API volume. Only the API job can use
+the fixed `/data` mount. Its ext4 owner has a hard limit of 128 KiB and
+16 inodes. The mount has `noexec`, `nodev` and `nosuid` set. The rest of
+the API root stays read-only. The test harness supplies this mount.
+The Compose planner still refuses volume declarations.
+
+Each first GET writes its random probe to a temporary file. The API syncs
+the file, replaces `/data/value`, syncs the directory and reads the value
+back before replying. On recovery and restore, the API reads the previous
+value before readiness. The second GET carries a fresh probe. Its reply
+must include the value from the previous boot, even if the first GET has
+already replaced it. The host checks that value against its own record.
+After shutdown it checks that the original disk and backup still match
+their digest. The forced stop happens after a successful write.
+
+The relay keeps its fixed test identity. If the source pin fails, check
+the sample and its image pin before updating the expected digest in the
+checkout test.
 
 ## Relay policy
 
@@ -214,11 +228,12 @@ config. It checks the executable digest separately. It never interprets
 commands, permissions or environment settings from image metadata.
 Inspection files stay non-executable. The supervisor copies the approved
 bytes into a separate read-only base with its trusted bootstrap. Only the
-API job uses that base. It gets a fresh read-only overlay, no volume,
-no secret and no socket.
+API job uses that base. It gets a fresh read-only overlay, no secret
+and no socket. Diskless boots require `/data` to be absent.
 
-The bootstrap executes `/api` with no arguments and only `GOMAXPROCS=1`
-in its environment. The job checks its identity, pipes, filter, capability
+The bootstrap executes `/api` with only `GOMAXPROCS=1` in its environment.
+Only the prepared checkout test passes an argument, either `api:create`
+or `api:resume`. The job checks its identity, pipes, filter, capability
 bounds and mount flags. PID 1 checks the running executable against the
 file in the job root. This fixture cannot run user-supplied images.
 
@@ -243,8 +258,8 @@ return the expected reply within one second. Only then does guest
 init publish the two client slots. This checks readiness once at
 startup. It provides no ongoing health status.
 
-The startup check and each client exchange have a separate request
-pipe for one 32-character hexadecimal token and a response pipe for
+In the diskless tests, the startup check and each client exchange
+have a separate request pipe for one 32-character hexadecimal token and a response pipe for
 `api:` followed by that token. The job reads the label from its
 read-only image. Both ends check the frame and require EOF. The
 supervisor closes that pair on cancellation or after one second.

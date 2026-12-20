@@ -9,6 +9,19 @@ type probeEnds [3]struct {
 // StartProbe reserves two client exchanges and a startup check.
 // No volume, secret, socket or caller-selected file is available to the job.
 func (s *Supervisor) StartProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
+	return s.startProbe(budget, ready, "api", NoVolume)
+}
+
+// StartCheckoutProbe grants only volume A on the prepared branch's private disk.
+func (s *Supervisor) StartCheckoutProbe(budget Budget, ready *os.File, fresh bool) (*Child, *[3]*Probe, error) {
+	mode := "api:resume"
+	if fresh {
+		mode = "api:create"
+	}
+	return s.startProbe(budget, ready, mode, VolumeA)
+}
+
+func (s *Supervisor) startProbe(budget Budget, ready *os.File, mode string, volume Volume) (*Child, *[3]*Probe, error) {
 	var ends probeEnds
 	var probes [3]*Probe
 	var child *Child
@@ -39,7 +52,8 @@ func (s *Supervisor) StartProbe(budget Budget, ready *os.File) (*Child, *[3]*Pro
 		ends[i].output = output
 		probes[i] = &Probe{request: send, response: receive}
 	}
-	child, err := s.start("api", budget, ready, NoVolume, nil, &ends)
+	probes[1].previous = mode == "api:resume"
+	child, err := s.start(mode, budget, ready, volume, nil, &ends)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -67,9 +67,6 @@ func (r *jobRoot) attach(v Volume) (uint32, error) {
 		return 0, fmt.Errorf("unexpected volume metadata for %s", dir)
 	}
 	target := r.path() + "/data"
-	if err := os.Mkdir(target, 0755); err != nil {
-		return 0, err
-	}
 	if err := syscall.Mount(fmt.Sprintf("/proc/self/fd/%d", fd), target, "", syscall.MS_BIND, ""); err != nil {
 		return 0, err
 	}

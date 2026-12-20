@@ -78,7 +78,13 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Vo
 func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (*Child, error) {
 	// The fixture splits disk phases at the first colon. Never let a
 	// suffixed mode select the API job without its dedicated pipes.
-	if strings.HasPrefix(mode, "api:") || (mode == "api") != (ends != nil) {
+	if ends != nil {
+		diskless := mode == "api" && volume == NoVolume
+		checkout := (mode == "api:create" || mode == "api:resume") && volume == VolumeA
+		if (!diskless && !checkout) || secret != nil {
+			return nil, syscall.EINVAL
+		}
+	} else if mode == "api" || strings.HasPrefix(mode, "api:") {
 		return nil, syscall.EINVAL
 	}
 	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
@@ -148,7 +154,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 		return 0, err
 	}
 	defer null.Close()
-	if err := c.fs.mount(ends != nil); err != nil {
+	if err := c.fs.mount(ends != nil, volume != NoVolume); err != nil {
 		return 0, err
 	}
 	if volume != NoVolume {

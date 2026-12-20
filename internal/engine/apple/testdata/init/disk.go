@@ -39,7 +39,7 @@ func exerciseDisk(phase string) {
 		check(guest.VolumeB.Create())
 		syncDir("/volumes")
 	}
-	volumeLimits(phase == "interrupt")
+	volumeLimits(phase == "interrupt", "/volumes/a", "/volumes/b")
 }
 
 // Only unprivileged children read or write the application data.
@@ -148,6 +148,7 @@ func checkoutDisk(phase string, generation uint64) {
 		if generation != 3 {
 			panic("wrong initial generation")
 		}
+		check(guest.VolumeA.Create())
 		check(os.Mkdir(dir, 0700))
 		syncDir("/volumes")
 	case "checkout-recover":
@@ -163,6 +164,7 @@ func checkoutDisk(phase string, generation uint64) {
 	default:
 		panic("unexpected checkout phase")
 	}
+	volumeLimits(phase == "checkout-interrupt", "/volumes/a")
 	stage(dir, record(generation))
 	commit(dir)
 }

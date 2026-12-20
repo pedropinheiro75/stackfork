@@ -173,12 +173,7 @@ func main() {
 	} else if !os.IsNotExist(err) {
 		check(err)
 	}
-	// The checkout disk belongs to PID 1. Jobs keep the diskless profile.
-	jobPhase := string(phase)
-	if checkout {
-		jobPhase = ""
-	}
-	graceful, forced := exercise(supervisor, budget, jobPhase, projects, request, job)
+	graceful, forced := exercise(supervisor, budget, string(phase), projects, request, job)
 	if c == nil {
 		c = acceptHost()
 	}

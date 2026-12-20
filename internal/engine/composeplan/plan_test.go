@@ -48,7 +48,7 @@ func TestIsolated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Service{Name: "api", Image: "local.invalid/api@sha256:aba205b64ebcc330c887fbb76ca9104dc456092cb4e4b2d540a6993dc6c6eaa9", Target: 18080, Budget: one}
+	want := Service{Name: "api", Image: "local.invalid/api@sha256:2c6e8302bef6cb73761378e2313f0b311adcbc6f9a1121645d4d729b54294d17", Target: 18080, Budget: one}
 	if plan.Project != model["name"] || !reflect.DeepEqual(plan.Services, []Service{want}) {
 		t.Fatal(plan)
 	}

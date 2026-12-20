@@ -31,6 +31,8 @@ import (
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
 	hostname, other string
+	written         string
+	previous        string
 	inventory       *launchInventory
 	budget          guest.Budget
 	host            *session.Host
@@ -154,6 +156,10 @@ func (g *readiness) dispatch(ctx context.Context, route forward.Route, c net.Con
 }
 
 func (g *readiness) get(ctx context.Context, host, path string) int {
+	return g.getValue(ctx, host, path, "")
+}
+
+func (g *readiness) getValue(ctx context.Context, host, path, previous string) int {
 	label := "second:"
 	if host == firstHost {
 		label = "first:"
@@ -194,7 +200,11 @@ func (g *readiness) get(ctx context.Context, host, path string) int {
 			return closedAfterPrefix
 		}
 		body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
-		if err != nil || string(body) != label+strings.TrimPrefix(path, g.path) {
+		want := label + token
+		if previous != "" {
+			want += ":" + previous
+		}
+		if err != nil || string(body) != want {
 			return -1
 		}
 	}
@@ -235,17 +245,19 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 		return
 	}
 	g.started = time.Now()
-	get := func() { g.results <- g.get(ctx, g.hostname, path()) }
+	// Keep the expected value on the host. Each GET carries a fresh token.
+	first := path()
+	g.written = strings.TrimPrefix(first, g.path)
 	if g.mode == probe.UploadClose {
 		go func() { g.results <- g.abortUpload(ctx, path()) }()
 	} else {
-		go get()
+		go func() { g.results <- g.get(ctx, g.hostname, first) }()
 	}
 	select {
 	case <-g.wake:
 		// On a restored disk, wait for the first reply before sending the second probe.
 		if !g.warmProbe {
-			go get()
+			go func() { g.results <- g.getValue(ctx, g.hostname, path(), g.previous) }()
 		}
 	case code := <-g.results:
 		t.Fatalf("response before launch: %d", code)
@@ -307,7 +319,7 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 		cold := time.Since(g.started)
 		path := g.probePath()
 		start := time.Now()
-		if code := g.get(ctx, g.hostname, path); code != http.StatusOK {
+		if code := g.getValue(ctx, g.hostname, path, g.previous); code != http.StatusOK {
 			t.Fatal("unexpected warm API response", code)
 		}
 		t.Logf("generation %d, first reply %s, warm reply %s", g.route.Generation, cold, time.Since(start))
@@ -433,6 +445,12 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			transport: transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
+		if phase != "" && prior != nil {
+			g.previous = prior.written
+			if len(g.previous) != 32 {
+				t.Fatal("missing previous checkout value")
+			}
+		}
 		before, stop := context.WithTimeout(t.Context(), 3*time.Second)
 		initial := g.get(before, g.hostname, g.path+strings.Repeat("0", 32))
 		stop()
@@ -460,13 +478,17 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		if mode == stopPending {
 			g.stopPending(t)
 		} else {
+			var checkBackup func()
 			if phase == "checkout-restore" {
-				profile.disk = restoreCheckout(t, profile.disk)
+				profile.disk, checkBackup = restoreCheckout(t, profile.disk)
 			}
 			if phase != "" {
 				t.Log(phase)
 			}
 			runGuest(t, generation == 1, profile.disk, phase, g)
+			if checkBackup != nil {
+				checkBackup()
+			}
 			current := g.connection.Load()
 			if prior != nil && (current.boot == prior.connection.Load().boot || prior.connection.Load().boot.Allows(relayRoute(prior.route))) {
 				t.Fatal("stale boot")

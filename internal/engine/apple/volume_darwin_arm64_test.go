@@ -111,7 +111,7 @@ func runVolumeRecovery(t *testing.T, disk string) {
 }
 
 // The recovery guest has unmounted its disk and the launcher has exited.
-func restoreCheckout(t *testing.T, disk string) string {
+func restoreCheckout(t *testing.T, disk string) (string, func()) {
 	t.Helper()
 	pin, err := recovery.InspectDisk(t.Context(), disk)
 	if err != nil {
@@ -128,5 +128,12 @@ func restoreCheckout(t *testing.T, disk string) string {
 	if got, err := recovery.InspectDisk(t.Context(), restored); err != nil || got != pin {
 		t.Fatal("restored checkout disk changed", err)
 	}
-	return restored
+	return restored, func() {
+		t.Helper()
+		for _, path := range []string{disk, backup} {
+			if got, err := recovery.InspectDisk(t.Context(), path); err != nil || got != pin {
+				t.Fatal("restored checkout changed the original disk or backup", err)
+			}
+		}
+	}
 }
