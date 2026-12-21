@@ -41,8 +41,9 @@ type readiness struct {
 	connection      atomic.Pointer[powerConn]
 	warmProbe       bool
 	readWake        bool
-	stalePath       string
+	stalePaths      []string
 	partialWrite    bool
+	interruptWake   bool
 	suspend         bool
 	loseAPI         bool
 	changed         atomic.Bool
@@ -333,8 +334,13 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 		cold := time.Since(g.started)
 		g.launch.checkOne(t, ctx, nil)
 		// Exercise the old path while this boot is ready to serve.
-		if code := g.get(ctx, g.hostname, g.stalePath); code != http.StatusBadGateway || g.admitted.Load() != 1 {
-			t.Fatal("accepted the previous launch path", code)
+		for _, path := range g.stalePaths {
+			if code := g.get(ctx, g.hostname, path); code != http.StatusBadGateway || g.admitted.Load() != 1 {
+				t.Fatal("accepted a previous launch path", code)
+			}
+		}
+		if len(g.stalePaths) == 2 && g.get(ctx, firstHost, g.probePath()) != http.StatusBadGateway {
+			t.Fatal("stopped peer answered during retry")
 		}
 		times := make([]time.Duration, g.seriesRequests()-1)
 		for i := range times {
@@ -399,6 +405,7 @@ const (
 	noFault firstBootFault = iota
 	suspendHost
 	loseAPI
+	interruptWake
 )
 
 func TestAPILoss(t *testing.T) { runScenario(t, probe.Normal, loseAPI) }
@@ -432,6 +439,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		phases = []string{""}
 		if profile.disk != "" {
 			phases[0] = "checkout-shared"
+			if fault == interruptWake {
+				phases = []string{"checkout-fail", "checkout-retry"}
+			}
 		}
 	} else if profile.disk != "" {
 		phases = []string{"checkout-interrupt", "checkout-recover", "checkout-restore", "checkout-wake"}
@@ -480,15 +490,22 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 	var checkBackup func()
 	for i, phase := range phases {
 		generation := uint64(i + 1)
-		g := &readiness{primaryPort: port, mode: mode, budget: budget, host: &host,
+		// The peer was stopped explicitly. Retry only the failed API.
+		bootMode := mode
+		if phase == "checkout-retry" {
+			bootMode = probe.Normal
+		}
+		readWake := phase == "checkout-wake" || phase == "checkout-retry"
+		g := &readiness{primaryPort: port, mode: bootMode, budget: budget, host: &host,
 			hostname: profile.hostname, other: profile.other,
-			warmProbe:    phase == "checkout-restore" || phase == "checkout-wake",
-			readWake:     phase == "checkout-wake",
-			partialWrite: profile.partialWrite && (phase == "checkout-interrupt" || phase == "checkout-recover"),
-			suspend:      fault == suspendHost && generation == 1,
-			loseAPI:      fault == loseAPI && generation == 1,
-			route:        forward.Route{Service: service, Generation: generation},
-			transport:    transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
+			warmProbe:     phase == "checkout-restore" || readWake,
+			readWake:      readWake,
+			interruptWake: phase == "checkout-fail",
+			partialWrite:  profile.partialWrite && (phase == "checkout-interrupt" || phase == "checkout-recover"),
+			suspend:       fault == suspendHost && generation == 1,
+			loseAPI:       fault == loseAPI && generation == 1,
+			route:         forward.Route{Service: service, Generation: generation},
+			transport:     transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
 		if mode == probe.SleepSeries && prior != nil {
@@ -502,20 +519,24 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		}
 		before, stop := context.WithTimeout(t.Context(), 3*time.Second)
 		initial := g.get(before, g.hostname, g.path+strings.Repeat("0", 32))
+		if phase == "checkout-retry" && g.get(before, firstHost, g.probePath()) != http.StatusBadGateway {
+			stop()
+			t.Fatal("stopped peer answered before retry")
+		}
 		stop()
 		if initial != http.StatusBadGateway {
 			t.Fatal("unpublished service answered", initial)
 		}
 		if dir != "" {
 			g.prepareLaunch(t, dir, saved, peer)
-			if mode == probe.Normal || phase == "checkout-shared" {
+			if g.mode == probe.Normal || (g.mode == probe.SharedWake && profile.disk != "") {
 				g.inventory = &launchInventory{plan: profile.plan}
 				if prior != nil {
 					g.inventory.previous = prior.inventory
 				}
 			}
 		}
-		if first != nil {
+		if probe.Shared(g.mode) {
 			g.startPair(t, first)
 			if probe.Retires(g.mode) {
 				g.startPeer(t, peer, generation == 1)
@@ -530,14 +551,19 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			if phase == "checkout-restore" {
 				profile.disk, checkBackup = restoreCheckout(t, profile.disk)
 			}
-			if g.warmProbe {
-				g.stalePath = prior.path + prior.written
+			if phase == "checkout-retry" {
+				if len(prior.stalePaths) != 2 {
+					t.Fatal("missing interrupted launch paths")
+				}
+				g.stalePaths = prior.stalePaths
+			} else if g.warmProbe {
+				g.stalePaths = []string{prior.path + prior.written}
 			}
 			if phase != "" {
 				t.Log(phase)
 			}
-			runGuest(t, generation == 1 && mode != probe.SharedWake, profile.disk, phase, g)
-			if mode == probe.SharedWake {
+			runGuest(t, generation == 1 && g.mode != probe.SharedWake, profile.disk, phase, g)
+			if g.mode == probe.SharedWake {
 				g = g.replacement
 			}
 			if checkBackup != nil {
@@ -569,7 +595,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 				peer.Phase = recovery.Stopped
 			}
 			saved = g.launch.expected
-			if i+1 < len(phases) && mode != stopPending {
+			if phase == "checkout-fail" {
+				saved = retryAfterExit(t, dir, saved, peer)
+			} else if i+1 < len(phases) && mode != stopPending {
 				saved.Phase = recovery.Sleeping
 			} else {
 				saved.Phase = recovery.Stopped

@@ -147,8 +147,9 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	second := "forced"
 	startProbe := s.StartProbe
 	checkout := job != nil && phase != ""
-	sharedDisk := phase == "checkout-shared"
-	readWake := phase == "checkout-wake"
+	interrupt := phase == "checkout-fail"
+	sharedDisk := phase == "checkout-shared" || interrupt
+	readWake := phase == "checkout-wake" || phase == "checkout-retry"
 	if job != nil {
 		second = "api"
 	}
@@ -237,6 +238,11 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 				if _, err := os.Lstat("/volumes/a/pending"); !os.IsNotExist(err) {
 					panic("pending write survived API startup")
 				}
+			}
+			if interrupt && readWake {
+				// Leave the replacement waiting for its readiness challenge.
+				// The supervisor will kill it with all three pairs private.
+				return c
 			}
 			// A ready byte alone cannot prove the program can read its
 			// label and serve requests. Keep both client slots private

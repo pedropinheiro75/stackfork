@@ -33,7 +33,7 @@ Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
 Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
 root, run `.harness/check.sh --engine-checkout`. Expect `main`, `topic`
 and `interrupted-write` to pass with four boots each. The separate
-`shared-wake` case uses one boot.
+`shared-wake` case uses one boot and `interrupted-wake` uses two.
 
 The test builds Stackfork and runs `prepare --random-ports` on two branches
 of a temporary Git repository, one at a time. The CLI uses a private home
@@ -122,6 +122,20 @@ time and change time without reading the application data.
 The old inventory view must refuse reads while the API sleeps. The new
 view must reject the previous ID, and manual stop must withdraw the new
 view too. The peer service keeps answering as in the diskless test.
+
+In `interrupted-wake`, guest init kills the replacement after the
+startup byte and before the readiness challenge. Both client pipes
+stay private. The waiting GET must return 502. The old and interrupted
+inventory views must return 503. The peer keeps answering until the
+host stops it.
+
+After the VM exits, the host reopens the journal and checks that
+generation 4 still says `Starting`. The test returns that exact record
+to sleep. A new GET starts generation 5 in a fresh VM on the same disk.
+It must read the last confirmed value, reject both earlier URLs and the
+old ID, and leave the peer stopped. The test ends with a manual stop. This exercises an
+explicit retry after a job failure. It does not simulate host power loss
+or add an automatic restart policy.
 
 The relay keeps its fixed test identity. If the source pin fails, check
 the sample and its image pin before updating the expected digest in the
@@ -358,7 +372,11 @@ authenticated connection and two loopback hostnames.
 
 1. The first GET starts the VM and reaches the isolated API. The host
    saves sleep and drains the primary port. Guest init kills and reaps
-   the API, removes its mounts and releases its budget.
+   the API, removes its mounts and releases its budget. The host polls
+   status during sleep and manual stop. Guest init handles status in
+   the same loop as job changes and requires a sample after each reap
+   before acknowledging retirement. Each sample must show one or two
+   running jobs and nonzero memory usage.
 2. The peer answers before sleep, after cleanup but before the sleep
    acknowledgement, and while the API is asleep. Its HTTP service runs
    in guest init in a separate network namespace.

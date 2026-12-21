@@ -144,7 +144,7 @@ func checkoutDisk(phase string, generation uint64) func() {
 	record := func(n uint64) string { return string(binary.BigEndian.AppendUint64(marker, n)) }
 	// The host journal starts stopped at 1 and sleeps at 2 before the first URL.
 	switch phase {
-	case "checkout-interrupt", "checkout-shared":
+	case "checkout-interrupt", "checkout-shared", "checkout-fail":
 		if generation != 3 {
 			panic("wrong initial generation")
 		}
@@ -156,7 +156,7 @@ func checkoutDisk(phase string, generation uint64) func() {
 			panic("wrong recovery generation")
 		}
 		expect(dir+"/value", record(3))
-	case "checkout-restore":
+	case "checkout-restore", "checkout-retry":
 		if generation != 5 {
 			panic("wrong restore generation")
 		}
@@ -169,10 +169,11 @@ func checkoutDisk(phase string, generation uint64) func() {
 	default:
 		panic("unexpected checkout phase")
 	}
-	volumeLimits(phase == "checkout-interrupt" || phase == "checkout-shared", "/volumes/a")
+	shared := phase == "checkout-shared" || phase == "checkout-fail"
+	volumeLimits(phase == "checkout-interrupt" || shared, "/volumes/a")
 	stage(dir, record(generation))
 	commit(dir)
-	if phase != "checkout-shared" {
+	if !shared {
 		return nil
 	}
 	// The second launch reuses this mounted disk without a new boot image.

@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"runtime"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -94,9 +93,10 @@ func main() {
 	var launch probe.Launch
 	var relayKey [32]byte
 	var projects *projectStore
-	readWake := string(phase) == "checkout-wake"
+	readWake := string(phase) == "checkout-wake" || string(phase) == "checkout-retry"
 	serial := string(phase) == "checkout-restore" || readWake
-	sharedDisk := string(phase) == "checkout-shared"
+	interruptWake := string(phase) == "checkout-fail"
+	sharedDisk := string(phase) == "checkout-shared" || interruptWake
 	checkout := sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
 	var savedValue os.FileInfo
 	var advanceDisk func()
@@ -193,9 +193,7 @@ func main() {
 	if c == nil {
 		c = acceptHost()
 	}
-	var transitions chan transition
-	var current atomic.Int32
-	current.Store(int32(forced.PID))
+	var transitions chan *transition
 	var stream control.Stream = c
 	var respond func(context.Context) error
 	if app != nil {
@@ -205,7 +203,7 @@ func main() {
 			open := relay.OpenProjects
 			if app.mode == probe.SharedWake {
 				open = relay.OpenProjectCycle
-				transitions = make(chan transition)
+				transitions = make(chan *transition)
 			} else if probe.Series(app.mode) {
 				open = relay.OpenProjectSeries
 			}
@@ -231,8 +229,9 @@ func main() {
 			respond = func(ctx context.Context) error { return app.respond(ctx, link, route) }
 		}
 	}
-	var running atomic.Uint32
-	running.Store(uint32(supervisor.Running()))
+	// The control stream is serial. Only the supervisor can observe a
+	// live PID and count without racing the kill, reap or replacement.
+	status := make(chan chan control.Status)
 	result := make(chan error, 1)
 	go func() {
 		var replies chan error
@@ -259,19 +258,9 @@ func main() {
 					return control.Status{}
 				}
 			}
-			var info syscall.Sysinfo_t
-			count := running.Load()
-			pid := current.Load()
-			if transitions != nil && ((pid == 0) != (count == 1)) {
-				return control.Status{}
-			}
-			if job != nil && !(loseAPI != nil && count == 1) && pid != 0 && !apiExecutable(int(pid)) {
-				return control.Status{}
-			}
-			if syscall.Sysinfo(&info) != nil {
-				return control.Status{}
-			}
-			return control.Status{Running: count, MemoryBytes: (info.Totalram - info.Freeram) * uint64(info.Unit)}
+			reply := make(chan control.Status)
+			status <- reply
+			return <-reply
 		})
 		cancel()
 		if app != nil {
@@ -284,9 +273,27 @@ func main() {
 		result <- err
 	}()
 	var previousNS *os.File
-	killSent := false
+	apiRunning := job != nil
+	var retired *transition
 	for {
 		select {
+		case reply := <-status:
+			if apiRunning && !apiExecutable(forced.PID) {
+				panic("missing API at status")
+			}
+			var info syscall.Sysinfo_t
+			check(syscall.Sysinfo(&info))
+			reply <- control.Status{
+				Running:     uint32(supervisor.Running()),
+				MemoryBytes: (info.Totalram - info.Freeram) * uint64(info.Unit),
+			}
+			// Require a sample after cleanup before acknowledging sleep
+			// or stop, even when the host and guest run at different speeds.
+			if retired != nil {
+				retired.sampled = true
+				close(retired.done)
+				retired = nil
+			}
 		case change := <-transitions:
 			if change.wake {
 				if supervisor.Running() != 1 {
@@ -315,7 +322,13 @@ func main() {
 					assertLease(supervisor, budget)
 				}
 				assertPeers(graceful, forced)
-				current.Store(int32(forced.PID))
+				if interruptWake {
+					retireAPI(supervisor, forced, job, true)
+					change.interrupted = true
+				} else {
+					apiRunning = true
+				}
+				close(change.done)
 			} else {
 				resumed := sharedDisk && savedValue != nil
 				if sharedDisk && !resumed {
@@ -327,28 +340,21 @@ func main() {
 					check(e)
 				}
 				retireAPI(supervisor, forced, job, resumed)
-				current.Store(0)
+				apiRunning = false
+				retired = change
 			}
-			running.Store(uint32(supervisor.Running()))
-			close(change.done)
 		case <-loseAPI:
-			// Only this loop reaps children. The PID still belongs to the API.
-			if supervisor.Running() != 2 {
-				panic("job exited before API loss")
-			}
-			check(syscall.Kill(forced.PID, syscall.SIGKILL))
-			killSent = true
+			killAPI(supervisor, forced)
+			apiRunning = false
 		case <-supervisor.Changed():
+			before := supervisor.Running()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			_, err := supervisor.Reap(ctx)
 			cancel()
 			check(err)
-			if loseAPI != nil && supervisor.Running() != 2 {
-				if !killSent || supervisor.Running() != 1 || forced.Status.Signal() != syscall.SIGKILL {
-					panic("unexpected job exit")
-				}
+			if job != nil && supervisor.Running() != before {
+				panic("unexpected job exit")
 			}
-			running.Store(uint32(supervisor.Running()))
 		case err := <-result:
 			if string(phase) == "interrupt" || string(phase) == "checkout-interrupt" {
 				if !errors.Is(err, io.EOF) {
