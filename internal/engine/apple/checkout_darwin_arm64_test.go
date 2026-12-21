@@ -159,6 +159,11 @@ func TestPreparedCheckouts(t *testing.T) {
 		run(branch, false)
 		if i == 0 {
 			run("interrupted-write", true)
+			t.Run("shared-wake", func(t *testing.T) {
+				runProfile(t, probe.SharedWake, noFault, coldProfile{
+					plan: plan, hostname: m.Hostname, other: branches[1-i] + ".localhost", disk: newDisk(t),
+				})
+			})
 		}
 	}
 }

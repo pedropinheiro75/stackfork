@@ -147,21 +147,22 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	second := "forced"
 	startProbe := s.StartProbe
 	checkout := job != nil && phase != ""
+	sharedDisk := phase == "checkout-shared"
 	readWake := phase == "checkout-wake"
 	if job != nil {
 		second = "api"
 	}
 	if checkout {
-		if phase != "checkout-interrupt" && phase != "checkout-recover" && phase != "checkout-restore" && !readWake {
+		if phase != "checkout-interrupt" && phase != "checkout-recover" && phase != "checkout-restore" && !readWake && !sharedDisk {
 			panic("unexpected API disk")
 		}
-		fresh := phase == "checkout-interrupt"
+		fresh := phase == "checkout-interrupt" || sharedDisk
 		restored := phase == "checkout-restore" || readWake
 		startProbe = func(b guest.Budget, w *os.File) (*guest.Child, *[3]*guest.Probe, error) {
 			if restored {
 				return s.StartRestoredProbe(b, w)
 			}
-			return s.StartCheckoutProbe(b, w, fresh)
+			return s.StartCheckoutProbe(b, w, fresh && !readWake)
 		}
 		if marker, err := os.ReadFile("/partial-write"); err == nil {
 			check(os.Remove("/partial-write"))
@@ -417,9 +418,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		panic("lost supervisor mounts")
 	}
 	if checkout {
-		if _, err := s.Start("forced", budget, os.Stdout, guest.VolumeA); !errors.Is(err, syscall.EWOULDBLOCK) {
-			panic("missing exclusive API lease")
-		}
+		assertLease(s, budget)
 	}
 	if phase != "" {
 		for _, volume := range []guest.Volume{guest.VolumeA, guest.VolumeB} {
@@ -470,10 +469,27 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	if s.Running() != 2 || over.OOMKills == 0 || over.Status.Signal() != syscall.SIGKILL {
 		panic("unexpected pressure result")
 	}
+	if sharedDisk {
+		return a, b, func() *guest.Child {
+			// Resume uses the same owner. Publish only its one-shot read pipe.
+			readWake = true
+			return start("api")
+		}
+	}
 	if job == nil || checkout {
 		return a, b, nil
 	}
 	return a, b, func() *guest.Child { return start("api") }
+}
+
+func assertLease(s *guest.Supervisor, budget guest.Budget) {
+	if _, err := s.Start("forced", budget, os.Stdout, guest.VolumeA); !errors.Is(err, syscall.EWOULDBLOCK) {
+		panic("missing exclusive API lease")
+	}
+}
+
+func userNS(child *guest.Child) string {
+	return fmt.Sprintf("/proc/%d/ns/user", child.PID)
 }
 
 func assertPeers(a, b *guest.Child) {

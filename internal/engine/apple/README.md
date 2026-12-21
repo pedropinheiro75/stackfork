@@ -32,7 +32,8 @@ directory behind. This delivery method is suitable for disposable tests only.
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
 Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
 root, run `.harness/check.sh --engine-checkout`. Expect `main`, `topic`
-and `interrupted-write` to pass with four boots each.
+and `interrupted-write` to pass with four boots each. The separate
+`shared-wake` case uses one boot.
 
 The test builds Stackfork and runs `prepare --random-ports` on two branches
 of a temporary Git repository, one at a time. The CLI uses a private home
@@ -108,6 +109,19 @@ accept another write. The restored API must return that newer value.
 Recovery requires a valid committed value. If the first write never reached
 rename, the API refuses to start. The test does not cover a stop between
 rename and acknowledgement or a power loss on the host.
+
+The `shared-wake` case uses the prepared main checkout and a fresh
+disk. The first API process commits the first GET token. Guest init
+reaps it and waits for another URL request before launching its
+replacement. The new job must have a different PID and user namespace.
+It keeps the volume owner and must again hold the only lease.
+Guest init closes the write pipe before publishing the read pipe.
+The new GET carries a fresh token. Its reply must include the first
+token. After stop, guest init checks the file size, inode, modification
+time and change time without reading the application data.
+The old inventory view must refuse reads while the API sleeps. The new
+view must reject the previous ID, and manual stop must withdraw the new
+view too. The peer service keeps answering as in the diskless test.
 
 The relay keeps its fixed test identity. If the source pin fails, check
 the sample and its image pin before updating the expected digest in the

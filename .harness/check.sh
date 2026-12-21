@@ -81,7 +81,7 @@ case ${1:-} in
     if [ "$1" = --engine-checkout ]; then
       require docker
       require docker-compose
-      run_cases 'TestPreparedCheckouts TestPreparedCheckouts/main TestPreparedCheckouts/topic TestPreparedCheckouts/interrupted-write' \
+      run_cases 'TestPreparedCheckouts TestPreparedCheckouts/main TestPreparedCheckouts/topic TestPreparedCheckouts/interrupted-write TestPreparedCheckouts/shared-wake' \
         -race -tags enginevm,enginecli \
         -run '^TestPreparedCheckouts$' ./internal/engine/apple
     else

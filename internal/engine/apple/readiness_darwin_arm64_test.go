@@ -240,7 +240,11 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 			host = g.hostname
 		}
 		g.started = time.Now()
-		go func() { g.results <- g.get(ctx, host, path()) }()
+		first := path()
+		if g.mode == probe.SharedWake && g.inventory != nil {
+			g.written = strings.TrimPrefix(first, g.path)
+		}
+		go func() { g.results <- g.get(ctx, host, first) }()
 		select {
 		case <-g.wake:
 		case code := <-g.results:
@@ -426,6 +430,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 	phases := []string{"", ""}
 	if mode == probe.SharedWake {
 		phases = []string{""}
+		if profile.disk != "" {
+			phases[0] = "checkout-shared"
+		}
 	} else if profile.disk != "" {
 		phases = []string{"checkout-interrupt", "checkout-recover", "checkout-restore", "checkout-wake"}
 	}
@@ -501,7 +508,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		}
 		if dir != "" {
 			g.prepareLaunch(t, dir, saved, peer)
-			if mode == probe.Normal {
+			if mode == probe.Normal || phase == "checkout-shared" {
 				g.inventory = &launchInventory{plan: profile.plan}
 				if prior != nil {
 					g.inventory.previous = prior.inventory
