@@ -195,6 +195,14 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		if err != nil {
 			return err
 		}
+		if g.idle != nil {
+			close(g.idle.held)
+			select {
+			case <-g.idle.release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 		return err
 	})
@@ -212,6 +220,12 @@ func (g *readiness) finishLaunch(t *testing.T, ctx context.Context, sleep bool) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	g.checkRetiredLaunch(t, ctx)
+}
+
+func (g *readiness) checkRetiredLaunch(t *testing.T, ctx context.Context) {
+	t.Helper()
+	l := g.launch
 	select {
 	case <-l.gate.Done():
 	default:

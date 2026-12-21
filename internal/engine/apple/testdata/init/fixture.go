@@ -143,7 +143,7 @@ func assertEmpty() {
 	}
 }
 
-func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error, job *apiSlots) (*guest.Child, *guest.Child, func() *guest.Child) {
+func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error, job *apiSlots, peer chan *guest.Probe) (*guest.Child, *guest.Child, func() *guest.Child) {
 	second := "forced"
 	startProbe := s.StartProbe
 	checkout := job != nil && phase != ""
@@ -219,6 +219,8 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 				assertCleared(value)
 				return launchErr
 			})
+		} else if mode == "api:peer" {
+			c, pipes, err = s.StartPeerProbe(budget, w)
 		} else if mode == "api" {
 			c, pipes, err = startProbe(budget, w)
 		} else {
@@ -233,13 +235,13 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		if b[0] != 1 {
 			panic("guest not ready")
 		}
-		if mode == "api" {
-			if checkout {
+		if pipes != nil {
+			if mode == "api" && checkout {
 				if _, err := os.Lstat("/volumes/a/pending"); !os.IsNotExist(err) {
 					panic("pending write survived API startup")
 				}
 			}
-			if interrupt && readWake {
+			if mode == "api" && interrupt && readWake {
 				// Leave the replacement waiting for its readiness challenge.
 				// The supervisor will kill it with all three pairs private.
 				return c
@@ -256,14 +258,16 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 			if _, err := pipes[2].Exchange(context.Background(), token); !errors.Is(err, os.ErrClosed) {
 				panic("reused API readiness pipes")
 			}
+			if mode == "api:peer" {
+				// The peer owns no volume and receives only read requests.
+				closeWriteProbe(pipes[0])
+				peer <- pipes[1]
+				return c
+			}
 			for i := range job {
 				if readWake && i == 0 {
 					// Close the write pipe without ever publishing it.
-					canceled, cancel := context.WithCancel(context.Background())
-					cancel()
-					if _, err := pipes[i].Exchange(canceled, ""); err != context.Canceled {
-						panic("write pipe remained active")
-					}
+					closeWriteProbe(pipes[i])
 					continue
 				}
 				job[i] <- pipes[i]
@@ -391,7 +395,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		panic("unexpected stale mount admission")
 	}
 	if job != nil {
-		for _, mode := range []string{"api", "api:verify", "api:create", "api:partial", "api:resume", "api:restore"} {
+		for _, mode := range []string{"api", "api:peer", "api:verify", "api:create", "api:partial", "api:resume", "api:restore"} {
 			if _, err := s.Start(mode, budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
 				panic("API job without pipes")
 			}
@@ -475,6 +479,19 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	if s.Running() != 2 || over.OOMKills == 0 || over.Status.Signal() != syscall.SIGKILL {
 		panic("unexpected pressure result")
 	}
+	if peer != nil {
+		// The job that received the marker must release its root and
+		// budget before the diskless peer can replace it.
+		signalAndReap(s, a, syscall.SIGTERM)
+		if !a.Status.Exited() || a.Status.ExitStatus() != 23 {
+			panic("marker job failed to exit")
+		}
+		a = start("api:peer")
+		if !apiExecutable(a.PID) || s.Running() != 2 {
+			panic("missing peer application")
+		}
+		assertPeers(a, b)
+	}
 	if sharedDisk {
 		return a, b, func() *guest.Child {
 			// Resume uses the same owner. Publish only its one-shot read pipe.
@@ -486,6 +503,14 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		return a, b, nil
 	}
 	return a, b, func() *guest.Child { return start("api") }
+}
+
+func closeWriteProbe(p *guest.Probe) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := p.Exchange(ctx, ""); err != context.Canceled {
+		panic("write pipe remained active")
+	}
 }
 
 func assertLease(s *guest.Supervisor, budget guest.Budget) {

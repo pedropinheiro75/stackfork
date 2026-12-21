@@ -1,5 +1,5 @@
 // The trusted API fixture runs as PID 1 in a private job root.
-// Only a restored checkout can reuse its read-only request pipes.
+// The peer and restored checkout have bounded read-only exchanges.
 package main
 
 import (
@@ -28,10 +28,11 @@ func pipe(fd uintptr, direction uintptr) {
 
 func main() {
 	require(os.Args[0] == "/api")
-	checkout := len(os.Args) == 2
+	peer := len(os.Args) == 2 && os.Args[1] == "api:peer"
+	checkout := len(os.Args) == 2 && !peer
 	restored := checkout && os.Args[1] == "api:restore"
 	partial := checkout && os.Args[1] == "api:partial"
-	require(len(os.Args) == 1 || (checkout && (os.Args[1] == "api:create" || partial || restored || os.Args[1] == "api:resume")))
+	require(len(os.Args) == 1 || peer || (checkout && (os.Args[1] == "api:create" || partial || restored || os.Args[1] == "api:resume")))
 	env := os.Environ()
 	require(len(env) == 1 && env[0] == "GOMAXPROCS=1")
 	require(os.Getpid() == 1 && os.Getppid() == 0 && os.Getuid() == 1001 && os.Getgid() == 1001)
@@ -89,8 +90,10 @@ func main() {
 	} else {
 		go answer(4, checkout, "")
 	}
-	if restored {
-		answerReads(previous)
+	if peer {
+		answerReads("", 5)
+	} else if restored {
+		answerReads(previous, 32)
 	} else {
 		answer(6, false, previous)
 	}
@@ -99,24 +102,24 @@ func main() {
 }
 
 // The standalone binary has no imports from the supervisor. Match
-// guest.RestoredReads and require EOF on the last frame.
-func answerReads(previous string) {
+// guest.PeerReads or guest.RestoredReads and require EOF on the last frame.
+func answerReads(previous string, count int) {
 	input, output := os.NewFile(6, "reads"), os.NewFile(7, "replies")
 	defer input.Close()
 	defer output.Close()
 	var token [32]byte
-	for i := range 32 {
+	for i := range count {
 		_, err := io.ReadFull(input, token[:])
 		if err == io.EOF {
 			return
 		}
 		require(err == nil)
-		if i == 31 {
+		if i == count-1 {
 			var extra [1]byte
 			n, err := input.Read(extra[:])
 			require(n == 0 && err == io.EOF)
 		}
-		if !reply(output, token[:], false, previous) {
+		if !reply(output, token[:], false, previous, previous == "") {
 			return
 		}
 	}
@@ -132,11 +135,11 @@ func answer(fd uintptr, save bool, previous string) {
 		require(output.Close() == nil)
 		return
 	}
-	reply(output, token, save, previous)
+	reply(output, token, save, previous, false)
 	require(output.Close() == nil)
 }
 
-func reply(output *os.File, token []byte, save bool, previous string) bool {
+func reply(output *os.File, token []byte, save bool, previous string, peer bool) bool {
 	require(len(token) == 32)
 	_, err := hex.DecodeString(string(token))
 	require(err == nil)
@@ -146,6 +149,9 @@ func reply(output *os.File, token []byte, save bool, previous string) bool {
 		storeValue(token)
 	}
 	reply := string(label) + ":" + string(token)
+	if peer {
+		reply = "peer:" + string(token)
+	}
 	if previous != "" {
 		reply += ":" + previous
 	}

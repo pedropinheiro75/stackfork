@@ -48,6 +48,3 @@ func Retires(mode byte) bool { return mode == StopProject || Series(mode) || mod
 func UsesAPI(mode byte) bool {
 	return mode == Normal || mode == TwoProjects || Series(mode) || mode == SharedWake
 }
-
-// PeerReads covers before, during and after sleep, then wake and stop.
-const PeerReads = 5

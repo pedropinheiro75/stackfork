@@ -16,14 +16,14 @@ import (
 
 // ApplicationPin covers the exact manifest, including the descriptor of
 // the fixed entry point, user and environment. Never interpret image commands.
-const ApplicationPin = "sha256:cfefb9e5e48e0d969eb95fdf56744d951dad6544e68d63c47dcb39fe577e41bd"
+const ApplicationPin = "sha256:0e223e6fb24d912a2805cf1a2837cb2d4e9ff9801095d3f1d24f147e1608ab5c"
 
 // Application retains only private copies of the two approved files.
 type Application struct {
 	program, label []byte
 }
 
-const executableSHA256 = "4b6d8be54df2929488ae9af71fd95a3c3bbcd977964c448b5484e9f8abd16b1e"
+const executableSHA256 = "5e44ad1905886b181e037d23fec798873a76a03571d99c94acaf50d10b464010"
 
 // LoadApplication accepts only the built-in test image. Supply a private
 // scratch parent outside the source blobs.

@@ -75,7 +75,15 @@ func (g *readiness) stopResponse(t *testing.T, ctx context.Context, client *cont
 	if code := g.get(ctx, firstHost, g.path+strings.Repeat("a", 32)); code != http.StatusOK {
 		t.Fatal("surviving project", code)
 	}
-	if _, err := l.store.Update(peer, recovery.Stopped); err != nil {
+	if g.mode != probe.SharedWake {
+		g.retirePeer(t, ctx)
+	}
+}
+
+func (g *readiness) retirePeer(t *testing.T, ctx context.Context) {
+	t.Helper()
+	p := g.pair
+	if _, err := g.launch.store.Update(p.peer, recovery.Stopped); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.port.Retire(ctx, p.first); err != nil {

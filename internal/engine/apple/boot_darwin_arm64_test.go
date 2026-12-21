@@ -272,6 +272,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			}
 		}
 	}
+	if gate != nil && gate.mode == probe.SharedWake {
+		gate.stopPeer(t, ctx, client)
+	}
 	if gate != nil && gate.interrupted() {
 		select {
 		case code := <-gate.results:

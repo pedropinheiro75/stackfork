@@ -30,6 +30,7 @@ var errDestination = errors.New("guest service destination denied")
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
 	job           *apiSlots
+	peer          chan *guest.Probe
 	restored      bool
 	readWake      bool
 	destination   probe.Destination
@@ -113,6 +114,21 @@ func (s *service) verify(address netip.Addr, label string) {
 			}
 			if r.RequestURI == "/ready" {
 				io.WriteString(w, label)
+				return
+			}
+			if token, ok := strings.CutPrefix(r.RequestURI, "/peer/"); ok && s.peer != nil && len(token) == 32 {
+				select {
+				case peer := <-s.peer:
+					body, err := peer.Exchange(r.Context(), token)
+					if err != nil {
+						http.Error(w, "peer failed", http.StatusBadGateway)
+						return
+					}
+					s.peer <- peer
+					w.Write(body)
+				default:
+					http.Error(w, "peer unavailable", http.StatusServiceUnavailable)
+				}
 				return
 			}
 			if path, ok := strings.CutPrefix(r.RequestURI, "/job/"); ok && s.job != nil {

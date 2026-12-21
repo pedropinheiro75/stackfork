@@ -189,7 +189,14 @@ func main() {
 	} else if !os.IsNotExist(err) {
 		check(err)
 	}
-	graceful, forced, restart := exercise(supervisor, budget, string(phase), projects, request, job)
+	var peer chan *guest.Probe
+	if app != nil && app.mode == probe.SharedWake {
+		peer = app.first.peer
+		if peer == nil {
+			panic("missing peer channel")
+		}
+	}
+	companion, forced, restart := exercise(supervisor, budget, string(phase), projects, request, job, peer)
 	if c == nil {
 		c = acceptHost()
 	}
@@ -274,10 +281,14 @@ func main() {
 	}()
 	var previousNS *os.File
 	apiRunning := job != nil
+	peerRunning := peer != nil
 	var retired *transition
 	for {
 		select {
 		case reply := <-status:
+			if peerRunning && !apiExecutable(companion.PID) {
+				panic("missing peer at status")
+			}
 			if apiRunning && !apiExecutable(forced.PID) {
 				panic("missing API at status")
 			}
@@ -295,7 +306,17 @@ func main() {
 				retired = nil
 			}
 		case change := <-transitions:
-			if change.wake {
+			if change.peer {
+				if !peerRunning || apiRunning || supervisor.Running() != 1 || !apiExecutable(companion.PID) {
+					panic("unexpected peer stop")
+				}
+				signalAndReap(supervisor, companion, syscall.SIGKILL)
+				if companion.Status.Signal() != syscall.SIGKILL {
+					panic("unexpected peer exit")
+				}
+				peerRunning = false
+				close(change.done)
+			} else if change.wake {
 				if supervisor.Running() != 1 {
 					panic("unexpected wake")
 				}
@@ -321,7 +342,7 @@ func main() {
 					}
 					assertLease(supervisor, budget)
 				}
-				assertPeers(graceful, forced)
+				assertPeers(companion, forced)
 				if interruptWake {
 					retireAPI(supervisor, forced, job, true)
 					change.interrupted = true
@@ -370,7 +391,14 @@ func main() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			check(supervisor.Shutdown(ctx, 100*time.Millisecond))
-			if !graceful.Status.Exited() || graceful.Status.ExitStatus() != 23 || forced.Status.Signal() != syscall.SIGKILL {
+			if peer != nil {
+				if peerRunning || companion.Status.Signal() != syscall.SIGKILL {
+					panic("peer survived explicit stop")
+				}
+			} else if !companion.Status.Exited() || companion.Status.ExitStatus() != 23 {
+				panic("incorrect companion status")
+			}
+			if forced.Status.Signal() != syscall.SIGKILL {
 				panic("incorrect shutdown status")
 			}
 			assertEmpty()

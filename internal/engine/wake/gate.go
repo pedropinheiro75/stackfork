@@ -27,6 +27,8 @@ type Gate struct {
 	timer       *time.Timer
 	failure     error
 	interrupted bool
+	active      int
+	last        time.Time
 }
 
 // Open checks the supervisor's trusted route against the saved owner.
@@ -103,6 +105,7 @@ func (g *Gate) Ready(r recovery.Record) error {
 		return g.failure
 	}
 	g.timer.Stop()
+	g.last = time.Now()
 	close(g.ready)
 	return nil
 }
@@ -110,11 +113,38 @@ func (g *Gate) Ready(r recovery.Record) error {
 // Dispatch waits for readiness and runs one admitted operation without
 // holding the gate lock. The operation must honor cancellation.
 func (g *Gate) Dispatch(ctx context.Context, run func(context.Context, recovery.Record) error) error {
-	g.mu.Lock()
-	unstarted := g.record.Phase == recovery.Sleeping && g.failure == nil
-	g.mu.Unlock()
-	if run == nil || unstarted {
+	return g.dispatch(ctx, run, true)
+}
+
+// Observe applies the same admission checks to inventory reads. Polling
+// must not keep a project awake. Sleep can cancel an observation.
+func (g *Gate) Observe(ctx context.Context, run func(context.Context, recovery.Record) error) error {
+	return g.dispatch(ctx, run, false)
+}
+
+func (g *Gate) dispatch(ctx context.Context, run func(context.Context, recovery.Record) error, traffic bool) error {
+	if run == nil {
 		return recovery.ErrInvalid
+	}
+	g.mu.Lock()
+	if g.record.Phase == recovery.Sleeping && g.failure == nil {
+		g.mu.Unlock()
+		return recovery.ErrInvalid
+	}
+	if traffic {
+		g.active++
+	}
+	g.mu.Unlock()
+	admitted := false
+	if traffic {
+		defer func() {
+			g.mu.Lock()
+			g.active--
+			if admitted {
+				g.last = time.Now()
+			}
+			g.mu.Unlock()
+		}()
 	}
 	select {
 	case <-ctx.Done():
@@ -148,6 +178,7 @@ func (g *Gate) Dispatch(ctx context.Context, run func(context.Context, recovery.
 	if err := request.Err(); err != nil {
 		return err
 	}
+	admitted = true
 	return run(request, r)
 }
 
@@ -166,6 +197,25 @@ func (g *Gate) Stop() error {
 		return g.failure
 	}
 	return g.finish(recovery.Stopped, context.Canceled)
+}
+
+// SleepIfIdle checks one supervisor tick. It saves sleep only for a ready
+// project with no outstanding traffic and a full quiet interval. The same
+// lock guards dispatch entry, completion and the decision to close admission.
+func (g *Gate) SleepIfIdle(quiet time.Duration) (bool, error) {
+	if quiet <= 0 {
+		return false, recovery.ErrInvalid
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failure != nil {
+		return false, g.failure
+	}
+	if g.record.Phase != recovery.Ready || g.active != 0 || time.Since(g.last) < quiet {
+		return false, nil
+	}
+	err := g.finish(recovery.Sleeping, context.Canceled)
+	return err == nil, err
 }
 
 // Sleep retires a ready launch. Open a new gate after teardown.

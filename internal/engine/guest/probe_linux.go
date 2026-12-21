@@ -12,6 +12,11 @@ func (s *Supervisor) StartProbe(budget Budget, ready *os.File) (*Child, *[3]*Pro
 	return s.startProbe(budget, ready, "api", NoVolume)
 }
 
+// StartPeerProbe gives the diskless peer a fixed number of read-only requests.
+func (s *Supervisor) StartPeerProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
+	return s.startProbe(budget, ready, "api:peer", NoVolume)
+}
+
 // StartCheckoutProbe grants only volume A on the prepared branch's private disk.
 func (s *Supervisor) StartCheckoutProbe(budget Budget, ready *os.File, fresh bool) (*Child, *[3]*Probe, error) {
 	mode := "api:resume"
@@ -63,7 +68,10 @@ func (s *Supervisor) startProbe(budget Budget, ready *os.File, mode string, volu
 		probes[i] = &Probe{request: send, response: receive}
 	}
 	probes[1].previous = mode == "api:resume" || mode == "api:restore"
-	if mode == "api:restore" {
+	if mode == "api:peer" {
+		probes[1].peer = true
+		probes[1].more = PeerReads - 1
+	} else if mode == "api:restore" {
 		probes[1].more = RestoredReads - 1
 	}
 	child, err := s.start(mode, budget, ready, volume, nil, &ends)

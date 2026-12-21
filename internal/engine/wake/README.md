@@ -20,6 +20,20 @@ the gate while it owns the route.
    A manual stop can supersede a completed sleep. A stale stop
    cannot change a newer reservation.
 
+For automatic sleep, call `SleepIfIdle` on a supervisor tick with a
+positive interval. The clock starts at readiness. Each dispatch blocks
+sleep while waiting or running. An admitted callback resets the clock
+on return, even after a client disconnect. Use `Observe` for inventory
+reads. They can be cancelled by sleep and never reset the clock. When
+the tick returns true, sleep is already saved. Drain the route and stop
+the job as for explicit sleep. Stop ticking when `Done` closes. A tick
+after sleep returns `context.Canceled`. The gate does not schedule ticks.
+
+A reservation from `Join` alone does not count as traffic. Sleep can win
+before `Dispatch` takes the lock. Refuse that request without replaying
+it. A failed attempt to save sleep closes admission, even if the store
+failed while reading the prior record.
+
 Each dispatch reads the saved record. A failed read rejects only that
 request. A different record retires the old gate. The supervisor must
 reconcile a failed write before it attempts another state change.

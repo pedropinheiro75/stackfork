@@ -52,6 +52,7 @@ type readiness struct {
 	link            *relay.Link
 	pair            *projectPair
 	launch          *launch
+	idle            *idleProbe
 	route           forward.Route
 	transport       *http.Transport
 	addr            string
@@ -169,6 +170,9 @@ func (g *readiness) getValue(ctx context.Context, host, path, previous string) i
 	label := "second:"
 	if host == firstHost {
 		label = "first:"
+		if g.mode == probe.SharedWake {
+			label = "peer:"
+		}
 	} else if probe.UsesAPI(g.mode) {
 		label = "api:"
 	}
@@ -406,6 +410,7 @@ const (
 	suspendHost
 	loseAPI
 	interruptWake
+	stopBeforeRetry
 )
 
 func TestAPILoss(t *testing.T) { runScenario(t, probe.Normal, loseAPI) }
@@ -439,7 +444,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		phases = []string{""}
 		if profile.disk != "" {
 			phases[0] = "checkout-shared"
-			if fault == interruptWake {
+			if fault == stopBeforeRetry {
+				phases[0] = "checkout-fail"
+			} else if fault == interruptWake {
 				phases = []string{"checkout-fail", "checkout-retry"}
 			}
 		}
@@ -507,6 +514,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			route:         forward.Route{Service: service, Generation: generation},
 			transport:     transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
+		}
+		if g.mode == probe.SharedWake {
+			g.idle = &idleProbe{held: make(chan struct{}), release: make(chan struct{})}
 		}
 		if mode == probe.SleepSeries && prior != nil {
 			g.mode = probe.StopSeries
@@ -596,7 +606,21 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			}
 			saved = g.launch.expected
 			if phase == "checkout-fail" {
-				saved = retryAfterExit(t, dir, saved, peer)
+				saved = settleAfterExit(t, dir, saved, peer, fault == stopBeforeRetry)
+				if fault == stopBeforeRetry {
+					if saved.Phase != recovery.Stopped || len(g.stalePaths) != 2 {
+						t.Fatal("expected manual stop and both earlier paths")
+					}
+					reopen(t, dir, saved, peer)
+					stopped, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+					defer cancel()
+					for _, path := range g.stalePaths {
+						if code := g.get(stopped, g.hostname, path); code != http.StatusBadGateway {
+							t.Fatal("stopped route answered", code)
+						}
+					}
+					return
+				}
 			} else if i+1 < len(phases) && mode != stopPending {
 				saved.Phase = recovery.Sleeping
 			} else {

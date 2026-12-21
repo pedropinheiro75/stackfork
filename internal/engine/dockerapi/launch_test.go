@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
@@ -104,6 +105,21 @@ func unavailable(t *testing.T, w *httptest.ResponseRecorder) {
 	if w.Code != 503 || w.Header().Get("Cache-Control") != "no-store" || w.Body.String() != "{\"message\":\"guest service unavailable\"}\n" {
 		t.Fatal(w)
 	}
+}
+
+func TestInventoryDoesNotDelaySleep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := startFixture(t, new(session.Host))
+		view := f.view(t, func(context.Context) error { return nil })
+		time.Sleep(time.Minute)
+		listedID(t, view)
+		if slept, err := f.gate.SleepIfIdle(time.Minute); err != nil || !slept {
+			t.Fatal("inventory kept the launch awake", slept, err)
+		}
+		if w := readView(t.Context(), view, listPath); w.Code != http.StatusServiceUnavailable {
+			t.Fatal("sleep left the view available", w.Code)
+		}
+	})
 }
 
 func TestLaunchView(t *testing.T) {

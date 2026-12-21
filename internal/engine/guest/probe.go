@@ -13,11 +13,15 @@ import (
 // RestoredReads is the fixed read budget in the standalone API.
 const RestoredReads = 32
 
+// PeerReads covers both sides of the primary sleep, wake and stop.
+const PeerReads = 5
+
 // Probe owns the supervisor ends of two anonymous pipes.
 type Probe struct {
 	request, response *os.File
 	used              atomic.Bool
-	more              int  // Non-final frames remaining, protected by used.
+	more              int // Non-final frames remaining, protected by used.
+	peer              bool
 	previous          bool // Only the second pipe after a checkout restart.
 }
 
@@ -27,7 +31,7 @@ func (p *Probe) close() {
 }
 
 // Exchange closes the pipes on failure and after the final frame.
-// Only restored reads can keep the same pipes across successful exchanges.
+// Only peer and restored reads can keep the same pipes across successful exchanges.
 func (p *Probe) Exchange(ctx context.Context, token string) ([]byte, error) {
 	if p.used.Swap(true) {
 		return nil, os.ErrClosed
@@ -68,6 +72,9 @@ func (p *Probe) Exchange(ctx context.Context, token string) ([]byte, error) {
 		}
 	}
 	want := "api:" + token
+	if p.peer {
+		want = "peer:" + token
+	}
 	size := len(want)
 	if p.previous {
 		size += 1 + 32

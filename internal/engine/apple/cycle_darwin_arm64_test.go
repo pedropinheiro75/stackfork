@@ -22,6 +22,43 @@ import (
 
 func TestSharedWake(t *testing.T) { runCold(t, probe.SharedWake) }
 
+type idleProbe struct {
+	held, release chan struct{}
+}
+
+const quietInterval = 100 * time.Millisecond
+
+// Keep observing the API while the supervisor checks for idle projects.
+func (g *readiness) waitIdle(t *testing.T, ctx context.Context, client *control.Client) {
+	t.Helper()
+	start := time.Now()
+	poll, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(quietInterval / 5)
+	defer ticker.Stop()
+	for n := 1; ; n++ {
+		select {
+		case <-ticker.C:
+		case <-poll.Done():
+			t.Fatal("no idle decision", poll.Err())
+		}
+		if g.inventory != nil {
+			g.inventory.read(t, poll, "json", http.StatusOK)
+		} else if s, err := client.Status(poll); err != nil || s.Running != 2 || s.MemoryBytes == 0 {
+			t.Fatal("missing live jobs before sleep", s, err)
+		}
+		slept, err := g.launch.gate.SleepIfIdle(quietInterval)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slept {
+			t.Logf("slept after %d observations in %s", n, time.Since(start))
+			g.checkRetiredLaunch(t, ctx)
+			return
+		}
+	}
+}
+
 func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *control.Client) {
 	t.Helper()
 	c := g.connection.Load()
@@ -40,15 +77,33 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 		}
 		t.Logf("running %d, guest used %d bytes", s.Running, s.MemoryBytes)
 	}
+	// Hold the application reply in the host handler. Its peer must
+	// still answer, and a full quiet interval cannot retire the route.
+	select {
+	case <-g.idle.held:
+	case code := <-g.results:
+		t.Fatal("response finished before idle check", code)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	t.Logf("cold API reply at handler %s", time.Since(g.started))
+	peer()
+	select {
+	case <-time.After(quietInterval):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if slept, err := g.launch.gate.SleepIfIdle(quietInterval); err != nil || slept {
+		t.Fatal("idle decision during active response", slept, err)
+	}
+	status(2)
+	close(g.idle.release)
 	g.expectPrimary(t, ctx, http.StatusOK)
 	g.launch.checkOne(t, ctx, nil)
-	t.Logf("cold API reply %s", time.Since(g.started))
-	status(2)
 	if g.inventory != nil {
 		g.inventory.checkRunning(t, ctx, g, client)
 	}
-	peer()
-	g.finishLaunch(t, ctx, true)
+	g.waitIdle(t, ctx, client)
 	if err := g.primaryPort.Retire(ctx, g.route); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +235,7 @@ var errWakeInterrupted = errors.New("API interrupted before readiness")
 
 // Retry only after the old VM has exited. Compare the entire reservation
 // before returning it to sleep so a manual stop cannot be overwritten.
-func retryAfterExit(t *testing.T, dir string, failed, peer recovery.Record) recovery.Record {
+func settleAfterExit(t *testing.T, dir string, failed, peer recovery.Record, stop bool) recovery.Record {
 	t.Helper()
 	s, err := recovery.Open(dir)
 	if err != nil {
@@ -197,12 +252,27 @@ func retryAfterExit(t *testing.T, dir string, failed, peer recovery.Record) reco
 	if got, err := s.Load(failed.Key); err != nil || got != failed || got.Phase != recovery.Starting {
 		t.Fatal("lost failed launch", got, err)
 	}
+	// A delayed retry holds the record it read before the manual stop.
+	var stopped recovery.Record
+	if stop {
+		stopped, err = s.Update(failed, recovery.Stopped)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	sleep, err := s.Update(failed, recovery.Sleeping)
-	if err != nil {
+	if stop {
+		if err != recovery.ErrStale {
+			t.Fatal("retry overrode manual stop", err)
+		}
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Update(failed, recovery.Ready); err != recovery.ErrStale {
 		t.Fatal("accepted late readiness after exit", err)
+	}
+	if stop {
+		return stopped
 	}
 	return sleep
 }
@@ -263,4 +333,33 @@ func (g *readiness) rearm(t *testing.T, ctx context.Context, c *powerConn) *read
 		t.Fatal("stale stop", err)
 	}
 	return next
+}
+
+// The shared VM must still answer control requests after both jobs exit.
+func (g *readiness) stopPeer(t *testing.T, ctx context.Context, client *control.Client) {
+	t.Helper()
+	g.retirePeer(t, ctx)
+	visits := g.pair.visits.Load()
+	if code := g.get(ctx, firstHost, g.probePath()); code != http.StatusBadGateway || visits == 0 || g.pair.visits.Load() != visits {
+		t.Fatal("retired peer port accepted traffic", code, visits, g.pair.visits.Load())
+	}
+	route := relayRoute(g.pair.first)
+	err := g.connection.Load().boot.Run(ctx, route, func(ctx context.Context) error {
+		reply, err := g.pair.link.Call(ctx, route, []byte("stop"))
+		if err != nil {
+			return err
+		}
+		if string(reply) != "stop" {
+			return relay.ErrProtocol
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal("peer stop failed", err)
+	}
+	status, err := client.Status(ctx)
+	if err != nil || status.Running != 0 || status.MemoryBytes == 0 || status.MemoryBytes > 512<<20 {
+		t.Fatal("unexpected status after both stops", status, err)
+	}
+	t.Logf("both jobs stopped, guest used %d bytes", status.MemoryBytes)
 }
