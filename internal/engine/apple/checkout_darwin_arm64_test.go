@@ -81,12 +81,12 @@ func TestPreparedCheckouts(t *testing.T) {
 	if err := build.Run(); err != nil {
 		t.Fatal("build Stackfork", err)
 	}
-	run := func(name string, args ...string) {
+	runIn := func(t *testing.T, cwd, name string, args ...string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Dir = root
+		cmd.Dir = cwd
 		cmd.WaitDelay = time.Second
 		cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + dir,
 			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
@@ -95,6 +95,7 @@ func TestPreparedCheckouts(t *testing.T) {
 			t.Fatal(filepath.Base(name), "in temporary checkout", err)
 		}
 	}
+	run := func(name string, args ...string) { t.Helper(); runIn(t, root, name, args...) }
 	source, err := os.ReadFile("../composeplan/testdata/compose.yaml")
 	if err != nil || digest(source) != checkoutPin {
 		t.Fatal("unexpected sample source")
@@ -108,6 +109,9 @@ func TestPreparedCheckouts(t *testing.T) {
 	run("/usr/bin/git", "branch", "topic")
 	run(cli, "--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "legacy"), "learn")
 	branches := []string{"main", "topic"}
+	t.Run("paired", func(t *testing.T) {
+		checkPair(t, dir, root, cli, runIn)
+	})
 	var previous []byte
 	for i, branch := range branches {
 		run("/usr/bin/git", "switch", "-q", branch)

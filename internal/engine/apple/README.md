@@ -36,8 +36,15 @@ and `interrupted-write` to pass with four boots each. The separate
 `shared-wake` and `stopped-retry` cases use one boot each. The
 `interrupted-wake` case uses two.
 
-The test builds Stackfork and runs `prepare --random-ports` on two branches
-of a temporary Git repository, one at a time. The CLI uses a private home
+The `paired` case runs without a VM. The built CLI prepares two local
+copies of the sample in a separate temporary state directory. Both
+plans and their host journal records must match before either port
+can bind. A failed second bind must release the first port. The test
+checks ownership and crossed routes without serving HTTP. It does
+not attach volumes or run the two checkouts in one guest.
+
+The remaining cases run `prepare --random-ports` on two branches of a
+temporary Git repository, one at a time. The CLI uses a private home
 and state directory. Compose renders the pinned API source with Docker
 pointing at an absent socket. No daemon or image pull is needed.
 
