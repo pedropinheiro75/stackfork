@@ -42,7 +42,7 @@ pointing at an absent socket. No daemon or image pull is needed.
 The test harness checks each saved snapshot against the checkout, branch,
 source, manifest and fixed API profile before reserving a port. It serves
 the prepared hostname on loopback and refuses the other branch's hostname.
-Each boot must answer both requests and report the prepared project in
+Each boot must answer its requests and report the prepared project in
 inventory. The CLI prepares the snapshot. The harness owns the VM and
 controls sleep and stop.
 
@@ -51,12 +51,21 @@ controls sleep and stop.
    generation before serving requests. Save sleep again and shut down cleanly.
 3. Back up the detached disk, restore it to a new file and verify its digest.
    Wake from that file and check the newer generation. Wait for the first
-   response before sending the second request. Check that it reaches the
-   same ready API and that a third request gets a 502. Stop manually.
+   response. Reject the old launch path, then send 32 reads in order to
+   the same ready API. The next request must get 502. Stop manually.
 
-The first two boots exercise concurrent cold requests. On the restored
-boot the test logs the first and second request times separately. Both
-timers exclude the CLI build, checkout preparation and disk copy.
+The first two boots exercise concurrent cold requests. Only the restored
+boot uses the serial relay profile. The first GET commits once. Each
+later GET checks the saved launch again and uses the same guest HTTP
+connection and pair of anonymous pipes. Each request carries 32 hex
+characters. Each 69-byte reply includes the token and the value saved
+before this boot. The final exchange requires EOF on both pipes.
+
+The test pauses for 1.2 seconds after the first read, then checks the
+guest status before sending the next request. The guest HTTP connection
+can stay idle for five seconds. Each active exchange still has a one-second
+I/O deadline. The test logs each request time separately. Timers exclude
+the pause, CLI build, checkout preparation and disk copy.
 
 Each branch has its own disk and host journal. Guest init stores the project
 digest and generation outside the API volume. Only the API job can use
@@ -249,8 +258,9 @@ and no socket. Diskless boots require `/data` to be absent.
 
 The bootstrap executes `/api` with only `GOMAXPROCS=1` in its environment.
 Only the prepared checkout test passes an argument, `api:create`,
-`api:partial` or `api:resume`. The job checks its identity, pipes, filter, capability
-bounds and mount flags. PID 1 checks the running executable against the
+`api:partial`, `api:resume` or `api:restore`. The job checks its identity,
+pipes, filter, capability bounds and mount flags. PID 1 checks the
+running executable against the
 file in the job root. This fixture cannot run user-supplied images.
 
 ## Two projects on one connection

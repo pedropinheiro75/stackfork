@@ -30,6 +30,7 @@ var errDestination = errors.New("guest service destination denied")
 // guest init owns these descriptors. No child receives a network handle.
 type service struct {
 	job           *apiSlots
+	restored      bool
 	destination   probe.Destination
 	first         *service
 	mode          byte
@@ -126,6 +127,10 @@ func (s *service) verify(address netip.Addr, label string) {
 						http.Error(w, "job failed", http.StatusBadGateway)
 						return
 					}
+					if s.restored && slot == "2" {
+						// Only one handler can own these pipes at a time.
+						s.job[1] <- job
+					}
 					w.Write(body)
 				default:
 					http.Error(w, "job unavailable", http.StatusServiceUnavailable)
@@ -138,6 +143,10 @@ func (s *service) verify(address netip.Addr, label string) {
 			}
 			http.NotFound(w, r)
 		}),
+	}
+	if s.restored {
+		// The gap between requests may exceed the active I/O deadline.
+		s.server.IdleTimeout = 5 * time.Second
 	}
 	s.done = make(chan error, 1)
 	go func() { s.done <- s.server.Serve(s.listener) }()
@@ -199,6 +208,10 @@ func (s *service) get(ctx context.Context, route relay.Route, file *os.File, pat
 
 func (s *service) fetch(ctx context.Context, c net.Conn, path string) ([]byte, error) {
 	defer c.Close()
+	return s.fetchRequest(ctx, c, bufio.NewReader(c), path, true)
+}
+
+func (s *service) fetchRequest(ctx context.Context, c net.Conn, reader *bufio.Reader, path string, last bool) ([]byte, error) {
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	if path == "/partial" && s.pause.upload {
@@ -208,11 +221,11 @@ func (s *service) fetch(ctx context.Context, c net.Conn, path string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	request.Close = true
+	request.Close = last
 	if err := request.Write(c); err != nil {
 		return nil, err
 	}
-	response, err := http.ReadResponse(bufio.NewReader(c), request)
+	response, err := http.ReadResponse(reader, request)
 	if err != nil {
 		return nil, err
 	}
@@ -226,12 +239,52 @@ func (s *service) fetch(ctx context.Context, c net.Conn, path string) ([]byte, e
 	return io.ReadAll(io.LimitReader(response.Body, relay.Limit+1))
 }
 
+// Keep one connection to the fixed service. Never redial or retry after
+// a failed turn. The first GET uses the other socket and commits once.
+func (s *service) readSeries(ctx context.Context, link *relay.Link, route relay.Route, file *os.File) error {
+	var c net.Conn
+	var reader *bufio.Reader
+	for i := range relay.SeriesLimit {
+		err := link.Respond(ctx, 2, func(ctx context.Context, token []byte) ([]byte, error) {
+			if len(token) != 32 {
+				return nil, relay.ErrProtocol
+			}
+			if _, err := hex.DecodeString(string(token)); err != nil {
+				return nil, relay.ErrProtocol
+			}
+			if c == nil {
+				conn, err := s.connect(route, file)
+				if err != nil {
+					return nil, err
+				}
+				c = conn
+				reader = bufio.NewReader(c)
+			}
+			if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				return nil, err
+			}
+			return s.fetchRequest(ctx, c, reader, "/job/2/"+string(token), i == relay.SeriesLimit-1)
+		})
+		if err != nil {
+			if c != nil {
+				c.Close()
+			}
+			return err
+		}
+	}
+	return c.Close()
+}
+
 // Use only the two sockets created inside the verified service namespace.
 func (s *service) respond(ctx context.Context, link *relay.Link, route relay.Route) error {
 	results := make(chan error, 2)
 	for i, fd := range s.extra {
 		go func() {
 			file := os.NewFile(uintptr(fd), "guest-client")
+			if s.restored && i == 1 {
+				results <- errors.Join(s.readSeries(ctx, link, route, file), file.Close())
+				return
+			}
 			if s.mode == probe.RoundTrip || ((s.mode == probe.ClientClose || s.mode == probe.UploadClose) && i == 0) {
 				err := s.transfer(ctx, link, byte(i+1), route, file)
 				if s.mode == probe.ClientClose || s.mode == probe.UploadClose {

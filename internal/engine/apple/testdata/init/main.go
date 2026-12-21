@@ -121,7 +121,7 @@ func main() {
 			}
 			checkoutDisk(string(phase), launch.Primary.Generation)
 		}
-		app = exerciseDiscovery(err == nil, launch)
+		app = exerciseDiscovery(err == nil, launch, string(phase) == "checkout-restore")
 	}
 	var application guest.Application
 	if app != nil && app.job != nil {
@@ -189,7 +189,11 @@ func main() {
 			stream = link
 			respond = func(ctx context.Context) error { return app.respondProjects(ctx, link, first, route) }
 		} else {
-			link, err := relay.Open(c, relay.Guest, route, relayKey)
+			open := relay.Open
+			if app.restored {
+				open = relay.OpenSeries
+			}
+			link, err := open(c, relay.Guest, route, relayKey)
 			clear(relayKey[:])
 			check(err)
 			stream = link

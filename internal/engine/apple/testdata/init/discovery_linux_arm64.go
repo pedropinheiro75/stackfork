@@ -159,7 +159,7 @@ func (e endpoints) lookup(z *discovery.Zone, label, network string, want netip.A
 	return resolved
 }
 
-func exerciseDiscovery(keep bool, launch probe.Launch) *service {
+func exerciseDiscovery(keep bool, launch probe.Launch, restored bool) *service {
 	partial := launch.Mode
 	before, err := os.Readlink("/proc/1/ns/net")
 	check(err)
@@ -202,6 +202,7 @@ func exerciseDiscovery(keep bool, launch probe.Launch) *service {
 	}
 	check(syscall.Close(a.client))
 	b.app.mode = partial
+	b.app.restored = restored
 	// Only the primary listener may send requests to the API job.
 	if keep && (partial == probe.Normal || partial == probe.TwoProjects) {
 		b.app.job = &apiSlots{make(chan *guest.Probe, 1), make(chan *guest.Probe, 1)}

@@ -38,6 +38,7 @@ type readiness struct {
 	host            *session.Host
 	connection      atomic.Pointer[powerConn]
 	warmProbe       bool
+	stalePath       string
 	partialWrite    bool
 	suspend         bool
 	loseAPI         bool
@@ -318,14 +319,38 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 	}
 	if g.warmProbe {
 		cold := time.Since(g.started)
-		path := g.probePath()
-		start := time.Now()
-		if code := g.getValue(ctx, g.hostname, path, g.previous); code != http.StatusOK {
-			t.Fatal("unexpected warm API response", code)
+		g.launch.checkOne(t, ctx, nil)
+		// Exercise the old path while this boot is ready to serve.
+		if code := g.get(ctx, g.hostname, g.stalePath); code != http.StatusBadGateway || g.admitted.Load() != 1 {
+			t.Fatal("accepted the previous launch path", code)
 		}
-		t.Logf("generation %d, first reply %s, warm reply %s", g.route.Generation, cold, time.Since(start))
-		if code := g.get(ctx, g.hostname, g.probePath()); code != http.StatusBadGateway || g.admitted.Load() != 3 || g.launch.served.Load() != 2 {
-			t.Fatal("unexpected response after both probes", code)
+		var times [relay.SeriesLimit]time.Duration
+		for i := range times {
+			if i == 1 {
+				// Leave the HTTP connection idle beyond its one-second I/O
+				// deadline. Control traffic must still reach the same live API.
+				select {
+				case <-time.After(1200 * time.Millisecond):
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				status, err := client.Status(ctx)
+				if err != nil || status.Running != 2 {
+					t.Fatal("lost API during idle gap", status, err)
+				}
+			}
+			path := g.probePath()
+			start := time.Now()
+			if code := g.getValue(ctx, g.hostname, path, g.previous); code != http.StatusOK {
+				t.Fatalf("restored read %d returned %d", i+1, code)
+			}
+			times[i] = time.Since(start)
+			g.launch.checkOne(t, ctx, nil)
+		}
+		t.Logf("generation %d, first reply %s, %d warm replies %v", g.route.Generation, cold, len(times), times)
+		code := g.get(ctx, g.hostname, g.probePath())
+		if code != http.StatusBadGateway || g.admitted.Load() != 2+relay.SeriesLimit || g.launch.served.Load() != 1+relay.SeriesLimit {
+			t.Fatalf("read limit: HTTP %d, admitted %d, served %d", code, g.admitted.Load(), g.launch.served.Load())
 		}
 		return
 	}
@@ -484,6 +509,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			var checkBackup func()
 			if phase == "checkout-restore" {
 				profile.disk, checkBackup = restoreCheckout(t, profile.disk)
+				g.stalePath = prior.path + prior.written
 			}
 			if phase != "" {
 				t.Log(phase)

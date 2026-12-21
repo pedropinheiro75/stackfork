@@ -16,6 +16,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
 
@@ -99,7 +100,12 @@ func (g *readiness) prepareLaunch(t *testing.T, dir string, sleep, peer recovery
 	expected.Generation++
 	expected.Phase = recovery.Starting
 	g.route.Generation = expected.Generation
-	g.launch = &launch{store: s, gate: gate, expected: expected, completed: make(chan error, 2)}
+	// Leave space for every admitted handler to exit even if the test aborts.
+	capacity := 2
+	if g.warmProbe {
+		capacity = 1 + relay.SeriesLimit
+	}
+	g.launch = &launch{store: s, gate: gate, expected: expected, completed: make(chan error, capacity)}
 	t.Cleanup(func() {
 		select {
 		case <-gate.Done():
@@ -123,8 +129,7 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 	if g.mode == probe.StopProject && !first {
 		return
 	}
-	// The second probe on a restored checkout arrives after the
-	// first response. Join must return the same launch, now ready.
+	// Each restored read must join the same ready launch.
 	expected := l.expected
 	if g.warmProbe && !first {
 		expected.Phase = recovery.Ready
@@ -133,16 +138,23 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		return
 	}
 	id := g.admitted.Add(1)
-	if id > 2 {
+	if g.warmProbe && !first {
+		if id > 1+relay.SeriesLimit {
+			return
+		}
+		id = 2
+	} else if id > 2 {
 		return
 	}
 	if first {
 		close(g.wake)
 	}
-	select {
-	case g.pending <- struct{}{}:
-	case <-ctx.Done():
-		return
+	if !g.warmProbe || first {
+		select {
+		case g.pending <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 	}
 	// An admission error closes the upstream without a reply. The proxy
 	// reports 502 to the caller.
@@ -232,14 +244,19 @@ func (g *readiness) stopPending(t *testing.T) {
 func (l *launch) checkDispatch(t *testing.T, ctx context.Context, want error) {
 	t.Helper()
 	for range 2 {
-		select {
-		case err := <-l.completed:
-			if err != want {
-				t.Fatalf("dispatch returned %v, want %v", err, want)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+		l.checkOne(t, ctx, want)
+	}
+}
+
+func (l *launch) checkOne(t *testing.T, ctx context.Context, want error) {
+	t.Helper()
+	select {
+	case err := <-l.completed:
+		if err != want {
+			t.Fatalf("dispatch returned %v, want %v", err, want)
 		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }
 
