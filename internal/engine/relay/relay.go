@@ -186,6 +186,9 @@ func (l *Link) binding(sender Role, seq uint64) []byte {
 		b = append(b, "series"...)
 		if l.series.first != nil {
 			b = append(b, "/cycle-v1"...)
+			if l.series.retry {
+				b = append(b, "/retry"...)
+			}
 		}
 	}
 	return binary.BigEndian.AppendUint64(b, seq)

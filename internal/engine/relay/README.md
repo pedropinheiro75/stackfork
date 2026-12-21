@@ -103,3 +103,10 @@ read and stop for the next generation. The authenticated turn number
 selects the generation. It never resets during the boot. The profile
 and both starting routes must match on every record. A stale local
 route cannot consume a turn. A failed turn ends that slot.
+
+`OpenProjectRetry` reserves the third turn for the first replacement
+and turns four through six for the next generation. Both endpoints
+must select this profile. The guest reports the interrupted launch in
+a successful reply. The host checks that reply and retires the failed
+route before reserving a new launch. An error during a relay call still
+ends the series. The peer retains its original route and credit.

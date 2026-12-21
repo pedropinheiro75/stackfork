@@ -176,6 +176,7 @@ func TestPreparedCheckouts(t *testing.T) {
 			shared("shared-wake", noFault)
 			shared("interrupted-wake", interruptWake)
 			shared("stopped-retry", stopBeforeRetry)
+			shared("in-place-retry", retryInPlace)
 		}
 	}
 }

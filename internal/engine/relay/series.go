@@ -37,6 +37,7 @@ func newSeries(role Role) *series {
 type series struct {
 	first     *series // Only the shared wake profile also gives slot 1 a series.
 	primary   Route   // The original primary route on that profile.
+	retry     bool    // Turn 3 is the only turn for the first successor.
 	limit     byte
 	busy      atomic.Bool
 	completed byte          // protected by busy
@@ -56,6 +57,9 @@ func (s *series) turn(route Route, run func(byte) error) error {
 		// The sealed ordinal selects the generation. Never reset it on wake.
 		want := s.primary
 		if next > 2 {
+			want.Generation++
+		}
+		if s.retry && next > 3 {
 			want.Generation++
 		}
 		if route != want {

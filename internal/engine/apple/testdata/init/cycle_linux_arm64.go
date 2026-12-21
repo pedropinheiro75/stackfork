@@ -67,7 +67,7 @@ func retireAPI(s *guest.Supervisor, api *guest.Child, slots *apiSlots, readOnly 
 	}
 }
 
-func (s *service) cycle(ctx context.Context, link *relay.Projects, launch probe.Launch, changes chan<- *transition) error {
+func (s *service) cycle(ctx context.Context, link *relay.Projects, launch probe.Launch, changes chan<- *transition, phase string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	asleep, answered := make(chan struct{}), make(chan struct{})
@@ -79,7 +79,7 @@ func (s *service) cycle(ctx context.Context, link *relay.Projects, launch probe.
 		}
 		peer <- err
 	}()
-	err := s.primaryCycle(ctx, link, launch, changes, asleep, answered)
+	err := s.primaryCycle(ctx, link, launch, changes, asleep, answered, phase)
 	if err != nil {
 		cancel()
 	}
@@ -138,7 +138,7 @@ func (s *service) cycleGET(ctx context.Context, r, other relay.Route, file *os.F
 	return s.get(ctx, r, file, path+string(p))
 }
 
-func (s *service) primaryCycle(ctx context.Context, link *relay.Projects, launch probe.Launch, changes chan<- *transition, asleep, answered chan struct{}) error {
+func (s *service) primaryCycle(ctx context.Context, link *relay.Projects, launch probe.Launch, changes chan<- *transition, asleep, answered chan struct{}, phase string) error {
 	defer s.closeUnused()
 	r := launch.Primary
 	for i, fd := range s.extra {
@@ -148,10 +148,27 @@ func (s *service) primaryCycle(ctx context.Context, link *relay.Projects, launch
 			if err := link.Respond(ctx, r, wake.handler("wake", changes, nil, nil)); err != nil {
 				return err
 			}
-			if wake.interrupted {
-				return nil
+			var next probe.Destination
+			var err error
+			if phase == probe.RetryPhase {
+				if !wake.interrupted {
+					return relay.ErrProtocol
+				}
+				r.Generation++
+				again := new(transition)
+				if err := link.Respond(ctx, r, again.handler("wake", changes, nil, nil)); err != nil {
+					return err
+				}
+				if again.interrupted {
+					return relay.ErrProtocol
+				}
+				next, err = launch.RetryDestination(phase, r)
+			} else {
+				if wake.interrupted {
+					return nil
+				}
+				next, err = launch.Destination(r)
 			}
-			next, err := launch.Destination(r)
 			if err != nil {
 				return err
 			}

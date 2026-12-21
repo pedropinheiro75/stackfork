@@ -95,7 +95,8 @@ func main() {
 	var projects *projectStore
 	readWake := string(phase) == "checkout-wake" || string(phase) == "checkout-retry"
 	serial := string(phase) == "checkout-restore" || readWake
-	interruptWake := string(phase) == "checkout-fail"
+	retry := string(phase) == probe.RetryPhase
+	interruptWake := string(phase) == "checkout-fail" || retry
 	sharedDisk := string(phase) == "checkout-shared" || interruptWake
 	checkout := sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
 	var savedValue os.FileInfo
@@ -210,6 +211,9 @@ func main() {
 			open := relay.OpenProjects
 			if app.mode == probe.SharedWake {
 				open = relay.OpenProjectCycle
+				if retry {
+					open = relay.OpenProjectRetry
+				}
 				transitions = make(chan *transition)
 			} else if probe.Series(app.mode) {
 				open = relay.OpenProjectSeries
@@ -220,7 +224,7 @@ func main() {
 			stream = link
 			respond = func(ctx context.Context) error {
 				if transitions != nil {
-					return app.cycle(ctx, link, launch, transitions)
+					return app.cycle(ctx, link, launch, transitions, string(phase))
 				}
 				return app.respondProjects(ctx, link, first, route)
 			}
@@ -279,6 +283,16 @@ func main() {
 		}
 		result <- err
 	}()
+	// Pin the original peer namespace through both attempts. PID reuse
+	// alone cannot satisfy the peer identity check.
+	var peerNS os.FileInfo
+	if retry {
+		f, err := os.Open(userNS(companion))
+		check(err)
+		defer f.Close()
+		peerNS, e = f.Stat()
+		check(e)
+	}
 	var previousNS *os.File
 	apiRunning := job != nil
 	peerRunning := peer != nil
@@ -288,6 +302,13 @@ func main() {
 		case reply := <-status:
 			if peerRunning && !apiExecutable(companion.PID) {
 				panic("missing peer at status")
+			}
+			if peerRunning && peerNS != nil {
+				current, err := os.Stat(userNS(companion))
+				check(err)
+				if !os.SameFile(peerNS, current) {
+					panic("peer changed during retry")
+				}
 			}
 			if apiRunning && !apiExecutable(forced.PID) {
 				panic("missing API at status")
@@ -344,6 +365,11 @@ func main() {
 				}
 				assertPeers(companion, forced)
 				if interruptWake {
+					interruptWake = false
+					if retry {
+						previousNS, e = os.Open(userNS(forced))
+						check(e)
+					}
 					retireAPI(supervisor, forced, job, true)
 					change.interrupted = true
 				} else {
