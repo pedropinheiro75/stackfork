@@ -55,6 +55,21 @@ func TestServiceDestination(t *testing.T) {
 			t.Fatal("bound a stale route")
 		}
 	}
+	next := p.Primary
+	next.Generation++
+	if _, err := p.Destination(next); err == nil {
+		t.Fatal("authorized a replacement on a fixed launch")
+	}
+	p.Mode = probe.SharedWake
+	p.Peer.Generation = p.Primary.Generation - 1
+	d, err := p.Destination(next)
+	if err != nil || !d.Allows(next, "api", "tcp4", b) || d.Allows(p.Primary, "api", "tcp4", b) {
+		t.Fatal("invalid replacement destination", err)
+	}
+	next.Generation++
+	if _, err := p.Destination(next); err == nil {
+		t.Fatal("authorized another replacement")
+	}
 	absent := p.Peer
 	p.Mode, p.Peer = probe.Normal, relay.Route{}
 	if _, err := p.Destination(absent); err == nil {

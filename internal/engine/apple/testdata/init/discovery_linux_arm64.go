@@ -165,7 +165,9 @@ func exerciseDiscovery(keep bool, launch probe.Launch, restored bool) *service {
 	check(err)
 	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
 	var clientsA, clientsB int
-	if probe.Shared(partial) {
+	if partial == probe.SharedWake {
+		clientsA, clientsB = probe.PeerReads, 2
+	} else if probe.Shared(partial) {
 		clientsA, clientsB = 1, 1
 	} else if keep {
 		clientsB = 2

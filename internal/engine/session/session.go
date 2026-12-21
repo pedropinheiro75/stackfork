@@ -1,4 +1,4 @@
-// Package session guards the fixed service routes of one disposable VM.
+// Package session guards the service routes of one disposable VM.
 package session
 
 import (
@@ -27,14 +27,15 @@ type Host struct {
 type Boot struct{ *boot }
 
 type boot struct {
-	host    *Host
-	routes  []relay.Route
-	wire    io.Closer
-	life    context.Context
-	cancel  context.CancelFunc
-	active  sync.WaitGroup
-	drained chan struct{}
-	failure error
+	host     *Host
+	routes   []relay.Route
+	wire     io.Closer
+	life     context.Context
+	cancel   context.CancelFunc
+	active   sync.WaitGroup
+	inFlight [2]int
+	drained  chan struct{}
+	failure  error
 }
 
 // Begin takes ownership of wire on success. Close must interrupt I/O.
@@ -65,11 +66,40 @@ func (s *Boot) Allows(r relay.Route) bool {
 	h := s.host
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return s.allows(r)
+	return s.routeIndex(r) >= 0
 }
 
-func (s *Boot) allows(r relay.Route) bool {
-	return s.host.current == s.boot && s.life.Err() == nil && (s.routes[0] == r || len(s.routes) == 2 && s.routes[1] == r)
+// Caller holds the host lock.
+func (s *Boot) routeIndex(r relay.Route) int {
+	if s.host.current == s.boot && s.life.Err() == nil {
+		for i, route := range s.routes {
+			if route == r {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// Advance replaces a drained route after the supervisor has retired the old
+// job. Only the next generation of the same service is eligible. Admission
+// to the replacement still requires a new journal reservation.
+func (s *Boot) Advance(old, next relay.Route) error {
+	h := s.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	index := s.routeIndex(old)
+	if index < 0 {
+		return ErrRetired
+	}
+	if next.Project != old.Project || next.Service != old.Service || next.Generation == 0 || next.Generation != old.Generation+1 {
+		return relay.ErrProtocol
+	}
+	if s.inFlight[index] != 0 {
+		return ErrBusy
+	}
+	s.routes[index] = next
+	return nil
 }
 
 // Run owns an operation until fn returns. The callback must honor ctx.
@@ -80,13 +110,20 @@ func (s *Boot) Run(ctx context.Context, r relay.Route, fn func(context.Context) 
 	}
 	h := s.host
 	h.mu.Lock()
-	if !s.allows(r) {
+	index := s.routeIndex(r)
+	if index < 0 {
 		h.mu.Unlock()
 		return ErrRetired
 	}
+	s.inFlight[index]++
 	s.active.Add(1)
 	h.mu.Unlock()
-	defer s.active.Done()
+	defer func() {
+		h.mu.Lock()
+		s.inFlight[index]--
+		h.mu.Unlock()
+		s.active.Done()
+	}()
 	call, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(s.life, cancel)

@@ -33,11 +33,11 @@ func Admit(raw []byte) (Launch, error) {
 }
 
 func (p Launch) valid() bool {
-	if p.Version != 1 || p.Mode > StopSeries {
+	if p.Version != 1 || p.Mode > SharedWake {
 		return false
 	}
 	generation := p.Primary.Generation
-	if generation == 0 || p.Primary.Project != ([32]byte{1}) || p.Primary.Service != 1 {
+	if (p.Mode == SharedWake && generation == math.MaxUint64) || generation == 0 || p.Primary.Project != ([32]byte{1}) || p.Primary.Service != 1 {
 		return false
 	}
 	var peer relay.Route

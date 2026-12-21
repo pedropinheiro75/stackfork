@@ -95,3 +95,11 @@ Either action consumes the remaining turns locally. If the host cannot
 send the cancellation, the guest still needs a caller deadline or
 link closure to end its wait. The shared VM test gives the final wait
 three seconds.
+
+Use `OpenProjectCycle` on both ends for the diskless shared wake test.
+Each slot has independent credit. Slot 1 allows up to 32 serial calls.
+Slot 2 allows a read and sleep for the original generation, then wake,
+read and stop for the next generation. The authenticated turn number
+selects the generation. It never resets during the boot. The profile
+and both starting routes must match on every record. A stale local
+route cannot consume a turn. A failed turn ends that slot.

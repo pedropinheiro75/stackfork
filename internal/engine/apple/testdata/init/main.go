@@ -183,10 +183,13 @@ func main() {
 	} else if !os.IsNotExist(err) {
 		check(err)
 	}
-	graceful, forced := exercise(supervisor, budget, string(phase), projects, request, job)
+	graceful, forced, restart := exercise(supervisor, budget, string(phase), projects, request, job)
 	if c == nil {
 		c = acceptHost()
 	}
+	var transitions chan transition
+	var current atomic.Int32
+	current.Store(int32(forced.PID))
 	var stream control.Stream = c
 	var respond func(context.Context) error
 	if app != nil {
@@ -194,14 +197,22 @@ func main() {
 		if probe.Shared(app.mode) {
 			first := launch.Peer
 			open := relay.OpenProjects
-			if probe.Series(app.mode) {
+			if app.mode == probe.SharedWake {
+				open = relay.OpenProjectCycle
+				transitions = make(chan transition)
+			} else if probe.Series(app.mode) {
 				open = relay.OpenProjectSeries
 			}
 			link, err := open(c, relay.Guest, first, route, relayKey)
 			clear(relayKey[:])
 			check(err)
 			stream = link
-			respond = func(ctx context.Context) error { return app.respondProjects(ctx, link, first, route) }
+			respond = func(ctx context.Context) error {
+				if transitions != nil {
+					return app.cycle(ctx, link, launch, transitions)
+				}
+				return app.respondProjects(ctx, link, first, route)
+			}
 		} else {
 			open := relay.Open
 			if app.restored {
@@ -244,7 +255,11 @@ func main() {
 			}
 			var info syscall.Sysinfo_t
 			count := running.Load()
-			if job != nil && !(loseAPI != nil && count == 1) && !apiExecutable(forced.PID) {
+			pid := current.Load()
+			if transitions != nil && ((pid == 0) != (count == 1)) {
+				return control.Status{}
+			}
+			if job != nil && !(loseAPI != nil && count == 1) && pid != 0 && !apiExecutable(int(pid)) {
 				return control.Status{}
 			}
 			if syscall.Sysinfo(&info) != nil {
@@ -265,6 +280,24 @@ func main() {
 	killSent := false
 	for {
 		select {
+		case change := <-transitions:
+			if change.wake {
+				if supervisor.Running() != 1 {
+					panic("unexpected wake")
+				}
+				old := forced
+				forced = restart()
+				if forced.PID == old.PID || forced.UID == old.UID || !apiExecutable(forced.PID) {
+					panic("invalid replacement API")
+				}
+				assertPeers(graceful, forced)
+				current.Store(int32(forced.PID))
+			} else {
+				retireAPI(supervisor, forced, job)
+				current.Store(0)
+			}
+			running.Store(uint32(supervisor.Running()))
+			close(change.done)
 		case <-loseAPI:
 			// Only this loop reaps children. The PID still belongs to the API.
 			if supervisor.Running() != 2 {

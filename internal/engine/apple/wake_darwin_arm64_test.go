@@ -127,7 +127,7 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		}
 		return
 	}
-	if g.mode == probe.StopProject && !first {
+	if (g.mode == probe.StopProject || g.mode == probe.SharedWake) && !first {
 		return
 	}
 	// Each successive request must join the same ready launch.
@@ -173,7 +173,7 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		if g.mode == probe.StopProject {
 			return g.holdResponse(ctx, token)
 		}
-		if !probe.Series(g.mode) && g.link == nil {
+		if !probe.Shared(g.mode) && g.link == nil {
 			return recovery.ErrStale
 		}
 		// Observe the live API before either request can trigger its loss.
@@ -187,7 +187,7 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		l.served.Add(1)
 		var body []byte
 		var err error
-		if probe.Series(g.mode) {
+		if probe.Shared(g.mode) {
 			body, err = g.pair.link.Call(ctx, relayRoute(g.route), []byte(token))
 		} else {
 			body, err = g.link.Call(ctx, byte(id), []byte(token))

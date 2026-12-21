@@ -24,3 +24,13 @@ host. Never wait for retirement from inside a callback it must drain.
 
 Run `go test -race ./internal/engine/session` to check cancellation,
 a lost reply, stale handles and concurrent retirement.
+
+For a replacement inside a running guest, close the old gate, drain its
+port and wait for the guest to reap the job. Call `Boot.Advance` with
+the same project and service and the next generation. A pending
+operation on that route blocks the change. The peer can keep serving.
+The supervisor must still reserve the new launch in the journal and
+check readiness before dispatch. The session checks each change against
+the current generation. The shared wake relay permits one replacement
+per boot. A failed exchange ends the series, so discard that connection
+before trying another launch.
