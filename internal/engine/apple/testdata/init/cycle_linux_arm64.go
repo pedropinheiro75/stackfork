@@ -14,9 +14,10 @@ import (
 )
 
 type transition struct {
-	sampled bool // set by the supervisor before closing done on sleep or stop
-	wake    bool
-	done    chan struct{}
+	sampled     bool // set by the supervisor before closing done on sleep or stop
+	wake        bool
+	interrupted bool
+	done        chan struct{}
 }
 
 // Only the supervisor loop may signal or reap a job.
@@ -118,8 +119,12 @@ func (s *service) primaryCycle(ctx context.Context, link *relay.Projects, launch
 	for i, fd := range s.extra {
 		if i == 1 {
 			r.Generation++
-			if err := link.Respond(ctx, r, changeJob("wake", changes, nil, nil)); err != nil {
+			wake := new(transition)
+			if err := link.Respond(ctx, r, wake.handler("wake", changes, nil, nil)); err != nil {
 				return err
+			}
+			if wake.interrupted {
+				return nil
 			}
 			next, err := launch.Destination(r)
 			if err != nil {
@@ -139,9 +144,9 @@ func (s *service) primaryCycle(ctx context.Context, link *relay.Projects, launch
 			return err
 		}
 		if i == 0 {
-			err = link.Respond(ctx, r, changeJob("sleep", changes, asleep, answered))
+			err = link.Respond(ctx, r, new(transition).handler("sleep", changes, asleep, answered))
 		} else {
-			err = link.Respond(ctx, r, changeJob("stop", changes, nil, nil))
+			err = link.Respond(ctx, r, new(transition).handler("stop", changes, nil, nil))
 		}
 		if err != nil {
 			return err
@@ -159,12 +164,13 @@ func (s *service) closeUnused() {
 	}
 }
 
-func changeJob(want string, changes chan<- *transition, asleep, answered chan struct{}) func(context.Context, []byte) ([]byte, error) {
+func (change *transition) handler(want string, changes chan<- *transition, asleep, answered chan struct{}) func(context.Context, []byte) ([]byte, error) {
 	return func(ctx context.Context, p []byte) ([]byte, error) {
 		if string(p) != want {
 			return nil, relay.ErrProtocol
 		}
-		change := &transition{wake: want == "wake", done: make(chan struct{})}
+		change.wake = want == "wake"
+		change.done = make(chan struct{})
 		select {
 		case changes <- change:
 		case <-ctx.Done():
@@ -177,6 +183,9 @@ func changeJob(want string, changes chan<- *transition, asleep, answered chan st
 			}
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+		if change.interrupted {
+			return []byte("interrupted"), nil
 		}
 		if asleep != nil {
 			close(asleep)

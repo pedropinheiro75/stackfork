@@ -93,9 +93,10 @@ func main() {
 	var launch probe.Launch
 	var relayKey [32]byte
 	var projects *projectStore
-	readWake := string(phase) == "checkout-wake"
+	readWake := string(phase) == "checkout-wake" || string(phase) == "checkout-retry"
 	serial := string(phase) == "checkout-restore" || readWake
-	sharedDisk := string(phase) == "checkout-shared"
+	interruptWake := string(phase) == "checkout-fail"
+	sharedDisk := string(phase) == "checkout-shared" || interruptWake
 	checkout := sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
 	var savedValue os.FileInfo
 	var advanceDisk func()
@@ -321,7 +322,12 @@ func main() {
 					assertLease(supervisor, budget)
 				}
 				assertPeers(graceful, forced)
-				apiRunning = true
+				if interruptWake {
+					retireAPI(supervisor, forced, job, true)
+					change.interrupted = true
+				} else {
+					apiRunning = true
+				}
 				close(change.done)
 			} else {
 				resumed := sharedDisk && savedValue != nil

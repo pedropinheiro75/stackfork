@@ -5,12 +5,14 @@ package apple
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
+	"github.com/pedropinheiro75/stackfork/internal/engine/dockerapi"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
@@ -69,7 +71,8 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 	if g.inventory != nil && len(g.written) != 32 {
 		t.Fatal("missing acknowledged checkout token")
 	}
-	go func() { next.results <- next.getValue(ctx, next.hostname, next.probePath(), g.written) }()
+	wakePath := next.probePath()
+	go func() { next.results <- next.getValue(ctx, next.hostname, wakePath, g.written) }()
 	select {
 	case <-next.wake:
 	case code := <-next.results:
@@ -78,7 +81,44 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 		t.Fatal(ctx.Err())
 	}
 	next.checkStarting(t)
-	if err := next.transition(ctx, "wake"); err != nil {
+	err := next.transition(ctx, "wake")
+	if g.interruptWake {
+		if err != errWakeInterrupted {
+			t.Fatal("expected interrupted replacement", err)
+		}
+		status(1)
+		next.checkStarting(t)
+		l := next.launch
+		l.gate.Interrupt()
+		next.expectPrimary(t, ctx, http.StatusBadGateway)
+		l.checkOne(t, ctx, context.Canceled)
+		if l.served.Load() != 0 || l.gate.Ready(l.expected) != context.Canceled {
+			t.Fatal("interrupted replacement served traffic")
+		}
+		g.inventory.checkRetired(t, ctx)
+		// Even a successful process check must not publish this launch.
+		view, err := dockerapi.LaunchView(g.inventory.plan, c.boot, relayRoute(next.route), l.gate, func(context.Context) error {
+			t.Error("interrupted inventory queried the guest")
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed := launchInventory{plan: g.inventory.plan, view: view, id: g.inventory.id}
+		failed.checkRetired(t, ctx)
+		before := l.refused.Load()
+		if code := next.get(ctx, next.hostname, wakePath); code != http.StatusBadGateway || l.refused.Load() != before+1 {
+			t.Fatal("interrupted route admitted another request", code)
+		}
+		peer()
+		// Keep the exact requests from the two generations. Only the
+		// first one ever received a successful response.
+		next.stalePaths = []string{g.path + g.written, wakePath}
+		next.written, next.inventory = g.written, g.inventory
+		g.replacement = next
+		return
+	}
+	if err != nil {
 		t.Fatal("wake", err)
 	}
 	status(2)
@@ -136,12 +176,46 @@ func (g *readiness) retireJob(t *testing.T, ctx context.Context, client *control
 	}
 }
 
+var errWakeInterrupted = errors.New("API interrupted before readiness")
+
+// Retry only after the old VM has exited. Compare the entire reservation
+// before returning it to sleep so a manual stop cannot be overwritten.
+func retryAfterExit(t *testing.T, dir string, failed, peer recovery.Record) recovery.Record {
+	t.Helper()
+	s, err := recovery.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if got, err := s.Load(peer.Key); err != nil || got != peer || got.Phase != recovery.Stopped {
+		t.Fatal("peer was not stopped", got, err)
+	}
+	if got, err := s.Load(failed.Key); err != nil || got != failed || got.Phase != recovery.Starting {
+		t.Fatal("lost failed launch", got, err)
+	}
+	sleep, err := s.Update(failed, recovery.Sleeping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(failed, recovery.Ready); err != recovery.ErrStale {
+		t.Fatal("accepted late readiness after exit", err)
+	}
+	return sleep
+}
+
 func (g *readiness) transition(ctx context.Context, action string) error {
 	route := relayRoute(g.route)
 	return g.connection.Load().boot.Run(ctx, route, func(ctx context.Context) error {
 		reply, err := g.pair.link.Call(ctx, route, []byte(action))
 		if err != nil {
 			return err
+		}
+		if action == "wake" && string(reply) == "interrupted" {
+			return errWakeInterrupted
 		}
 		if string(reply) != action {
 			return relay.ErrProtocol
