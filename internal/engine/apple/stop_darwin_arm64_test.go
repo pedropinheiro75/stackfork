@@ -106,6 +106,9 @@ func (g *readiness) retireSeries(t *testing.T, ctx context.Context, client *cont
 	if err := link.RetireSeries(ctx, stale); err != relay.ErrProtocol {
 		t.Fatal("stale retirement", err)
 	}
+	if g.pair.sleep {
+		checkIdleGap(t, ctx, client)
+	}
 	if code := g.get(ctx, g.hostname, g.probePath()); code != http.StatusOK {
 		t.Fatal("second API reply", code)
 	}

@@ -94,7 +94,10 @@ func main() {
 	var launch probe.Launch
 	var relayKey [32]byte
 	var projects *projectStore
-	checkout := string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || string(phase) == "checkout-restore"
+	readWake := string(phase) == "checkout-wake"
+	serial := string(phase) == "checkout-restore" || readWake
+	checkout := string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
+	var savedValue os.FileInfo
 	if len(phase) != 0 && !checkout {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
@@ -120,8 +123,15 @@ func main() {
 				panic("expected a checkout launch")
 			}
 			checkoutDisk(string(phase), launch.Primary.Generation)
+			if readWake {
+				savedValue, e = os.Lstat("/volumes/a/value")
+				check(e)
+			}
 		}
-		app = exerciseDiscovery(err == nil, launch, string(phase) == "checkout-restore")
+		app = exerciseDiscovery(err == nil, launch, serial)
+		if readWake {
+			app.readWake = true
+		}
 	}
 	var application guest.Application
 	if app != nil && app.job != nil {
@@ -292,6 +302,16 @@ func main() {
 				panic("incorrect shutdown status")
 			}
 			assertEmpty()
+			if readWake {
+				current, err := os.Lstat("/volumes/a/value")
+				check(err)
+				if !os.SameFile(savedValue, current) || savedValue.ModTime() != current.ModTime() {
+					panic("wake replaced the saved value")
+				}
+				if _, err := os.Lstat("/volumes/a/pending"); !os.IsNotExist(err) {
+					panic("wake staged a write")
+				}
+			}
 			if len(phase) != 0 {
 				check(syscall.Unmount("/volumes", 0))
 			}

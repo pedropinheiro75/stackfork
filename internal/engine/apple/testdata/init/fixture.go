@@ -147,15 +147,16 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	second := "forced"
 	startProbe := s.StartProbe
 	checkout := job != nil && phase != ""
+	readWake := phase == "checkout-wake"
 	if job != nil {
 		second = "api"
 	}
 	if checkout {
-		if phase != "checkout-interrupt" && phase != "checkout-recover" && phase != "checkout-restore" {
+		if phase != "checkout-interrupt" && phase != "checkout-recover" && phase != "checkout-restore" && !readWake {
 			panic("unexpected API disk")
 		}
 		fresh := phase == "checkout-interrupt"
-		restored := phase == "checkout-restore"
+		restored := phase == "checkout-restore" || readWake
 		startProbe = func(b guest.Budget, w *os.File) (*guest.Child, *[3]*guest.Probe, error) {
 			if restored {
 				return s.StartRestoredProbe(b, w)
@@ -249,7 +250,19 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 				panic("reused API readiness pipes")
 			}
 			for i := range job {
+				if readWake && i == 0 {
+					// Close the write pipe without ever publishing it.
+					canceled, cancel := context.WithCancel(context.Background())
+					cancel()
+					if _, err := pipes[i].Exchange(canceled, ""); err != context.Canceled {
+						panic("write pipe remained active")
+					}
+					continue
+				}
 				job[i] <- pipes[i]
+			}
+			if readWake && len(job[0]) != 0 {
+				panic("published write pipe on wake")
 			}
 		}
 		// Simulate a crash after the second job started but before its

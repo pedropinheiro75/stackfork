@@ -161,6 +161,11 @@ func checkoutDisk(phase string, generation uint64) {
 			panic("wrong restore generation")
 		}
 		expect(dir+"/value", record(4))
+	case "checkout-wake":
+		if generation != 6 {
+			panic("wrong wake generation")
+		}
+		expect(dir+"/value", record(5))
 	default:
 		panic("unexpected checkout phase")
 	}
