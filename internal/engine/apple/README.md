@@ -124,6 +124,14 @@ The old inventory view must refuse reads while the API sleeps. The new
 view must reject the previous ID, and manual stop must withdraw the new
 view too. The peer service keeps answering as in the diskless test.
 
+A status request shares the guest connection with the peer. If the
+project sleeps during an inventory read, the host cancels queued reads
+for that view. It finishes the current status exchange and discards
+its result. All those reads return 503. A stalled
+exchange still closes the connection after three seconds. Run
+`go test -tags enginevm -run '^TestInventorySleep$' ./internal/engine/apple`
+on Apple silicon to exercise both cases over a pipe without a VM.
+
 In `interrupted-wake`, guest init kills the replacement after the
 startup byte and before the readiness challenge. Both client pipes
 stay private. The waiting GET must return 502. The old and interrupted

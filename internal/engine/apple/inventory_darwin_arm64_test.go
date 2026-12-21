@@ -41,14 +41,30 @@ func (v *launchInventory) read(t *testing.T, ctx context.Context, path string, w
 	return w.Body.Bytes()
 }
 
-// The API and its peer are the only two jobs. Guest init checks the
-// executable while both are present. A replacement needs a fresh view.
-func (v *launchInventory) checkRunning(t *testing.T, ctx context.Context, g *readiness, client *control.Client) {
-	t.Helper()
-	running := func(ctx context.Context) error {
+func (v *launchInventory) running(client *control.Client) func(context.Context) error {
+	// Keep waiting reads cancellable while this view has a poll in flight.
+	slot := make(chan struct{}, 1)
+	return func(ctx context.Context) error {
+		deadline := time.Now().Add(3 * time.Second)
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Cancelling an exchange closes the shared control stream.
+		// Drain a started exchange, then discard a retired view's result.
+		poll, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		defer cancel()
 		v.observations.Add(1)
-		status, err := client.Status(ctx)
+		status, err := client.Status(poll)
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if status.Running != 2 || status.MemoryBytes == 0 {
@@ -56,7 +72,13 @@ func (v *launchInventory) checkRunning(t *testing.T, ctx context.Context, g *rea
 		}
 		return nil
 	}
-	h, err := dockerapi.LaunchView(v.plan, g.connection.Load().boot, relayRoute(g.route), g.launch.gate, running)
+}
+
+// The API and its peer are the only two jobs. Guest init checks the
+// executable while both are present. A replacement needs a fresh view.
+func (v *launchInventory) checkRunning(t *testing.T, ctx context.Context, g *readiness, client *control.Client) {
+	t.Helper()
+	h, err := dockerapi.LaunchView(v.plan, g.connection.Load().boot, relayRoute(g.route), g.launch.gate, v.running(client))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -76,8 +76,10 @@ a generation. Keep the same view for the life of the launch.
 
 A list or inspection checks the boot and saved ready generation before
 and after a running check. The check must honor cancellation and has a
-three-second budget. If the observation fails or the launch retires,
-the request gets 503. A response admitted before retirement can still
+three-second budget. Cancel queued checks on retirement. If cancelling
+a status exchange would close a shared connection, drain the exchange
+within that budget and discard the result. If the observation fails or
+the launch retires, the request gets 503. A response admitted before retirement can
 finish. A replacement view returns 404 for the previous ID.
 
 The view reports only a running service. It has no port mapping, health,
