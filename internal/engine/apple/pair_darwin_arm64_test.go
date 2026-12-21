@@ -8,8 +8,11 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
@@ -70,7 +73,60 @@ func reservePair(ctx context.Context, dir string, s *recovery.Store, pair [2]pre
 	return [2]*forward.Port{a, b}, nil
 }
 
-func checkPair(t *testing.T, dir, repo, cli string, run func(*testing.T, string, string, ...string)) {
+// Each prepare holds its instance lock when it asks Docker to render
+// the model. Neither command can finish until both reach that point.
+const pairDocker = `#!/bin/sh
+set -eu
+bin=${0%/*}
+[ "$1" = compose ] && [ "$4" = --project-directory ] || exit 1
+case "$5" in
+    */copy-main) self=main peer=topic ;;
+    */copy-topic) self=topic peer=main ;;
+    *) exit 1 ;;
+esac
+: > "$bin/$self"
+i=0
+while [ ! -f "$bin/$peer" ]; do
+    i=$((i+1))
+    [ "$i" -lt 300 ] || exit 1
+    /bin/sleep 0.01
+done
+exec "$bin/../bin/docker" "$@"
+`
+
+type checkoutCommand func(context.Context, string, string, string, ...string) *exec.Cmd
+
+func preparePair(t *testing.T, dir, cli string, args []string, command checkoutCommand) {
+	t.Helper()
+	bin := filepath.Join(dir, "paired-bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(pairDocker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	var results [2]error
+	for i := range results {
+		root, _, host := pairIdentity(dir, i)
+		cmd := command(ctx, root, bin, cli, append(args, "prepare", "--random-ports", "--hostname", host, "-f", "compose.yaml")...)
+		wg.Go(func() { results[i] = cmd.Run() })
+	}
+	wg.Wait()
+	for i, err := range results {
+		_, branch, _ := pairIdentity(dir, i)
+		if err != nil {
+			t.Fatal("paired prepare", branch, err)
+		}
+		if _, err := os.Stat(filepath.Join(bin, branch)); err != nil {
+			t.Fatal("missing Compose rendezvous", branch, err)
+		}
+	}
+}
+
+func checkPair(t *testing.T, dir, repo, cli string, run func(*testing.T, string, string, ...string), command checkoutCommand) {
 	t.Helper()
 	must := func(err error) {
 		t.Helper()
@@ -79,18 +135,18 @@ func checkPair(t *testing.T, dir, repo, cli string, run func(*testing.T, string,
 		}
 	}
 	base := filepath.Join(dir, "paired-state")
+	args := []string{"--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "paired-legacy")}
 	for i := range 2 {
-		root, branch, host := pairIdentity(dir, i)
+		root, branch, _ := pairIdentity(dir, i)
 		run(t, dir, "/usr/bin/git", "clone", "--quiet", "--local", "--no-hardlinks", "--template=", "--branch", branch, repo, root)
 		source, err := os.ReadFile(filepath.Join(root, "compose.yaml"))
 		must(err)
 		if digest(source) != checkoutPin {
 			t.Fatal("unexpected copied source")
 		}
-		args := []string{"--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "paired-legacy")}
 		run(t, root, cli, append(args, "learn")...)
-		run(t, root, cli, append(args, "prepare", "--random-ports", "--hostname", host, "-f", "compose.yaml")...)
 	}
+	preparePair(t, dir, cli, args, command)
 	journal := t.TempDir()
 	must(os.Chmod(journal, 0700))
 	store, err := recovery.Open(journal)
