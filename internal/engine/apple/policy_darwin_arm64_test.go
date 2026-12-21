@@ -33,12 +33,12 @@ func TestLaunchPolicy(t *testing.T) {
 		File:    grant.Scope{Project: [32]byte{1}, Generation: 4, Job: 1},
 		Budget:  guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32},
 	}
-	for mode := probe.Normal; mode <= probe.StopProject; mode++ {
+	for mode := probe.Normal; mode <= probe.StopSeries; mode++ {
 		p.Mode = mode
 		switch mode {
 		case probe.TwoProjects:
 			p.Peer = relay.Route{Project: [32]byte{2}, Generation: 11, Service: 1}
-		case probe.StopProject:
+		case probe.StopProject, probe.SleepSeries, probe.StopSeries:
 			p.Peer = relay.Route{Project: [32]byte{2}, Generation: 3, Service: 1}
 		}
 		raw := encode(t, p)

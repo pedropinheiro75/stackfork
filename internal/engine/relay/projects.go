@@ -5,17 +5,27 @@ import (
 	"time"
 )
 
-// Projects assigns one request to each of two projects on the same
+// Projects assigns one slot to each of two projects on the same
 // control connection. Neither endpoint can select a slot by number.
 type Projects struct{ link *Link }
 
 // OpenProjects takes ownership of wire on success. Both supervisors
 // must authorize the same ordered routes and use a fresh key per boot.
 func OpenProjects(wire Wire, role Role, first, second Route, key Key) (*Projects, error) {
+	return openProjects(wire, role, first, second, key, nil)
+}
+
+// OpenProjectSeries keeps the first project single-use and gives the second
+// up to SeriesLimit serial calls. Both endpoints must select this profile.
+func OpenProjectSeries(wire Wire, role Role, first, second Route, key Key) (*Projects, error) {
+	return openProjects(wire, role, first, second, key, newSeries(role))
+}
+
+func openProjects(wire Wire, role Role, first, second Route, key Key, s *series) (*Projects, error) {
 	if !second.valid() || first.Project == second.Project {
 		return nil, ErrProtocol
 	}
-	l, err := open(wire, role, first, second, key)
+	l, err := openLink(wire, role, first, second, key, s)
 	if err != nil {
 		return nil, err
 	}
@@ -53,4 +63,21 @@ func (p *Projects) Exchange(ctx context.Context, r Route, data []byte, run func(
 // ServeExchange accepts a stream only on the assigned project route.
 func (p *Projects) ServeExchange(ctx context.Context, r Route, run func(context.Context, []byte, *Stream) error) error {
 	return p.link.ServeExchange(ctx, p.slot(r), run)
+}
+
+// RetireSeries ends the second project's series between successful calls.
+// Cancel an active call through its context. Even a failed notification
+// consumes the series locally, so an uncertain write is never retried.
+func (p *Projects) RetireSeries(ctx context.Context, r Route) error {
+	l := p.link
+	s := l.series
+	if l.role != Host || s == nil || p.slot(r) != 2 || !s.busy.CompareAndSwap(false, true) {
+		return ErrProtocol
+	}
+	defer s.busy.Store(false)
+	if s.completed == 0 || s.completed >= SeriesLimit {
+		return ErrProtocol
+	}
+	s.completed = SeriesLimit
+	return l.send(ctx, cancelFlag|2, []byte{0})
 }

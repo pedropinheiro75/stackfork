@@ -68,7 +68,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	var relayKey [32]byte
 	relayPath := filepath.Join(private, "relay")
 	if gate != nil {
-		if gate.mode == probe.Normal || gate.mode == probe.TwoProjects {
+		if probe.UsesAPI(gate.mode) {
 			entries = append(entries, packApplication(t, private)...)
 		}
 		if gate.loseAPI {
@@ -226,7 +226,11 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	if gate != nil {
 		route := relayRoute(gate.route)
 		if gate.pair != nil {
-			gate.pair.link, err = relay.OpenProjects(conn, relay.Host, relayRoute(gate.pair.first), route, relayKey)
+			open := relay.OpenProjects
+			if probe.Series(gate.mode) {
+				open = relay.OpenProjectSeries
+			}
+			gate.pair.link, err = open(conn, relay.Host, relayRoute(gate.pair.first), route, relayKey)
 			stream = gate.pair.link
 		} else {
 			open := relay.Open

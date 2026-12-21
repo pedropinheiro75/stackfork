@@ -10,11 +10,15 @@ const seriesFrame byte = 0x52
 // route. Each payload has at most Limit-1 bytes. A failed turn retires
 // that slot. Slot 1 and the control stream still have their usual lifetime.
 func OpenSeries(wire Wire, role Role, route Route, key Key) (*Link, error) {
+	return openLink(wire, role, route, Route{}, key, newSeries(role))
+}
+
+func newSeries(role Role) *series {
 	s := new(series)
 	if role == Guest {
 		s.expect.Store(1)
 	}
-	return openLink(wire, role, route, Route{}, key, s)
+	return s
 }
 
 type series struct {

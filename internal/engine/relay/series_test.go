@@ -190,3 +190,183 @@ func TestSeriesLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestSeriesIdleCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, g := seriesPair(t)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		done := make(chan error, 1)
+		echo := func(_ context.Context, p []byte) ([]byte, error) { return p, nil }
+		go func() { done <- g.Respond(ctx, 2, echo) }()
+		if _, err := h.Call(ctx, 2, []byte{7}); err != nil || <-done != nil {
+			t.Fatal("first turn", err)
+		}
+		go func() { done <- g.Respond(ctx, 2, echo) }()
+		synctest.Wait()
+		if err := h.send(ctx, cancelFlag|2, []byte{0}); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != context.Canceled || ctx.Err() != nil {
+			t.Fatal("idle wait outlived remote cancellation", err)
+		}
+		if err := h.send(ctx, seriesFrame, []byte{2, 3}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.Read(make([]byte, 1)); err != ErrProtocol {
+			t.Fatal("request after cancellation", err)
+		}
+	})
+}
+
+func projectSeries(t *testing.T, primary Route) (*Projects, *Projects) {
+	t.Helper()
+	a, b := net.Pipe()
+	k := NewKey()
+	h, err := OpenProjectSeries(a, Host, route, primary, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	g, err := OpenProjectSeries(b, Guest, route, primary, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.Close() })
+	return h, g
+}
+
+func TestProjectSeriesRetirement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	old := Route{Project: [32]byte{2}, Generation: 3, Service: 1}
+	next := old
+	next.Generation++
+	h, g := projectSeries(t, old)
+	if err := h.RetireSeries(ctx, old); err != ErrProtocol {
+		t.Fatal("unused series", err)
+	}
+	done := make(chan error, 1)
+	echo := func(_ context.Context, p []byte) ([]byte, error) { return p, nil }
+	turn := func(h, g *Projects, r Route, token string) {
+		t.Helper()
+		go func() { done <- g.Respond(ctx, r, echo) }()
+		if got, err := h.Call(ctx, r, []byte(token)); err != nil || string(got) != token || <-done != nil {
+			t.Fatal("wrong reply", string(got), err)
+		}
+	}
+	turn(h, g, old, "one")
+	if h.RetireSeries(ctx, next) != ErrProtocol || h.RetireSeries(ctx, route) != ErrProtocol || g.RetireSeries(ctx, old) != ErrProtocol {
+		t.Fatal("accepted wrong retirement")
+	}
+	turn(h, g, old, "two")
+	if err := h.RetireSeries(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Respond(ctx, old, echo); err != context.Canceled {
+		t.Fatal("late responder", err)
+	}
+	if _, err := h.Call(ctx, old, []byte("three")); err != ErrProtocol || h.RetireSeries(ctx, old) != ErrProtocol {
+		t.Fatal("retired series reused", err)
+	}
+	turn(h, g, route, "survivor")
+	h2, g2 := projectSeries(t, next)
+	turn(h2, g2, next, "new")
+	if h2.RetireSeries(ctx, old) != ErrProtocol {
+		t.Fatal("stale retirement")
+	}
+	turn(h2, g2, next, "still running")
+}
+
+func TestProjectSeriesLateReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := Route{Project: [32]byte{2}, Generation: 3, Service: 1}
+		h, g := projectSeries(t, old)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := h.Call(ctx, old, []byte("old")); done <- err }()
+		// Leave the request queued at the guest until after cancellation.
+		synctest.Wait()
+		if h.RetireSeries(ctx, old) != ErrProtocol {
+			t.Fatal("retired active call")
+		}
+		cancel()
+		if <-done != context.Canceled {
+			t.Fatal("expected cancelled call")
+		}
+		synctest.Wait()
+		next := old
+		next.Generation++
+		h2, g2 := projectSeries(t, next)
+		go func() { _, err := h2.Call(t.Context(), next, []byte("new")); done <- err }()
+		synctest.Wait()
+		if err := g.link.send(t.Context(), seriesFrame, []byte{1, 99}); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Respond(t.Context(), old, func(context.Context, []byte) ([]byte, error) {
+			t.Fatal("cancelled work ran")
+			return nil, nil
+		}); err != context.Canceled {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("late reply completed replacement")
+		default:
+		}
+		err := g2.Respond(t.Context(), next, func(_ context.Context, p []byte) ([]byte, error) {
+			if string(p) != "new" {
+				t.Fatal("stale request")
+			}
+			return p, nil
+		})
+		if err != nil || <-done != nil {
+			t.Fatal("replacement failed", err)
+		}
+	})
+}
+
+func TestMisplacedSeriesFrame(t *testing.T) {
+	for _, open := range []func(*testing.T) (*Link, *Link){pair, seriesPair} {
+		h, g := open(t)
+		frame := seriesFrame
+		if h.series != nil {
+			frame-- // Slot 1 stays single-use.
+		}
+		if err := h.send(t.Context(), frame, []byte{1, 7}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.Read(make([]byte, 1)); err != ErrProtocol {
+			t.Fatal("unexpected series frame", err)
+		}
+	}
+}
+
+func TestSeriesCancelledBeforeWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		primary := Route{Project: [32]byte{2}, Generation: 3, Service: 1}
+		h, g := projectSeries(t, primary)
+		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+		defer stop()
+		echo := func(_ context.Context, p []byte) ([]byte, error) { return p, nil }
+		done := make(chan error, 1)
+		go func() { done <- g.Respond(ctx, primary, echo) }()
+		if _, err := h.Call(ctx, primary, []byte("first")); err != nil || <-done != nil {
+			t.Fatal("first turn", err)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := h.Call(cancelled, primary, []byte("second")); err != context.Canceled {
+			t.Fatal("expected local cancellation", err)
+		}
+		if err := g.Respond(ctx, primary, echo); err != context.Canceled {
+			t.Fatal("idle guest did not get cancellation", err)
+		}
+		go func() { done <- g.Respond(ctx, route, echo) }()
+		if _, err := h.Call(ctx, route, []byte("peer")); err != nil || <-done != nil {
+			t.Fatal("peer lost", err)
+		}
+	})
+}

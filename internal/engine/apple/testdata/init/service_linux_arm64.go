@@ -144,7 +144,7 @@ func (s *service) verify(address netip.Addr, label string) {
 			http.NotFound(w, r)
 		}),
 	}
-	if s.restored {
+	if s.restored || probe.Series(s.mode) {
 		// The gap between requests may exceed the active I/O deadline.
 		s.server.IdleTimeout = 5 * time.Second
 	}
@@ -340,7 +340,12 @@ func (s *service) respondProjects(ctx context.Context, link *relay.Projects, fir
 		app   *service
 		route relay.Route
 	}{{s.first, first}, {s, second}}
-	if s.mode == probe.StopProject {
+	if probe.Series(s.mode) {
+		if err := errors.Join(s.retireSeries(ctx, link, second), s.close()); err != nil {
+			return err
+		}
+		projects = projects[:1]
+	} else if s.mode == probe.StopProject {
 		// The peer can answer only after the primary service has
 		// observed cancellation and closed its listener.
 		file := os.NewFile(uintptr(s.extra[0]), "primary-client")
@@ -403,4 +408,69 @@ func (s *service) respondProjects(ctx context.Context, link *relay.Projects, fir
 		}
 	}
 	return nil
+}
+
+// Use the API job's two private pipes in order over one HTTP connection.
+// In the active case the supervisor holds the third reply itself.
+func (s *service) retireSeries(ctx context.Context, link *relay.Projects, route relay.Route) error {
+	file := os.NewFile(uintptr(s.extra[0]), "primary-series")
+	var c net.Conn
+	var reader *bufio.Reader
+	for _, path := range []string{"/job/1/", "/job/2/"} {
+		err := link.Respond(ctx, route, func(ctx context.Context, token []byte) ([]byte, error) {
+			if len(token) != 32 {
+				return nil, relay.ErrProtocol
+			}
+			if _, err := hex.DecodeString(string(token)); err != nil {
+				return nil, relay.ErrProtocol
+			}
+			if c == nil {
+				conn, err := s.connect(route, file)
+				if err != nil {
+					return nil, err
+				}
+				c = conn
+				reader = bufio.NewReader(c)
+			}
+			if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				return nil, err
+			}
+			body, err := s.fetchRequest(ctx, c, reader, path+string(token), false)
+			if err == nil && path == "/job/2/" && s.pause != nil {
+				s.pause.awaitPrefix.Store(true)
+			}
+			return body, err
+		})
+		if err != nil {
+			if c != nil {
+				err = errors.Join(err, c.Close())
+			}
+			return errors.Join(err, file.Close())
+		}
+	}
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	err := link.Respond(wait, route, func(ctx context.Context, token []byte) ([]byte, error) {
+		if s.pause == nil || len(token) != 32 {
+			return nil, relay.ErrProtocol
+		}
+		if _, err := hex.DecodeString(string(token)); err != nil {
+			return nil, relay.ErrProtocol
+		}
+		if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			return nil, err
+		}
+		return s.fetchRequest(ctx, c, reader, "/partial", true)
+	})
+	if wait.Err() == nil {
+		if s.pause != nil && err == errInterrupted {
+			// The cancellation hook closed the duplicate. Release the original
+			// descriptor before waiting for the server to see the disconnect.
+			return s.pause.check(err, file.Close())
+		}
+		if s.pause == nil && err == context.Canceled {
+			return errors.Join(c.Close(), file.Close())
+		}
+	}
+	return errors.Join(errors.New("missing series cancellation"), err, wait.Err(), c.Close(), file.Close())
 }

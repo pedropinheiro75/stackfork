@@ -183,7 +183,11 @@ func main() {
 		route := launch.Primary
 		if probe.Shared(app.mode) {
 			first := launch.Peer
-			link, err := relay.OpenProjects(c, relay.Guest, first, route, relayKey)
+			open := relay.OpenProjects
+			if probe.Series(app.mode) {
+				open = relay.OpenProjectSeries
+			}
+			link, err := open(c, relay.Guest, first, route, relayKey)
 			clear(relayKey[:])
 			check(err)
 			stream = link
@@ -218,6 +222,15 @@ func main() {
 					}
 					replies <- err
 				}()
+			}
+			// Once the second reply leaves, the next status must prove
+			// that the guest has read the third response's prefix.
+			if app != nil && app.pause != nil && app.pause.awaitPrefix.Load() {
+				select {
+				case <-app.pause.read:
+				case <-time.After(time.Second):
+					return control.Status{}
+				}
 			}
 			var info syscall.Sysinfo_t
 			count := running.Load()

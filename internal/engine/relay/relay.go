@@ -354,8 +354,13 @@ func (l *Link) claim(id byte, role Role) error {
 
 func (l *Link) wait(ctx context.Context, id byte) ([]byte, error) {
 	select {
-	case <-l.life.Done():
-		return nil, io.ErrClosedPipe
+	case <-l.calls[id-1].remote.Done():
+		// A series can be retired while the guest waits for the next
+		// request. Closing the link also cancels every remote context.
+		if l.life.Err() != nil {
+			return nil, io.ErrClosedPipe
+		}
+		return nil, context.Canceled
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case p := <-l.calls[id-1].in:
@@ -396,6 +401,11 @@ func (l *Link) call(ctx context.Context, id, frame byte, p []byte) ([]byte, erro
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := l.send(ctx, frame, p); err != nil {
+		// A cancelled wait for the writer leaves the guest between
+		// turns. Only a prior completed request permits a cancellation.
+		if frame == seriesFrame && p[0] > 1 && ctx.Err() != nil && l.life.Err() == nil {
+			l.notifyCancel(id)
+		}
 		return nil, err
 	}
 	reply, err := l.wait(ctx, id)
