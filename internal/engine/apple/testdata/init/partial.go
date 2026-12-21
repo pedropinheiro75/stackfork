@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
@@ -14,9 +15,10 @@ import (
 // The second call can proceed only after the guest client or server
 // reads a prefix of the body and still expects more bytes.
 type pausedExchange struct {
-	upload bool
-	read   chan struct{}
-	closed chan struct{}
+	awaitPrefix atomic.Bool
+	upload      bool
+	read        chan struct{}
+	closed      chan struct{}
 }
 
 var errInterrupted = errors.New("guest read interrupted by shutdown")

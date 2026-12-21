@@ -12,6 +12,8 @@ const (
 	UploadClose
 	TwoProjects
 	StopProject
+	SleepSeries
+	StopSeries
 )
 
 const (
@@ -28,7 +30,7 @@ func Chunk(token string, n int) string {
 
 // PeerGeneration distinguishes the second project's launch history.
 func PeerGeneration(mode byte, generation uint64) uint64 {
-	if mode == StopProject {
+	if Retires(mode) {
 		// The peer starts explicitly from Stopped. The primary already
 		// advanced once before it went to sleep.
 		return generation - 1
@@ -36,4 +38,10 @@ func PeerGeneration(mode byte, generation uint64) uint64 {
 	return generation + 7
 }
 
-func Shared(mode byte) bool { return mode == TwoProjects || mode == StopProject }
+func Shared(mode byte) bool { return mode == TwoProjects || Retires(mode) }
+
+func Series(mode byte) bool { return mode == SleepSeries || mode == StopSeries }
+
+func Retires(mode byte) bool { return mode == StopProject || Series(mode) }
+
+func UsesAPI(mode byte) bool { return mode == Normal || mode == TwoProjects || Series(mode) }

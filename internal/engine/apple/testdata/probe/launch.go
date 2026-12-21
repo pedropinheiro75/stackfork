@@ -33,7 +33,7 @@ func Admit(raw []byte) (Launch, error) {
 }
 
 func (p Launch) valid() bool {
-	if p.Version != 1 || p.Mode > StopProject {
+	if p.Version != 1 || p.Mode > StopSeries {
 		return false
 	}
 	generation := p.Primary.Generation
@@ -42,7 +42,7 @@ func (p Launch) valid() bool {
 	}
 	var peer relay.Route
 	if Shared(p.Mode) {
-		if (p.Mode == StopProject && generation < 2) || (p.Mode == TwoProjects && generation > math.MaxUint64-7) {
+		if (Retires(p.Mode) && generation < 2) || (p.Mode == TwoProjects && generation > math.MaxUint64-7) {
 			return false
 		}
 		peer = relay.Route{Project: [32]byte{2}, Generation: PeerGeneration(p.Mode, generation), Service: 1}

@@ -308,8 +308,21 @@ The guest must see the interrupted read and close the primary listener
 before `first.localhost` can return its own probe. The host checks the
 peer's saved generation and continues to query guest status.
 
-Both tests assign the projects in advance. Neither starts arbitrary
-workloads or changes the route table on a running connection.
+Run `TestRetireProjectSeries` to exercise a reused connection. On each
+boot the primary sends two successive GETs to the isolated API job,
+one per pipe pair. A delayed retirement for an older generation must
+leave the second GET intact. The peer cannot use its route yet.
+
+On the first boot the host saves sleep and cancels the series between
+requests. On the second boot guest init holds a third response after
+four bytes. The next authenticated status waits for the guest client
+to read that prefix. The host then saves a manual stop. The pending
+request must get 502 and the guest handler must observe the disconnect.
+On both boots the primary listener must close before the peer replies.
+Status checks continue on the same control connection.
+
+These tests assign the projects in advance. They run fixed workloads
+and keep the route table unchanged for the life of the connection.
 
 ## Host suspension
 

@@ -85,3 +85,13 @@ Each project gets one request. Supply the complete route to `Call` and
 bounded stream. A local route mismatch leaves both slots available.
 Cancellation consumes only the matching slot. The table stays fixed
 until shutdown.
+
+Use `OpenProjectSeries` on both ends to give the second project a
+serial slot. The first project still has one request. Between successful
+turns the host can call `RetireSeries` with the second project's exact
+route. The guest then leaves its wait for the next turn with
+`context.Canceled`. Cancel an active call through its context instead.
+Either action consumes the remaining turns locally. If the host cannot
+send the cancellation, the guest still needs a caller deadline or
+link closure to end its wait. The shared VM test gives the final wait
+three seconds.

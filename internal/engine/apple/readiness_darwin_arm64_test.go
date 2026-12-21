@@ -165,7 +165,7 @@ func (g *readiness) getValue(ctx context.Context, host, path, previous string) i
 	label := "second:"
 	if host == firstHost {
 		label = "first:"
-	} else if g.mode == probe.TwoProjects || g.mode == probe.Normal {
+	} else if probe.UsesAPI(g.mode) {
 		label = "api:"
 	}
 
@@ -233,7 +233,7 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 			t.Fatal("malformed first project probe triggered launch")
 		}
 		host := firstHost
-		if g.mode == probe.StopProject {
+		if probe.Retires(g.mode) {
 			host = g.hostname
 		}
 		go func() { g.results <- g.get(ctx, host, path()) }()
@@ -270,8 +270,8 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 
 func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.Client) {
 	t.Helper()
-	if g.mode == probe.StopProject {
-		g.stopResponse(t, ctx)
+	if probe.Retires(g.mode) {
+		g.stopResponse(t, ctx, client)
 		return
 	}
 	if g.pair != nil {
@@ -396,7 +396,7 @@ func runCold(t *testing.T, mode byte) { runScenario(t, mode, noFault) }
 
 func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 	profile := coldProfile{hostname: "api.localhost", other: "other.localhost"}
-	if mode == probe.Normal || mode == probe.TwoProjects {
+	if probe.UsesAPI(mode) {
 		profile.plan = plannedAPI(t)
 		profile.hostname = profile.plan.Services[0].Name + ".localhost"
 	}
@@ -473,6 +473,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			transport:    transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
+		if mode == probe.SleepSeries && prior != nil {
+			g.mode = probe.StopSeries
+		}
 		if phase != "" && prior != nil {
 			g.previous = prior.written
 			if len(g.previous) != 32 {
@@ -496,7 +499,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		}
 		if first != nil {
 			g.startPair(t, first)
-			if mode == probe.StopProject {
+			if probe.Retires(g.mode) {
 				g.startPeer(t, peer, generation == 1)
 			}
 		}
@@ -539,7 +542,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			if err := g.launch.store.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if mode == probe.StopProject {
+			if probe.Retires(g.mode) {
 				peer = g.pair.peer
 				peer.Phase = recovery.Stopped
 			}

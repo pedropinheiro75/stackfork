@@ -104,6 +104,8 @@ func (g *readiness) prepareLaunch(t *testing.T, dir string, sleep, peer recovery
 	capacity := 2
 	if g.warmProbe {
 		capacity = 1 + relay.SeriesLimit
+	} else if probe.Series(g.mode) {
+		capacity = 3
 	}
 	g.launch = &launch{store: s, gate: gate, expected: expected, completed: make(chan error, capacity)}
 	t.Cleanup(func() {
@@ -129,9 +131,10 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 	if g.mode == probe.StopProject && !first {
 		return
 	}
-	// Each restored read must join the same ready launch.
+	// Each successive request must join the same ready launch.
+	serial := g.warmProbe || probe.Series(g.mode)
 	expected := l.expected
-	if g.warmProbe && !first {
+	if serial && !first {
 		expected.Phase = recovery.Ready
 	}
 	if r != expected || r.Project != g.route.Project || r.Generation != g.route.Generation {
@@ -143,13 +146,17 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 			return
 		}
 		id = 2
+	} else if probe.Series(g.mode) {
+		if id > 3 {
+			return
+		}
 	} else if id > 2 {
 		return
 	}
 	if first {
 		close(g.wake)
 	}
-	if !g.warmProbe || first {
+	if !serial || first {
 		select {
 		case g.pending <- struct{}{}:
 		case <-ctx.Done():
@@ -167,7 +174,7 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		if g.mode == probe.StopProject {
 			return g.holdResponse(ctx, token)
 		}
-		if g.link == nil {
+		if !probe.Series(g.mode) && g.link == nil {
 			return recovery.ErrStale
 		}
 		// Observe the live API before either request can trigger its loss.
@@ -179,7 +186,13 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 			}
 		}
 		l.served.Add(1)
-		body, err := g.link.Call(ctx, byte(id), []byte(token))
+		var body []byte
+		var err error
+		if probe.Series(g.mode) {
+			body, err = g.pair.link.Call(ctx, relayRoute(g.route), []byte(token))
+		} else {
+			body, err = g.link.Call(ctx, byte(id), []byte(token))
+		}
 		if err != nil {
 			return err
 		}
@@ -287,5 +300,5 @@ func (g *readiness) checkReady(t *testing.T) {
 }
 
 func journalMode(mode byte) bool {
-	return mode == probe.Normal || mode == stopPending || mode == probe.StopProject
+	return mode == probe.Normal || mode == stopPending || probe.Retires(mode)
 }

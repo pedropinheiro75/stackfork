@@ -204,12 +204,12 @@ func exerciseDiscovery(keep bool, launch probe.Launch, restored bool) *service {
 	b.app.mode = partial
 	b.app.restored = restored
 	// Only the primary listener may send requests to the API job.
-	if keep && (partial == probe.Normal || partial == probe.TwoProjects) {
+	if keep && probe.UsesAPI(partial) {
 		b.app.job = &apiSlots{make(chan *guest.Probe, 1), make(chan *guest.Probe, 1)}
 	}
 	if probe.Shared(partial) {
 		b.app.first = &a.app
-		if partial == probe.StopProject {
+		if partial == probe.StopProject || partial == probe.StopSeries {
 			b.app.pause = &pausedExchange{read: make(chan struct{}), closed: make(chan struct{})}
 		}
 	} else if partial != probe.Normal && partial != probe.RoundTrip {

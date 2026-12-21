@@ -68,7 +68,10 @@ case "$*" in
     for sub in main topic interrupted-write; do
       [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
     done ;;
-  *' -tags enginevm '*) echo 'ok' ;;
+  *' -tags enginevm '*)
+    for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done ;;
   *' -run '*)
     [ "$STACKFORK_LIVE" = 1 ] || exit 1
     name="$*"
@@ -90,8 +93,14 @@ for mode in skip fail; do
 done
 if sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
 grep -q STACKFORK_VM_INPUTS out
-if STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
-grep -q 'Missing passing test TestGuestControl' out
+STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out
+for name in TestGuestControl TestRetireProjectSeries; do
+  if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
+    echo "Accepted missing $name" >&2
+    exit 1
+  fi
+  grep -q "Missing passing test $name" out
+done
 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out
 for sub in main topic interrupted-write; do
   if OMIT="$sub" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then

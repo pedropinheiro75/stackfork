@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
@@ -42,7 +43,7 @@ func (g *readiness) holdResponse(ctx context.Context, token string) error {
 	})
 }
 
-func (g *readiness) stopResponse(t *testing.T, ctx context.Context) {
+func (g *readiness) stopResponse(t *testing.T, ctx context.Context, client *control.Client) {
 	t.Helper()
 	l, p := g.launch, g.pair
 	peer, err := l.store.Update(p.peer, recovery.Ready)
@@ -52,34 +53,23 @@ func (g *readiness) stopResponse(t *testing.T, ctx context.Context) {
 	p.peer = peer
 	g.checkReady(t)
 	close(g.ready)
-	select {
-	case <-g.accepted:
-	case code := <-g.results:
-		t.Fatal("response ended before retirement", code)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	g.finishLaunch(t, ctx, p.sleep)
-	select {
-	case err := <-l.completed:
-		if err != context.Canceled {
-			t.Fatal("expected cancellation", err)
+	if probe.Series(g.mode) {
+		g.retireSeries(t, ctx, client)
+	} else {
+		select {
+		case <-g.accepted:
+		case code := <-g.results:
+			t.Fatal("response ended before retirement", code)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	select {
-	case code := <-g.results:
-		if code != http.StatusBadGateway {
-			t.Fatal("unexpected primary response", code)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+		g.finishLaunch(t, ctx, p.sleep)
+		l.checkOne(t, ctx, context.Canceled)
+		g.expectPrimary(t, ctx, http.StatusBadGateway)
 	}
 
-	// The guest will not serve the peer until the first HTTP handler
-	// observes cancellation. The relay and control link must stay open.
-	g.admitted.Store(2)
+	// The guest serves the peer only after the primary listener closes.
+	p.peerReady.Store(true)
 	if code := g.get(ctx, firstHost, g.path+strings.Repeat("a", 32)); code != http.StatusOK {
 		t.Fatal("surviving project", code)
 	}
@@ -88,5 +78,57 @@ func (g *readiness) stopResponse(t *testing.T, ctx context.Context) {
 	}
 	if err := p.port.Retire(ctx, p.first); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRetireProjectSeries(t *testing.T) { runCold(t, probe.SleepSeries) }
+
+func (g *readiness) expectPrimary(t *testing.T, ctx context.Context, want int) {
+	t.Helper()
+	select {
+	case code := <-g.results:
+		if code != want {
+			t.Fatalf("primary returned %d, want %d", code, want)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func (g *readiness) retireSeries(t *testing.T, ctx context.Context, client *control.Client) {
+	t.Helper()
+	l, link := g.launch, g.pair.link
+	route := relayRoute(g.route)
+	g.expectPrimary(t, ctx, http.StatusOK)
+	l.checkOne(t, ctx, nil)
+	stale := route
+	stale.Generation--
+	if err := link.RetireSeries(ctx, stale); err != relay.ErrProtocol {
+		t.Fatal("stale retirement", err)
+	}
+	if code := g.get(ctx, g.hostname, g.probePath()); code != http.StatusOK {
+		t.Fatal("second API reply", code)
+	}
+	l.checkOne(t, ctx, nil)
+	if code := g.get(ctx, firstHost, g.probePath()); code != http.StatusBadGateway {
+		t.Fatal("premature peer admission", code)
+	}
+	if g.pair.sleep {
+		g.finishLaunch(t, ctx, true)
+		if err := link.RetireSeries(ctx, route); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		go func() { g.results <- g.get(ctx, g.hostname, g.probePath()) }()
+		// The guest delays this status until it has read the partial body.
+		if status, err := client.Status(ctx); err != nil || status.Running != 2 || l.served.Load() != 3 {
+			t.Fatal("missing active response", status, err)
+		}
+		g.finishLaunch(t, ctx, false)
+		l.checkOne(t, ctx, context.Canceled)
+		g.expectPrimary(t, ctx, http.StatusBadGateway)
+	}
+	if _, err := link.Call(ctx, route, []byte(strings.Repeat("0", 32))); err != relay.ErrProtocol {
+		t.Fatal("retired series accepted work", err)
 	}
 }
