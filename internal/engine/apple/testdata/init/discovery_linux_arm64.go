@@ -170,7 +170,13 @@ func exerciseDiscovery(keep bool, launch probe.Launch, restored bool) *service {
 	} else if keep {
 		clientsB = 2
 	}
-	a, b := isolatedLoopback(ipA, clientsA), isolatedLoopback(ipB, clientsB)
+	spares := 0
+	if restored || probe.Series(partial) {
+		spares = seriesSpares
+	}
+	a, b := isolatedLoopback(ipA, clientsA), isolatedLoopback(ipB, clientsB+spares)
+	b.app.spares = b.app.extra[clientsB:]
+	b.app.extra = b.app.extra[:clientsB]
 	after, err := os.Readlink("/proc/1/ns/net")
 	check(err)
 	if syscall.Gettid() != 1 || before != after {

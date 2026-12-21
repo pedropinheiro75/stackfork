@@ -16,7 +16,6 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
-	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
 
@@ -103,7 +102,7 @@ func (g *readiness) prepareLaunch(t *testing.T, dir string, sleep, peer recovery
 	// Leave space for every admitted handler to exit even if the test aborts.
 	capacity := 2
 	if g.warmProbe {
-		capacity = 1 + relay.SeriesLimit
+		capacity = int(g.seriesRequests())
 	} else if probe.Series(g.mode) {
 		capacity = 3
 	}
@@ -141,8 +140,8 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		return
 	}
 	id := g.admitted.Add(1)
-	if g.warmProbe && !first {
-		if id > 1+relay.SeriesLimit {
+	if g.warmProbe && (!first || g.readWake) {
+		if id > g.seriesRequests() {
 			return
 		}
 		id = 2

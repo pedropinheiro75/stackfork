@@ -273,7 +273,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	if gate != nil && gate.launch != nil && gate.pair == nil {
 		want := uint32(2)
 		if gate.warmProbe {
-			want = 1 + relay.SeriesLimit
+			want = gate.seriesRequests()
 		} else {
 			gate.launch.checkDispatch(t, ctx, nil)
 		}
@@ -285,7 +285,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		} else {
 			gate.inventory.checkRunning(t, ctx, gate, client)
 		}
-		gate.finishLaunch(t, ctx, disconnect || phase == "checkout-recover")
+		gate.finishLaunch(t, ctx, disconnect || phase == "checkout-recover" || phase == "checkout-restore")
 		gate.inventory.checkRetired(t, ctx)
 	}
 	if gate != nil && gate.suspend {

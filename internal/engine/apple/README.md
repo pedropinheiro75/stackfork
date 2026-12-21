@@ -32,7 +32,7 @@ directory behind. This delivery method is suitable for disposable tests only.
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
 Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
 root, run `.harness/check.sh --engine-checkout`. Expect `main`, `topic`
-and `interrupted-write` to pass with three boots each.
+and `interrupted-write` to pass with four boots each.
 
 The test builds Stackfork and runs `prepare --random-ports` on two branches
 of a temporary Git repository, one at a time. The CLI uses a private home
@@ -52,20 +52,29 @@ controls sleep and stop.
 3. Back up the detached disk, restore it to a new file and verify its digest.
    Wake from that file and check the newer generation. Wait for the first
    response. Reject the old launch path, then send 32 reads in order to
-   the same ready API. The next request must get 502. Stop manually.
+   the same ready API. The next request must get 502. Save sleep.
+4. Wake on the restored disk through the same hostname. The first GET
+   must return the value committed on boot 3. Make 31 more reads and
+   reject the next request. Stop manually and check that the value file
+   has the same inode and modification time, with no pending write.
 
-The first two boots exercise concurrent cold requests. Only the restored
-boot uses the serial relay profile. The first GET commits once. Each
-later GET checks the saved launch again and uses the same guest HTTP
-connection and pair of anonymous pipes. Each request carries 32 hex
-characters. Each 69-byte reply includes the token and the value saved
-before this boot. The final exchange requires EOF on both pipes.
+The first two boots exercise concurrent cold requests. The last two
+use the serial relay profile. On boot 3 the first GET commits once.
+On boot 4 guest init closes the write pipe before publishing the read
+pipe. Each read checks the saved launch and carries 32 hex characters.
+Each 69-byte reply includes that token and the value from the previous
+boot. The last exchange requires EOF on both pipes.
 
-The test pauses for 1.2 seconds after the first read, then checks the
-guest status before sending the next request. The guest HTTP connection
-can stay idle for five seconds. Each active exchange still has a one-second
-I/O deadline. The test logs each request time separately. Timers exclude
-the pause, CLI build, checkout preparation and disk copy.
+After the first read on boot 3, the test pauses for 6.2 seconds and
+checks guest status. The HTTP server closes idle connections after five
+seconds. Before sending a GET, the client replaces the socket if at
+least four seconds have elapsed since the previous request started.
+It checks the destination on each new connection and never retries a
+failed request. Three spare sockets in the same private namespace cover
+the 15-second VM lifetime. Each active exchange still has a one-second
+I/O deadline. Timings exclude the pause, CLI build, checkout preparation
+and disk copy. The test requires exactly one replacement on boot 3
+and none on boot 4.
 
 Each branch has its own disk and host journal. Guest init stores the project
 digest and generation outside the API volume. Only the API job can use
@@ -74,16 +83,17 @@ the fixed `/data` mount. Its ext4 owner has a hard limit of 128 KiB and
 the API root stays read-only. The test harness supplies this mount.
 The Compose planner still refuses volume declarations.
 
-Each first GET writes its random probe to a temporary file. The API syncs
-the file, replaces `/data/value`, syncs the directory and reads the value
-back before replying. On recovery and restore, the API reads the previous
-value before readiness. The second GET carries a fresh probe. Its reply
+On each of the first three boots, the first GET writes its random probe
+to a temporary file. The API syncs the file, replaces `/data/value`,
+syncs the directory and reads the value back before replying.
+On recovery and restore, the API reads the previous value before readiness.
+The next GET carries a fresh probe. Its reply
 must include the value from the previous boot, even if the first GET has
 already replaced it. The host checks that value against its own record.
 After shutdown it checks that the original disk and backup still match
 their digest.
 
-The `main` and `topic` controls stop after a successful write. The
+The `main` and `topic` controls interrupt the VM after a successful write. The
 `interrupted-write` case repeats the main checkout on a fresh disk.
 After answering the first request, the API syncs eight bytes of another
 replacement to `/data/pending` and syncs the directory. It leaves that
@@ -308,14 +318,16 @@ The guest must see the interrupted read and close the primary listener
 before `first.localhost` can return its own probe. The host checks the
 peer's saved generation and continues to query guest status.
 
-Run `TestRetireProjectSeries` to exercise a reused connection. On each
+Run `TestRetireProjectSeries` to check socket replacement and reuse. On each
 boot the primary sends two successive GETs to the isolated API job,
 one per pipe pair. A delayed retirement for an older generation must
 leave the second GET intact. The peer cannot use its route yet.
 
-On the first boot the host saves sleep and cancels the series between
-requests. On the second boot guest init holds a third response after
-four bytes. The next authenticated status waits for the guest client
+On the first boot the host waits 6.2 seconds between GETs. The guest
+must replace the socket once. The host then saves sleep and cancels the
+series. On the second boot all three requests must use one connection.
+Guest init holds the third response after four bytes.
+The next authenticated status waits for the guest client
 to read that prefix. The host then saves a manual stop. The pending
 request must get 502 and the guest handler must observe the disconnect.
 On both boots the primary listener must close before the peer replies.

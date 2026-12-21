@@ -31,13 +31,14 @@ var errDestination = errors.New("guest service destination denied")
 type service struct {
 	job           *apiSlots
 	restored      bool
+	readWake      bool
 	destination   probe.Destination
 	first         *service
 	mode          byte
 	pause         *pausedExchange
 	listener      net.Listener
 	client, probe int
-	extra         []int
+	extra, spares []int
 	address       netip.Addr
 	server        *http.Server
 	done          chan error
@@ -146,7 +147,7 @@ func (s *service) verify(address netip.Addr, label string) {
 	}
 	if s.restored || probe.Series(s.mode) {
 		// The gap between requests may exceed the active I/O deadline.
-		s.server.IdleTimeout = 5 * time.Second
+		s.server.IdleTimeout = seriesIdle
 	}
 	s.done = make(chan error, 1)
 	go func() { s.done <- s.server.Serve(s.listener) }()
@@ -239,11 +240,11 @@ func (s *service) fetchRequest(ctx context.Context, c net.Conn, reader *bufio.Re
 	return io.ReadAll(io.LimitReader(response.Body, relay.Limit+1))
 }
 
-// Keep one connection to the fixed service. Never redial or retry after
-// a failed turn. The first GET uses the other socket and commits once.
-func (s *service) readSeries(ctx context.Context, link *relay.Link, route relay.Route, file *os.File) error {
-	var c net.Conn
-	var reader *bufio.Reader
+// The first GET on a restored checkout uses a separate socket and
+// commits once. All subsequent turns can reach only the read pipe.
+func (s *service) readSeries(ctx context.Context, link *relay.Link, route relay.Route, fd int) (err error) {
+	client := s.newSeriesClient(route, fd)
+	defer func() { err = errors.Join(err, client.close()) }()
 	for i := range relay.SeriesLimit {
 		err := link.Respond(ctx, 2, func(ctx context.Context, token []byte) ([]byte, error) {
 			if len(token) != 32 {
@@ -252,39 +253,37 @@ func (s *service) readSeries(ctx context.Context, link *relay.Link, route relay.
 			if _, err := hex.DecodeString(string(token)); err != nil {
 				return nil, relay.ErrProtocol
 			}
-			if c == nil {
-				conn, err := s.connect(route, file)
-				if err != nil {
-					return nil, err
-				}
-				c = conn
-				reader = bufio.NewReader(c)
-			}
-			if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
-				return nil, err
-			}
-			return s.fetchRequest(ctx, c, reader, "/job/2/"+string(token), i == relay.SeriesLimit-1)
+			return client.get(ctx, "/job/2/"+string(token), i == relay.SeriesLimit-1)
 		})
 		if err != nil {
-			if c != nil {
-				c.Close()
-			}
 			return err
 		}
 	}
-	return c.Close()
+	want := seriesSpares
+	if !s.readWake {
+		want-- // Only the restore boot includes the idle gap.
+	}
+	if len(client.unused) != want {
+		return errors.New("unexpected checkout socket count")
+	}
+	return nil
 }
 
-// Use only the two sockets created inside the verified service namespace.
+// Use only sockets created inside the verified service namespace.
 func (s *service) respond(ctx context.Context, link *relay.Link, route relay.Route) error {
 	results := make(chan error, 2)
 	for i, fd := range s.extra {
+		if s.readWake && i == 0 {
+			// No responder or dial for the write slot on wake.
+			results <- syscall.Close(fd)
+			continue
+		}
 		go func() {
-			file := os.NewFile(uintptr(fd), "guest-client")
 			if s.restored && i == 1 {
-				results <- errors.Join(s.readSeries(ctx, link, route, file), file.Close())
+				results <- s.readSeries(ctx, link, route, fd)
 				return
 			}
+			file := os.NewFile(uintptr(fd), "guest-client")
 			if s.mode == probe.RoundTrip || ((s.mode == probe.ClientClose || s.mode == probe.UploadClose) && i == 0) {
 				err := s.transfer(ctx, link, byte(i+1), route, file)
 				if s.mode == probe.ClientClose || s.mode == probe.UploadClose {
@@ -410,12 +409,11 @@ func (s *service) respondProjects(ctx context.Context, link *relay.Projects, fir
 	return nil
 }
 
-// Use the API job's two private pipes in order over one HTTP connection.
+// Use the API job's two private pipes in order on the same route.
 // In the active case the supervisor holds the third reply itself.
-func (s *service) retireSeries(ctx context.Context, link *relay.Projects, route relay.Route) error {
-	file := os.NewFile(uintptr(s.extra[0]), "primary-series")
-	var c net.Conn
-	var reader *bufio.Reader
+func (s *service) retireSeries(ctx context.Context, link *relay.Projects, route relay.Route) (err error) {
+	client := s.newSeriesClient(route, s.extra[0])
+	defer func() { err = errors.Join(err, client.close()) }()
 	for _, path := range []string{"/job/1/", "/job/2/"} {
 		err := link.Respond(ctx, route, func(ctx context.Context, token []byte) ([]byte, error) {
 			if len(token) != 32 {
@@ -424,53 +422,42 @@ func (s *service) retireSeries(ctx context.Context, link *relay.Projects, route 
 			if _, err := hex.DecodeString(string(token)); err != nil {
 				return nil, relay.ErrProtocol
 			}
-			if c == nil {
-				conn, err := s.connect(route, file)
-				if err != nil {
-					return nil, err
-				}
-				c = conn
-				reader = bufio.NewReader(c)
-			}
-			if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
-				return nil, err
-			}
-			body, err := s.fetchRequest(ctx, c, reader, path+string(token), false)
+			body, err := client.get(ctx, path+string(token), false)
 			if err == nil && path == "/job/2/" && s.pause != nil {
 				s.pause.awaitPrefix.Store(true)
 			}
 			return body, err
 		})
 		if err != nil {
-			if c != nil {
-				err = errors.Join(err, c.Close())
-			}
-			return errors.Join(err, file.Close())
+			return err
 		}
 	}
 	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	err := link.Respond(wait, route, func(ctx context.Context, token []byte) ([]byte, error) {
+	err = link.Respond(wait, route, func(ctx context.Context, token []byte) ([]byte, error) {
 		if s.pause == nil || len(token) != 32 {
 			return nil, relay.ErrProtocol
 		}
 		if _, err := hex.DecodeString(string(token)); err != nil {
 			return nil, relay.ErrProtocol
 		}
-		if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
-			return nil, err
-		}
-		return s.fetchRequest(ctx, c, reader, "/partial", true)
+		return client.get(ctx, "/partial", true)
 	})
 	if wait.Err() == nil {
 		if s.pause != nil && err == errInterrupted {
-			// The cancellation hook closed the duplicate. Release the original
-			// descriptor before waiting for the server to see the disconnect.
-			return s.pause.check(err, file.Close())
+			// readPrefix requires a closed connection from the cancel hook.
+			client.conn = nil
+			if len(client.unused) != seriesSpares {
+				return errors.New("active series did not reuse the socket")
+			}
+			return s.pause.check(err, nil)
 		}
 		if s.pause == nil && err == context.Canceled {
-			return errors.Join(c.Close(), file.Close())
+			if len(client.unused) != seriesSpares-1 {
+				return errors.New("expected one shared service socket replacement")
+			}
+			return nil
 		}
 	}
-	return errors.Join(errors.New("missing series cancellation"), err, wait.Err(), c.Close(), file.Close())
+	return errors.Join(errors.New("missing series cancellation"), err, wait.Err())
 }

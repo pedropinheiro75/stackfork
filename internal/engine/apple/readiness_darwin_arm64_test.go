@@ -38,6 +38,7 @@ type readiness struct {
 	host            *session.Host
 	connection      atomic.Pointer[powerConn]
 	warmProbe       bool
+	readWake        bool
 	stalePath       string
 	partialWrite    bool
 	suspend         bool
@@ -249,8 +250,12 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 	g.started = time.Now()
 	// Keep the expected value on the host. Each GET carries a fresh token.
 	first := path()
-	g.written = strings.TrimPrefix(first, g.path)
-	if g.mode == probe.UploadClose {
+	if !g.readWake {
+		g.written = strings.TrimPrefix(first, g.path)
+	}
+	if g.readWake {
+		go func() { g.results <- g.getValue(ctx, g.hostname, first, g.previous) }()
+	} else if g.mode == probe.UploadClose {
 		go func() { g.results <- g.abortUpload(ctx, path()) }()
 	} else {
 		go func() { g.results <- g.get(ctx, g.hostname, first) }()
@@ -324,20 +329,10 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 		if code := g.get(ctx, g.hostname, g.stalePath); code != http.StatusBadGateway || g.admitted.Load() != 1 {
 			t.Fatal("accepted the previous launch path", code)
 		}
-		var times [relay.SeriesLimit]time.Duration
+		times := make([]time.Duration, g.seriesRequests()-1)
 		for i := range times {
-			if i == 1 {
-				// Leave the HTTP connection idle beyond its one-second I/O
-				// deadline. Control traffic must still reach the same live API.
-				select {
-				case <-time.After(1200 * time.Millisecond):
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
-				}
-				status, err := client.Status(ctx)
-				if err != nil || status.Running != 2 {
-					t.Fatal("lost API during idle gap", status, err)
-				}
+			if i == 1 && !g.readWake {
+				checkIdleGap(t, ctx, client)
 			}
 			path := g.probePath()
 			start := time.Now()
@@ -349,12 +344,21 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 		}
 		t.Logf("generation %d, first reply %s, %d warm replies %v", g.route.Generation, cold, len(times), times)
 		code := g.get(ctx, g.hostname, g.probePath())
-		if code != http.StatusBadGateway || g.admitted.Load() != 2+relay.SeriesLimit || g.launch.served.Load() != 1+relay.SeriesLimit {
+		if code != http.StatusBadGateway || g.admitted.Load() != 1+g.seriesRequests() || g.launch.served.Load() != g.seriesRequests() {
 			t.Fatalf("read limit: HTTP %d, admitted %d, served %d", code, g.admitted.Load(), g.launch.served.Load())
 		}
 		return
 	}
 	t.Logf("generation %d, first request to both guest HTTP replies %s", g.route.Generation, time.Since(g.started))
+}
+
+// The first request after sleep already consumes a read. Only the
+// restore boot also has a write on slot one.
+func (g *readiness) seriesRequests() uint32 {
+	if g.readWake {
+		return relay.SeriesLimit
+	}
+	return 1 + relay.SeriesLimit
 }
 
 func TestColdReadiness(t *testing.T)       { runCold(t, probe.Normal) }
@@ -418,7 +422,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 	// Only the checkout test recovers a disk and then boots its backup.
 	phases := []string{"", ""}
 	if profile.disk != "" {
-		phases = []string{"checkout-interrupt", "checkout-recover", "checkout-restore"}
+		phases = []string{"checkout-interrupt", "checkout-recover", "checkout-restore", "checkout-wake"}
 	}
 	var host session.Host
 	var prior *readiness
@@ -461,12 +465,14 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 	if journalMode(mode) {
 		dir, saved, peer = newJournal(t, service.Project)
 	}
+	var checkBackup func()
 	for i, phase := range phases {
 		generation := uint64(i + 1)
 		g := &readiness{mode: mode, budget: budget, host: &host,
 			hostname: profile.hostname, other: profile.other,
-			warmProbe:    phase == "checkout-restore",
-			partialWrite: profile.partialWrite && phase != "checkout-restore",
+			warmProbe:    phase == "checkout-restore" || phase == "checkout-wake",
+			readWake:     phase == "checkout-wake",
+			partialWrite: profile.partialWrite && (phase == "checkout-interrupt" || phase == "checkout-recover"),
 			suspend:      fault == suspendHost && generation == 1,
 			loseAPI:      fault == loseAPI && generation == 1,
 			route:        forward.Route{Service: service, Generation: generation},
@@ -509,9 +515,10 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		if mode == stopPending {
 			g.stopPending(t)
 		} else {
-			var checkBackup func()
 			if phase == "checkout-restore" {
 				profile.disk, checkBackup = restoreCheckout(t, profile.disk)
+			}
+			if g.warmProbe {
 				g.stalePath = prior.path + prior.written
 			}
 			if phase != "" {
@@ -577,5 +584,18 @@ func (g *readiness) waitPending(t *testing.T, ctx context.Context) {
 	case code := <-g.results:
 		t.Fatalf("response before readiness: %d", code)
 	default:
+	}
+}
+
+func checkIdleGap(t *testing.T, ctx context.Context, client *control.Client) {
+	t.Helper()
+	select {
+	case <-time.After(6200 * time.Millisecond):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	status, err := client.Status(ctx)
+	if err != nil || status.Running != 2 {
+		t.Fatal("lost API during idle gap", status, err)
 	}
 }
