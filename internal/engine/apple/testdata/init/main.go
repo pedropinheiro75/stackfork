@@ -96,8 +96,10 @@ func main() {
 	var projects *projectStore
 	readWake := string(phase) == "checkout-wake"
 	serial := string(phase) == "checkout-restore" || readWake
-	checkout := string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
+	sharedDisk := string(phase) == "checkout-shared"
+	checkout := sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
 	var savedValue os.FileInfo
+	var advanceDisk func()
 	if len(phase) != 0 && !checkout {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
@@ -119,17 +121,21 @@ func main() {
 			check(err)
 		}
 		if checkout {
-			if err != nil || launch.Mode != probe.Normal {
+			wantMode := probe.Normal
+			if sharedDisk {
+				wantMode = probe.SharedWake
+			}
+			if err != nil || launch.Mode != wantMode {
 				panic("expected a checkout launch")
 			}
-			checkoutDisk(string(phase), launch.Primary.Generation)
+			advanceDisk = checkoutDisk(string(phase), launch.Primary.Generation)
 			if readWake {
 				savedValue, e = os.Lstat("/volumes/a/value")
 				check(e)
 			}
 		}
 		app = exerciseDiscovery(err == nil, launch, serial)
-		if readWake {
+		if readWake || sharedDisk {
 			app.readWake = true
 		}
 	}
@@ -277,6 +283,7 @@ func main() {
 		}
 		result <- err
 	}()
+	var previousNS *os.File
 	killSent := false
 	for {
 		select {
@@ -286,14 +293,40 @@ func main() {
 					panic("unexpected wake")
 				}
 				old := forced
+				if sharedDisk {
+					advanceDisk()
+				}
 				forced = restart()
-				if forced.PID == old.PID || forced.UID == old.UID || !apiExecutable(forced.PID) {
+				// Only the persistent volume keeps its owner across launches.
+				sameOwner := forced.UID == old.UID
+				if forced.PID == old.PID || sameOwner != sharedDisk || !apiExecutable(forced.PID) {
 					panic("invalid replacement API")
+				}
+				if sharedDisk {
+					original, err := previousNS.Stat()
+					check(err)
+					replacement, err := os.Stat(userNS(forced))
+					check(err)
+					check(previousNS.Close())
+					previousNS = nil
+					if os.SameFile(original, replacement) {
+						panic("reused API namespace")
+					}
+					assertLease(supervisor, budget)
 				}
 				assertPeers(graceful, forced)
 				current.Store(int32(forced.PID))
 			} else {
-				retireAPI(supervisor, forced, job)
+				resumed := sharedDisk && savedValue != nil
+				if sharedDisk && !resumed {
+					// Keep the namespace alive across reap so its inode cannot
+					// be reassigned before the comparison. The fd is close-on-exec.
+					previousNS, e = os.Open(userNS(forced))
+					check(e)
+					savedValue, e = os.Lstat("/volumes/a/value")
+					check(e)
+				}
+				retireAPI(supervisor, forced, job, resumed)
 				current.Store(0)
 			}
 			running.Store(uint32(supervisor.Running()))
@@ -335,10 +368,12 @@ func main() {
 				panic("incorrect shutdown status")
 			}
 			assertEmpty()
-			if readWake {
+			if readWake || sharedDisk {
 				current, err := os.Lstat("/volumes/a/value")
 				check(err)
-				if !os.SameFile(savedValue, current) || savedValue.ModTime() != current.ModTime() {
+				// The API checks the bytes. Guest init checks metadata only.
+				if !os.SameFile(savedValue, current) || current.Size() != 32 || savedValue.ModTime() != current.ModTime() ||
+					savedValue.Sys().(*syscall.Stat_t).Ctim != current.Sys().(*syscall.Stat_t).Ctim {
 					panic("wake replaced the saved value")
 				}
 				if _, err := os.Lstat("/volumes/a/pending"); !os.IsNotExist(err) {

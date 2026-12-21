@@ -94,7 +94,11 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	if disk != "" {
 		maps.Copy(required, diskModules)
 		if gate != nil {
-			if gate.mode != probe.Normal || gate.inventory == nil || gate.inventory.plan.Project == "" {
+			wantMode := probe.Normal
+			if phase == "checkout-shared" {
+				wantMode = probe.SharedWake
+			}
+			if gate.mode != wantMode || gate.inventory == nil || gate.inventory.plan.Project == "" {
 				t.Fatal("missing checkout identity")
 			}
 			marker := sha256.Sum256([]byte(gate.inventory.plan.Project))

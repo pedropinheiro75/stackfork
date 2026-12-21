@@ -20,7 +20,7 @@ type transition struct {
 
 // Only the supervisor loop may signal or reap a job. The HTTP bridge
 // keeps its listener but must have no pipes left to the old process.
-func retireAPI(s *guest.Supervisor, api *guest.Child, slots *apiSlots) {
+func retireAPI(s *guest.Supervisor, api *guest.Child, slots *apiSlots, readOnly bool) {
 	if s.Running() != 2 || !apiExecutable(api.PID) {
 		panic("missing API before retirement")
 	}
@@ -36,11 +36,17 @@ func retireAPI(s *guest.Supervisor, api *guest.Child, slots *apiSlots) {
 			panic("API retirement timed out")
 		}
 	}
-	if s.Running() != 1 || api.Status.Signal() != syscall.SIGKILL || len(slots[0]) != 0 || len(slots[1]) != 1 {
+	unused := 1
+	if readOnly {
+		unused = 0
+	}
+	if s.Running() != 1 || api.Status.Signal() != syscall.SIGKILL || len(slots[0]) != 0 || len(slots[1]) != unused {
 		panic("unexpected API retirement")
 	}
 	// Reap closed both pipes. Drop the unused slot before a new launch.
-	<-slots[1]
+	if !readOnly {
+		<-slots[1]
+	}
 }
 
 func (s *service) cycle(ctx context.Context, link *relay.Projects, launch probe.Launch, changes chan<- transition) error {
@@ -116,6 +122,9 @@ func (s *service) primaryCycle(ctx context.Context, link *relay.Projects, launch
 		s.extra[i] = -1
 		file := os.NewFile(uintptr(fd), "api")
 		err := link.Respond(ctx, r, func(ctx context.Context, p []byte) ([]byte, error) {
+			if i == 1 && s.readWake {
+				return s.cycleGET(ctx, r, file, "/job/2/", p)
+			}
 			return s.cycleGET(ctx, r, file, "/job/1/", p)
 		})
 		if err = errors.Join(err, file.Close()); err != nil {

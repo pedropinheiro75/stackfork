@@ -42,6 +42,9 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 	g.launch.checkOne(t, ctx, nil)
 	t.Logf("cold API reply %s", time.Since(g.started))
 	status(2)
+	if g.inventory != nil {
+		g.inventory.checkRunning(t, ctx, g, client)
+	}
 	peer()
 	g.finishLaunch(t, ctx, true)
 	if err := g.primaryPort.Retire(ctx, g.route); err != nil {
@@ -55,13 +58,19 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 		t.Fatal("sleep", err)
 	}
 	status(1)
+	if g.inventory != nil {
+		g.inventory.checkRetired(t, ctx)
+	}
 	peer()
 	next := g.rearm(t, ctx, c)
 	if code := next.get(ctx, next.hostname, g.probePath()); code != http.StatusBadGateway || next.admitted.Load() != 0 {
 		t.Fatal("stale path reached replacement", code)
 	}
 	start := time.Now()
-	go func() { next.results <- next.get(ctx, next.hostname, next.probePath()) }()
+	if g.inventory != nil && len(g.written) != 32 {
+		t.Fatal("missing acknowledged checkout token")
+	}
+	go func() { next.results <- next.getValue(ctx, next.hostname, next.probePath(), g.written) }()
 	select {
 	case <-next.wake:
 	case code := <-next.results:
@@ -78,12 +87,19 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 	next.expectPrimary(t, ctx, http.StatusOK)
 	next.launch.checkOne(t, ctx, nil)
 	t.Logf("API reply after in-guest wake %s", time.Since(start))
+	if g.inventory != nil {
+		next.inventory = &launchInventory{plan: g.inventory.plan, previous: g.inventory}
+		next.inventory.checkRunning(t, ctx, next, client)
+	}
 	peer()
 	next.finishLaunch(t, ctx, false)
 	if err := next.transition(ctx, "stop"); err != nil {
 		t.Fatal("stop", err)
 	}
 	status(1)
+	if next.inventory != nil {
+		next.inventory.checkRetired(t, ctx)
+	}
 	if _, err := wake.Open(next.launch.store, next.launch.expected.Key, time.Second); err != recovery.ErrNotSleeping {
 		t.Fatal("unexpected wake after manual stop", err)
 	}

@@ -132,7 +132,7 @@ func commit(dir string) {
 
 // Keep a branch marker and the last launch generation on the test disk.
 // The supervisor checks them before opening a service or requesting a file.
-func checkoutDisk(phase string, generation uint64) {
+func checkoutDisk(phase string, generation uint64) func() {
 	marker, err := os.ReadFile("/checkout")
 	check(err)
 	check(os.Remove("/checkout"))
@@ -144,7 +144,7 @@ func checkoutDisk(phase string, generation uint64) {
 	record := func(n uint64) string { return string(binary.BigEndian.AppendUint64(marker, n)) }
 	// The host journal starts stopped at 1 and sleeps at 2 before the first URL.
 	switch phase {
-	case "checkout-interrupt":
+	case "checkout-interrupt", "checkout-shared":
 		if generation != 3 {
 			panic("wrong initial generation")
 		}
@@ -169,7 +169,18 @@ func checkoutDisk(phase string, generation uint64) {
 	default:
 		panic("unexpected checkout phase")
 	}
-	volumeLimits(phase == "checkout-interrupt", "/volumes/a")
+	volumeLimits(phase == "checkout-interrupt" || phase == "checkout-shared", "/volumes/a")
 	stage(dir, record(generation))
 	commit(dir)
+	if phase != "checkout-shared" {
+		return nil
+	}
+	// The second launch reuses this mounted disk without a new boot image.
+	return func() {
+		expect(dir+"/value", record(generation))
+		volumeLimits(false, "/volumes/a")
+		stage(dir, record(generation+1))
+		commit(dir)
+		expect(dir+"/value", record(generation+1))
+	}
 }

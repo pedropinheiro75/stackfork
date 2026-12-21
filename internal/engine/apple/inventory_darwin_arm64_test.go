@@ -42,7 +42,7 @@ func (v *launchInventory) read(t *testing.T, ctx context.Context, path string, w
 }
 
 // The API and its peer are the only two jobs. Guest init checks the
-// executable while both are present and cannot replace the API in place.
+// executable while both are present. A replacement needs a fresh view.
 func (v *launchInventory) checkRunning(t *testing.T, ctx context.Context, g *readiness, client *control.Client) {
 	t.Helper()
 	running := func(ctx context.Context) error {
