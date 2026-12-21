@@ -81,17 +81,20 @@ func TestPreparedCheckouts(t *testing.T) {
 	if err := build.Run(); err != nil {
 		t.Fatal("build Stackfork", err)
 	}
+	command := func(ctx context.Context, cwd, path, name string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Dir = cwd
+		cmd.WaitDelay = time.Second
+		cmd.Env = []string{"PATH=" + path + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + dir,
+			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+			"DOCKER_CONFIG=" + filepath.Join(home, ".docker"), "DOCKER_HOST=unix://" + filepath.Join(dir, "absent.sock")}
+		return cmd
+	}
 	runIn := func(t *testing.T, cwd, name string, args ...string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Dir = cwd
-		cmd.WaitDelay = time.Second
-		cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + dir,
-			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
-			"DOCKER_CONFIG=" + filepath.Join(home, ".docker"), "DOCKER_HOST=unix://" + filepath.Join(dir, "absent.sock")}
-		if err := cmd.Run(); err != nil {
+		if err := command(ctx, cwd, bin, name, args...).Run(); err != nil {
 			t.Fatal(filepath.Base(name), "in temporary checkout", err)
 		}
 	}
@@ -110,7 +113,7 @@ func TestPreparedCheckouts(t *testing.T) {
 	run(cli, "--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "legacy"), "learn")
 	branches := []string{"main", "topic"}
 	t.Run("paired", func(t *testing.T) {
-		checkPair(t, dir, root, cli, runIn)
+		checkPair(t, dir, root, cli, runIn, command)
 	})
 	var previous []byte
 	for i, branch := range branches {

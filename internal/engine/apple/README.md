@@ -36,9 +36,12 @@ and `interrupted-write` to pass with four boots each. The separate
 `shared-wake` and `stopped-retry` cases use one boot each. The
 `interrupted-wake` case uses two.
 
-The `paired` case runs without a VM. The built CLI prepares two local
-copies of the sample in a separate temporary state directory. Both
-plans and their host journal records must match before either port
+The `paired` case runs without a VM. It clones and learns two local
+copies in sequence, then runs both `prepare` commands concurrently
+against one temporary state directory. A private Docker wrapper waits
+for both commands to reach Compose rendering under their respective
+instance locks before forwarding either call to the Docker CLI.
+Both plans and their host journal records must match before either port
 can bind. A failed second bind must release the first port. The test
 checks ownership and crossed routes without serving HTTP. It does
 not attach volumes or run the two checkouts in one guest.
