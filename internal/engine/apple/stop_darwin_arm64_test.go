@@ -55,7 +55,9 @@ func (g *readiness) stopResponse(t *testing.T, ctx context.Context, client *cont
 	close(g.ready)
 	if g.mode == probe.SharedWake {
 		g.sharedWake(t, ctx, client)
-	} else if probe.Series(g.mode) {
+		return
+	}
+	if probe.Series(g.mode) {
 		g.retireSeries(t, ctx, client)
 	} else {
 		select {
@@ -75,9 +77,7 @@ func (g *readiness) stopResponse(t *testing.T, ctx context.Context, client *cont
 	if code := g.get(ctx, firstHost, g.path+strings.Repeat("a", 32)); code != http.StatusOK {
 		t.Fatal("surviving project", code)
 	}
-	if g.mode != probe.SharedWake {
-		g.retirePeer(t, ctx)
-	}
+	g.retirePeer(t, ctx)
 }
 
 func (g *readiness) retirePeer(t *testing.T, ctx context.Context) {

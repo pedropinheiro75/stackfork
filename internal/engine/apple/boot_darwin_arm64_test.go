@@ -95,7 +95,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		maps.Copy(required, diskModules)
 		if gate != nil {
 			wantMode := probe.Normal
-			if phase == "checkout-shared" || phase == "checkout-fail" {
+			if phase == "checkout-shared" || phase == "checkout-fail" || phase == probe.RetryPhase {
 				wantMode = probe.SharedWake
 			}
 			if gate.mode != wantMode || gate.inventory == nil || gate.inventory.plan.Project == "" {
@@ -233,6 +233,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			open := relay.OpenProjects
 			if gate.mode == probe.SharedWake {
 				open = relay.OpenProjectCycle
+				if gate.retryInPlace {
+					open = relay.OpenProjectRetry
+				}
 			} else if probe.Series(gate.mode) {
 				open = relay.OpenProjectSeries
 			}

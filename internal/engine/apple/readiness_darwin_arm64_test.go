@@ -44,6 +44,7 @@ type readiness struct {
 	stalePaths      []string
 	partialWrite    bool
 	interruptWake   bool
+	retryInPlace    bool
 	suspend         bool
 	loseAPI         bool
 	changed         atomic.Bool
@@ -411,6 +412,7 @@ const (
 	loseAPI
 	interruptWake
 	stopBeforeRetry
+	retryInPlace
 )
 
 func TestAPILoss(t *testing.T) { runScenario(t, probe.Normal, loseAPI) }
@@ -444,7 +446,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		phases = []string{""}
 		if profile.disk != "" {
 			phases[0] = "checkout-shared"
-			if fault == stopBeforeRetry {
+			if fault == retryInPlace {
+				phases[0] = probe.RetryPhase
+			} else if fault == stopBeforeRetry {
 				phases[0] = "checkout-fail"
 			} else if fault == interruptWake {
 				phases = []string{"checkout-fail", "checkout-retry"}
@@ -507,7 +511,8 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			hostname: profile.hostname, other: profile.other,
 			warmProbe:     phase == "checkout-restore" || readWake,
 			readWake:      readWake,
-			interruptWake: phase == "checkout-fail",
+			interruptWake: phase == "checkout-fail" || phase == probe.RetryPhase,
+			retryInPlace:  phase == probe.RetryPhase,
 			partialWrite:  profile.partialWrite && (phase == "checkout-interrupt" || phase == "checkout-recover"),
 			suspend:       fault == suspendHost && generation == 1,
 			loseAPI:       fault == loseAPI && generation == 1,

@@ -13,6 +13,23 @@ type Destination struct {
 	target netip.AddrPort
 }
 
+// RetryPhase is the only checkout that starts a second replacement.
+const RetryPhase = "checkout-in-place"
+
+// RetryDestination accepts only the fixed generation after the failed wake.
+// The normal shared wake profile keeps its one-successor limit.
+func (p Launch) RetryDestination(phase string, route relay.Route) (Destination, error) {
+	if phase != RetryPhase || !p.valid() || p.Mode != SharedWake || p.Primary.Generation != 3 {
+		return Destination{}, errLaunch
+	}
+	want := p.Primary
+	want.Generation += 2
+	if route != want {
+		return Destination{}, errLaunch
+	}
+	return Destination{route, netip.MustParseAddrPort("10.2.0.2:18080")}, nil
+}
+
 func (p Launch) Destination(route relay.Route) (Destination, error) {
 	if !p.valid() {
 		return Destination{}, errLaunch

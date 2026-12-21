@@ -25,13 +25,28 @@ func OpenProjectSeries(wire Wire, role Role, first, second Route, key Key) (*Pro
 // gets two turns (read and sleep) and its successor gets three (wake,
 // read and stop). Both ends must agree before opening the connection.
 func OpenProjectCycle(wire Wire, role Role, first, second Route, key Key) (*Projects, error) {
-	if second.Generation == ^uint64(0) {
+	return openCycle(wire, role, first, second, key, false)
+}
+
+// OpenProjectRetry gives the first successor one turn to report an
+// interrupted launch. The next three turns belong to a fresh generation.
+// A transport error still ends the series.
+func OpenProjectRetry(wire Wire, role Role, first, second Route, key Key) (*Projects, error) {
+	return openCycle(wire, role, first, second, key, true)
+}
+
+func openCycle(wire Wire, role Role, first, second Route, key Key, retry bool) (*Projects, error) {
+	if second.Generation == ^uint64(0) || (retry && second.Generation == ^uint64(0)-1) {
 		return nil, ErrProtocol
 	}
 	s := newSeries(role)
 	s.first = newSeries(role)
 	s.primary = second
 	s.limit = 5
+	if retry {
+		s.retry = true
+		s.limit++
+	}
 	return openProjects(wire, role, first, second, key, s)
 }
 
@@ -63,6 +78,12 @@ func (p *Projects) slot(r Route) byte {
 		next.Generation++
 		if r == next {
 			return 2
+		}
+		if s.retry {
+			next.Generation++
+			if r == next {
+				return 2
+			}
 		}
 	}
 	return 0 // claim rejects this before consuming either slot.

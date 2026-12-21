@@ -32,9 +32,9 @@ directory behind. This delivery method is suitable for disposable tests only.
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
 Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
 root, run `.harness/check.sh --engine-checkout`. Expect `main`, `topic`
-and `interrupted-write` to pass with four boots each. The separate
-`shared-wake` and `stopped-retry` cases use one boot each. The
-`interrupted-wake` case uses two.
+and `interrupted-write` to pass with four boots each. The `shared-wake`, `stopped-retry`
+and `in-place-retry` cases use one boot each. The `interrupted-wake` case
+uses two.
 
 The `paired` case runs without a VM. It clones and learns two local
 copies in sequence, then runs both `prepare` commands concurrently
@@ -155,6 +155,17 @@ It must read the last confirmed value, reject both earlier URLs and the
 old ID, and leave the peer stopped. The test ends with a manual stop. This exercises an
 explicit retry after a job failure. It does not simulate host power loss
 or add an automatic restart policy.
+
+In `in-place-retry`, generation 4 fails at the same point. The guest
+confirms the job has exited. The host retires its route and returns
+the exact failed reservation to sleep. A new GET starts generation 5
+in the same VM. Both old URLs must return 502 and the new response
+must include the original saved value. The host checks the peer on
+its original route before sleep, during sleep, after the failure,
+before releasing the retry response and after the primary stops.
+Guest init checks the original peer process and its user namespace
+on status requests. These five reads sample availability within one
+boot. Only the primary has a persistent volume.
 
 In `stopped-retry`, the same launch fails. After VM exit, the host
 saves a manual stop before retrying with the earlier reservation.

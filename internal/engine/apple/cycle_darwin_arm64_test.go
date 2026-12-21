@@ -62,8 +62,12 @@ func (g *readiness) waitIdle(t *testing.T, ctx context.Context, client *control.
 func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *control.Client) {
 	t.Helper()
 	c := g.connection.Load()
+	peerRecord, peerRoute := g.pair.peer, g.pair.first
 	peer := func() {
 		t.Helper()
+		if g.connection.Load() != c || g.pair.peer != peerRecord || g.pair.first != peerRoute || !c.boot.Allows(relayRoute(peerRoute)) {
+			t.Fatal("changed peer during wake")
+		}
 		g.pair.peerReady.Store(true)
 		if code := g.get(ctx, firstHost, g.probePath()); code != http.StatusOK {
 			t.Fatal("peer failed", code)
@@ -117,7 +121,9 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 	if g.inventory != nil {
 		g.inventory.checkRetired(t, ctx)
 	}
-	peer()
+	if !g.retryInPlace {
+		peer()
+	}
 	next := g.rearm(t, ctx, c)
 	if code := next.get(ctx, next.hostname, g.probePath()); code != http.StatusBadGateway || next.admitted.Load() != 0 {
 		t.Fatal("stale path reached replacement", code)
@@ -126,16 +132,7 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 	if g.inventory != nil && len(g.written) != 32 {
 		t.Fatal("missing acknowledged checkout token")
 	}
-	wakePath := next.probePath()
-	go func() { next.results <- next.getValue(ctx, next.hostname, wakePath, g.written) }()
-	select {
-	case <-next.wake:
-	case code := <-next.results:
-		t.Fatal("wake request failed", code)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	next.checkStarting(t)
+	wakePath := next.beginWake(t, ctx, g.written)
 	err := next.transition(ctx, "wake")
 	if g.interruptWake {
 		if err != errWakeInterrupted {
@@ -170,10 +167,18 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 		// first one ever received a successful response.
 		next.stalePaths = []string{g.path + g.written, wakePath}
 		next.written, next.inventory = g.written, g.inventory
-		g.replacement = next
-		return
-	}
-	if err != nil {
+		if !g.retryInPlace {
+			g.replacement = next
+			peer()
+			return
+		}
+		retry := next.retryWake(t, ctx, c)
+		status(2)
+		retry.checkStarting(t)
+		peer()
+		failed.checkRetired(t, ctx)
+		next = retry
+	} else if err != nil {
 		t.Fatal("wake", err)
 	}
 	status(2)
@@ -185,7 +190,9 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 		next.inventory = &launchInventory{plan: g.inventory.plan, previous: g.inventory}
 		next.inventory.checkRunning(t, ctx, next, client)
 	}
-	peer()
+	if !g.retryInPlace {
+		peer()
+	}
 	next.finishLaunch(t, ctx, false)
 	if err := <-next.retireJob(t, ctx, client, "stop"); err != nil {
 		t.Fatal("stop", err)
@@ -197,8 +204,52 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 	if _, err := wake.Open(next.launch.store, next.launch.expected.Key, time.Second); err != recovery.ErrNotSleeping {
 		t.Fatal("unexpected wake after manual stop", err)
 	}
-	// The caller checks the surviving route once more, then retires it.
+	// Check the original peer once more after manual stop.
+	peer()
 	g.replacement = next
+}
+
+func (g *readiness) retryWake(t *testing.T, ctx context.Context, c *powerConn) *readiness {
+	t.Helper()
+	l := g.launch
+	// The guest acknowledged the reap. Only this exact failed
+	// reservation may return to sleep for one more admission.
+	if err := g.primaryPort.Retire(ctx, g.route); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.store.Update(l.expected, recovery.Sleeping); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.store.Update(l.expected, recovery.Ready); err != recovery.ErrStale {
+		t.Fatal("late readiness", err)
+	}
+	retry := g.rearm(t, ctx, c)
+	for _, path := range g.stalePaths {
+		if code := retry.get(ctx, retry.hostname, path); code != http.StatusBadGateway || retry.admitted.Load() != 0 {
+			t.Fatal("old URL admitted on retry", code)
+		}
+	}
+	retry.beginWake(t, ctx, g.written)
+	if err := retry.transition(ctx, "wake"); err != nil {
+		t.Fatal("retry wake", err)
+	}
+
+	return retry
+}
+
+func (g *readiness) beginWake(t *testing.T, ctx context.Context, value string) string {
+	t.Helper()
+	path := g.probePath()
+	go func() { g.results <- g.getValue(ctx, g.hostname, path, value) }()
+	select {
+	case <-g.wake:
+	case code := <-g.results:
+		t.Fatal("wake request failed", code)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	g.checkStarting(t)
+	return path
 }
 
 // Poll while the relay request is pending. Guest init requires a sample

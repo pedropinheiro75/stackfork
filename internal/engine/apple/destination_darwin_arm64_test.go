@@ -70,6 +70,25 @@ func TestServiceDestination(t *testing.T) {
 	if _, err := p.Destination(next); err == nil {
 		t.Fatal("authorized another replacement")
 	}
+	if _, err := p.RetryDestination(probe.RetryPhase, next); err == nil {
+		t.Fatal("accepted retry on the wrong initial generation")
+	}
+	retry := p
+	retry.Primary.Generation, retry.Peer.Generation, retry.File.Generation = 3, 2, 3
+	for _, bad := range []relay.Route{retry.Primary, retry.Peer, p.Primary, next} {
+		if _, err := retry.RetryDestination(probe.RetryPhase, bad); err == nil {
+			t.Fatal("accepted wrong retry route")
+		}
+	}
+	next.Generation = 5
+	for _, phase := range []string{"", "checkout-shared", "checkout-fail"} {
+		if _, err := retry.RetryDestination(phase, next); err == nil {
+			t.Fatal("accepted retry outside the retry phase", phase)
+		}
+	}
+	if d, err := retry.RetryDestination(probe.RetryPhase, next); err != nil || !d.Allows(next, "api", "tcp4", b) || d.Allows(next, "api", "tcp4", a) {
+		t.Fatal("wrong retry destination", err)
+	}
 	absent := p.Peer
 	p.Mode, p.Peer = probe.Normal, relay.Route{}
 	if _, err := p.Destination(absent); err == nil {

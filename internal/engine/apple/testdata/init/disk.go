@@ -7,6 +7,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
@@ -144,7 +145,7 @@ func checkoutDisk(phase string, generation uint64) func() {
 	record := func(n uint64) string { return string(binary.BigEndian.AppendUint64(marker, n)) }
 	// The host journal starts stopped at 1 and sleeps at 2 before the first URL.
 	switch phase {
-	case "checkout-interrupt", "checkout-shared", "checkout-fail":
+	case "checkout-interrupt", "checkout-shared", "checkout-fail", probe.RetryPhase:
 		if generation != 3 {
 			panic("wrong initial generation")
 		}
@@ -169,19 +170,20 @@ func checkoutDisk(phase string, generation uint64) func() {
 	default:
 		panic("unexpected checkout phase")
 	}
-	shared := phase == "checkout-shared" || phase == "checkout-fail"
+	shared := phase == "checkout-shared" || phase == "checkout-fail" || phase == probe.RetryPhase
 	volumeLimits(phase == "checkout-interrupt" || shared, "/volumes/a")
 	stage(dir, record(generation))
 	commit(dir)
 	if !shared {
 		return nil
 	}
-	// The second launch reuses this mounted disk without a new boot image.
+	// Advance the on-disk generation once per replacement without a reboot.
 	return func() {
 		expect(dir+"/value", record(generation))
 		volumeLimits(false, "/volumes/a")
-		stage(dir, record(generation+1))
+		generation++
+		stage(dir, record(generation))
 		commit(dir)
-		expect(dir+"/value", record(generation+1))
+		expect(dir+"/value", record(generation))
 	}
 }

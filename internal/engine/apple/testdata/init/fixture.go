@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
@@ -147,7 +148,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	second := "forced"
 	startProbe := s.StartProbe
 	checkout := job != nil && phase != ""
-	interrupt := phase == "checkout-fail"
+	interrupt := phase == "checkout-fail" || phase == probe.RetryPhase
 	sharedDisk := phase == "checkout-shared" || interrupt
 	readWake := phase == "checkout-wake" || phase == "checkout-retry"
 	if job != nil {
@@ -242,6 +243,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 				}
 			}
 			if mode == "api" && interrupt && readWake {
+				interrupt = false
 				// Leave the replacement waiting for its readiness challenge.
 				// The supervisor will kill it with all three pairs private.
 				return c
