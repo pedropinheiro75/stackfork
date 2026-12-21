@@ -1,5 +1,5 @@
 // The trusted API fixture runs as PID 1 in a private job root.
-// Each pair of anonymous pipes carries a single bounded exchange.
+// Only a restored checkout can reuse its read-only request pipes.
 package main
 
 import (
@@ -29,8 +29,9 @@ func pipe(fd uintptr, direction uintptr) {
 func main() {
 	require(os.Args[0] == "/api")
 	checkout := len(os.Args) == 2
+	restored := checkout && os.Args[1] == "api:restore"
 	partial := checkout && os.Args[1] == "api:partial"
-	require(len(os.Args) == 1 || (checkout && (os.Args[1] == "api:create" || partial || os.Args[1] == "api:resume")))
+	require(len(os.Args) == 1 || (checkout && (os.Args[1] == "api:create" || partial || restored || os.Args[1] == "api:resume")))
 	env := os.Environ()
 	require(len(env) == 1 && env[0] == "GOMAXPROCS=1")
 	require(os.Getpid() == 1 && os.Getppid() == 0 && os.Getuid() == 1001 && os.Getgid() == 1001)
@@ -54,7 +55,7 @@ func main() {
 	if checkout {
 		const dataFlags = syscall.MS_NOEXEC | syscall.MS_NODEV | syscall.MS_NOSUID
 		require(syscall.Statfs("/data", &fs) == nil && fs.Type == 0xef53 && fs.Flags&(dataFlags|syscall.MS_RDONLY) == dataFlags)
-		if os.Args[1] == "api:resume" {
+		if restored || os.Args[1] == "api:resume" {
 			previous = readValue()
 			discardPending()
 		} else {
@@ -88,9 +89,37 @@ func main() {
 	} else {
 		go answer(4, checkout, "")
 	}
-	answer(6, false, previous)
+	if restored {
+		answerReads(previous)
+	} else {
+		answer(6, false, previous)
+	}
 	time.Sleep(time.Minute)
 	os.Exit(78)
+}
+
+// The standalone binary has no imports from the supervisor. Match
+// guest.RestoredReads and require EOF on the last frame.
+func answerReads(previous string) {
+	input, output := os.NewFile(6, "reads"), os.NewFile(7, "replies")
+	defer input.Close()
+	defer output.Close()
+	var token [32]byte
+	for i := range 32 {
+		_, err := io.ReadFull(input, token[:])
+		if err == io.EOF {
+			return
+		}
+		require(err == nil)
+		if i == 31 {
+			var extra [1]byte
+			n, err := input.Read(extra[:])
+			require(n == 0 && err == io.EOF)
+		}
+		if !reply(output, token[:], false, previous) {
+			return
+		}
+	}
 }
 
 func answer(fd uintptr, save bool, previous string) {
@@ -103,8 +132,13 @@ func answer(fd uintptr, save bool, previous string) {
 		require(output.Close() == nil)
 		return
 	}
+	reply(output, token, save, previous)
+	require(output.Close() == nil)
+}
+
+func reply(output *os.File, token []byte, save bool, previous string) bool {
 	require(len(token) == 32)
-	_, err = hex.DecodeString(string(token))
+	_, err := hex.DecodeString(string(token))
 	require(err == nil)
 	label, err := os.ReadFile("/label")
 	require(err == nil && string(label) == "api")
@@ -116,7 +150,8 @@ func answer(fd uintptr, save bool, previous string) {
 		reply += ":" + previous
 	}
 	_, err = output.WriteString(reply)
-	require(output.Close() == nil && (err == nil || errors.Is(err, syscall.EPIPE)))
+	require(err == nil || errors.Is(err, syscall.EPIPE))
+	return err == nil
 }
 
 const (

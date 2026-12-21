@@ -110,3 +110,63 @@ func TestPreviousValueReply(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoredProbe(t *testing.T) {
+	token, next := strings.Repeat("ab", 16), strings.Repeat("cd", 16)
+	for _, second := range []string{next, token, ""} {
+		p, in, reply := probePair(t)
+		p.previous, p.more = true, 1
+		for i, request := range []string{token, next} {
+			echoed := token
+			if i == 1 {
+				echoed = second
+			}
+			body := "api:" + echoed + ":" + token
+			if _, err := io.WriteString(reply, body); err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 {
+				if err := reply.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := p.Exchange(t.Context(), request)
+			if echoed == request {
+				if err != nil || string(got) != body {
+					t.Fatal("wrong response", err)
+				}
+			} else if err == nil {
+				t.Fatal("accepted stale or short response")
+			}
+		}
+		if _, err := p.Exchange(t.Context(), next); err != os.ErrClosed {
+			t.Fatal("reused final frame", err)
+		}
+		if got, err := io.ReadAll(in); err != nil || string(got) != token+next {
+			t.Fatal("wrong request stream", err)
+		}
+	}
+}
+
+func TestRestoredProbeCancellation(t *testing.T) {
+	p, in, _ := probePair(t)
+	p.previous, p.more = true, RestoredReads-1
+	token := strings.Repeat("1", 32)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := p.Exchange(ctx, token); done <- err }()
+	if _, err := io.ReadFull(in, make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Exchange(t.Context(), token); err != os.ErrClosed {
+		t.Fatal("overlap", err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, os.ErrClosed) {
+		t.Fatal(err)
+	}
+	if _, err := p.Exchange(t.Context(), token); err != os.ErrClosed {
+		t.Fatal("reused cancelled pipes", err)
+	}
+}

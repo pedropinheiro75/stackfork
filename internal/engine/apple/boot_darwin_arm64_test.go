@@ -229,7 +229,11 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			gate.pair.link, err = relay.OpenProjects(conn, relay.Host, relayRoute(gate.pair.first), route, relayKey)
 			stream = gate.pair.link
 		} else {
-			gate.link, err = relay.Open(conn, relay.Host, route, relayKey)
+			open := relay.Open
+			if gate.warmProbe {
+				open = relay.OpenSeries
+			}
+			gate.link, err = open(conn, relay.Host, route, relayKey)
 			stream = gate.link
 		}
 		clear(relayKey[:])
@@ -263,8 +267,13 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		}
 	}
 	if gate != nil && gate.launch != nil && gate.pair == nil {
-		gate.launch.checkDispatch(t, ctx, nil)
-		if gate.launch.served.Load() != 2 {
+		want := uint32(2)
+		if gate.warmProbe {
+			want = 1 + relay.SeriesLimit
+		} else {
+			gate.launch.checkDispatch(t, ctx, nil)
+		}
+		if gate.launch.served.Load() != want {
 			t.Fatal("incorrect dispatch count")
 		}
 		if gate.loseAPI {

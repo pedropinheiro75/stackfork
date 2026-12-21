@@ -155,7 +155,11 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 			panic("unexpected API disk")
 		}
 		fresh := phase == "checkout-interrupt"
+		restored := phase == "checkout-restore"
 		startProbe = func(b guest.Budget, w *os.File) (*guest.Child, *[3]*guest.Probe, error) {
+			if restored {
+				return s.StartRestoredProbe(b, w)
+			}
 			return s.StartCheckoutProbe(b, w, fresh)
 		}
 		if marker, err := os.ReadFile("/partial-write"); err == nil {
@@ -367,7 +371,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		panic("unexpected stale mount admission")
 	}
 	if job != nil {
-		for _, mode := range []string{"api", "api:verify", "api:create", "api:partial", "api:resume"} {
+		for _, mode := range []string{"api", "api:verify", "api:create", "api:partial", "api:resume", "api:restore"} {
 			if _, err := s.Start(mode, budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
 				panic("API job without pipes")
 			}

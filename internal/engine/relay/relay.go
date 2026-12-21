@@ -71,6 +71,7 @@ type Link struct {
 	control, feed net.Conn
 	pipeMu        sync.Mutex // Serialize deadline changes with pipe retirement.
 	calls         [2]call
+	series        *series
 	life          context.Context
 	cancel        context.CancelFunc
 	invalid       atomic.Bool
@@ -91,6 +92,10 @@ func (r Route) valid() bool {
 }
 
 func open(wire Wire, role Role, route, peer Route, key Key) (*Link, error) {
+	return openLink(wire, role, route, peer, key, nil)
+}
+
+func openLink(wire Wire, role Role, route, peer Route, key Key, series *series) (*Link, error) {
 	if wire == nil || (role != Host && role != Guest) || !route.valid() || key == (Key{}) {
 		return nil, ErrProtocol
 	}
@@ -107,7 +112,7 @@ func open(wire Wire, role Role, route, peer Route, key Key) (*Link, error) {
 	}
 	reader, feed := net.Pipe()
 	life, cancel := context.WithCancel(context.Background())
-	l := &Link{wire: wire, role: role, route: route, peer: peer, aead: aead, control: reader, feed: feed,
+	l := &Link{series: series, wire: wire, role: role, route: route, peer: peer, aead: aead, control: reader, feed: feed,
 		life: life, cancel: cancel, writer: make(chan struct{}, 1)}
 	for i := range l.calls {
 		l.calls[i].flow.next = make(chan []byte, 1)
@@ -177,6 +182,9 @@ func (l *Link) binding(sender Role, seq uint64) []byte {
 	if l.peer != (Route{}) {
 		b = l.peer.appendTo(b)
 	}
+	if l.series != nil {
+		b = append(b, "series"...)
+	}
 	return binary.BigEndian.AppendUint64(b, seq)
 }
 
@@ -240,6 +248,9 @@ func (l *Link) send(ctx context.Context, id byte, p []byte) error {
 			}
 		}
 	}
+	if id == seriesFrame && l.series != nil {
+		l.series.grant(l.role, p[0])
+	}
 	n, err := l.wire.Write(packet)
 	if !stop() {
 		<-interrupted
@@ -295,6 +306,13 @@ func (l *Link) readLoop() {
 		if i < 0 || i >= len(seen) {
 			return
 		}
+		if l.series != nil && i == 1 && kind != cancelFlag {
+			if b[0] != seriesFrame || cancelled[i] || !l.series.deliver(l.calls[i].in, p) {
+				return
+			}
+			seen[i] = true
+			continue
+		}
 		if kind == cancelFlag {
 			if l.role != Guest || !seen[i] || cancelled[i] || len(p) != 1 || p[0] != 0 {
 				return
@@ -328,7 +346,7 @@ func (l *Link) readLoop() {
 }
 
 func (l *Link) claim(id byte, role Role) error {
-	if l.role != role || id < 1 || int(id) > len(l.calls) || l.calls[id-1].used.Swap(true) {
+	if (l.series != nil && id == 2) || l.role != role || id < 1 || int(id) > len(l.calls) || l.calls[id-1].used.Swap(true) {
 		return ErrProtocol
 	}
 	return nil
@@ -356,12 +374,28 @@ func (l *Link) wait(ctx context.Context, id byte) ([]byte, error) {
 // Call sends one request in slot 1 or 2. Cancellation consumes the slot.
 // An interrupted write has an uncertain outcome and must not be replayed.
 func (l *Link) Call(ctx context.Context, id byte, p []byte) ([]byte, error) {
+	if id == 2 && l.series != nil && l.role == Host {
+		var reply []byte
+		err := l.series.turn(func(n byte) error {
+			data, err := seriesPayload(n, p)
+			if err != nil {
+				return err
+			}
+			reply, err = l.call(ctx, id, seriesFrame, data)
+			return err
+		})
+		return reply, err
+	}
 	if err := l.claim(id, Host); err != nil {
 		return nil, err
 	}
+	return l.call(ctx, id, id, p)
+}
+
+func (l *Link) call(ctx context.Context, id, frame byte, p []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if err := l.send(ctx, id, p); err != nil {
+	if err := l.send(ctx, frame, p); err != nil {
 		return nil, err
 	}
 	reply, err := l.wait(ctx, id)
@@ -389,6 +423,21 @@ func (l *Link) Respond(ctx context.Context, id byte, handle func(context.Context
 	if handle == nil {
 		return ErrProtocol
 	}
+	if id == 2 && l.series != nil && l.role == Guest {
+		return l.series.turn(func(n byte) error {
+			return l.serve(ctx, id, false, func(ctx context.Context, p []byte) error {
+				out, err := handle(ctx, p)
+				if err != nil {
+					return err
+				}
+				data, err := seriesPayload(n, out)
+				if err != nil {
+					return err
+				}
+				return l.send(ctx, seriesFrame, data)
+			})
+		})
+	}
 	return l.handle(ctx, id, false, func(ctx context.Context, p []byte) error {
 		out, err := handle(ctx, p)
 		if err != nil {
@@ -402,6 +451,10 @@ func (l *Link) handle(ctx context.Context, id byte, streaming bool, run func(con
 	if err := l.claim(id, Guest); err != nil {
 		return err
 	}
+	return l.serve(ctx, id, streaming, run)
+}
+
+func (l *Link) serve(ctx context.Context, id byte, streaming bool, run func(context.Context, []byte) error) error {
 	// An idle guest has no application deadline until the request arrives.
 	p, err := l.wait(ctx, id)
 	if err != nil {

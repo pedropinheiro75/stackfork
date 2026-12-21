@@ -1,6 +1,6 @@
-# Two calls on the guest connection
+# Service calls on the guest connection
 
-This experiment carries the existing lifecycle stream and two bounded
+By default, the relay carries the lifecycle stream and two bounded
 service calls on one private connection. A trusted supervisor must supply
 the same project, service slot and launch generation to each end. Give
 each connection an independent random 32-byte key. The host packs
@@ -40,6 +40,19 @@ waits for a request, cancellation or link closure. The three-second handler budg
 starts when the handler takes the request. Handlers
 must honor cancellation and their deadline.
 
+## Serial reads after restore
+
+Use `OpenSeries` on both ends for the restored checkout test only.
+Each record binds this choice to the route. A peer using the default
+profile fails authentication. Slot 1 still permits a single call.
+
+Use `Call` and `Respond` on slot 2 for up to 32 serial calls. The first
+byte of each request and reply holds the turn number, leaving up to
+125 bytes for data. Each side permits one incoming message at a time.
+Overlapping local calls and streaming on this slot are refused. An
+unexpected frame closes the link. A failed or cancelled turn consumes
+all remaining calls on that side. Never retry a failed turn.
+
 ## Bounded streams
 
 Use Exchange and ServeExchange instead of Call and Respond for a
@@ -57,7 +70,7 @@ cancellation of the guest handler. If the guest fails without a reply, the host 
 until its deadline. The three-second call budget covers both bodies.
 
 The fixture uses synthetic data. It has no general HTTP forwarding,
-persistent connections or support for untrusted workloads.
+support for untrusted workloads or reconnection after a disconnect.
 
 ## Two projects
 

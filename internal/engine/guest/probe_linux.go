@@ -21,6 +21,11 @@ func (s *Supervisor) StartCheckoutProbe(budget Budget, ready *os.File, fresh boo
 	return s.startProbe(budget, ready, mode, VolumeA)
 }
 
+// StartRestoredProbe allows repeated reads only on the restored checkout.
+func (s *Supervisor) StartRestoredProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
+	return s.startProbe(budget, ready, "api:restore", VolumeA)
+}
+
 // StartPartialProbe leaves the next replacement unfinished on a fresh checkout.
 func (s *Supervisor) StartPartialProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
 	return s.startProbe(budget, ready, "api:partial", VolumeA)
@@ -57,7 +62,10 @@ func (s *Supervisor) startProbe(budget Budget, ready *os.File, mode string, volu
 		ends[i].output = output
 		probes[i] = &Probe{request: send, response: receive}
 	}
-	probes[1].previous = mode == "api:resume"
+	probes[1].previous = mode == "api:resume" || mode == "api:restore"
+	if mode == "api:restore" {
+		probes[1].more = RestoredReads - 1
+	}
 	child, err := s.start(mode, budget, ready, volume, nil, &ends)
 	if err != nil {
 		return nil, nil, err
