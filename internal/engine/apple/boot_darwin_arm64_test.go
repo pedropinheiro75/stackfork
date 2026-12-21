@@ -100,6 +100,10 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 			marker := sha256.Sum256([]byte(gate.inventory.plan.Project))
 			must(os.WriteFile(filepath.Join(private, "checkout"), marker[:], 0600))
 			entries = append(entries, "checkout")
+			if gate.partialWrite {
+				must(os.WriteFile(filepath.Join(private, "partial-write"), []byte{1}, 0600))
+				entries = append(entries, "partial-write")
+			}
 		}
 		info, err := os.Lstat(disk)
 		if err != nil || !info.Mode().IsRegular() || info.Size() != 32<<20 {

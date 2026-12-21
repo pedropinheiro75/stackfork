@@ -31,8 +31,8 @@ directory behind. This delivery method is suitable for disposable tests only.
 
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
 Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
-root, run `.harness/check.sh --engine-checkout`. Expect the `main` and
-`topic` cases to pass with three boots each.
+root, run `.harness/check.sh --engine-checkout`. Expect `main`, `topic`
+and `interrupted-write` to pass with three boots each.
 
 The test builds Stackfork and runs `prepare --random-ports` on two branches
 of a temporary Git repository, one at a time. The CLI uses a private home
@@ -72,7 +72,23 @@ value before readiness. The second GET carries a fresh probe. Its reply
 must include the value from the previous boot, even if the first GET has
 already replaced it. The host checks that value against its own record.
 After shutdown it checks that the original disk and backup still match
-their digest. The forced stop happens after a successful write.
+their digest.
+
+The `main` and `topic` controls stop after a successful write. The
+`interrupted-write` case repeats the main checkout on a fresh disk.
+After answering the first request, the API syncs eight bytes of another
+replacement to `/data/pending` and syncs the directory. It leaves that
+file in place and answers the second request. The host then forces the VM
+off. On recovery, guest init checks that the eight bytes survived.
+
+Before reporting ready, the API validates `/data/value`. It discards
+a leftover staging file only if it is a private regular file owned by
+the job, with one link and at most 32 bytes. It syncs the directory after
+removal. The recovered API must return the last committed value and
+accept another write. The restored API must return that newer value.
+Recovery requires a valid committed value. If the first write never reached
+rename, the API refuses to start. The test does not cover a stop between
+rename and acknowledgement or a power loss on the host.
 
 The relay keeps its fixed test identity. If the source pin fails, check
 the sample and its image pin before updating the expected digest in the
@@ -232,8 +248,8 @@ API job uses that base. It gets a fresh read-only overlay, no secret
 and no socket. Diskless boots require `/data` to be absent.
 
 The bootstrap executes `/api` with only `GOMAXPROCS=1` in its environment.
-Only the prepared checkout test passes an argument, either `api:create`
-or `api:resume`. The job checks its identity, pipes, filter, capability
+Only the prepared checkout test passes an argument, `api:create`,
+`api:partial` or `api:resume`. The job checks its identity, pipes, filter, capability
 bounds and mount flags. PID 1 checks the running executable against the
 file in the job root. This fixture cannot run user-supplied images.
 
