@@ -372,7 +372,11 @@ Run `TestSharedWake` with the diskless inputs or use the full
 authenticated connection and two loopback hostnames.
 
 1. The first GET starts the VM and reaches the isolated API. The host
-   saves sleep and drains the primary port. Guest init kills and reaps
+   holds its reply for at least 100 ms. The peer must answer and the
+   idle check must refuse sleep while the request is active. After
+   the reply, the host checks every 20 ms until the API has been idle
+   for 100 ms. Status and inventory reads do not extend that interval.
+   The host saves sleep and drains the port. Guest init kills and reaps
    the API, removes its mounts and releases its budget. The host polls
    status during sleep and manual stop. Guest init handles status in
    the same loop as job changes and requires a sample after each reap
@@ -394,8 +398,8 @@ authenticated connection and two loopback hostnames.
    Guest init kills and reaps the peer. Only then may status report
    zero jobs, with nonzero memory use, before the VM shuts down.
 
-The log includes HTTP times and guest memory use. The test forces sleep
-and stop at fixed points. It has no disk or idle timer. The private
+The log includes HTTP times and guest memory use. The short interval
+belongs to the test. Manual stop remains explicit. The private
 HTTP listeners stay up while the API process is absent. The only extra
 relay messages are the fixed sleep, wake and stop exchanges.
 The marker job exits before the peer starts. Neither application

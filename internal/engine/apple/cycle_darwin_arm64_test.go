@@ -22,6 +22,43 @@ import (
 
 func TestSharedWake(t *testing.T) { runCold(t, probe.SharedWake) }
 
+type idleProbe struct {
+	held, release chan struct{}
+}
+
+const quietInterval = 100 * time.Millisecond
+
+// Keep observing the API while the supervisor checks for idle projects.
+func (g *readiness) waitIdle(t *testing.T, ctx context.Context, client *control.Client) {
+	t.Helper()
+	start := time.Now()
+	poll, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(quietInterval / 5)
+	defer ticker.Stop()
+	for n := 1; ; n++ {
+		select {
+		case <-ticker.C:
+		case <-poll.Done():
+			t.Fatal("no idle decision", poll.Err())
+		}
+		if g.inventory != nil {
+			g.inventory.read(t, poll, "json", http.StatusOK)
+		} else if s, err := client.Status(poll); err != nil || s.Running != 2 || s.MemoryBytes == 0 {
+			t.Fatal("missing live jobs before sleep", s, err)
+		}
+		slept, err := g.launch.gate.SleepIfIdle(quietInterval)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slept {
+			t.Logf("slept after %d observations in %s", n, time.Since(start))
+			g.checkRetiredLaunch(t, ctx)
+			return
+		}
+	}
+}
+
 func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *control.Client) {
 	t.Helper()
 	c := g.connection.Load()
@@ -40,15 +77,33 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 		}
 		t.Logf("running %d, guest used %d bytes", s.Running, s.MemoryBytes)
 	}
+	// Hold the application reply in the host handler. Its peer must
+	// still answer, and a full quiet interval cannot retire the route.
+	select {
+	case <-g.idle.held:
+	case code := <-g.results:
+		t.Fatal("response finished before idle check", code)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	t.Logf("cold API reply at handler %s", time.Since(g.started))
+	peer()
+	select {
+	case <-time.After(quietInterval):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if slept, err := g.launch.gate.SleepIfIdle(quietInterval); err != nil || slept {
+		t.Fatal("idle decision during active response", slept, err)
+	}
+	status(2)
+	close(g.idle.release)
 	g.expectPrimary(t, ctx, http.StatusOK)
 	g.launch.checkOne(t, ctx, nil)
-	t.Logf("cold API reply %s", time.Since(g.started))
-	status(2)
 	if g.inventory != nil {
 		g.inventory.checkRunning(t, ctx, g, client)
 	}
-	peer()
-	g.finishLaunch(t, ctx, true)
+	g.waitIdle(t, ctx, client)
 	if err := g.primaryPort.Retire(ctx, g.route); err != nil {
 		t.Fatal(err)
 	}

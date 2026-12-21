@@ -52,6 +52,7 @@ type readiness struct {
 	link            *relay.Link
 	pair            *projectPair
 	launch          *launch
+	idle            *idleProbe
 	route           forward.Route
 	transport       *http.Transport
 	addr            string
@@ -510,6 +511,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			route:         forward.Route{Service: service, Generation: generation},
 			transport:     transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
+		}
+		if g.mode == probe.SharedWake {
+			g.idle = &idleProbe{held: make(chan struct{}), release: make(chan struct{})}
 		}
 		if mode == probe.SleepSeries && prior != nil {
 			g.mode = probe.StopSeries

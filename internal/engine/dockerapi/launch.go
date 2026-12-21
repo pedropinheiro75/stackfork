@@ -39,7 +39,7 @@ func LaunchView(plan composeplan.Plan, boot *session.Boot, route relay.Route, ga
 				}
 				return ctx.Err()
 			}
-			err := gate.Dispatch(ctx, func(ctx context.Context, record recovery.Record) error {
+			err := gate.Observe(ctx, func(ctx context.Context, record recovery.Record) error {
 				if err := verify(ctx, record); err != nil {
 					return err
 				}
@@ -50,7 +50,7 @@ func LaunchView(plan composeplan.Plan, boot *session.Boot, route relay.Route, ga
 			}
 			// The observation can finish after a stop or replacement.
 			// Recheck the journal before releasing the response.
-			return gate.Dispatch(ctx, verify)
+			return gate.Observe(ctx, verify)
 		})
 	}
 	return projectView(plan.Project, []Container{row}, check)
