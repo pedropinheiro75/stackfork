@@ -21,6 +21,20 @@ func OpenProjectSeries(wire Wire, role Role, first, second Route, key Key) (*Pro
 	return openProjects(wire, role, first, second, key, newSeries(role))
 }
 
+// OpenProjectCycle gives the first project a serial slot. The second
+// gets two turns (read and sleep) and its successor gets three (wake,
+// read and stop). Both ends must agree before opening the connection.
+func OpenProjectCycle(wire Wire, role Role, first, second Route, key Key) (*Projects, error) {
+	if second.Generation == ^uint64(0) {
+		return nil, ErrProtocol
+	}
+	s := newSeries(role)
+	s.first = newSeries(role)
+	s.primary = second
+	s.limit = 5
+	return openProjects(wire, role, first, second, key, s)
+}
+
 func openProjects(wire Wire, role Role, first, second Route, key Key, s *series) (*Projects, error) {
 	if !second.valid() || first.Project == second.Project {
 		return nil, ErrProtocol
@@ -44,15 +58,22 @@ func (p *Projects) slot(r Route) byte {
 	case p.link.peer:
 		return 2
 	}
+	if s := p.link.series; s != nil && s.first != nil {
+		next := p.link.peer
+		next.Generation++
+		if r == next {
+			return 2
+		}
+	}
 	return 0 // claim rejects this before consuming either slot.
 }
 
 func (p *Projects) Call(ctx context.Context, r Route, data []byte) ([]byte, error) {
-	return p.link.Call(ctx, p.slot(r), data)
+	return p.link.callRoute(ctx, p.slot(r), r, data)
 }
 
 func (p *Projects) Respond(ctx context.Context, r Route, handle func(context.Context, []byte) ([]byte, error)) error {
-	return p.link.Respond(ctx, p.slot(r), handle)
+	return p.link.respondRoute(ctx, p.slot(r), r, handle)
 }
 
 // Exchange consumes this project's only slot for a bounded stream.
@@ -71,7 +92,7 @@ func (p *Projects) ServeExchange(ctx context.Context, r Route, run func(context.
 func (p *Projects) RetireSeries(ctx context.Context, r Route) error {
 	l := p.link
 	s := l.series
-	if l.role != Host || s == nil || p.slot(r) != 2 || !s.busy.CompareAndSwap(false, true) {
+	if l.role != Host || s == nil || s.first != nil || p.slot(r) != 2 || !s.busy.CompareAndSwap(false, true) {
 		return ErrProtocol
 	}
 	defer s.busy.Store(false)

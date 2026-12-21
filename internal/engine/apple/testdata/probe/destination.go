@@ -17,8 +17,10 @@ func (p Launch) Destination(route relay.Route) (Destination, error) {
 	if !p.valid() {
 		return Destination{}, errLaunch
 	}
+	next := p.Primary
+	next.Generation++
 	switch {
-	case route == p.Primary:
+	case route == p.Primary, p.Mode == SharedWake && route == next:
 		return Destination{route, netip.MustParseAddrPort("10.2.0.2:18080")}, nil
 	case Shared(p.Mode) && route == p.Peer:
 		return Destination{route, netip.MustParseAddrPort("10.1.0.2:18080")}, nil

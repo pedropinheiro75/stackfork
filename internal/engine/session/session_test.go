@@ -231,3 +231,40 @@ func TestConcurrentRetirement(t *testing.T) {
 		t.Fatal("close count", closes.Load())
 	}
 }
+
+func TestAdvance(t *testing.T) {
+	var h Host
+	s := begin(t, &h, nop, a, b)
+	next := a
+	next.Generation++
+	if err := s.Run(t.Context(), b, func(ctx context.Context) error {
+		if err := s.Run(ctx, a, func(context.Context) error {
+			if s.Advance(a, next) != ErrBusy {
+				t.Fatal("advanced during request")
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, bad := range []relay.Route{a, b, {}, {Project: a.Project, Service: a.Service, Generation: next.Generation + 1}, {Project: a.Project, Service: 2, Generation: next.Generation}} {
+			if s.Advance(a, bad) == nil {
+				t.Fatal("accepted invalid replacement", bad)
+			}
+		}
+		return s.Advance(a, next)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Allows(next) || !s.Allows(b) || s.Allows(a) || s.Advance(a, next) != ErrRetired {
+		t.Fatal("unexpected route table")
+	}
+	if err := s.Run(t.Context(), a, func(context.Context) error { t.Fatal("ran stale operation"); return nil }); err != ErrRetired {
+		t.Fatal(err)
+	}
+	if err := s.Retire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if s.Advance(a, next) != ErrRetired {
+		t.Fatal("advanced retired boot")
+	}
+}

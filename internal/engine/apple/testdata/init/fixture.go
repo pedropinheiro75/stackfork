@@ -143,7 +143,7 @@ func assertEmpty() {
 	}
 }
 
-func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error, job *apiSlots) (*guest.Child, *guest.Child) {
+func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *projectStore, request func(func([]byte) error) error, job *apiSlots) (*guest.Child, *guest.Child, func() *guest.Child) {
 	second := "forced"
 	startProbe := s.StartProbe
 	checkout := job != nil && phase != ""
@@ -452,6 +452,31 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	if err := os.WriteFile("/fixture-base/sample", []byte("dirty"), 0600); !errors.Is(err, syscall.EROFS) {
 		panic("writable lower")
 	}
+	assertPeers(a, b)
+	// A third fixture exhausts its own memory allocation. It must not
+	// interrupt the two peers or take the supervisor down with it.
+	over := start(fmt.Sprintf("pressure/%d/%d", a.PID, b.PID))
+	deadline, stopPressure := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stopPressure()
+	for s.Running() == 3 {
+		select {
+		case <-s.Changed():
+			_, err := s.Reap(deadline)
+			check(err)
+		case <-deadline.Done():
+			panic("memory pressure timeout")
+		}
+	}
+	if s.Running() != 2 || over.OOMKills == 0 || over.Status.Signal() != syscall.SIGKILL {
+		panic("unexpected pressure result")
+	}
+	if job == nil || checkout {
+		return a, b, nil
+	}
+	return a, b, func() *guest.Child { return start("api") }
+}
+
+func assertPeers(a, b *guest.Child) {
 	if a.UID == b.UID {
 		panic("reused guest identity")
 	}
@@ -524,24 +549,6 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 			seen[id] = true
 		}
 	}
-	// A third fixture exhausts its own memory allocation. It must not
-	// interrupt the two peers or take the supervisor down with it.
-	over := start(fmt.Sprintf("pressure/%d/%d", a.PID, b.PID))
-	deadline, stopPressure := context.WithTimeout(context.Background(), 3*time.Second)
-	defer stopPressure()
-	for s.Running() == 3 {
-		select {
-		case <-s.Changed():
-			_, err := s.Reap(deadline)
-			check(err)
-		case <-deadline.Done():
-			panic("memory pressure timeout")
-		}
-	}
-	if s.Running() != 2 || over.OOMKills == 0 || over.Status.Signal() != syscall.SIGKILL {
-		panic("unexpected pressure result")
-	}
-	return a, b
 }
 
 // Count tmpfs pages inside this otherwise idle, disposable VM.

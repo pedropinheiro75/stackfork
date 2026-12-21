@@ -5,6 +5,19 @@ import "sync/atomic"
 // SeriesLimit bounds the number of serial calls in slot 2 of a series link.
 const SeriesLimit = 32
 const seriesFrame byte = 0x52
+const firstSeriesFrame byte = 0x51
+
+func (l *Link) serial(id byte) *series {
+	if id == 2 {
+		return l.series
+	}
+	if id == 1 && l.series != nil {
+		return l.series.first
+	}
+	return nil
+}
+
+func seriesID(id byte) byte { return 0x50 | id }
 
 // OpenSeries reserves slot 2 for successive request/reply pairs on one
 // route. Each payload has at most Limit-1 bytes. A failed turn retires
@@ -14,7 +27,7 @@ func OpenSeries(wire Wire, role Role, route Route, key Key) (*Link, error) {
 }
 
 func newSeries(role Role) *series {
-	s := new(series)
+	s := &series{limit: SeriesLimit}
 	if role == Guest {
 		s.expect.Store(1)
 	}
@@ -22,20 +35,33 @@ func newSeries(role Role) *series {
 }
 
 type series struct {
+	first     *series // Only the shared wake profile also gives slot 1 a series.
+	primary   Route   // The original primary route on that profile.
+	limit     byte
 	busy      atomic.Bool
 	completed byte          // protected by busy
 	expect    atomic.Uint32 // zero until the next inbound frame is permitted
 }
 
-func (s *series) turn(run func(byte) error) error {
+func (s *series) turn(route Route, run func(byte) error) error {
 	if !s.busy.CompareAndSwap(false, true) {
 		return ErrProtocol
 	}
 	defer s.busy.Store(false)
-	if s.completed >= SeriesLimit {
+	if s.completed >= s.limit {
 		return ErrProtocol
 	}
 	next := s.completed + 1
+	if s.primary != (Route{}) {
+		// The sealed ordinal selects the generation. Never reset it on wake.
+		want := s.primary
+		if next > 2 {
+			want.Generation++
+		}
+		if route != want {
+			return ErrProtocol
+		}
+	}
 	// Never reuse an ordinal after a timeout or uncertain write.
 	s.completed = SeriesLimit
 	if err := run(next); err != nil {
@@ -51,7 +77,7 @@ func (s *series) grant(sender Role, ordinal byte) {
 	if sender == Guest {
 		ordinal++
 	}
-	if ordinal <= SeriesLimit {
+	if ordinal <= s.limit {
 		s.expect.Store(uint32(ordinal))
 	}
 }

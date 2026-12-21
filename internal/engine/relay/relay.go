@@ -184,6 +184,9 @@ func (l *Link) binding(sender Role, seq uint64) []byte {
 	}
 	if l.series != nil {
 		b = append(b, "series"...)
+		if l.series.first != nil {
+			b = append(b, "/cycle-v1"...)
+		}
 	}
 	return binary.BigEndian.AppendUint64(b, seq)
 }
@@ -248,8 +251,10 @@ func (l *Link) send(ctx context.Context, id byte, p []byte) error {
 			}
 		}
 	}
-	if id == seriesFrame && l.series != nil {
-		l.series.grant(l.role, p[0])
+	if id == seriesFrame || id == firstSeriesFrame {
+		if s := l.serial(id & 0xf); s != nil {
+			s.grant(l.role, p[0])
+		}
 	}
 	n, err := l.wire.Write(packet)
 	if !stop() {
@@ -306,8 +311,8 @@ func (l *Link) readLoop() {
 		if i < 0 || i >= len(seen) {
 			return
 		}
-		if l.series != nil && i == 1 && kind != cancelFlag {
-			if b[0] != seriesFrame || cancelled[i] || !l.series.deliver(l.calls[i].in, p) {
+		if s := l.serial(byte(i + 1)); s != nil && kind != cancelFlag {
+			if b[0] != seriesID(byte(i+1)) || cancelled[i] || !s.deliver(l.calls[i].in, p) {
 				return
 			}
 			seen[i] = true
@@ -346,7 +351,7 @@ func (l *Link) readLoop() {
 }
 
 func (l *Link) claim(id byte, role Role) error {
-	if (l.series != nil && id == 2) || l.role != role || id < 1 || int(id) > len(l.calls) || l.calls[id-1].used.Swap(true) {
+	if l.serial(id) != nil || l.role != role || id < 1 || int(id) > len(l.calls) || l.calls[id-1].used.Swap(true) {
 		return ErrProtocol
 	}
 	return nil
@@ -379,14 +384,18 @@ func (l *Link) wait(ctx context.Context, id byte) ([]byte, error) {
 // Call sends one request in slot 1 or 2. Cancellation consumes the slot.
 // An interrupted write has an uncertain outcome and must not be replayed.
 func (l *Link) Call(ctx context.Context, id byte, p []byte) ([]byte, error) {
-	if id == 2 && l.series != nil && l.role == Host {
+	return l.callRoute(ctx, id, Route{}, p)
+}
+
+func (l *Link) callRoute(ctx context.Context, id byte, r Route, p []byte) ([]byte, error) {
+	if s := l.serial(id); s != nil && l.role == Host {
 		var reply []byte
-		err := l.series.turn(func(n byte) error {
+		err := s.turn(r, func(n byte) error {
 			data, err := seriesPayload(n, p)
 			if err != nil {
 				return err
 			}
-			reply, err = l.call(ctx, id, seriesFrame, data)
+			reply, err = l.call(ctx, id, seriesID(id), data)
 			return err
 		})
 		return reply, err
@@ -403,7 +412,7 @@ func (l *Link) call(ctx context.Context, id, frame byte, p []byte) ([]byte, erro
 	if err := l.send(ctx, frame, p); err != nil {
 		// A cancelled wait for the writer leaves the guest between
 		// turns. Only a prior completed request permits a cancellation.
-		if frame == seriesFrame && p[0] > 1 && ctx.Err() != nil && l.life.Err() == nil {
+		if (frame == seriesFrame || frame == firstSeriesFrame) && p[0] > 1 && ctx.Err() != nil && l.life.Err() == nil {
 			l.notifyCancel(id)
 		}
 		return nil, err
@@ -430,11 +439,15 @@ func (l *Link) notifyCancel(id byte) {
 
 // Respond runs the trusted handler once. The handler must honor ctx.
 func (l *Link) Respond(ctx context.Context, id byte, handle func(context.Context, []byte) ([]byte, error)) error {
+	return l.respondRoute(ctx, id, Route{}, handle)
+}
+
+func (l *Link) respondRoute(ctx context.Context, id byte, r Route, handle func(context.Context, []byte) ([]byte, error)) error {
 	if handle == nil {
 		return ErrProtocol
 	}
-	if id == 2 && l.series != nil && l.role == Guest {
-		return l.series.turn(func(n byte) error {
+	if s := l.serial(id); s != nil && l.role == Guest {
+		return s.turn(r, func(n byte) error {
 			return l.serve(ctx, id, false, func(ctx context.Context, p []byte) error {
 				out, err := handle(ctx, p)
 				if err != nil {
@@ -444,7 +457,7 @@ func (l *Link) Respond(ctx context.Context, id byte, handle func(context.Context
 				if err != nil {
 					return err
 				}
-				return l.send(ctx, seriesFrame, data)
+				return l.send(ctx, seriesID(id), data)
 			})
 		})
 	}

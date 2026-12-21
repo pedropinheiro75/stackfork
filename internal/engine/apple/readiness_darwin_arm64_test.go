@@ -27,9 +27,11 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
 
-// Only the probe and fixed test chunks reach the guest. No client headers
+// Only probes, fixed test chunks and the shared wake steps reach the guest. No client headers
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
+	primaryPort     *forward.Port
+	replacement     *readiness
 	hostname, other string
 	written         string
 	previous        string
@@ -237,6 +239,7 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 		if probe.Retires(g.mode) {
 			host = g.hostname
 		}
+		g.started = time.Now()
 		go func() { g.results <- g.get(ctx, host, path()) }()
 		select {
 		case <-g.wake:
@@ -421,7 +424,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 	}
 	// Only the checkout test recovers a disk and then boots its backup.
 	phases := []string{"", ""}
-	if profile.disk != "" {
+	if mode == probe.SharedWake {
+		phases = []string{""}
+	} else if profile.disk != "" {
 		phases = []string{"checkout-interrupt", "checkout-recover", "checkout-restore", "checkout-wake"}
 	}
 	var host session.Host
@@ -468,7 +473,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 	var checkBackup func()
 	for i, phase := range phases {
 		generation := uint64(i + 1)
-		g := &readiness{mode: mode, budget: budget, host: &host,
+		g := &readiness{primaryPort: port, mode: mode, budget: budget, host: &host,
 			hostname: profile.hostname, other: profile.other,
 			warmProbe:    phase == "checkout-restore" || phase == "checkout-wake",
 			readWake:     phase == "checkout-wake",
@@ -524,7 +529,10 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			if phase != "" {
 				t.Log(phase)
 			}
-			runGuest(t, generation == 1, profile.disk, phase, g)
+			runGuest(t, generation == 1 && mode != probe.SharedWake, profile.disk, phase, g)
+			if mode == probe.SharedWake {
+				g = g.replacement
+			}
 			if checkBackup != nil {
 				checkBackup()
 			}

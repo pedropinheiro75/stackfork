@@ -85,7 +85,7 @@ case ${1:-} in
         -race -tags enginevm,enginecli \
         -run '^TestPreparedCheckouts$' ./internal/engine/apple
     else
-      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries' \
+      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake' \
         -race -tags enginevm ./internal/engine/apple
     fi
     exit 0

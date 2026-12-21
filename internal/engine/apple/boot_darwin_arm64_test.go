@@ -227,7 +227,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		route := relayRoute(gate.route)
 		if gate.pair != nil {
 			open := relay.OpenProjects
-			if probe.Series(gate.mode) {
+			if gate.mode == probe.SharedWake {
+				open = relay.OpenProjectCycle
+			} else if probe.Series(gate.mode) {
 				open = relay.OpenProjectSeries
 			}
 			gate.pair.link, err = open(conn, relay.Host, relayRoute(gate.pair.first), route, relayKey)
@@ -257,6 +259,9 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		}
 		if i == 0 && gate != nil {
 			gate.confirm(t, ctx, client)
+			if gate.mode == probe.SharedWake {
+				wantRunning = 1
+			}
 			if gate.loseAPI {
 				awaitAPILoss(t, ctx, client)
 				wantRunning = 1

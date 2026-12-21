@@ -336,6 +336,33 @@ Status checks continue on the same control connection.
 These tests assign the projects in advance. They run fixed workloads
 and keep the route table unchanged for the life of the connection.
 
+## Wake one project in the running guest
+
+Run `TestSharedWake` with the diskless inputs or use the full
+`.harness/check.sh --engine-vm` check. The test uses one VM, one
+authenticated connection and two loopback hostnames.
+
+1. The first GET starts the VM and reaches the isolated API. The host
+   saves sleep and drains the primary port. Guest init kills and reaps
+   the API, removes its mounts and releases its budget.
+2. The peer answers before sleep, after cleanup but before the sleep
+   acknowledgement, and while the API is asleep. Its HTTP service runs
+   in guest init in a separate network namespace.
+3. The next valid GET reserves a new generation on the same port.
+   Guest init launches the same verified API with new pipes, PID and
+   user ID. The old path, relay route and delayed stop must fail.
+4. The peer answers after wake and again after manual stop. The host
+   checks the saved stop after shutdown. The guest reports two jobs
+   before sleep, one during sleep, two after wake and one after stop.
+
+The log includes HTTP times and guest memory use. The test forces sleep
+and stop at fixed points. It has no disk or idle timer. The private
+HTTP listeners stay up while the API process is absent. The only extra
+relay messages are the fixed sleep, wake and stop exchanges.
+The separate job holding the public test marker stays alive until VM
+shutdown. Neither API process receives that marker. The test samples
+status after each transition completes.
+
 ## Host suspension
 
 Run the tagged test `TestHostSuspend` with the diskless inputs. It

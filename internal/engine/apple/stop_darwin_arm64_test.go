@@ -53,7 +53,9 @@ func (g *readiness) stopResponse(t *testing.T, ctx context.Context, client *cont
 	p.peer = peer
 	g.checkReady(t)
 	close(g.ready)
-	if probe.Series(g.mode) {
+	if g.mode == probe.SharedWake {
+		g.sharedWake(t, ctx, client)
+	} else if probe.Series(g.mode) {
 		g.retireSeries(t, ctx, client)
 	} else {
 		select {
@@ -68,7 +70,7 @@ func (g *readiness) stopResponse(t *testing.T, ctx context.Context, client *cont
 		g.expectPrimary(t, ctx, http.StatusBadGateway)
 	}
 
-	// The guest serves the peer only after the primary listener closes.
+	// The last peer request must succeed after primary retirement.
 	p.peerReady.Store(true)
 	if code := g.get(ctx, firstHost, g.path+strings.Repeat("a", 32)); code != http.StatusOK {
 		t.Fatal("surviving project", code)

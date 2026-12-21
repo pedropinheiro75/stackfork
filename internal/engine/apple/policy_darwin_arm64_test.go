@@ -33,12 +33,12 @@ func TestLaunchPolicy(t *testing.T) {
 		File:    grant.Scope{Project: [32]byte{1}, Generation: 4, Job: 1},
 		Budget:  guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32},
 	}
-	for mode := probe.Normal; mode <= probe.StopSeries; mode++ {
+	for mode := probe.Normal; mode <= probe.SharedWake; mode++ {
 		p.Mode = mode
 		switch mode {
 		case probe.TwoProjects:
 			p.Peer = relay.Route{Project: [32]byte{2}, Generation: 11, Service: 1}
-		case probe.StopProject, probe.SleepSeries, probe.StopSeries:
+		case probe.StopProject, probe.SleepSeries, probe.StopSeries, probe.SharedWake:
 			p.Peer = relay.Route{Project: [32]byte{2}, Generation: 3, Service: 1}
 		}
 		raw := encode(t, p)
@@ -67,6 +67,11 @@ func TestLaunchPolicy(t *testing.T) {
 		"peer service":    func(p *probe.Launch) { p.Peer.Service++ },
 		"peer generation": func(p *probe.Launch) { p.Peer.Generation++ },
 		"underflow":       func(p *probe.Launch) { p.Primary.Generation = 1; p.File.Generation = 1; p.Peer.Generation = 0 },
+		"wake overflow": func(p *probe.Launch) {
+			p.Primary.Generation = ^uint64(0)
+			p.File.Generation = p.Primary.Generation
+			p.Peer.Generation = p.Primary.Generation - 1
+		},
 		"overflow": func(p *probe.Launch) {
 			p.Mode = probe.TwoProjects
 			p.Primary.Generation = ^uint64(0)
