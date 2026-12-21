@@ -410,6 +410,7 @@ const (
 	suspendHost
 	loseAPI
 	interruptWake
+	stopBeforeRetry
 )
 
 func TestAPILoss(t *testing.T) { runScenario(t, probe.Normal, loseAPI) }
@@ -443,7 +444,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		phases = []string{""}
 		if profile.disk != "" {
 			phases[0] = "checkout-shared"
-			if fault == interruptWake {
+			if fault == stopBeforeRetry {
+				phases[0] = "checkout-fail"
+			} else if fault == interruptWake {
 				phases = []string{"checkout-fail", "checkout-retry"}
 			}
 		}
@@ -603,7 +606,21 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			}
 			saved = g.launch.expected
 			if phase == "checkout-fail" {
-				saved = retryAfterExit(t, dir, saved, peer)
+				saved = settleAfterExit(t, dir, saved, peer, fault == stopBeforeRetry)
+				if fault == stopBeforeRetry {
+					if saved.Phase != recovery.Stopped || len(g.stalePaths) != 2 {
+						t.Fatal("expected manual stop and both earlier paths")
+					}
+					reopen(t, dir, saved, peer)
+					stopped, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+					defer cancel()
+					for _, path := range g.stalePaths {
+						if code := g.get(stopped, g.hostname, path); code != http.StatusBadGateway {
+							t.Fatal("stopped route answered", code)
+						}
+					}
+					return
+				}
 			} else if i+1 < len(phases) && mode != stopPending {
 				saved.Phase = recovery.Sleeping
 			} else {

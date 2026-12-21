@@ -33,7 +33,8 @@ Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
 Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
 root, run `.harness/check.sh --engine-checkout`. Expect `main`, `topic`
 and `interrupted-write` to pass with four boots each. The separate
-`shared-wake` case uses one boot and `interrupted-wake` uses two.
+`shared-wake` and `stopped-retry` cases use one boot each. The
+`interrupted-wake` case uses two.
 
 The test builds Stackfork and runs `prepare --random-ports` on two branches
 of a temporary Git repository, one at a time. The CLI uses a private home
@@ -136,6 +137,12 @@ It must read the last confirmed value, reject both earlier URLs and the
 old ID, and leave the peer stopped. The test ends with a manual stop. This exercises an
 explicit retry after a job failure. It does not simulate host power loss
 or add an automatic restart policy.
+
+In `stopped-retry`, the same launch fails. After VM exit, the host
+saves a manual stop before retrying with the earlier reservation.
+The journal must reject both the retry and a late readiness notice.
+On reopen, both projects must stay stopped and refuse a wake. Both
+old URLs must return 502 on the retired port.
 
 The relay keeps its fixed test identity. If the source pin fails, check
 the sample and its image pin before updating the expected digest in the

@@ -235,7 +235,7 @@ var errWakeInterrupted = errors.New("API interrupted before readiness")
 
 // Retry only after the old VM has exited. Compare the entire reservation
 // before returning it to sleep so a manual stop cannot be overwritten.
-func retryAfterExit(t *testing.T, dir string, failed, peer recovery.Record) recovery.Record {
+func settleAfterExit(t *testing.T, dir string, failed, peer recovery.Record, stop bool) recovery.Record {
 	t.Helper()
 	s, err := recovery.Open(dir)
 	if err != nil {
@@ -252,12 +252,27 @@ func retryAfterExit(t *testing.T, dir string, failed, peer recovery.Record) reco
 	if got, err := s.Load(failed.Key); err != nil || got != failed || got.Phase != recovery.Starting {
 		t.Fatal("lost failed launch", got, err)
 	}
+	// A delayed retry holds the record it read before the manual stop.
+	var stopped recovery.Record
+	if stop {
+		stopped, err = s.Update(failed, recovery.Stopped)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	sleep, err := s.Update(failed, recovery.Sleeping)
-	if err != nil {
+	if stop {
+		if err != recovery.ErrStale {
+			t.Fatal("retry overrode manual stop", err)
+		}
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Update(failed, recovery.Ready); err != recovery.ErrStale {
 		t.Fatal("accepted late readiness after exit", err)
+	}
+	if stop {
+		return stopped
 	}
 	return sleep
 }
