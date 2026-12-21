@@ -16,6 +16,7 @@ import (
 type transition struct {
 	sampled     bool // set by the supervisor before closing done on sleep or stop
 	wake        bool
+	peer        bool
 	interrupted bool
 	done        chan struct{}
 }
@@ -25,20 +26,28 @@ func killAPI(s *guest.Supervisor, api *guest.Child) {
 	if s.Running() != 2 || !apiExecutable(api.PID) {
 		panic("missing API before retirement")
 	}
-	check(syscall.Kill(api.PID, syscall.SIGKILL))
+	signalAndReap(s, api, syscall.SIGKILL)
+	if api.Status.Signal() != syscall.SIGKILL {
+		panic("unexpected API exit")
+	}
+}
+
+func signalAndReap(s *guest.Supervisor, child *guest.Child, signal syscall.Signal) {
+	before := s.Running()
+	check(syscall.Kill(child.PID, signal))
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	for s.Running() == 2 {
+	for s.Running() == before {
 		select {
 		case <-s.Changed():
 			_, err := s.Reap(ctx)
 			check(err)
 		case <-ctx.Done():
-			panic("API retirement timed out")
+			panic("job retirement timed out")
 		}
 	}
-	if s.Running() != 1 || api.Status.Signal() != syscall.SIGKILL {
-		panic("unexpected API exit")
+	if s.Running() != before-1 {
+		panic("unexpected job count after retirement")
 	}
 }
 
@@ -64,7 +73,7 @@ func (s *service) cycle(ctx context.Context, link *relay.Projects, launch probe.
 	asleep, answered := make(chan struct{}), make(chan struct{})
 	peer := make(chan error, 1)
 	go func() {
-		err := s.first.peerReads(ctx, link, launch.Peer, asleep, answered)
+		err := s.first.peerReads(ctx, link, launch, changes, asleep, answered)
 		if err != nil {
 			cancel()
 		}
@@ -77,7 +86,8 @@ func (s *service) cycle(ctx context.Context, link *relay.Projects, launch probe.
 	return errors.Join(err, <-peer, s.close(), s.first.close())
 }
 
-func (s *service) peerReads(ctx context.Context, link *relay.Projects, r relay.Route, asleep, answered chan struct{}) error {
+func (s *service) peerReads(ctx context.Context, link *relay.Projects, launch probe.Launch, changes chan<- *transition, asleep, answered chan struct{}) error {
+	r := launch.Peer
 	defer s.closeUnused()
 	for i, fd := range s.extra {
 		s.extra[i] = -1
@@ -91,7 +101,7 @@ func (s *service) peerReads(ctx context.Context, link *relay.Projects, r relay.R
 					return nil, ctx.Err()
 				}
 			}
-			return s.cycleGET(ctx, r, file, "/probe/", p)
+			return s.cycleGET(ctx, r, launch.Primary, file, "/peer/", p)
 		})
 		if err = errors.Join(err, file.Close()); err != nil {
 			return err
@@ -100,15 +110,30 @@ func (s *service) peerReads(ctx context.Context, link *relay.Projects, r relay.R
 			close(answered)
 		}
 	}
-	return nil
+	select {
+	case job := <-s.peer:
+		if _, err := job.Exchange(ctx, ""); err != os.ErrClosed {
+			return errors.New("peer accepted an extra request")
+		}
+	default:
+		return errors.New("missing peer pipe")
+	}
+	stop := &transition{peer: true}
+	return link.Respond(ctx, r, stop.handler("stop", changes, nil, nil))
 }
 
-func (s *service) cycleGET(ctx context.Context, r relay.Route, file *os.File, path string, p []byte) ([]byte, error) {
+func (s *service) cycleGET(ctx context.Context, r, other relay.Route, file *os.File, path string, p []byte) ([]byte, error) {
 	if len(p) != 32 {
 		return nil, relay.ErrProtocol
 	}
 	if _, err := hex.DecodeString(string(p)); err != nil {
 		return nil, relay.ErrProtocol
+	}
+	if c, err := s.connect(other, file); err != errDestination {
+		if c != nil {
+			c.Close()
+		}
+		return nil, errors.New("crossed project route")
 	}
 	return s.get(ctx, r, file, path+string(p))
 }
@@ -136,9 +161,9 @@ func (s *service) primaryCycle(ctx context.Context, link *relay.Projects, launch
 		file := os.NewFile(uintptr(fd), "api")
 		err := link.Respond(ctx, r, func(ctx context.Context, p []byte) ([]byte, error) {
 			if i == 1 && s.readWake {
-				return s.cycleGET(ctx, r, file, "/job/2/", p)
+				return s.cycleGET(ctx, r, launch.Peer, file, "/job/2/", p)
 			}
-			return s.cycleGET(ctx, r, file, "/job/1/", p)
+			return s.cycleGET(ctx, r, launch.Peer, file, "/job/1/", p)
 		})
 		if err = errors.Join(err, file.Close()); err != nil {
 			return err
@@ -178,7 +203,7 @@ func (change *transition) handler(want string, changes chan<- *transition, aslee
 		}
 		select {
 		case <-change.done:
-			if !change.wake && !change.sampled {
+			if !change.peer && !change.wake && !change.sampled {
 				return nil, relay.ErrProtocol
 			}
 		case <-ctx.Done():

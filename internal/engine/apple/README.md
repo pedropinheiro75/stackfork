@@ -258,7 +258,8 @@ service with the pinned image, TCP target 18080 and the fixture's
 resource limits. It uses the planned name for the loopback route and
 the planned budget for both jobs. Guest init checks the launch record
 and image independently. The checkout path and Compose data stay on
-the host. The peer service remains a separate built-in fixture.
+the host. The peer stays outside the Compose plan. In shared wake
+tests it runs another copy of the pinned application.
 
 Run the tagged `TestComposeApplication` without a VM to check admission.
 A change to the API image requires updating the synthetic Compose
@@ -290,12 +291,12 @@ pins the entire OCI manifest, including the digests of the layer and
 config. It checks the executable digest separately. It never interprets
 commands, permissions or environment settings from image metadata.
 Inspection files stay non-executable. The supervisor copies the approved
-bytes into a separate read-only base with its trusted bootstrap. Only the
-API job uses that base. It gets a fresh read-only overlay, no secret
-and no socket. Diskless boots require `/data` to be absent.
+bytes into a separate read-only base with its trusted bootstrap. Each API
+job gets its own overlay on this base, no secret and no socket.
+The diskless peer also checks that `/data` is absent.
 
 The bootstrap executes `/api` with only `GOMAXPROCS=1` in its environment.
-Only the prepared checkout test passes an argument, `api:create`,
+The shared peer gets `api:peer`. A checkout can select `api:create`,
 `api:partial`, `api:resume` or `api:restore`. The job checks its identity,
 pipes, filter, capability bounds and mount flags. PID 1 checks the
 running executable against the
@@ -378,22 +379,29 @@ authenticated connection and two loopback hostnames.
    before acknowledging retirement. Each sample must show one or two
    running jobs and nonzero memory usage.
 2. The peer answers before sleep, after cleanup but before the sleep
-   acknowledgement, and while the API is asleep. Its HTTP service runs
-   in guest init in a separate network namespace.
+   acknowledgement, and while the API is asleep. Guest init owns the
+   HTTP sockets in separate network namespaces. A second instance of
+   the pinned program answers through a private pipe. Its replies must
+   start with `peer:` and echo the request token. A crossed route must
+   fail before either service dials its destination.
 3. The next valid GET reserves a new generation on the same port.
    Guest init launches the same verified API with new pipes, PID and
    user ID. The old path, relay route and delayed stop must fail.
 4. The peer answers after wake and again after manual stop. The host
    checks the saved stop after shutdown. The guest reports two jobs
    before sleep, one during sleep, two after wake and one after stop.
+5. The host saves a separate stop for the peer and retires its port.
+   Guest init kills and reaps the peer. Only then may status report
+   zero jobs, with nonzero memory use, before the VM shuts down.
 
 The log includes HTTP times and guest memory use. The test forces sleep
 and stop at fixed points. It has no disk or idle timer. The private
 HTTP listeners stay up while the API process is absent. The only extra
 relay messages are the fixed sleep, wake and stop exchanges.
-The separate job holding the public test marker stays alive until VM
-shutdown. Neither API process receives that marker. The test samples
-status after each transition completes.
+The marker job exits before the peer starts. Neither application
+receives that marker. The peer gets five read exchanges, an independent
+startup check and no volume. The host checks that a stopped peer URL
+returns 502.
 
 ## Host suspension
 
@@ -575,8 +583,8 @@ bootstrap under its final user and group IDs. Only the bootstrap receives
 `CAP_SETPCAP` in the job's user namespace. It drops every capability from
 the bounding set on every thread, then clears the remaining sets. The
 bootstrap refuses an unexpected capability range. It checks the
-standard streams and the readiness pipe. Only the API job also keeps
-three pairs of pipes at descriptors 4 through 9. It checks their
+standard streams and the readiness pipe. Each job running the API also
+keeps three pairs of pipes at descriptors 4 through 9. It checks their
 directions before and after exec. The bootstrap marks higher descriptors
 close-on-exec and installs a seccomp filter across its threads. It then
 replaces itself with the fixture or the pinned API program. The job stays in its cgroup

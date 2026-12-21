@@ -170,3 +170,46 @@ func TestRestoredProbeCancellation(t *testing.T) {
 		t.Fatal("reused cancelled pipes", err)
 	}
 }
+
+func TestPeerProbe(t *testing.T) {
+	token := strings.Repeat("ce", 16)
+	p, in, out := probePair(t)
+	p.peer, p.more = true, PeerReads-1
+	for i := range PeerReads {
+		body := "peer:" + token
+		if _, err := io.WriteString(out, body); err != nil {
+			t.Fatal(err)
+		}
+		if i == PeerReads-1 {
+			if err := out.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := p.Exchange(t.Context(), token); err != nil || string(got) != body {
+			t.Fatal("peer response", i, err)
+		}
+	}
+	if _, err := p.Exchange(t.Context(), token); err != os.ErrClosed {
+		t.Fatal("reused peer after its final reply", err)
+	}
+	if data, err := io.ReadAll(in); err != nil || string(data) != strings.Repeat(token, PeerReads) {
+		t.Fatal("wrong peer request stream", err)
+	}
+	for _, peer := range []bool{false, true} {
+		p, _, out := probePair(t)
+		p.peer = peer
+		prefix := "peer:"
+		if peer {
+			prefix = "api:"
+		}
+		if _, err := io.WriteString(out, prefix+token); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := p.Exchange(t.Context(), token); err == nil || len(got) != 0 {
+			t.Fatal("accepted a crossed response")
+		}
+	}
+}

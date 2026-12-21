@@ -264,3 +264,32 @@ func (g *readiness) rearm(t *testing.T, ctx context.Context, c *powerConn) *read
 	}
 	return next
 }
+
+// The shared VM must still answer control requests after both jobs exit.
+func (g *readiness) stopPeer(t *testing.T, ctx context.Context, client *control.Client) {
+	t.Helper()
+	g.retirePeer(t, ctx)
+	visits := g.pair.visits.Load()
+	if code := g.get(ctx, firstHost, g.probePath()); code != http.StatusBadGateway || visits == 0 || g.pair.visits.Load() != visits {
+		t.Fatal("retired peer port accepted traffic", code, visits, g.pair.visits.Load())
+	}
+	route := relayRoute(g.pair.first)
+	err := g.connection.Load().boot.Run(ctx, route, func(ctx context.Context) error {
+		reply, err := g.pair.link.Call(ctx, route, []byte("stop"))
+		if err != nil {
+			return err
+		}
+		if string(reply) != "stop" {
+			return relay.ErrProtocol
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal("peer stop failed", err)
+	}
+	status, err := client.Status(ctx)
+	if err != nil || status.Running != 0 || status.MemoryBytes == 0 || status.MemoryBytes > 512<<20 {
+		t.Fatal("unexpected status after both stops", status, err)
+	}
+	t.Logf("both jobs stopped, guest used %d bytes", status.MemoryBytes)
+}

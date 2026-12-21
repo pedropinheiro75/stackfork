@@ -169,6 +169,9 @@ func (g *readiness) getValue(ctx context.Context, host, path, previous string) i
 	label := "second:"
 	if host == firstHost {
 		label = "first:"
+		if g.mode == probe.SharedWake {
+			label = "peer:"
+		}
 	} else if probe.UsesAPI(g.mode) {
 		label = "api:"
 	}

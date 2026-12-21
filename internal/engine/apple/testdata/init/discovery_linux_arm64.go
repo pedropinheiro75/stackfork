@@ -166,7 +166,7 @@ func exerciseDiscovery(keep bool, launch probe.Launch, restored bool) *service {
 	ipA, ipB := netip.MustParseAddr("10.1.0.2"), netip.MustParseAddr("10.2.0.2")
 	var clientsA, clientsB int
 	if partial == probe.SharedWake {
-		clientsA, clientsB = probe.PeerReads, 2
+		clientsA, clientsB = guest.PeerReads, 2
 	} else if probe.Shared(partial) {
 		clientsA, clientsB = 1, 1
 	} else if keep {
@@ -191,6 +191,9 @@ func exerciseDiscovery(keep bool, launch probe.Launch, restored bool) *service {
 	check(err)
 	a.app.deny(ipB)
 	b.app.deny(ipA)
+	if partial == probe.SharedWake {
+		a.app.peer = make(chan *guest.Probe, 1)
+	}
 	a.app.verify(a.lookup(first, "api", "ip4", ipA), "first")
 	var buffer [1]byte
 	if _, _, err := syscall.Recvfrom(b.server, buffer[:], syscall.MSG_DONTWAIT); err != syscall.EAGAIN {

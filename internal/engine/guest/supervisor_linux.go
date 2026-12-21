@@ -79,7 +79,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 	// The fixture splits disk phases at the first colon. Never let a
 	// suffixed mode select the API job without its dedicated pipes.
 	if ends != nil {
-		diskless := mode == "api" && volume == NoVolume
+		diskless := (mode == "api" || mode == "api:peer") && volume == NoVolume
 		checkout := (mode == "api:create" || mode == "api:partial" || mode == "api:resume" || mode == "api:restore") && volume == VolumeA
 		if (!diskless && !checkout) || secret != nil {
 			return nil, syscall.EINVAL
