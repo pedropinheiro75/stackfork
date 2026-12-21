@@ -95,11 +95,10 @@ func awaitAPILoss(t *testing.T, ctx context.Context, client *control.Client) {
 		if err != nil {
 			t.Fatal("waiting for API exit", err)
 		}
-		if s.Running == 1 && s.MemoryBytes != 0 {
+		if s.Running == 1 && s.MemoryBytes != 0 && s.MemoryBytes <= 512<<20 {
 			return
 		}
-		// The executable can disappear before PID 1 finishes cleanup.
-		if s.Running != 2 && s != (control.Status{}) {
+		if s.Running != 2 || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
 			t.Fatal("unexpected status during API exit", s)
 		}
 		select {

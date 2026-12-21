@@ -51,8 +51,7 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 		t.Fatal(err)
 	}
 	// Guest init waits for the second peer reply before acknowledging sleep.
-	sleeping := make(chan error, 1)
-	go func() { sleeping <- g.transition(ctx, "sleep") }()
+	sleeping := g.retireJob(t, ctx, client, "sleep")
 	peer()
 	if err := <-sleeping; err != nil {
 		t.Fatal("sleep", err)
@@ -93,7 +92,7 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 	}
 	peer()
 	next.finishLaunch(t, ctx, false)
-	if err := next.transition(ctx, "stop"); err != nil {
+	if err := <-next.retireJob(t, ctx, client, "stop"); err != nil {
 		t.Fatal("stop", err)
 	}
 	status(1)
@@ -105,6 +104,36 @@ func (g *readiness) sharedWake(t *testing.T, ctx context.Context, client *contro
 	}
 	// The caller checks the surviving route once more, then retires it.
 	g.replacement = next
+}
+
+// Poll while the relay request is pending. Guest init requires a sample
+// after reap before it can acknowledge the request. Sleep also needs a
+// peer reply, so the caller waits for the acknowledgement separately.
+func (g *readiness) retireJob(t *testing.T, ctx context.Context, client *control.Client, action string) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- g.transition(ctx, action) }()
+	poll, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(action, "transition failed", err)
+			}
+			t.Fatal(action, "acknowledged before retirement sample")
+		default:
+		}
+		s, err := client.Status(poll)
+		if err != nil || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 || (s.Running != 1 && s.Running != 2) {
+			t.Fatal(action, "invalid retirement status", s, err)
+		}
+		if s.Running == 1 {
+			t.Logf("%s to first peer-only sample %s", action, time.Since(start))
+			return done
+		}
+	}
 }
 
 func (g *readiness) transition(ctx context.Context, action string) error {

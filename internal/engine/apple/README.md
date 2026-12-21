@@ -358,7 +358,11 @@ authenticated connection and two loopback hostnames.
 
 1. The first GET starts the VM and reaches the isolated API. The host
    saves sleep and drains the primary port. Guest init kills and reaps
-   the API, removes its mounts and releases its budget.
+   the API, removes its mounts and releases its budget. The host polls
+   status during sleep and manual stop. Guest init handles status in
+   the same loop as job changes and requires a sample after each reap
+   before acknowledging retirement. Each sample must show one or two
+   running jobs and nonzero memory usage.
 2. The peer answers before sleep, after cleanup but before the sleep
    acknowledgement, and while the API is asleep. Its HTTP service runs
    in guest init in a separate network namespace.
