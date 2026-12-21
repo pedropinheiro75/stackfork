@@ -158,6 +158,29 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		startProbe = func(b guest.Budget, w *os.File) (*guest.Child, *[3]*guest.Probe, error) {
 			return s.StartCheckoutProbe(b, w, fresh)
 		}
+		if marker, err := os.ReadFile("/partial-write"); err == nil {
+			check(os.Remove("/partial-write"))
+			if string(marker) != "\x01" {
+				panic("invalid partial write marker")
+			}
+			switch phase {
+			case "checkout-interrupt":
+				startProbe = s.StartPartialProbe
+			case "checkout-recover":
+				// Prove the uncommitted bytes survived the forced stop.
+				const pending = "/volumes/a/pending"
+				info, err := os.Lstat(pending)
+				check(err)
+				if !info.Mode().IsRegular() || info.Size() != 8 {
+					panic("unexpected partial write")
+				}
+				expect(pending, "01234567")
+			default:
+				panic("unexpected partial write phase")
+			}
+		} else if !os.IsNotExist(err) {
+			check(err)
+		}
 		// Other fixtures never get the API volume.
 		phase = ""
 	}
@@ -204,6 +227,11 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 			panic("guest not ready")
 		}
 		if mode == "api" {
+			if checkout {
+				if _, err := os.Lstat("/volumes/a/pending"); !os.IsNotExist(err) {
+					panic("pending write survived API startup")
+				}
+			}
 			// A ready byte alone cannot prove the program can read its
 			// label and serve requests. Keep both client slots private
 			// until a fresh challenge completes on the last pipe pair.
@@ -339,7 +367,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 		panic("unexpected stale mount admission")
 	}
 	if job != nil {
-		for _, mode := range []string{"api", "api:verify", "api:create", "api:resume"} {
+		for _, mode := range []string{"api", "api:verify", "api:create", "api:partial", "api:resume"} {
 			if _, err := s.Start(mode, budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
 				panic("API job without pipes")
 			}

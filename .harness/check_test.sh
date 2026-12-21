@@ -64,7 +64,10 @@ case "$*" in
       fail) exit 1 ;;
     esac ;;
   *' -tags enginevm,enginecli -run ^TestPreparedCheckouts$ '*)
-    echo '--- PASS: TestPreparedCheckouts (0s)' ;;
+    echo '--- PASS: TestPreparedCheckouts (0s)'
+    for sub in main topic interrupted-write; do
+      [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
+    done ;;
   *' -tags enginevm '*) echo 'ok' ;;
   *' -run '*)
     [ "$STACKFORK_LIVE" = 1 ] || exit 1
@@ -90,6 +93,13 @@ grep -q STACKFORK_VM_INPUTS out
 if STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
 grep -q 'Missing passing test TestGuestControl' out
 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out
+for sub in main topic interrupted-write; do
+  if OMIT="$sub" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
+    echo "Accepted missing $sub" >&2
+    exit 1
+  fi
+  grep -q "Missing passing test TestPreparedCheckouts/$sub" out
+done
 sh .harness/check.sh --live >out
 printf '%s\n' TestLiveDashboardProxyIntegration TestLiveIdleWake TestLiveHostIdleWake >expected
 diff -u expected live

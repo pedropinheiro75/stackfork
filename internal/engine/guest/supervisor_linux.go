@@ -80,7 +80,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 	// suffixed mode select the API job without its dedicated pipes.
 	if ends != nil {
 		diskless := mode == "api" && volume == NoVolume
-		checkout := (mode == "api:create" || mode == "api:resume") && volume == VolumeA
+		checkout := (mode == "api:create" || mode == "api:partial" || mode == "api:resume") && volume == VolumeA
 		if (!diskless && !checkout) || secret != nil {
 			return nil, syscall.EINVAL
 		}

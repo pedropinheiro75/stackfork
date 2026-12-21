@@ -31,7 +31,7 @@ func bootstrap(mode string) {
 	}
 	// The API job alone receives three request and response pairs.
 	firstUnused := uintptr(4)
-	api := mode == "api" || mode == "api:create" || mode == "api:resume"
+	api := mode == "api" || mode == "api:create" || mode == "api:partial" || mode == "api:resume"
 	if api {
 		assertProbePipes()
 		firstUnused = 10

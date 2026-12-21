@@ -21,6 +21,11 @@ func (s *Supervisor) StartCheckoutProbe(budget Budget, ready *os.File, fresh boo
 	return s.startProbe(budget, ready, mode, VolumeA)
 }
 
+// StartPartialProbe leaves the next replacement unfinished on a fresh checkout.
+func (s *Supervisor) StartPartialProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
+	return s.startProbe(budget, ready, "api:partial", VolumeA)
+}
+
 func (s *Supervisor) startProbe(budget Budget, ready *os.File, mode string, volume Volume) (*Child, *[3]*Probe, error) {
 	var ends probeEnds
 	var probes [3]*Probe

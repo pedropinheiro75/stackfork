@@ -55,7 +55,7 @@ run_cases() {
     return 1
   fi
   for name in $required; do
-    printf '%s\n' "$result" | grep -q "^--- PASS: $name " || {
+    printf '%s\n' "$result" | grep -q "^[[:space:]]*--- PASS: $name " || {
       echo "Missing passing test $name" >&2
       return 1
     }
@@ -81,7 +81,8 @@ case ${1:-} in
     if [ "$1" = --engine-checkout ]; then
       require docker
       require docker-compose
-      run_cases 'TestPreparedCheckouts' -race -tags enginevm,enginecli \
+      run_cases 'TestPreparedCheckouts TestPreparedCheckouts/main TestPreparedCheckouts/topic TestPreparedCheckouts/interrupted-write' \
+        -race -tags enginevm,enginecli \
         -run '^TestPreparedCheckouts$' ./internal/engine/apple
     else
       run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery' \

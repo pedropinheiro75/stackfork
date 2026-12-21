@@ -38,6 +38,7 @@ type readiness struct {
 	host            *session.Host
 	connection      atomic.Pointer[powerConn]
 	warmProbe       bool
+	partialWrite    bool
 	suspend         bool
 	loseAPI         bool
 	changed         atomic.Bool
@@ -381,6 +382,7 @@ type coldProfile struct {
 	plan            composeplan.Plan
 	hostname, other string
 	disk            string
+	partialWrite    bool
 }
 
 func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfile) {
@@ -438,11 +440,12 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		generation := uint64(i + 1)
 		g := &readiness{mode: mode, budget: budget, host: &host,
 			hostname: profile.hostname, other: profile.other,
-			warmProbe: phase == "checkout-restore",
-			suspend:   fault == suspendHost && generation == 1,
-			loseAPI:   fault == loseAPI && generation == 1,
-			route:     forward.Route{Service: service, Generation: generation},
-			transport: transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
+			warmProbe:    phase == "checkout-restore",
+			partialWrite: profile.partialWrite && phase != "checkout-restore",
+			suspend:      fault == suspendHost && generation == 1,
+			loseAPI:      fault == loseAPI && generation == 1,
+			route:        forward.Route{Service: service, Generation: generation},
+			transport:    transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
 		if phase != "" && prior != nil {

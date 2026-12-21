@@ -21,7 +21,7 @@ import (
 )
 
 // Pin the source before passing it to Compose, which can read other files.
-const checkoutPin = "cc33fa8668e2f6630befc50844d9dc71c3329031d58a420c3c24b4d75eaa262c"
+const checkoutPin = "7fe867c2b15bbb1ca365eb3200eeba4590c0dcd39ae8a3e1389f97b45052074e"
 
 func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
@@ -148,8 +148,17 @@ func TestPreparedCheckouts(t *testing.T) {
 			}
 		}
 		previous = snapshot
-		t.Run(branch, func(t *testing.T) {
-			runProfile(t, probe.Normal, noFault, coldProfile{plan: plan, hostname: m.Hostname, other: branches[1-i] + ".localhost", disk: newDisk(t)})
-		})
+		run := func(name string, partial bool) {
+			t.Run(name, func(t *testing.T) {
+				runProfile(t, probe.Normal, noFault, coldProfile{
+					plan: plan, hostname: m.Hostname, other: branches[1-i] + ".localhost",
+					disk: newDisk(t), partialWrite: partial,
+				})
+			})
+		}
+		run(branch, false)
+		if i == 0 {
+			run("interrupted-write", true)
+		}
 	}
 }

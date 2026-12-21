@@ -29,7 +29,8 @@ func pipe(fd uintptr, direction uintptr) {
 func main() {
 	require(os.Args[0] == "/api")
 	checkout := len(os.Args) == 2
-	require(len(os.Args) == 1 || (checkout && (os.Args[1] == "api:create" || os.Args[1] == "api:resume")))
+	partial := checkout && os.Args[1] == "api:partial"
+	require(len(os.Args) == 1 || (checkout && (os.Args[1] == "api:create" || partial || os.Args[1] == "api:resume")))
 	env := os.Environ()
 	require(len(env) == 1 && env[0] == "GOMAXPROCS=1")
 	require(os.Getpid() == 1 && os.Getppid() == 0 && os.Getuid() == 1001 && os.Getgid() == 1001)
@@ -53,11 +54,14 @@ func main() {
 	if checkout {
 		const dataFlags = syscall.MS_NOEXEC | syscall.MS_NODEV | syscall.MS_NOSUID
 		require(syscall.Statfs("/data", &fs) == nil && fs.Type == 0xef53 && fs.Flags&(dataFlags|syscall.MS_RDONLY) == dataFlags)
-		if os.Args[1] == "api:create" {
-			_, err := os.Lstat(valuePath)
-			require(os.IsNotExist(err))
-		} else {
+		if os.Args[1] == "api:resume" {
 			previous = readValue()
+			discardPending()
+		} else {
+			for _, name := range []string{valuePath, pendingPath} {
+				_, err := os.Lstat(name)
+				require(os.IsNotExist(err))
+			}
 		}
 	} else {
 		_, err := os.Lstat("/data")
@@ -75,7 +79,15 @@ func main() {
 	require(err == nil)
 	// Check the same request path before accepting either client.
 	answer(8, false, "")
-	go answer(4, checkout, "")
+	if partial {
+		// Complete the first exchange, then leave a second replacement
+		// unfinished. The host cannot stop the VM until slot 2 replies.
+		answer(4, true, "")
+		stageValue([]byte("01234567"))
+		syncDataDir()
+	} else {
+		go answer(4, checkout, "")
+	}
 	answer(6, false, previous)
 	time.Sleep(time.Minute)
 	os.Exit(78)
@@ -107,13 +119,33 @@ func answer(fd uintptr, save bool, previous string) {
 	require(output.Close() == nil && (err == nil || errors.Is(err, syscall.EPIPE)))
 }
 
-const valuePath = "/data/value"
+const (
+	valuePath   = "/data/value"
+	pendingPath = "/data/pending"
+)
+
+func privateFile(st *syscall.Stat_t) bool {
+	return st.Mode == syscall.S_IFREG|0600 && st.Uid == 1001 && st.Gid == 1001 && st.Nlink == 1
+}
+
+// The job holds the only volume lease and has not started serving yet.
+// Only the renamed file is authoritative, even after a full staging write.
+func discardPending() {
+	var st syscall.Stat_t
+	err := syscall.Lstat(pendingPath, &st)
+	if err == syscall.ENOENT {
+		return
+	}
+	require(err == nil && privateFile(&st) && st.Size >= 0 && st.Size <= 32)
+	require(syscall.Unlink(pendingPath) == nil)
+	syncDataDir()
+}
 
 func readValue() string {
 	f, err := os.OpenFile(valuePath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	require(err == nil)
 	var st syscall.Stat_t
-	require(syscall.Fstat(int(f.Fd()), &st) == nil && st.Mode == syscall.S_IFREG|0600 && st.Uid == 1001 && st.Gid == 1001 && st.Nlink == 1 && st.Size == 32)
+	require(syscall.Fstat(int(f.Fd()), &st) == nil && privateFile(&st) && st.Size == 32)
 	data, err := io.ReadAll(io.LimitReader(f, 33))
 	require(f.Close() == nil && err == nil && len(data) == 32)
 	_, err = hex.DecodeString(string(data))
@@ -121,15 +153,22 @@ func readValue() string {
 	return string(data)
 }
 
-// Acknowledge the first request only after the replacement is durable.
-func storeValue(token []byte) {
-	const pending = "/data/pending"
-	f, err := os.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+func stageValue(token []byte) {
+	f, err := os.OpenFile(pendingPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	require(err == nil)
 	n, err := f.Write(token)
 	require(err == nil && n == len(token) && f.Sync() == nil && f.Close() == nil)
-	require(os.Rename(pending, valuePath) == nil)
+}
+
+func syncDataDir() {
 	dir, err := os.Open("/data")
 	require(err == nil && dir.Sync() == nil && dir.Close() == nil)
+}
+
+// Acknowledge the first request only after the replacement is durable.
+func storeValue(token []byte) {
+	stageValue(token)
+	require(os.Rename(pendingPath, valuePath) == nil)
+	syncDataDir()
 	require(readValue() == string(token))
 }

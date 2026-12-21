@@ -1,6 +1,6 @@
 services:
   api:
-    image: local.invalid/api@sha256:2c6e8302bef6cb73761378e2313f0b311adcbc6f9a1121645d4d729b54294d17
+    image: local.invalid/api@sha256:5633d84c4225fe0c3c16dcc5c9bc46c24427160c22acd26e4979ab1b5a0ef94c
     read_only: true
     cpus: 0.5
     mem_limit: 64m
