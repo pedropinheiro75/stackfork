@@ -172,3 +172,62 @@ func exercisePair(s *guest.Supervisor, budget guest.Budget, p probe.PairDisk, ph
 	}
 	return [2]pairedJob{a, b}
 }
+
+// Both streams withhold credit until their own application has answered.
+// On withdrawal the surviving stream also waits for the remote cancel.
+func serveConcurrent(parent context.Context, link *relay.Projects, owners probe.PairDisk, jobs [2]pairedJob, withdraw int) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	withdrawn := make(chan struct{})
+	results := make(chan error, 2)
+	for i, job := range jobs {
+		go func() {
+			var observed bool
+			err := link.ServeExchange(ctx, owners.Route(i), func(call context.Context, token []byte, stream *relay.Stream) error {
+				var body []byte
+				err := stream.Receive(func(p []byte) error {
+					if body != nil || string(p) != "read" {
+						return relay.ErrProtocol
+					}
+					var err error
+					body, err = job.readSaved(call, string(token), owners[i].Proof)
+					return err
+				})
+				if i == withdraw {
+					if body == nil || err != context.Canceled || call.Err() != context.Canceled || ctx.Err() != nil {
+						return relay.ErrProtocol
+					}
+					observed = true
+					close(withdrawn)
+					return err
+				}
+				if err != nil {
+					return err
+				}
+				if body == nil {
+					return relay.ErrProtocol
+				}
+				if withdraw >= 0 {
+					select {
+					case <-withdrawn:
+					case <-call.Done():
+						return call.Err()
+					}
+				}
+				if err := stream.Send(body); err != nil {
+					return err
+				}
+				return stream.Finish()
+			})
+			if observed && err == context.Canceled {
+				err = nil
+			}
+			results <- err
+		}()
+	}
+	first := <-results
+	if first != nil {
+		cancel()
+	}
+	return errors.Join(first, <-results)
+}

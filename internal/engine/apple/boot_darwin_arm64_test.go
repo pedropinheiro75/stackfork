@@ -50,7 +50,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 
 type pairBoot struct {
 	owners probe.PairDisk
-	serve  func(context.Context, *relay.Projects)
+	serve  func(context.Context, *relay.Projects, *control.Client)
 	stop   func()
 }
 
@@ -90,7 +90,7 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	}
 	var relayKey [32]byte
 	relayPath := filepath.Join(private, "relay")
-	pairedHTTP := paired != nil && phase == probe.PairHTTP
+	pairedHTTP := paired != nil && probe.PairRoutes(phase)
 	if pairedHTTP {
 		if paired.serve == nil {
 			t.Fatal("missing paired HTTP check")
@@ -302,7 +302,7 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 			t.Fatalf("unexpected status: %+v", s)
 		}
 		if i == 0 && pairedHTTP {
-			paired.serve(ctx, pairLink)
+			paired.serve(ctx, pairLink, client)
 		}
 		if i == 0 && gate != nil {
 			gate.confirm(t, ctx, client)

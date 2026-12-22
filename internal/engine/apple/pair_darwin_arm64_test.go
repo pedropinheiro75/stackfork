@@ -19,6 +19,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
+	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
@@ -295,7 +296,8 @@ func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]pre
 	t.Helper()
 	disk := newDisk(t)
 	var owners probe.PairDisk
-	for _, phase := range []string{probe.PairCreate, probe.PairResume, probe.PairHTTP} {
+	for _, phase := range []string{probe.PairCreate, probe.PairResume, probe.PairHTTP,
+		probe.PairConcurrent, probe.PairStopMain, probe.PairStopTopic} {
 		for i, item := range pair {
 			if phase != probe.PairCreate {
 				r, err := store.Update(item.launch, recovery.Starting)
@@ -315,7 +317,7 @@ func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]pre
 			owners[i].Project, owners[i].Volume, owners[i].Generation = r.Project, r.Volume, r.Generation
 		}
 		// Reserve only after comparing both pinned snapshots and records.
-		// Only the third boot activates these ports.
+		// The first two boots leave the ports inactive.
 		ports, err := reservePair(t.Context(), dir, store, pair, forward.Reserve)
 		if err != nil {
 			t.Fatal(err)
@@ -339,9 +341,9 @@ func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]pre
 				}
 			}
 			boot := &pairBoot{owners: owners, stop: stop}
-			if phase == probe.PairHTTP {
-				boot.serve = func(ctx context.Context, link *relay.Projects) {
-					checkPairHTTP(t, ctx, link, owners, store, &pair, ports)
+			if probe.PairRoutes(phase) {
+				boot.serve = func(ctx context.Context, link *relay.Projects, client *control.Client) {
+					checkPairHTTP(t, ctx, phase, link, client, owners, store, &pair, ports)
 				}
 				boot.stop = func() {
 					for _, item := range pair {
@@ -415,6 +417,20 @@ func TestPairDiskAdmission(t *testing.T) {
 	}
 	if _, err := probe.DecodePair(probe.PairHTTP, raw(resumed)); err == nil {
 		t.Fatal("stale HTTP boot")
+	}
+	for i, phase := range []string{probe.PairConcurrent, probe.PairStopMain, probe.PairStopTopic} {
+		if !probe.PairRoutes(phase) || probe.Withdrawn(phase) != i-1 {
+			t.Fatal("wrong withdrawal target", phase)
+		}
+		if _, err := probe.DecodePair(phase, raw(third)); err == nil {
+			t.Fatal("previous generation accepted", phase)
+		}
+		for i := range third {
+			third[i].Generation++
+		}
+		if got, err := probe.DecodePair(phase, raw(third)); err != nil || got != third {
+			t.Fatal("valid paired boot refused", phase, err)
+		}
 	}
 	resumed[1].Proof = [32]byte{}
 	if _, err := probe.DecodePair(probe.PairResume, raw(resumed)); err == nil {
