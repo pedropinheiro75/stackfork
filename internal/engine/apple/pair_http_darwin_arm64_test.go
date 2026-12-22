@@ -1,0 +1,255 @@
+//go:build enginevm && enginecli
+
+package apple
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
+)
+
+type pairedRead struct {
+	record      recovery.Record
+	host, token string
+	digest      [32]byte
+	used        atomic.Bool
+	visits      atomic.Uint32
+}
+
+func (r *pairedRead) route() forward.Route {
+	return forward.Route{Service: forward.Service{Project: r.record.Project, Slot: 1}, Generation: r.record.Generation}
+}
+
+func (r *pairedRead) valid(body []byte) bool {
+	prefix := "api:" + r.token + ":"
+	return len(body) == len(prefix)+32 && string(body[:len(prefix)]) == prefix && sha256.Sum256(body[len(prefix):]) == r.digest
+}
+
+// Only the exact, random request assigned to this hostname may use its
+// one relay turn. The job receives a token and no HTTP request bytes.
+func (r *pairedRead) handler(store *recovery.Store, call func(context.Context, relay.Route, []byte) ([]byte, error)) forward.Handler {
+	live := func() bool {
+		got, err := store.Load(r.record.Key)
+		return err == nil && got == r.record && got.Phase == recovery.Ready
+	}
+	return func(ctx context.Context, route forward.Route, c net.Conn) {
+		r.visits.Add(1)
+		if route != r.route() || c.SetDeadline(time.Now().Add(5*time.Second)) != nil {
+			return
+		}
+		req, err := http.ReadRequest(bufio.NewReader(io.LimitReader(c, 8192)))
+		if err != nil {
+			return
+		}
+		defer req.Body.Close()
+		if req.Method != "GET" || req.Body != http.NoBody || req.Host != r.host || req.RequestURI != "/"+r.token || !live() || r.used.Swap(true) {
+			return
+		}
+		body, err := call(ctx, relayRoute(route), []byte(r.token))
+		if err != nil || !r.valid(body) || !live() || ctx.Err() != nil {
+			return
+		}
+		fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+	}
+}
+
+func checkPairHTTP(t *testing.T, ctx context.Context, link *relay.Projects, owners probe.PairDisk, store *recovery.Store, pair *[2]preparedInput, ports [2]*forward.Port) {
+	t.Helper()
+	var reads [2]pairedRead
+	var routes []proxy.Route
+	for i, item := range pair {
+		ready, err := store.Update(item.launch, recovery.Ready)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &reads[i]
+		r.host, r.record, r.digest = item.manifest.Hostname, ready, owners[i].Proof
+		var token [16]byte
+		rand.Read(token[:])
+		r.token = hex.EncodeToString(token[:])
+		if relayRoute(r.route()) != owners.Route(i) {
+			t.Fatal("mismatched application route")
+		}
+		if err := ports[i].Activate(r.route(), r.handler(store, link.Call)); err != nil {
+			t.Fatal(err)
+		}
+		routes = append(routes, proxy.Route{Hostname: r.host, Target: ports[i].Address()})
+	}
+	l, err := proxy.ListenLoopback(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	addr := l.Addr().(*net.TCPAddr)
+	if addr.IP.String() != "127.0.0.1" {
+		t.Fatal("non-loopback proxy")
+	}
+	h, err := proxy.HostHandler(addr.Port, routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := http.Server{Handler: h, ReadHeaderTimeout: 2 * time.Second, IdleTimeout: 2 * time.Second}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(l) }()
+	defer func() {
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := <-done; err != http.ErrServerClosed {
+			t.Error(err)
+		}
+	}()
+	transport := &http.Transport{DisableKeepAlives: true}
+	defer transport.CloseIdleConnections()
+	get := func(host string, r *pairedRead, want int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr.String()+"/"+r.token, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		res, err := transport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
+		if err != nil || res.StatusCode != want || want == 200 && !r.valid(body) {
+			t.Fatal("wrong paired response", host, res.StatusCode, err)
+		}
+	}
+	get("missing.localhost", &reads[0], 404)
+	for i := range reads {
+		get(reads[i].host, &reads[1-i], 502)
+	}
+	for i := range reads {
+		r := &reads[i]
+		if r.used.Load() {
+			t.Fatal("wrong request used the relay")
+		}
+		get(r.host, r, 200)
+		if !r.used.Load() {
+			t.Fatal("missing application read")
+		}
+		get(r.host, r, 502)
+		stopped, err := store.Update(r.record, recovery.Stopped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair[i].launch = stopped
+		if err := ports[i].Retire(ctx, r.route()); err != nil {
+			t.Fatal(err)
+		}
+		visits := r.visits.Load()
+		get(r.host, r, 502)
+		if r.visits.Load() != visits {
+			t.Fatal("retired port admitted another request")
+		}
+		t.Log("verified saved value and retired route", r.host)
+	}
+}
+
+// A late valid reply must not outlive the launch that authorized it.
+func checkPairedRead(t *testing.T) {
+	for _, tc := range []string{"live", "wrong route", "wrong value", "before", "during"} {
+		t.Run(tc, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			s, err := recovery.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			record, err := s.Create(recovery.Key{Project: [32]byte{1}, Volume: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, phase := range []recovery.Phase{recovery.Starting, recovery.Ready} {
+				record, err = s.Update(record, phase)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			token, value := strings.Repeat("a", 32), strings.Repeat("b", 32)
+			r := pairedRead{record: record, host: "main.localhost", token: token, digest: sha256.Sum256([]byte(value))}
+			if tc == "before" {
+				if _, err := s.Update(record, recovery.Stopped); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			handle := r.handler(s, func(_ context.Context, route relay.Route, p []byte) ([]byte, error) {
+				calls++
+				if route != relayRoute(r.route()) || string(p) != token {
+					t.Error("crossed read")
+				}
+				if tc == "during" {
+					if _, err := s.Update(record, recovery.Stopped); err != nil {
+						t.Error(err)
+					}
+				}
+				if tc == "wrong value" {
+					value = token
+				}
+				return []byte("api:" + token + ":" + value), nil
+			})
+			a, b := net.Pipe()
+			defer a.Close()
+			if err := a.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			route := r.route()
+			if tc == "wrong route" {
+				route.Generation++
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer b.Close()
+				handle(t.Context(), route, b)
+			}()
+			if _, err := fmt.Fprintf(a, "GET /%s HTTP/1.1\r\nHost: %s\r\n\r\n", token, r.host); err != nil && !(tc == "wrong route" && errors.Is(err, io.ErrClosedPipe)) {
+				t.Fatal(err)
+			}
+			reply, err := io.ReadAll(a)
+			<-done
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc == "live" {
+				if !strings.HasPrefix(string(reply), "HTTP/1.1 200 OK") || !strings.HasSuffix(string(reply), "api:"+token+":"+value) {
+					t.Fatal("missing valid response")
+				}
+			} else if len(reply) != 0 {
+				t.Fatal("unexpected reply")
+			}
+			want := 1
+			if tc == "before" || tc == "wrong route" {
+				want = 0
+			}
+			if calls != want {
+				t.Fatal("unexpected relay calls", calls)
+			}
+		})
+	}
+}

@@ -101,10 +101,21 @@ func main() {
 	checkout := sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
 	var savedValue os.FileInfo
 	var advanceDisk func()
-	paired := string(phase) == probe.PairCreate || string(phase) == probe.PairResume
+	pairedHTTP := string(phase) == probe.PairHTTP
+	paired := string(phase) == probe.PairCreate || string(phase) == probe.PairResume || pairedHTTP
 	var owners probe.PairDisk
 	if paired {
 		owners = pairDisk(string(phase))
+		if pairedHTTP {
+			input, err := os.ReadFile("/relay")
+			check(err)
+			check(os.Remove("/relay"))
+			copy(relayKey[:], input)
+			if len(input) != len(relayKey) || relayKey == ([32]byte{}) {
+				panic("bad paired relay key")
+			}
+			clear(input)
+		}
 	} else if len(phase) != 0 && !checkout {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
@@ -203,8 +214,10 @@ func main() {
 	}
 	var companion, forced *guest.Child
 	var restart func() *guest.Child
+	var jobs [2]pairedJob
 	if paired {
-		companion, forced = exercisePair(supervisor, budget, owners, string(phase) == probe.PairCreate)
+		jobs = exercisePair(supervisor, budget, owners, string(phase))
+		companion, forced = jobs[0].child, jobs[1].child
 	} else {
 		companion, forced, restart = exercise(supervisor, budget, string(phase), projects, request, job, peer)
 	}
@@ -214,7 +227,13 @@ func main() {
 	var transitions chan *transition
 	var stream control.Stream = c
 	var respond func(context.Context) error
-	if app != nil {
+	if pairedHTTP {
+		link, err := relay.OpenProjects(c, relay.Guest, owners.Route(0), owners.Route(1), relayKey)
+		clear(relayKey[:])
+		check(err)
+		stream = link
+		respond = func(ctx context.Context) error { return servePaired(ctx, link, owners, jobs) }
+	} else if app != nil {
 		route := launch.Primary
 		if probe.Shared(app.mode) {
 			first := launch.Peer
@@ -260,7 +279,7 @@ func main() {
 		defer cancel()
 		err := control.Serve(ctx, stream, control.Key(key), func() control.Status {
 			// The first status request authenticated the control peer.
-			if app != nil && replies == nil {
+			if respond != nil && replies == nil {
 				replies = make(chan error, 1)
 				go func() {
 					err := respond(ctx)
@@ -284,7 +303,7 @@ func main() {
 			return <-reply
 		})
 		cancel()
-		if app != nil {
+		if respond != nil {
 			if replies == nil {
 				err = relay.ErrProtocol
 			} else if replyErr := <-replies; replyErr != nil {

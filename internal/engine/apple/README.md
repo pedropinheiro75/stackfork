@@ -47,7 +47,7 @@ checks ownership and crossed routes without serving HTTP. It does
 not attach volumes or run the two checkouts in one guest.
 
 The `paired-volumes` case repeats that preparation with a new pair
-of copies and boots one guest twice on the same temporary disk. The
+of copies and boots a guest three times on the same temporary disk. The
 host checks both snapshots and reserves both ports on each boot.
 Each application has its own ext4 directory, owner, quota and exclusive
 lease. Only guest init sees the ordered project digests and generations
@@ -60,7 +60,18 @@ the second boot, the host supplies only the two value digests. Both
 applications must return their own saved bytes over private pipes.
 The host saves both stops while the jobs still answer status checks,
 then requests a clean shutdown.
-The ports stay reserved for the test and serve no HTTP traffic.
+The first two boots reserve the ports without serving HTTP.
+
+On the third boot, the loopback proxy serves `main.localhost` and
+`topic.localhost`. Each application answers one GET. The host accepts
+only the random token for that hostname, then checks the saved Ready
+record before and after the relay call. The guest and host each compare
+the returned value with its digest. An unknown host must get 404.
+A crossed token or repeated GET must get 502. The first route must
+retire before the second read. Both jobs stay alive until the host
+requests shutdown. This tests routing and saved data in a fixed order.
+It does not test concurrent reads or guest HTTP listeners. The relay
+passes each token to the application over its private pipes.
 
 The remaining cases run `prepare --random-ports` on two branches of a
 temporary Git repository, one at a time. The CLI uses a private home
@@ -538,12 +549,13 @@ unexpected end of input before the second request can finish.
 
 ## Private file mount
 
-On diskless and prepared checkout boots the host sends a public test
+On diskless and single-checkout boots the host sends a public test
 marker over the existing vsock before the status handshake. The guest requests it once for a
 fixed job. A separate per-boot key authenticates the random challenge
 and scope with HMAC-SHA256. The host accepts only that scope and replies
 with a fixed-size AES-GCM packet under a third key. The guest must
-reject a second delivery of the same packet. The separate volume recovery test skips this step.
+reject a second delivery of the same packet. The paired volume and
+volume recovery tests skip this step.
 The status and shutdown protocol stays unchanged.
 
 On relay boots the host and guest use the primary project's identity

@@ -1,10 +1,15 @@
 package probe
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
+)
 
 const (
 	PairCreate = "pair-create"
 	PairResume = "pair-resume"
+	PairHTTP   = "pair-http"
 )
 
 // PairDisk binds the two fixed slots to the prepared project digests.
@@ -16,6 +21,10 @@ type PairDisk [2]struct {
 	Proof      [32]byte
 }
 
+func (p PairDisk) Route(i int) relay.Route {
+	return relay.Route{Project: p[i].Project, Generation: p[i].Generation, Service: 1}
+}
+
 func DecodePair(phase string, data []byte) (PairDisk, error) {
 	var p PairDisk
 	n, err := binary.Decode(data, binary.BigEndian, &p)
@@ -23,7 +32,9 @@ func DecodePair(phase string, data []byte) (PairDisk, error) {
 		return PairDisk{}, errLaunch
 	}
 	gen := uint64(2)
-	if phase == PairResume {
+	if phase == PairHTTP {
+		gen += 2
+	} else if phase == PairResume {
 		gen++
 	} else if phase != PairCreate {
 		return PairDisk{}, errLaunch
