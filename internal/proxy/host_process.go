@@ -47,6 +47,30 @@ func readHost(base string) (hostConfig, error) {
 	return cfg, err
 }
 
+// AcknowledgedHostRoutes returns the routes installed by the host child.
+// During reload host.json can point at a new watcher while the child still
+// forwards to the previous one. Until it acknowledges that generation,
+// there is no confirmed route to advertise.
+func AcknowledgedHostRoutes(base string, port int) map[string]Route {
+	cfg, err := readHost(base)
+	if err != nil || cfg.Generation == "" || cfg.Port != port {
+		return nil
+	}
+	b, err := os.ReadFile(hostAck(base))
+	var ack string
+	if err != nil || json.Unmarshal(b, &ack) != nil || ack != cfg.Generation || !HostRunning(base) {
+		return nil
+	}
+	routes := make(map[string]Route, len(cfg.Routes))
+	for _, r := range cfg.Routes {
+		if _, duplicate := routes[r.Hostname]; duplicate {
+			return nil
+		}
+		routes[r.Hostname] = r
+	}
+	return routes
+}
+
 // SelectCaddy only changes the backend after an explicit stop.
 func SelectCaddy(base string) error {
 	return WithLock(base, func() error {

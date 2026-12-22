@@ -12,6 +12,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
@@ -768,7 +769,15 @@ func TestWakeURLMatchesReload(t *testing.T) {
 	}
 	proxyDir := filepath.Join(base, "proxy")
 	check(t, os.MkdirAll(proxyDir, 0700))
-	check(t, state.WritePrivate(filepath.Join(proxyDir, "host.json"), struct{}{}))
+	hostPath := filepath.Join(proxyDir, "host.json")
+	ackPath := filepath.Join(proxyDir, "host-ready")
+	route := proxy.Route{Hostname: m.Hostname, Target: "127.0.0.1:51112", IdleProject: project}
+	configure := func(port int, generation string, routes ...proxy.Route) {
+		t.Helper()
+		check(t, state.WritePrivate(hostPath, map[string]any{"Generation": generation, "Port": port, "Routes": routes}))
+	}
+	configure(proxy.DefaultPort, "first", route)
+	check(t, state.WritePrivate(ackPath, "first"))
 	lock := func(path string) func() {
 		l, err := state.AcquireLock(path)
 		check(t, err)
@@ -804,6 +813,57 @@ func TestWakeURLMatchesReload(t *testing.T) {
 	assert(t, *m, sleep, false)
 	defer lock(filepath.Join(base, "watch.lock"))()
 	assert(t, *m, sleep, true)
+	t.Run("watcher replacement", func(t *testing.T) {
+		// The dashboard publishes its new port before the host proxy
+		// reads the new route table. Neither file alone means ready.
+		check(t, state.WritePrivate(filepath.Join(base, "idle-port"), 51113))
+		updated := route
+		updated.Target = "127.0.0.1:51113"
+		unavailable := func(stage string) {
+			t.Helper()
+			inv, err := Collect(opts)
+			check(t, err)
+			if !inv.Docker.Deferred || len(inv.Instances) != 1 || !inv.Instances[0].Sleeping || inv.Instances[0].WakeURL != "" {
+				t.Errorf("expected a sleeper without a wake URL at %s", stage)
+			}
+		}
+		unavailable("old gateway")
+		configure(proxy.DefaultPort, "next", updated)
+		unavailable("old acknowledgement")
+		check(t, os.Remove(ackPath))
+		unavailable("missing acknowledgement")
+		check(t, state.WritePrivate(ackPath, "error-next"))
+		unavailable("failed reload")
+		check(t, state.WritePrivate(ackPath, "next"))
+		configure(proxy.DefaultPort+1, "next", updated)
+		unavailable("other listener")
+		configure(proxy.DefaultPort, "next")
+		unavailable("missing route")
+		configure(proxy.DefaultPort, "next", updated, updated)
+		unavailable("duplicate route")
+		wrong := updated
+		wrong.IdleProject = "sf-other"
+		configure(proxy.DefaultPort, "next", wrong)
+		unavailable("other project")
+		wrong = updated
+		wrong.Hostname = "other.localhost"
+		configure(proxy.DefaultPort, "next", wrong)
+		unavailable("other hostname")
+		configure(proxy.DefaultPort, "next", updated)
+		inv, err := Collect(opts)
+		check(t, err)
+		if !inv.Docker.Deferred || len(inv.Instances) != 1 || inv.Instances[0].WakeURL != knowledge.ProxyURL(m.Hostname, false, inv.Proxy.Port) {
+			t.Fatal("acknowledged replacement unavailable")
+		}
+	})
+	check(t, state.WritePrivate(filepath.Join(base, "idle-port"), 51112))
+	t.Run("Caddy", func(t *testing.T) {
+		check(t, os.Remove(hostPath))
+		t.Setenv("DOCKER_FAKE_PROXY_RUNNING", "true")
+		assert(t, *m, sleep, true)
+	})
+	configure(proxy.DefaultPort, "final", route)
+	check(t, state.WritePrivate(ackPath, "final"))
 	pending := sleep
 	pending.Pending = true
 	assert(t, *m, pending, true)
