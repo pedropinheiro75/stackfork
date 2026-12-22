@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- After a dashboard restart, `list`, `open` and the dashboard wait for the host proxy to confirm the new route before showing a wake link. This avoids a 502 from the previous route.
+
 - `list` and `open` now withhold the wake URL when the proxy would skip the sleeping branch on reload. The dashboard also hides Wake for these branches. If the idle policy is unreadable, the proxy only routes to a running service confirmed by Compose.
 
 - `idle on` now checks for setup jobs that must finish successfully before it saves a sleep policy. If an existing sleeper depends on a successful setup job, start it manually. The dashboard shows failed sleep and wake attempts on the affected branch.

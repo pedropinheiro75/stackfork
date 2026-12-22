@@ -225,7 +225,11 @@ selected backend and port. Use `proxy status` to check the listener, `proxy relo
 to refresh routes and `proxy down` before changing ports. After a host restart,
 run `proxy up` again. To return to Caddy, run `proxy down` and `proxy up --caddy`.
 
-Keep the dashboard running for automatic wake. When at least one branch sleeps and
+Keep the dashboard running for automatic wake. After a dashboard restart,
+`list` and `open` show the wake URL once the host proxy confirms the route
+to the new dashboard. During a reload the link can briefly disappear.
+
+When at least one branch sleeps and
 the rest are asleep or confirmed stopped, the host proxy keeps the sleeping
 branches' URLs available without a proxy container. A manual stop never
 enables URL wake. An unknown or busy branch keeps Docker checks active.

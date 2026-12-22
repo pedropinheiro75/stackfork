@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
@@ -364,8 +365,23 @@ func Collect(opts Options) (Inventory, error) {
 	}
 
 	snap := &psSnapshot{}
+	// Only read the host route table if a sleeper needs it, once per collection.
+	hostRoutes := sync.OnceValue(func() map[string]proxy.Route {
+		return proxy.AcknowledgedHostRoutes(opts.NewStateBase, inv.Proxy.Port)
+	})
+	canWake := func(hostname, project string) bool {
+		gateway := lifecycle.GatewayPort(opts.NewStateBase)
+		if gateway == 0 {
+			return false
+		}
+		if !proxy.UsesHost(opts.NewStateBase) {
+			return true // Caddy has no host child acknowledgement.
+		}
+		r, ok := hostRoutes()[hostname]
+		return ok && r.IdleProject == project && r.Target == proxy.HostTarget("host", gateway)
+	}
 	for _, e := range entries {
-		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap, opts.NewStateBase)
+		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap, canWake)
 		inv.Instances = append(inv.Instances, inst)
 	}
 
@@ -401,7 +417,7 @@ func Collect(opts Options) (Inventory, error) {
 
 // buildInstance turns one manifest into an Instance, given the containers
 // (if any) already parsed for its Compose project.
-func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyStatus ProxyStatus, snap *psSnapshot, base string) Instance {
+func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyStatus ProxyStatus, snap *psSnapshot, canWake func(string, string) bool) Instance {
 	project := filepath.Base(filepath.Dir(manifestPath))
 	info, err := state.ReadManifest(manifestPath)
 	if err != nil || info == nil {
@@ -498,7 +514,7 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 	}
 
 	if inst.State == StateStopped && proxyStatus.Running && idleErr == nil && idle.Reserved() &&
-		lifecycle.IdleHostname(filepath.Dir(manifestPath), info, idle) != "" && lifecycle.GatewayPort(base) != 0 {
+		lifecycle.IdleHostname(filepath.Dir(manifestPath), info, idle) != "" && canWake(hostname, info.Project) {
 		inst.WakeURL = knowledge.ProxyURL(hostname, false, proxyStatus.Port)
 		if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {
 			inst.WakeURL += k.Entry.Path

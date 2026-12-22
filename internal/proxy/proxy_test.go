@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -198,7 +199,9 @@ func TestWriteCaddyfileSameInodeAcrossWrites(t *testing.T) {
 func TestWithLockSerializesConcurrentCallers(t *testing.T) {
 	state := t.TempDir()
 	const n = 20
-	counter := 0
+	// The OS file lock does not synchronize Go memory. Use separate
+	// loads and stores so overlapping callers can still lose an update.
+	var counter atomic.Int32
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
 	for i := 0; i < n; i++ {
@@ -206,9 +209,9 @@ func TestWithLockSerializesConcurrentCallers(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			err := WithLock(state, func() error {
-				got := counter
+				got := counter.Load()
 				time.Sleep(2 * time.Millisecond) // widen the race window
-				counter = got + 1
+				counter.Store(got + 1)
 				return nil
 			})
 			errs <- err
@@ -221,7 +224,7 @@ func TestWithLockSerializesConcurrentCallers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if counter != n {
-		t.Fatalf("expected %d (fully serialized), got %d (a lost update slipped through)", n, counter)
+	if got := counter.Load(); got != n {
+		t.Fatalf("expected %d (fully serialized), got %d (a lost update slipped through)", n, got)
 	}
 }
