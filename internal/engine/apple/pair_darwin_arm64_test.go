@@ -21,6 +21,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
@@ -31,8 +32,8 @@ type preparedInput struct {
 	launch           recovery.Record
 }
 
-// The two slots belong to fixed local copies. Neither identity comes
-// from a request or from a hostname supplied by the prepared manifest.
+// The two slots belong to fixed local copies. The manifest must match
+// this identity before its hostname can be used by the proxy.
 func pairIdentity(dir string, i int) (root, branch, host string) {
 	branch = [2]string{"main", "topic"}[i]
 	return filepath.Join(dir, "copy-"+branch), branch, branch + ".localhost"
@@ -294,15 +295,17 @@ func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]pre
 	t.Helper()
 	disk := newDisk(t)
 	var owners probe.PairDisk
-	for _, phase := range []string{probe.PairCreate, probe.PairResume} {
+	for _, phase := range []string{probe.PairCreate, probe.PairResume, probe.PairHTTP} {
 		for i, item := range pair {
-			if phase == probe.PairResume {
+			if phase != probe.PairCreate {
 				r, err := store.Update(item.launch, recovery.Starting)
 				if err != nil {
 					t.Fatal(err)
 				}
 				pair[i].launch = r
-				owners[i].Proof = sha256.Sum256(owners[i].Proof[:])
+				if phase == probe.PairResume {
+					owners[i].Proof = sha256.Sum256(owners[i].Proof[:])
+				}
 			} else {
 				var token [16]byte
 				rand.Read(token[:])
@@ -312,7 +315,7 @@ func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]pre
 			owners[i].Project, owners[i].Volume, owners[i].Generation = r.Project, r.Volume, r.Generation
 		}
 		// Reserve only after comparing both pinned snapshots and records.
-		// No HTTP requests are routed through these ports.
+		// Only the third boot activates these ports.
 		ports, err := reservePair(t.Context(), dir, store, pair, forward.Reserve)
 		if err != nil {
 			t.Fatal(err)
@@ -335,7 +338,20 @@ func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]pre
 					pair[i].launch = r
 				}
 			}
-			runGuestDisk(t, false, disk, phase, nil, &pairBoot{owners: owners, stop: stop})
+			boot := &pairBoot{owners: owners, stop: stop}
+			if phase == probe.PairHTTP {
+				boot.serve = func(ctx context.Context, link *relay.Projects) {
+					checkPairHTTP(t, ctx, link, owners, store, &pair, ports)
+				}
+				boot.stop = func() {
+					for _, item := range pair {
+						if got, err := store.Load(item.launch.Key); err != nil || got != item.launch || got.Phase != recovery.Stopped {
+							t.Fatal("missing saved stop", err)
+						}
+					}
+				}
+			}
+			runGuestDisk(t, false, disk, phase, nil, boot)
 		}()
 	}
 	for _, item := range pair {
@@ -346,6 +362,7 @@ func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]pre
 }
 
 func TestPairDiskAdmission(t *testing.T) {
+	t.Run("HTTP", checkPairedRead)
 	var pair probe.PairDisk
 	for i := range pair {
 		pair[i].Project[0] = byte(i + 1)
@@ -388,6 +405,16 @@ func TestPairDiskAdmission(t *testing.T) {
 	}
 	if got, err := probe.DecodePair(probe.PairResume, raw(resumed)); err != nil || got != resumed {
 		t.Fatal("valid resume refused", err)
+	}
+	third := resumed
+	for i := range third {
+		third[i].Generation++
+	}
+	if got, err := probe.DecodePair(probe.PairHTTP, raw(third)); err != nil || got != third {
+		t.Fatal("HTTP boot refused", err)
+	}
+	if _, err := probe.DecodePair(probe.PairHTTP, raw(resumed)); err == nil {
+		t.Fatal("stale HTTP boot")
 	}
 	resumed[1].Proof = [32]byte{}
 	if _, err := probe.DecodePair(probe.PairResume, raw(resumed)); err == nil {

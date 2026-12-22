@@ -50,6 +50,7 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 
 type pairBoot struct {
 	owners probe.PairDisk
+	serve  func(context.Context, *relay.Projects)
 	stop   func()
 }
 
@@ -89,7 +90,15 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	}
 	var relayKey [32]byte
 	relayPath := filepath.Join(private, "relay")
-	if gate != nil {
+	pairedHTTP := paired != nil && phase == probe.PairHTTP
+	if pairedHTTP {
+		if paired.serve == nil {
+			t.Fatal("missing paired HTTP check")
+		}
+		rand.Read(relayKey[:])
+		must(os.WriteFile(relayPath, relayKey[:], 0600))
+		entries = append(entries, "relay")
+	} else if gate != nil {
 		if probe.UsesAPI(gate.mode) {
 			entries = append(entries, packApplication(t, private)...)
 		}
@@ -182,7 +191,7 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	must(archive.Close())
 	must(err)
 	must(os.Remove(keyPath))
-	if gate != nil {
+	if gate != nil || pairedHTTP {
 		must(os.Remove(relayPath))
 	}
 	if deliver {
@@ -249,7 +258,13 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		must(gate.offerFile(ctx, conn, &keys))
 	}
 	var stream control.Stream = conn
-	if gate != nil {
+	var pairLink *relay.Projects
+	if pairedHTTP {
+		pairLink, err = relay.OpenProjects(conn, relay.Host, paired.owners.Route(0), paired.owners.Route(1), relayKey)
+		clear(relayKey[:])
+		must(err)
+		stream = pairLink
+	} else if gate != nil {
 		route := relayRoute(gate.route)
 		if gate.pair != nil {
 			open := relay.OpenProjects
@@ -285,6 +300,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		must(err)
 		if s.Running != wantRunning || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
 			t.Fatalf("unexpected status: %+v", s)
+		}
+		if i == 0 && pairedHTTP {
+			paired.serve(ctx, pairLink)
 		}
 		if i == 0 && gate != nil {
 			gate.confirm(t, ctx, client)

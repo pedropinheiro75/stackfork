@@ -14,6 +14,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
 // Check both ordered project bindings and quota owners before either job
@@ -81,7 +82,7 @@ func startPaired(s *guest.Supervisor, budget guest.Budget, v guest.Volume, fresh
 	var ready [1]byte
 	_, err = io.ReadFull(r, ready[:])
 	check(err)
-	if ready[0] != 1 || !apiExecutable(c.PID) {
+	if ready[0] != 1 || c.UID != 2_000_000+uint32(v) || !apiExecutable(c.PID) {
 		panic("paired application not ready")
 	}
 	_, err = pipes[2].Exchange(context.Background(), challenge())
@@ -95,16 +96,36 @@ func startPaired(s *guest.Supervisor, budget guest.Budget, v guest.Volume, fresh
 	return pairedJob{c, pipes[0], pipes[1]}
 }
 
-func (j pairedJob) verify(digest [32]byte) {
-	token := challenge()
-	reply, err := j.read.Exchange(context.Background(), token)
-	check(err)
-	if len(reply) != 69 || string(reply[:37]) != "api:"+token+":" || sha256.Sum256(reply[37:]) != digest {
-		panic("wrong paired application value")
+func (j pairedJob) readSaved(ctx context.Context, token string, digest [32]byte) ([]byte, error) {
+	reply, err := j.read.Exchange(ctx, token)
+	if err != nil {
+		return nil, err
 	}
+	if len(reply) != 69 || string(reply[:37]) != "api:"+token+":" || sha256.Sum256(reply[37:]) != digest {
+		return nil, errors.New("wrong paired application value")
+	}
+	return reply, nil
 }
 
-func exercisePair(s *guest.Supervisor, budget guest.Budget, p probe.PairDisk, fresh bool) (*guest.Child, *guest.Child) {
+func (j pairedJob) verify(digest [32]byte) {
+	_, err := j.readSaved(context.Background(), challenge(), digest)
+	check(err)
+}
+
+func servePaired(ctx context.Context, link *relay.Projects, owners probe.PairDisk, jobs [2]pairedJob) error {
+	for i, job := range jobs {
+		err := link.Respond(ctx, owners.Route(i), func(ctx context.Context, p []byte) ([]byte, error) {
+			return job.readSaved(ctx, string(p), owners[i].Proof)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func exercisePair(s *guest.Supervisor, budget guest.Budget, p probe.PairDisk, phase string) [2]pairedJob {
+	fresh := phase == probe.PairCreate
 	a := startPaired(s, budget, guest.VolumeA, fresh)
 	b := startPaired(s, budget, guest.VolumeB, fresh)
 	assertPeers(a.child, b.child)
@@ -123,9 +144,9 @@ func exercisePair(s *guest.Supervisor, budget guest.Budget, p probe.PairDisk, fr
 		// The same second process must still handle its other request.
 		_, err = b.read.Exchange(context.Background(), challenge())
 		check(err)
-	} else {
+	} else if phase == probe.PairResume {
 		a.verify(p[0].Proof)
 		b.verify(p[1].Proof)
 	}
-	return a.child, b.child
+	return [2]pairedJob{a, b}
 }
