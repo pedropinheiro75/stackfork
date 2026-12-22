@@ -429,10 +429,40 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 }
 
 type coldProfile struct {
+	publish         func(*testing.T, []proxy.Route) string
 	plan            composeplan.Plan
 	hostname, other string
 	disk            string
 	partialWrite    bool
+}
+
+func serveRoutes(t *testing.T, routes []proxy.Route) string {
+	t.Helper()
+	listener, err := proxy.ListenLoopback(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	addr := listener.Addr().(*net.TCPAddr)
+	if addr.IP.String() != "127.0.0.1" {
+		t.Fatal("unexpected proxy address")
+	}
+	h, err := proxy.HostHandler(addr.Port, routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 2 * time.Second, IdleTimeout: 2 * time.Second}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := <-done; err != http.ErrServerClosed {
+			t.Error(err)
+		}
+	})
+	return addr.String()
 }
 
 func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfile) {
@@ -467,30 +497,11 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		first = reserve(t, firstService())
 		routes = append(routes, proxy.Route{Hostname: firstHost, Target: first.Address()})
 	}
-	listener, err := proxy.ListenLoopback(0)
-	if err != nil {
-		t.Fatal(err)
+	publish := profile.publish
+	if publish == nil {
+		publish = serveRoutes
 	}
-	defer listener.Close()
-	addr := listener.Addr().(*net.TCPAddr)
-	if addr.IP.String() != "127.0.0.1" {
-		t.Fatal("unexpected proxy address")
-	}
-	h, err := proxy.HostHandler(addr.Port, routes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: h, ReadHeaderTimeout: 2 * time.Second, IdleTimeout: 2 * time.Second}
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-	defer func() {
-		if err := server.Close(); err != nil {
-			t.Error(err)
-		}
-		if err := <-done; err != http.ErrServerClosed {
-			t.Error(err)
-		}
-	}()
+	addr := publish(t, routes)
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	var dir string
@@ -517,7 +528,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			suspend:       fault == suspendHost && generation == 1,
 			loseAPI:       fault == loseAPI && generation == 1,
 			route:         forward.Route{Service: service, Generation: generation},
-			transport:     transport, addr: addr.String(), wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
+			transport:     transport, addr: addr, wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
 		if g.mode == probe.SharedWake {

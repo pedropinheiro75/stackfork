@@ -160,10 +160,16 @@ func TestPreparedCheckouts(t *testing.T) {
 		previous = snapshot
 		run := func(name string, partial bool) {
 			t.Run(name, func(t *testing.T) {
-				runProfile(t, probe.Normal, noFault, coldProfile{
+				profile := coldProfile{
 					plan: plan, hostname: m.Hostname, other: branches[1-i] + ".localhost",
 					disk: newDisk(t), partialWrite: partial,
-				})
+				}
+				if name == "main" {
+					profile.publish = checkoutProxy(plan, base, func(ctx context.Context, args ...string) *exec.Cmd {
+						return command(ctx, root, bin, cli, append([]string{"--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "legacy")}, args...)...)
+					})
+				}
+				runProfile(t, probe.Normal, noFault, profile)
 			})
 		}
 		run(branch, false)
