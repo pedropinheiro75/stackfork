@@ -113,7 +113,10 @@ func TestPreparedCheckouts(t *testing.T) {
 	run(cli, "--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "legacy"), "learn")
 	branches := []string{"main", "topic"}
 	t.Run("paired", func(t *testing.T) {
-		checkPair(t, dir, root, cli, runIn, command)
+		checkPair(t, dir, root, cli, runIn, command, false)
+	})
+	t.Run("paired-volumes", func(t *testing.T) {
+		checkPair(t, dir, root, cli, runIn, command, true)
 	})
 	var previous []byte
 	for i, branch := range branches {

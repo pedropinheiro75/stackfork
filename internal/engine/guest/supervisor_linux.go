@@ -81,7 +81,8 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 	if ends != nil {
 		diskless := (mode == "api" || mode == "api:peer") && volume == NoVolume
 		checkout := (mode == "api:create" || mode == "api:partial" || mode == "api:resume" || mode == "api:restore") && volume == VolumeA
-		if (!diskless && !checkout) || secret != nil {
+		paired := (mode == "api:create" || mode == "api:resume") && volume == VolumeB
+		if (!diskless && !checkout && !paired) || secret != nil {
 			return nil, syscall.EINVAL
 		}
 	} else if mode == "api" || strings.HasPrefix(mode, "api:") {

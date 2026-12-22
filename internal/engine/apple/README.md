@@ -46,6 +46,22 @@ can bind. A failed second bind must release the first port. The test
 checks ownership and crossed routes without serving HTTP. It does
 not attach volumes or run the two checkouts in one guest.
 
+The `paired-volumes` case repeats that preparation with a new pair
+of copies and boots one guest twice on the same temporary disk. The
+host checks both snapshots and reserves both ports on each boot.
+Each application has its own ext4 directory, owner, quota and exclusive
+lease. Only guest init sees the ordered project digests and generations
+on disk. The test rejects a mismatch before launching either process.
+
+On the first boot, application A saves a random value. Guest init stops
+A and asks B to save a different value. It starts A again, reads back
+A's value and requires another reply from the original B process. On
+the second boot, the host supplies only the two value digests. Both
+applications must return their own saved bytes over private pipes.
+The host saves both stops while the jobs still answer status checks,
+then requests a clean shutdown.
+The ports stay reserved for the test and serve no HTTP traffic.
+
 The remaining cases run `prepare --random-ports` on two branches of a
 temporary Git repository, one at a time. The CLI uses a private home
 and state directory. Compose renders the pinned API source with Docker

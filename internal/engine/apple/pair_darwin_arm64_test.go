@@ -4,7 +4,10 @@ package apple
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"net"
 	"os"
@@ -14,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
@@ -91,7 +95,7 @@ while [ ! -f "$bin/$peer" ]; do
     [ "$i" -lt 300 ] || exit 1
     /bin/sleep 0.01
 done
-exec "$bin/../bin/docker" "$@"
+exec "$bin/real/docker" "$@"
 `
 
 type checkoutCommand func(context.Context, string, string, string, ...string) *exec.Cmd
@@ -100,6 +104,9 @@ func preparePair(t *testing.T, dir, cli string, args []string, command checkoutC
 	t.Helper()
 	bin := filepath.Join(dir, "paired-bin")
 	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(cli), filepath.Join(bin, "real")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(pairDocker), 0700); err != nil {
@@ -126,13 +133,17 @@ func preparePair(t *testing.T, dir, cli string, args []string, command checkoutC
 	}
 }
 
-func checkPair(t *testing.T, dir, repo, cli string, run func(*testing.T, string, string, ...string), command checkoutCommand) {
+func checkPair(t *testing.T, dir, repo, cli string, run func(*testing.T, string, string, ...string), command checkoutCommand, volumes bool) {
 	t.Helper()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	if volumes {
+		dir = filepath.Join(dir, "volumes")
+		must(os.Mkdir(dir, 0700))
 	}
 	base := filepath.Join(dir, "paired-state")
 	args := []string{"--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "paired-legacy")}
@@ -169,6 +180,10 @@ func checkPair(t *testing.T, dir, repo, cli string, run func(*testing.T, string,
 		r, err = store.Update(r, recovery.Starting)
 		must(err)
 		pair[i] = preparedInput{m, source, snapshot, r}
+	}
+	if volumes {
+		checkPairDisks(t, dir, store, pair)
+		return
 	}
 	refuse := func(bad [2]preparedInput, want error) {
 		t.Helper()
@@ -272,5 +287,123 @@ func checkPairPorts(t *testing.T, dir string, s *recovery.Store, pair [2]prepare
 		if got, err := s.Load(pair[i].launch.Key); err != nil || got != pair[i].launch {
 			t.Fatal("reservation changed", err)
 		}
+	}
+}
+
+func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]preparedInput) {
+	t.Helper()
+	disk := newDisk(t)
+	var owners probe.PairDisk
+	for _, phase := range []string{probe.PairCreate, probe.PairResume} {
+		for i, item := range pair {
+			if phase == probe.PairResume {
+				r, err := store.Update(item.launch, recovery.Starting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pair[i].launch = r
+				owners[i].Proof = sha256.Sum256(owners[i].Proof[:])
+			} else {
+				var token [16]byte
+				rand.Read(token[:])
+				hex.Encode(owners[i].Proof[:], token[:])
+			}
+			r := pair[i].launch
+			owners[i].Project, owners[i].Volume, owners[i].Generation = r.Project, r.Volume, r.Generation
+		}
+		// Reserve only after comparing both pinned snapshots and records.
+		// No HTTP requests are routed through these ports.
+		ports, err := reservePair(t.Context(), dir, store, pair, forward.Reserve)
+		if err != nil {
+			t.Fatal(err)
+		}
+		func() {
+			for _, port := range ports {
+				defer func() {
+					if err := port.Close(t.Context()); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			t.Log(phase)
+			stop := func() {
+				for i, item := range pair {
+					r, err := store.Update(item.launch, recovery.Stopped)
+					if err != nil {
+						t.Fatal(err)
+					}
+					pair[i].launch = r
+				}
+			}
+			runGuestDisk(t, false, disk, phase, nil, &pairBoot{owners: owners, stop: stop})
+		}()
+	}
+	for _, item := range pair {
+		if r, err := store.Recover(item.launch.Key); err != nil || r != item.launch || r.Phase != recovery.Stopped {
+			t.Fatal("unexpected paired recovery", r, err)
+		}
+	}
+}
+
+func TestPairDiskAdmission(t *testing.T) {
+	var pair probe.PairDisk
+	for i := range pair {
+		pair[i].Project[0] = byte(i + 1)
+		pair[i].Volume = uint32(i + 1)
+		pair[i].Generation = 2
+		for j := range pair[i].Proof {
+			pair[i].Proof[j] = 'a' + byte(i)
+		}
+	}
+	raw := func(p probe.PairDisk) []byte {
+		data, err := binary.Append(nil, binary.BigEndian, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	data := raw(pair)
+	if got, err := probe.DecodePair(probe.PairCreate, data); err != nil || got != pair {
+		t.Fatal(err)
+	}
+	reject := func(data []byte) {
+		if got, err := probe.DecodePair(probe.PairCreate, data); err == nil || got != (probe.PairDisk{}) {
+			t.Fatal("accepted invalid disk pair")
+		}
+	}
+	for i := range data {
+		reject(data[:i])
+	}
+	reject(append(data, 0))
+	if _, err := probe.DecodePair(probe.PairResume, data); err == nil {
+		t.Fatal("stale generation")
+	}
+	if _, err := probe.DecodePair("unknown", data); err == nil {
+		t.Fatal("accepted unknown phase")
+	}
+	resumed := pair
+	for i := range resumed {
+		resumed[i].Generation++
+		resumed[i].Proof = sha256.Sum256(resumed[i].Proof[:])
+	}
+	if got, err := probe.DecodePair(probe.PairResume, raw(resumed)); err != nil || got != resumed {
+		t.Fatal("valid resume refused", err)
+	}
+	resumed[1].Proof = [32]byte{}
+	if _, err := probe.DecodePair(probe.PairResume, raw(resumed)); err == nil {
+		t.Fatal("missing digest")
+	}
+	for _, change := range []func(*probe.PairDisk){
+		func(p *probe.PairDisk) { p[1].Project = p[0].Project },
+		func(p *probe.PairDisk) { p[1].Project = [32]byte{} },
+		func(p *probe.PairDisk) { p[0], p[1] = p[1], p[0] },
+		func(p *probe.PairDisk) { p[1].Volume = 1 },
+		func(p *probe.PairDisk) { p[1].Generation++ },
+		func(p *probe.PairDisk) { p[0].Proof = p[1].Proof },
+		func(p *probe.PairDisk) { p[0].Proof[0] = 'G' },
+	} {
+		bad := pair
+		change(&bad)
+		reject(raw(bad))
 	}
 }
