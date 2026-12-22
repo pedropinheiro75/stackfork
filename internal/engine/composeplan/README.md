@@ -77,3 +77,11 @@ object and a decimal memory limit in bytes. The snapshot reader accepts
 these defaults and requires exact whole MiB. Empty command arrays and
 custom IPAM settings remain unsupported. The original in-memory planner
 still requires the narrower model.
+
+For a single service prepared with a stable port, use `FromStableSnapshot`.
+Check the same inputs first. Supply the exact allocation from the trusted
+manifest. The snapshot must have one loopback TCP mapping for that
+service, target and host port. The planner checks the host port as a
+decimal string and returns the same service plan as the random profile.
+Reserve the validated host port separately. If it is busy, stop before
+launch. The random profile still rejects published ports.

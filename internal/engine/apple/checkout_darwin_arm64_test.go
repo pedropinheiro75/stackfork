@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -27,12 +28,19 @@ func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) 
 
 // Accept only prepare's own private output for the fixed test source.
 // Check the original file too. Isolation can remove unsupported options.
-func checkoutPlan(root, branch, host string, source, snapshot []byte, m *state.Manifest) (composeplan.Plan, error) {
+func checkoutIdentity(root, branch, host string, source, snapshot []byte, m *state.Manifest) error {
 	project, err := identity.ProjectName(root, branch)
 	path := filepath.Join(root, "compose.yaml")
 	if err != nil || m == nil || m.Root != root || m.Branch != branch || m.Project != project || m.Hostname != host ||
 		len(m.Files) != 1 || m.Files[0] != path || len(m.Inputs) != 1 || m.Inputs[path] != checkoutPin || digest(source) != checkoutPin || m.ConfigSHA256 != digest(snapshot) ||
-		len(m.Ports) != 0 || m.EnvFile != nil || len(m.ResolvedSecrets()) != 0 {
+		m.EnvFile != nil || len(m.ResolvedSecrets()) != 0 {
+		return composeplan.ErrIdentity
+	}
+	return nil
+}
+
+func checkoutPlan(root, branch, host string, source, snapshot []byte, m *state.Manifest) (composeplan.Plan, error) {
+	if checkoutIdentity(root, branch, host, source, snapshot, m) != nil || len(m.Ports) != 0 {
 		return composeplan.Plan{}, composeplan.ErrIdentity
 	}
 	plan, err := composeplan.FromSnapshot(snapshot, root, branch, fixtureBudget())
@@ -117,6 +125,14 @@ func TestPreparedCheckouts(t *testing.T) {
 	})
 	t.Run("paired-volumes", func(t *testing.T) {
 		checkPair(t, dir, root, cli, runIn, command, true)
+	})
+	t.Run("stable", func(t *testing.T) {
+		stable := filepath.Join(dir, "stable")
+		checkStable(t, root, stable, func(ctx context.Context, args ...string) *exec.Cmd {
+			cmd := command(ctx, root, bin, cli, append([]string{"--state-dir", stable, "--legacy-state-dir", filepath.Join(dir, "stable-legacy")}, args...)...)
+			cmd.Env = append(cmd.Env, "STACKFORK_PORT_RANGE_END="+strconv.Itoa(stablePortEnd))
+			return cmd
+		})
 	})
 	var previous []byte
 	for i, branch := range branches {

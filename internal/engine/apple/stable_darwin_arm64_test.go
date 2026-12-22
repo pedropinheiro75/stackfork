@@ -1,0 +1,158 @@
+//go:build enginevm && enginecli
+
+package apple
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
+	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/identity"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/ports"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
+	"github.com/pedropinheiro75/stackfork/internal/state"
+)
+
+const stableHost = "stable.localhost"
+
+// Keep the test allocation below the desktop app's reserved port.
+const stablePortEnd = 25999
+
+func stablePlan(root string, source, snapshot []byte, m *state.Manifest) (composeplan.Plan, error) {
+	if checkoutIdentity(root, "main", stableHost, source, snapshot, m) != nil || len(m.Ports) != 1 {
+		return composeplan.Plan{}, composeplan.ErrIdentity
+	}
+	port := m.Ports[0]
+	if port.Host < ports.DefaultStart || port.Host > stablePortEnd {
+		return composeplan.Plan{}, composeplan.ErrIdentity
+	}
+	plan, err := composeplan.FromStableSnapshot(snapshot, root, "main", fixtureBudget(), port)
+	if err != nil {
+		return composeplan.Plan{}, err
+	}
+	if _, err := selectAPI(plan); err != nil {
+		return composeplan.Plan{}, err
+	}
+	return plan, nil
+}
+
+func checkStable(t *testing.T, root, base string, command func(context.Context, ...string) *exec.Cmd) {
+	run := func(args ...string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		if err := command(ctx, args...).Run(); err != nil {
+			t.Fatal("stable checkout", args[0], err)
+		}
+	}
+	run("prepare", "--hostname", stableHost, "-f", "compose.yaml")
+	project, err := identity.ProjectName(root, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, project)
+	m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	source := read(filepath.Join(root, "compose.yaml"))
+	snapshot := read(filepath.Join(dir, "compose.json"))
+	plan, err := stablePlan(root, source, snapshot, m)
+	if err != nil {
+		t.Fatal("default prepare rejected", err)
+	}
+	port := m.Ports[0]
+	if _, err := stablePlan(root, []byte("changed"), snapshot, m); !errors.Is(err, composeplan.ErrIdentity) {
+		t.Fatal("accepted changed source")
+	}
+	if _, err := stablePlan(root, source, append(bytes.Clone(snapshot), ' '), m); !errors.Is(err, composeplan.ErrIdentity) {
+		t.Fatal("accepted stale snapshot")
+	}
+	if _, err := checkoutPlan(root, "main", stableHost, source, snapshot, m); !errors.Is(err, composeplan.ErrIdentity) {
+		t.Fatal("random profile accepted the allocation")
+	}
+	wrong := port
+	wrong.Host = ports.DefaultStart
+	if wrong.Host == port.Host {
+		wrong.Host++
+	}
+	for _, allocations := range [][]state.PortAlloc{nil, {port, port}, {wrong}} {
+		bad := *m
+		bad.Ports = allocations
+		if _, err := stablePlan(root, source, snapshot, &bad); err == nil {
+			t.Fatal("accepted an inconsistent allocation")
+		}
+	}
+	// An occupied port must stop this launch before the proxy or VM starts.
+	held, err := proxy.ListenLoopback(port.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := forward.Service{Project: [32]byte{1}, Slot: 1}
+	conflict, err := forward.Reserve(service, port.Host)
+	if closeErr := held.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if conflict != nil || err == nil {
+		if conflict != nil {
+			conflict.Close(t.Context())
+		}
+		t.Fatal("expected a refused reservation on an occupied port")
+	}
+
+	want := net.JoinHostPort("127.0.0.1", strconv.Itoa(port.Host))
+	publish := checkoutProxy(plan, base, command)
+	if !t.Run("recovery", func(t *testing.T) {
+		runProfile(t, probe.Normal, noFault, coldProfile{
+			hostPort: port.Host, plan: plan, hostname: stableHost, other: "topic.localhost", disk: newDisk(t),
+			publish: func(t *testing.T, routes []proxy.Route) (string, checkoutChecks) {
+				if len(routes) != 1 || routes[0].Target != want {
+					t.Fatal("wrong reserved service port")
+				}
+				return publish(t, routes)
+			},
+		})
+	}) {
+		return
+	}
+
+	// The exclusive listener also refuses connections in TIME_WAIT.
+	// Check for a live listener and use the allocator's bind probe.
+	if ports.Listening(port.Host) || ports.Bound(port.Host) {
+		t.Fatal("prepared service port still in use")
+	}
+	run("learn", "record", "entry", "--service", port.Service, "--port", strconv.Itoa(port.Target))
+	defer run("learn", "record", "entry", "--remove")
+	run("idle", "on", "1")
+	idle, err := state.ReadIdle(dir)
+	if err != nil || idle.Minutes != 1 || idle.Reserved() {
+		t.Fatal("unexpected enrollment", err)
+	}
+	if got, err := lifecycle.IdlePort(dir, m); err != nil || got != port.Host {
+		t.Fatal("idle entry differs from the recovered port", err)
+	}
+	run("idle", "off")
+	if idle, err := state.ReadIdle(dir); err != nil || idle.Minutes != 0 || idle.Reserved() {
+		t.Fatal("idle policy still active", err)
+	}
+	t.Log("released the prepared service port and verified CLI idle enrollment")
+}
