@@ -30,6 +30,7 @@ import (
 // Only probes, fixed test chunks and the shared wake steps reach the guest. No client headers
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
+	checkCLI        inventoryCheck
 	primaryPort     *forward.Port
 	replacement     *readiness
 	hostname, other string
@@ -428,8 +429,11 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 	runProfile(t, mode, fault, profile)
 }
 
+type inventoryCheck func(view *launchInventory, retired bool)
+type publishCheckout func(*testing.T, []proxy.Route) (string, inventoryCheck)
+
 type coldProfile struct {
-	publish         func(*testing.T, []proxy.Route) string
+	publish         publishCheckout
 	plan            composeplan.Plan
 	hostname, other string
 	disk            string
@@ -497,11 +501,13 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		first = reserve(t, firstService())
 		routes = append(routes, proxy.Route{Hostname: firstHost, Target: first.Address()})
 	}
-	publish := profile.publish
-	if publish == nil {
-		publish = serveRoutes
+	var addr string
+	var checkCLI inventoryCheck
+	if profile.publish == nil {
+		addr = serveRoutes(t, routes)
+	} else {
+		addr, checkCLI = profile.publish(t, routes)
 	}
-	addr := publish(t, routes)
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	var dir string
@@ -518,7 +524,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			bootMode = probe.Normal
 		}
 		readWake := phase == "checkout-wake" || phase == "checkout-retry"
-		g := &readiness{primaryPort: port, mode: bootMode, budget: budget, host: &host,
+		g := &readiness{checkCLI: checkCLI, primaryPort: port, mode: bootMode, budget: budget, host: &host,
 			hostname: profile.hostname, other: profile.other,
 			warmProbe:     phase == "checkout-restore" || readWake,
 			readWake:      readWake,

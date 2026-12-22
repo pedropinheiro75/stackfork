@@ -5,6 +5,7 @@ package apple
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,13 +21,14 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/dockerapi"
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
 
 // Compose discovers the reserved gateway even while the VM is off. The
 // guest's authenticated status still controls admission behind that port.
-func checkoutProxy(plan composeplan.Plan, base string, command func(context.Context, ...string) *exec.Cmd) func(*testing.T, []proxy.Route) string {
-	return func(t *testing.T, routes []proxy.Route) string {
+func checkoutProxy(plan composeplan.Plan, base string, command func(context.Context, ...string) *exec.Cmd) publishCheckout {
+	return func(t *testing.T, routes []proxy.Route) (string, inventoryCheck) {
 		t.Helper()
 		if len(routes) != 1 {
 			t.Fatal("expected one checkout route")
@@ -40,8 +42,8 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			Project: plan.Project, Service: service.Name, ID: digest([]byte(rand.Text())),
 			ConfigHash: digest([]byte(rand.Text())), Running: true, Target: service.Target, Published: target.Port(),
 		}
-		endpoint, withdraw := gatewaySocket(t, row)
-		run := func(args ...string) string {
+		endpoint, gateway := gatewaySocket(t, row)
+		execCLI := func(args ...string) (string, error) {
 			t.Helper()
 			// Cleanup runs after the test context is cancelled.
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -49,10 +51,14 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			cmd := command(ctx, args...)
 			cmd.Env = append(cmd.Env, "DOCKER_HOST="+endpoint)
 			out, err := cmd.CombinedOutput()
+			return strings.TrimSpace(string(out)), err
+		}
+		run := func(args ...string) {
+			t.Helper()
+			out, err := execCLI(args...)
 			if err != nil {
 				t.Fatalf("stackfork %s: %v: %s", args[0], err, out)
 			}
-			return strings.TrimSpace(string(out))
 		}
 		// The API target is outside the list of inferred HTTP ports.
 		run("learn", "record", "entry", "--service", service.Name, "--port", strconv.Itoa(int(service.Target)))
@@ -77,13 +83,18 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 		if !proxy.HostRunning(base) {
 			t.Fatal("missing CLI host proxy")
 		}
+		var rounds int
+		var active *launchInventory
 		want := "http://" + net.JoinHostPort(routes[0].Hostname, strconv.Itoa(addr.Port))
-		if got := run("open", "--print"); strings.TrimSuffix(got, "/") != want {
-			t.Fatalf("open returned %q, want %q", got, want)
-		}
 		t.Cleanup(func() {
-			withdraw()
+			if !t.Failed() && (rounds != 4 || active != nil) {
+				t.Error("incomplete live and retired CLI inventory checks", rounds)
+			}
+			gateway.withdrawn.Store(true)
 			run("proxy", "reload")
+			if !gateway.listedEmpty.Load() {
+				t.Error("Compose did not retrieve an empty gateway list during reload")
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			g := readiness{addr: addr.String(), transport: &http.Transport{DisableKeepAlives: true}}
@@ -92,11 +103,34 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			}
 			t.Log("CLI proxy withdrew the checkout route")
 		})
-		return addr.String()
+		return addr.String(), func(v *launchInventory, retired bool) {
+			if retired {
+				if active != v {
+					t.Fatal("retired a different CLI inventory view")
+				}
+				active = nil
+				rounds++
+			} else {
+				if active != nil || gateway.launch.Load() == v {
+					t.Fatal("missing retirement or reused CLI inventory view")
+				}
+				active = v
+				gateway.launch.Store(v)
+			}
+			checkCLIInventory(t, v, gateway, retired, want, execCLI)
+		}
 	}
 }
 
-func gatewaySocket(t *testing.T, row dockerapi.Container) (string, func()) {
+// Keep the route reserved across boots. Once a guest is ready, only its
+// authenticated launch view may answer the two CLI inventory commands.
+type gatewayView struct {
+	launch                 atomic.Pointer[launchInventory]
+	withdrawn, listedEmpty atomic.Bool
+	refusals               atomic.Uint32
+}
+
+func gatewaySocket(t *testing.T, row dockerapi.Container) (string, *gatewayView) {
 	t.Helper()
 	live, err := dockerapi.ProjectView(row.Project, []dockerapi.Container{row})
 	if err != nil {
@@ -121,18 +155,27 @@ func gatewaySocket(t *testing.T, row dockerapi.Container) (string, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var withdrawn, listedEmpty atomic.Bool
+	var gateway gatewayView
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !withdrawn.Load() {
-			live.ServeHTTP(w, r)
-			return
+		h := empty
+		withdrawn := gateway.withdrawn.Load()
+		if !withdrawn {
+			v := gateway.launch.Load()
+			if v == nil {
+				live.ServeHTTP(w, r)
+				return
+			}
+			h = v.view
 		}
 		// Route generation also drops a service on a Compose error. Require
 		// a successful empty listing so an error cannot stand in for removal.
 		rec := httptest.NewRecorder()
-		empty.ServeHTTP(rec, r)
-		if strings.HasSuffix(r.URL.Path, "/containers/json") && rec.Code == 200 && strings.TrimSpace(rec.Body.String()) == "[]" {
-			listedEmpty.Store(true)
+		h.ServeHTTP(rec, r)
+		if withdrawn && strings.HasSuffix(r.URL.Path, "/containers/json") && rec.Code == http.StatusOK && strings.TrimSpace(rec.Body.String()) == "[]" {
+			gateway.listedEmpty.Store(true)
+		}
+		if strings.HasSuffix(r.URL.Path, "/containers/json") && rec.Code == http.StatusServiceUnavailable {
+			gateway.refusals.Add(1)
 		}
 		for key, values := range rec.Header() {
 			w.Header()[key] = values
@@ -150,9 +193,49 @@ func gatewaySocket(t *testing.T, row dockerapi.Container) (string, func()) {
 		if err := <-done; err != http.ErrServerClosed {
 			t.Error(err)
 		}
-		if withdrawn.Load() && !listedEmpty.Load() {
-			t.Error("Compose did not retrieve an empty gateway list")
-		}
 	})
-	return "unix://" + path, func() { withdrawn.Store(true) }
+	return "unix://" + path, &gateway
+}
+
+func checkCLIInventory(t *testing.T, v *launchInventory, gateway *gatewayView, retired bool, want string, run func(...string) (string, error)) {
+	t.Helper()
+	observed, refused := v.observations.Load(), gateway.refusals.Load()
+	check := func(command string) {
+		t.Helper()
+		if retired {
+			refused++
+		} else {
+			observed++
+		}
+		if v.observations.Load() != observed || gateway.refusals.Load() != refused {
+			t.Fatal("unexpected guest observations or refusals", command, retired, v.observations.Load(), gateway.refusals.Load())
+		}
+	}
+	out, err := run("list", "--json")
+	var inv inventory.Inventory
+	if err != nil || json.Unmarshal([]byte(out), &inv) != nil || len(inv.Instances) != 1 {
+		t.Fatal("missing CLI inventory", err)
+	}
+	check("list")
+	item := inv.Instances[0]
+	if !inv.Proxy.Running || item.Project != v.plan.Project || len(item.Services) != 1 || item.Services[0].Name != v.plan.Services[0].Name {
+		t.Fatal("wrong project or API in CLI inventory")
+	}
+	if retired {
+		if inv.Docker.Reachable || inv.Docker.Error == "" || item.State == inventory.StateRunning || item.Services[0].State == inventory.StateRunning {
+			t.Fatal("retired API still available")
+		}
+	} else if !inv.Docker.Reachable || item.State != inventory.StateRunning || item.Services[0].State != inventory.StateRunning {
+		t.Fatal("missing live API in CLI inventory")
+	}
+	got, err := run("open", "--print")
+	check("open")
+	if retired {
+		if err == nil || strings.Contains(got, "http://") || !strings.Contains(got, "not running") {
+			t.Fatal("open did not reject retired service", err, got)
+		}
+	} else if err != nil || strings.TrimSuffix(got, "/") != want {
+		t.Fatalf("open returned %q, want %q: %v", got, want, err)
+	}
+	t.Log("checked CLI list and open, retired", retired)
 }
