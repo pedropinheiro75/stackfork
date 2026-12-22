@@ -430,7 +430,11 @@ func runScenario(t *testing.T, mode byte, fault firstBootFault) {
 }
 
 type inventoryCheck func(view *launchInventory, retired bool)
-type publishCheckout func(*testing.T, []proxy.Route) (string, inventoryCheck)
+type checkoutChecks struct {
+	inventory inventoryCheck
+	afterExit func(*readiness, recovery.Phase)
+}
+type publishCheckout func(*testing.T, []proxy.Route) (string, checkoutChecks)
 
 type coldProfile struct {
 	publish         publishCheckout
@@ -502,11 +506,11 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		routes = append(routes, proxy.Route{Hostname: firstHost, Target: first.Address()})
 	}
 	var addr string
-	var checkCLI inventoryCheck
+	var checks checkoutChecks
 	if profile.publish == nil {
 		addr = serveRoutes(t, routes)
 	} else {
-		addr, checkCLI = profile.publish(t, routes)
+		addr, checks = profile.publish(t, routes)
 	}
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
@@ -524,7 +528,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			bootMode = probe.Normal
 		}
 		readWake := phase == "checkout-wake" || phase == "checkout-retry"
-		g := &readiness{checkCLI: checkCLI, primaryPort: port, mode: bootMode, budget: budget, host: &host,
+		g := &readiness{checkCLI: checks.inventory, primaryPort: port, mode: bootMode, budget: budget, host: &host,
 			hostname: profile.hostname, other: profile.other,
 			warmProbe:     phase == "checkout-restore" || readWake,
 			readWake:      readWake,
@@ -617,6 +621,13 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		cancel()
 		if code != http.StatusBadGateway {
 			t.Fatal("unexpected offline status", code)
+		}
+		if checks.afterExit != nil {
+			phase := recovery.Sleeping
+			if i+1 == len(phases) {
+				phase = recovery.Stopped
+			}
+			checks.afterExit(g, phase)
 		}
 		if g.launch != nil {
 			if err := g.launch.store.Close(); err != nil {
