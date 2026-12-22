@@ -343,8 +343,14 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		} else {
 			gate.inventory.checkRunning(t, ctx, gate, client)
 		}
+		if gate.checkCLI != nil {
+			gate.checkCLI(gate.inventory, false)
+		}
 		gate.finishLaunch(t, ctx, disconnect || phase == "checkout-recover" || phase == "checkout-restore")
 		gate.inventory.checkRetired(t, ctx)
+		if gate.checkCLI != nil {
+			gate.checkCLI(gate.inventory, true)
+		}
 	}
 	if gate != nil && gate.suspend {
 		gate.changed.Store(true)

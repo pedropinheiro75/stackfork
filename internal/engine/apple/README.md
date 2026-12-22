@@ -130,13 +130,21 @@ Each boot must answer its requests and report the prepared project in
 inventory. The harness owns the VM and controls sleep and stop.
 
 On `main`, the same untagged CLI records the API entry and starts a
-separate host proxy with `proxy up --host`. The URL from `open --print`
-must match the prepared hostname and proxy port. Compose discovers the reserved
-loopback port through a private Unix socket. The test supplies one running
-gateway row for the prepared project. It describes the listener that stays
-bound across boots. Only authenticated guest status can release a request.
+separate host proxy with `proxy up --host`. Compose discovers the reserved
+loopback port through a private Unix socket. For that initial discovery,
+the test supplies one gateway row for the listener that stays bound
+across boots. Only authenticated guest status can release a request.
+
+After each boot serves its requests, the socket switches to that launch's
+inventory. Both `list --json` and `open --print` must query the guest.
+The first must report the prepared project and running API. The second
+must print the prepared hostname and proxy port. After sleep or stop,
+both commands must get a refusal from the same inventory before the
+control connection closes. The list reports the backend as unreachable,
+and Open refuses to print a URL. Neither command may query the guest.
+
 After the last stop, the route still returns 502. The test withdraws the
-row, requires Compose to retrieve an empty list during `proxy reload`,
+route, requires Compose to retrieve an empty list during `proxy reload`,
 checks for 404 on the same hostname and runs `proxy down`. The other cases
 use the proxy handler in the test process. This does not change how
 `stackfork up` starts a project.
