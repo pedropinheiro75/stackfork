@@ -13,10 +13,32 @@ const (
 	PairConcurrent = "pair-concurrent"
 	PairStopMain   = "pair-stop-main"
 	PairStopTopic  = "pair-stop-topic"
+	PairWakeMain   = "pair-wake-main"
+	PairWakeTopic  = "pair-wake-topic"
+	PairVerify     = "pair-verify"
 )
 
 func PairRoutes(phase string) bool {
-	return phase == PairHTTP || phase == PairConcurrent || phase == PairStopMain || phase == PairStopTopic
+	return WakeTarget(phase) >= 0 || phase == PairVerify || phase == PairHTTP || phase == PairConcurrent || phase == PairStopMain || phase == PairStopTopic
+}
+
+// WakeTarget returns the index of the only project that may advance.
+func WakeTarget(phase string) int {
+	switch phase {
+	case PairWakeMain:
+		return 0
+	case PairWakeTopic:
+		return 1
+	}
+	return -1
+}
+
+// Open binds the sleeping project to the relay slot that permits a successor.
+func (p PairDisk) Open(phase string, wire relay.Wire, role relay.Role, key relay.Key) (*relay.Projects, error) {
+	if i := WakeTarget(phase); i >= 0 {
+		return relay.OpenProjectCycle(wire, role, p.Route(1-i), p.Route(i), key)
+	}
+	return relay.OpenProjects(wire, role, p.Route(0), p.Route(1), key)
 }
 
 // Withdrawn selects the one host route to retire while both reads are live.
@@ -63,11 +85,22 @@ func DecodePair(phase string, data []byte) (PairDisk, error) {
 		gen = 6
 	case PairStopTopic:
 		gen = 7
+	case PairWakeMain:
+		gen = 8
+	case PairWakeTopic:
+		gen = 9
+	case PairVerify:
+		gen = 11
 	default:
 		return PairDisk{}, errLaunch
 	}
 	for i, item := range p {
-		if item.Project == ([32]byte{}) || item.Volume != uint32(i+1) || item.Generation != gen || item.Proof == ([32]byte{}) {
+		want := gen
+		if phase == PairWakeTopic && i == 0 {
+			// Main already advanced once during the preceding boot.
+			want++
+		}
+		if item.Project == ([32]byte{}) || item.Volume != uint32(i+1) || item.Generation != want || item.Proof == ([32]byte{}) {
 			return PairDisk{}, errLaunch
 		}
 		if phase == PairCreate {

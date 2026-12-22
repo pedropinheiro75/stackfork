@@ -33,6 +33,7 @@ type pairedRead struct {
 	digest      [32]byte
 	used        atomic.Bool
 	visits      atomic.Uint32
+	resume      func(context.Context) error
 }
 
 func (r *pairedRead) route() forward.Route {
@@ -61,7 +62,14 @@ func (r *pairedRead) handler(store *recovery.Store, call func(context.Context, r
 			return
 		}
 		defer req.Body.Close()
-		if req.Method != "GET" || req.Body != http.NoBody || req.Host != r.host || req.RequestURI != "/"+r.token || !live() || r.used.Swap(true) {
+		if req.Method != "GET" || req.Body != http.NoBody || req.Host != r.host || req.RequestURI != "/"+r.token {
+			return
+		}
+		if r.resume == nil {
+			if !live() || r.used.Swap(true) {
+				return
+			}
+		} else if r.used.Swap(true) || r.resume(ctx) != nil || !live() {
 			return
 		}
 		body, err := call(ctx, relayRoute(route), []byte(r.token))
@@ -91,7 +99,7 @@ func checkPairHTTP(t *testing.T, ctx context.Context, phase string, link *relay.
 			t.Fatal("mismatched application route")
 		}
 		call := link.Call
-		if phase != probe.PairHTTP {
+		if phase != probe.PairHTTP && phase != probe.PairVerify && probe.WakeTarget(phase) < 0 {
 			calls[i] = pairedStream{link: link, ready: make(chan struct{}), release: make(chan struct{})}
 			call = calls[i].read
 		}
@@ -127,6 +135,7 @@ func checkPairHTTP(t *testing.T, ctx context.Context, phase string, link *relay.
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	type result struct {
+		host   string
 		status int
 		body   []byte
 		err    error
@@ -142,25 +151,32 @@ func checkPairHTTP(t *testing.T, ctx context.Context, phase string, link *relay.
 		go func() {
 			res, err := transport.RoundTrip(req)
 			if err != nil {
-				out <- result{err: err}
+				out <- result{host: host, err: err}
 				return
 			}
 			defer res.Body.Close()
 			body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
-			out <- result{res.StatusCode, body, err}
+			out <- result{host, res.StatusCode, body, err}
 		}()
 		return out
 	}
 	expect := func(out <-chan result, r *pairedRead, want int) {
 		t.Helper()
 		got := <-out
-		if got.err != nil || got.status != want || want == 200 && !r.valid(got.body) || want != 200 && strings.Contains(string(got.body), r.token) {
-			t.Fatal("wrong paired response", r.host, got.status, got.err)
+		if got.err != nil || got.status != want || want == 200 && !r.valid(got.body) {
+			t.Fatal("wrong paired response", got.host, got.status, got.err)
+		}
+		if want != 200 {
+			for _, token := range []string{r.token, reads[0].token, reads[1].token} {
+				if strings.Contains(string(got.body), token) {
+					t.Fatal("paired refusal exposed a token", got.host)
+				}
+			}
 		}
 	}
 	expect(request("missing.localhost", &reads[0]), &reads[0], 404)
 	for i := range reads {
-		expect(request(reads[i].host, &reads[1-i]), &reads[i], 502)
+		expect(request(reads[i].host, &reads[1-i]), &reads[1-i], 502)
 	}
 	for i := range reads {
 		if reads[i].used.Load() {
@@ -195,7 +211,14 @@ func checkPairHTTP(t *testing.T, ctx context.Context, phase string, link *relay.
 		retire(i)
 		t.Log("verified saved value and retired route", r.host)
 	}
-	if phase == probe.PairHTTP {
+	if target := probe.WakeTarget(phase); target >= 0 {
+		checkPairWake(t, ctx, target, client, link, store, pair, ports, &reads, func(host string, r *pairedRead, want int) {
+			t.Helper()
+			expect(request(host, r), r, want)
+		})
+		return
+	}
+	if phase == probe.PairHTTP || phase == probe.PairVerify {
 		for i := range reads {
 			success(i, request(reads[i].host, &reads[i]))
 		}
@@ -279,7 +302,7 @@ func (p *pairedStream) read(ctx context.Context, route relay.Route, token []byte
 
 // A late valid reply must not outlive the launch that authorized it.
 func checkPairedRead(t *testing.T) {
-	for _, tc := range []string{"live", "wrong route", "wrong value", "before", "during"} {
+	for _, tc := range []string{"live", "wrong route", "wrong value", "before", "during", "old path", "wake denied", "wake pending"} {
 		t.Run(tc, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.Chmod(dir, 0700); err != nil {
@@ -302,7 +325,22 @@ func checkPairedRead(t *testing.T) {
 			}
 			token, value := strings.Repeat("a", 32), strings.Repeat("b", 32)
 			r := pairedRead{record: record, host: "main.localhost", token: token, digest: sha256.Sum256([]byte(value))}
-			if tc == "before" {
+			resumes := 0
+			switch tc {
+			case "old path", "wake denied", "wake pending":
+				if _, err := s.Update(record, recovery.Sleeping); err != nil {
+					t.Fatal(err)
+				}
+				r.record.Generation++
+				r.resume = func(context.Context) error {
+					resumes++
+					if tc == "wake denied" {
+						return recovery.ErrStale
+					}
+					// Success alone cannot publish a response without Ready.
+					return nil
+				}
+			case "before":
 				if _, err := s.Update(record, recovery.Stopped); err != nil {
 					t.Fatal(err)
 				}
@@ -338,7 +376,11 @@ func checkPairedRead(t *testing.T) {
 				defer b.Close()
 				handle(t.Context(), route, b)
 			}()
-			if _, err := fmt.Fprintf(a, "GET /%s HTTP/1.1\r\nHost: %s\r\n\r\n", token, r.host); err != nil && !(tc == "wrong route" && errors.Is(err, io.ErrClosedPipe)) {
+			path := token
+			if tc == "old path" {
+				path = strings.Repeat("c", 32)
+			}
+			if _, err := fmt.Fprintf(a, "GET /%s HTTP/1.1\r\nHost: %s\r\n\r\n", path, r.host); err != nil && !(tc == "wrong route" && errors.Is(err, io.ErrClosedPipe)) {
 				t.Fatal(err)
 			}
 			reply, err := io.ReadAll(a)
@@ -354,8 +396,15 @@ func checkPairedRead(t *testing.T) {
 				t.Fatal("unexpected reply")
 			}
 			want := 1
-			if tc == "before" || tc == "wrong route" {
+			wantResume := 0
+			switch tc {
+			case "before", "wrong route", "old path":
 				want = 0
+			case "wake denied", "wake pending":
+				want, wantResume = 0, 1
+			}
+			if resumes != wantResume {
+				t.Fatal("unexpected wake attempts", resumes)
 			}
 			if calls != want {
 				t.Fatal("unexpected relay calls", calls)

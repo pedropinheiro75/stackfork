@@ -215,9 +215,13 @@ func main() {
 	var companion, forced *guest.Child
 	var restart func() *guest.Child
 	var jobs [2]pairedJob
+	target := probe.WakeTarget(string(phase))
 	if paired {
 		jobs = exercisePair(supervisor, budget, owners, string(phase))
 		companion, forced = jobs[0].child, jobs[1].child
+		if target >= 0 {
+			companion, forced = jobs[1-target].child, jobs[target].child
+		}
 	} else {
 		companion, forced, restart = exercise(supervisor, budget, string(phase), projects, request, job, peer)
 	}
@@ -228,12 +232,18 @@ func main() {
 	var stream control.Stream = c
 	var respond func(context.Context) error
 	if pairedHTTP {
-		link, err := relay.OpenProjects(c, relay.Guest, owners.Route(0), owners.Route(1), relayKey)
+		if target >= 0 {
+			transitions = make(chan *transition)
+		}
+		link, err := owners.Open(string(phase), c, relay.Guest, relayKey)
 		clear(relayKey[:])
 		check(err)
 		stream = link
 		respond = func(ctx context.Context) error {
-			if string(phase) == probe.PairHTTP {
+			if target >= 0 {
+				return servePairWake(ctx, link, owners, &jobs, target, transitions)
+			}
+			if string(phase) == probe.PairHTTP || string(phase) == probe.PairVerify {
 				return servePaired(ctx, link, owners, jobs)
 			}
 			return serveConcurrent(ctx, link, owners, jobs, probe.Withdrawn(string(phase)))
@@ -320,7 +330,7 @@ func main() {
 	// Pin the original peer namespace through both attempts. PID reuse
 	// alone cannot satisfy the peer identity check.
 	var peerNS os.FileInfo
-	if retry {
+	if retry || target >= 0 {
 		f, err := os.Open(userNS(companion))
 		check(err)
 		defer f.Close()
@@ -328,6 +338,10 @@ func main() {
 		check(e)
 	}
 	var previousNS *os.File
+	var cycle *pairCycle
+	if target >= 0 {
+		cycle = newPairCycle(target, owners, &jobs)
+	}
 	apiRunning := job != nil || paired
 	peerRunning := peer != nil || paired
 	var retired *transition
@@ -361,7 +375,17 @@ func main() {
 				retired = nil
 			}
 		case change := <-transitions:
-			if change.peer {
+			if cycle != nil {
+				if change.wake {
+					forced = cycle.wake(supervisor, budget)
+					apiRunning = true
+					close(change.done)
+				} else {
+					cycle.retire(supervisor)
+					apiRunning = false
+					retired = change
+				}
+			} else if change.peer {
 				if !peerRunning || apiRunning || supervisor.Running() != 1 || !apiExecutable(companion.PID) {
 					panic("unexpected peer stop")
 				}
@@ -452,6 +476,9 @@ func main() {
 			defer cancel()
 			check(supervisor.Shutdown(ctx, 100*time.Millisecond))
 			if paired {
+				if cycle != nil {
+					cycle.verify()
+				}
 				if companion.Status.Signal() != syscall.SIGKILL {
 					panic("unexpected paired API exit")
 				}

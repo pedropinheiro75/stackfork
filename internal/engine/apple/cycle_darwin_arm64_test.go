@@ -257,8 +257,13 @@ func (g *readiness) beginWake(t *testing.T, ctx context.Context, value string) s
 // peer reply, so the caller waits for the acknowledgement separately.
 func (g *readiness) retireJob(t *testing.T, ctx context.Context, client *control.Client, action string) <-chan error {
 	t.Helper()
+	return sampleRetirement(t, ctx, client, action, g.transition)
+}
+
+func sampleRetirement(t *testing.T, ctx context.Context, client *control.Client, action string, send func(context.Context, string) error) <-chan error {
+	t.Helper()
 	done := make(chan error, 1)
-	go func() { done <- g.transition(ctx, action) }()
+	go func() { done <- send(ctx, action) }()
 	poll, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	start := time.Now()
