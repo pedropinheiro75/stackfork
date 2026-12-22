@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-// Package wake coordinates one guest launch from one saved sleep record.
+// Package wake coordinates admission and idle sleep for one guest launch.
 package wake
 
 import (
@@ -44,8 +44,31 @@ func Open(store *recovery.Store, key recovery.Key, timeout time.Duration) (*Gate
 	if r.Phase != recovery.Sleeping {
 		return nil, recovery.ErrNotSleeping
 	}
+	g := newGate(store, r)
+	g.timeout = timeout
+	return g, nil
+}
+
+// PublishStart commits readiness for an explicit start after the supervisor
+// has authenticated the guest and checked the service. The caller must own
+// the Starting reservation. For a reservation from Join use Gate.Ready.
+func PublishStart(store *recovery.Store, starting recovery.Record) (*Gate, error) {
+	if store == nil || starting.Phase != recovery.Starting {
+		return nil, recovery.ErrInvalid
+	}
+	r, err := store.Update(starting, recovery.Ready)
+	if err != nil {
+		return nil, err
+	}
+	g := newGate(store, r)
+	g.last = time.Now()
+	close(g.ready)
+	return g, nil
+}
+
+func newGate(store *recovery.Store, r recovery.Record) *Gate {
 	life, cancel := context.WithCancel(context.Background())
-	return &Gate{store: store, record: r, timeout: timeout, ready: make(chan struct{}), life: life, cancel: cancel}, nil
+	return &Gate{store: store, record: r, ready: make(chan struct{}), life: life, cancel: cancel}
 }
 
 // Join reserves the launch for the first caller. Only that caller may

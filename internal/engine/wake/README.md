@@ -1,9 +1,18 @@
 # Guest wake admission
 
-The supervisor owns one gate per project and sleep generation. Bind the
+The supervisor owns one gate per project and generation. Bind the
 approved host and service to the project and volume before opening it.
 Use a private recovery store. All changes to that project must go through
 the gate while it owns the route.
+
+For an explicit start, reserve `Starting` in the journal before launch.
+After checking guest identity and service readiness, pass that reservation
+to `PublishStart`. It commits `Ready` and starts the idle clock. A stale
+or already published reservation fails. The supervisor owns the startup
+deadline and recovery on failure. Continue at step 4.
+
+For a request that wakes a sleeping project, use the same gate from
+reservation through readiness.
 
 1. Call `Open` for a sleeping project. Give the gate a startup timeout.
 2. After validating each request, call `Join`. Only the first caller
