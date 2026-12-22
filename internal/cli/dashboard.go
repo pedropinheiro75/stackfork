@@ -72,10 +72,6 @@ func stablePort(stateBase, fileName, key string, reserved int) (int, error) {
 	return p, nil
 }
 
-// dashboardStdin is what `--supervised` watches for end of file; a var so a
-// test can hold the "parent's" pipe.
-var dashboardStdin io.Reader = os.Stdin
-
 // dashboardStartEnv is StartEnv for the dashboard's Start button; a var so a
 // test can block it.
 var dashboardStartEnv func(stdout, stderr io.Writer, o StartOptions) error
@@ -95,6 +91,10 @@ type readyLine struct {
 }
 
 func cmdDashboard(ctx context.Context, stdout, stderr io.Writer, subArgs []string, newStateBase, legacyStateBase string) (int, error) {
+	return runDashboard(ctx, os.Stdin, stdout, stderr, subArgs, newStateBase, legacyStateBase)
+}
+
+func runDashboard(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, subArgs []string, newStateBase, legacyStateBase string) (int, error) {
 	fs := newFlagSet(stdout, "dashboard")
 	portFlag := fs.Int("port", 0, "")
 	openFlag := fs.Bool("open", false, "")
@@ -237,7 +237,7 @@ func cmdDashboard(ctx context.Context, stdout, stderr io.Writer, subArgs []strin
 	if *supervised {
 		line, _ := json.Marshal(readyLine{Event: "ready", Schema: 1, URL: "http://" + addr + "/", Port: port, Token: srv.Token, PID: os.Getpid(), Version: Version})
 		fmt.Fprintf(stdout, "%s\n", line)
-		go func() { io.Copy(io.Discard, dashboardStdin); close(stdinGone) }() //nolint:errcheck // a read error is the same as EOF
+		go func() { io.Copy(io.Discard, stdin); close(stdinGone) }() //nolint:errcheck // a read error is the same as EOF
 	} else {
 		fmt.Fprintf(stdout, "stackfork dashboard listening on http://%s\n", addr)
 		go startRegistration()
