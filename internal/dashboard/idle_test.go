@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -279,4 +281,46 @@ func TestIdleGatewayBudget(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestIdleGatewayTakeover(t *testing.T) {
+	base := t.TempDir()
+	s := &Server{NewStateBase: base, LegacyStateBase: t.TempDir()}
+	lock, err := state.AcquireLock(filepath.Join(base, "watch.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	if err := state.WritePrivate(filepath.Join(base, "idle-port"), 51112); err != nil {
+		t.Fatal(err)
+	}
+	if lifecycle.GatewayPort(base) != 0 {
+		t.Fatal("old port became live before binding")
+	}
+	// Leave the watcher running but make registration fail after bind.
+	blocked := filepath.Join(base, "idle-gateway.lock")
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if g := s.startIdleGateway(); g != nil {
+		g.close()
+		t.Fatal("unexpected registration")
+	}
+	if lifecycle.GatewayPort(base) != 0 {
+		t.Fatal("failed listener advertised")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	g := s.startIdleGateway()
+	if g == nil {
+		t.Fatal("gateway did not recover")
+	}
+	if lifecycle.GatewayPort(base) == 0 {
+		t.Error("missing live gateway")
+	}
+	g.close()
+	if lifecycle.GatewayPort(base) != 0 || state.Held(blocked) {
+		t.Fatal("closed gateway still registered")
+	}
 }

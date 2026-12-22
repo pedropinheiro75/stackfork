@@ -812,6 +812,13 @@ func TestWakeURLMatchesReload(t *testing.T) {
 	sleep := state.Idle{Minutes: 1, Containers: []string{"id"}}
 	assert(t, *m, sleep, false)
 	defer lock(filepath.Join(base, "watch.lock"))()
+	// A replacement has won the election but has no listener. The old
+	// numeric port and the matching host acknowledgement survived the crash.
+	assert(t, *m, sleep, false)
+	recovering := sleep
+	recovering.Pending = true
+	assert(t, *m, recovering, false)
+	defer lock(filepath.Join(base, "idle-gateway.lock"))()
 	assert(t, *m, sleep, true)
 	t.Run("watcher replacement", func(t *testing.T) {
 		// The dashboard publishes its new port before the host proxy

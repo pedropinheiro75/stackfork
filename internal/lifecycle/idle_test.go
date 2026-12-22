@@ -95,6 +95,14 @@ func TestIdleReloadKeepsOnlyLiveListeners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if GatewayPort(base) != 0 {
+		t.Fatal("watch election revived an abandoned gateway")
+	}
+	ready, err := state.AcquireLock(filepath.Join(base, "idle-gateway.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Release()
 	routes, err := proxyRoutes(base, legacy, "host")
 	if err != nil || len(routes) != 1 || routes[0].Target != "127.0.0.1:51001" || GatewayPort(base) != 51002 {
 		t.Fatalf("listeners missing %v %v", routes, err)
@@ -118,5 +126,33 @@ func TestIdleCloneSourceBlocksWake(t *testing.T) {
 	defer release()
 	if err := IdleTransition(t.Context(), dir, true, time.Time{}); err == nil || err.Error() != "background work is using the sleeping environment" {
 		t.Fatalf("wake guard: %v", err)
+	}
+}
+
+func TestGatewayRegistrationLifetime(t *testing.T) {
+	base := t.TempDir()
+	watch, err := state.AcquireLock(filepath.Join(base, "watch.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Release()
+	old, err := RegisterGateway(base, 51111)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old()
+	if _, err := RegisterGateway(base, 51112); err != state.ErrLocked || GatewayPort(base) != 51111 {
+		t.Fatal("replaced live gateway", err)
+	}
+	if err := old(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := RegisterGateway(base, 51113)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current()
+	if err := old(); err != nil || GatewayPort(base) != 51113 {
+		t.Fatal("late withdrawal removed a new gateway", err)
 	}
 }

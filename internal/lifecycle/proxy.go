@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
@@ -17,8 +19,31 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
+// RegisterGateway publishes a bound listener. The caller must hold
+// watch.lock until it has withdrawn the registration. A crash releases
+// the gateway lock even when the numeric port survives on disk.
+func RegisterGateway(base string, port int) (func() error, error) {
+	ready := filepath.Join(base, "idle-gateway.lock")
+	if state.Held(ready) {
+		return nil, state.ErrLocked
+	}
+	path := filepath.Join(base, "idle-port")
+	// Replace the previous port before taking the readiness lock. A new
+	// watcher can hold the election lock for several polls without binding.
+	if err := state.WritePrivate(path, port); err != nil {
+		return nil, err
+	}
+	lock, err := state.TryLock(ready)
+	if err != nil {
+		return nil, errors.Join(err, os.Remove(path))
+	}
+	return sync.OnceValue(func() error {
+		return errors.Join(lock.Release(), os.Remove(path))
+	}), nil
+}
+
 func GatewayPort(base string) int {
-	if !state.Held(filepath.Join(base, "watch.lock")) {
+	if !state.Held(filepath.Join(base, "watch.lock")) || !state.Held(filepath.Join(base, "idle-gateway.lock")) {
 		return 0
 	}
 	return listenerPort(filepath.Join(base, "idle-port"))

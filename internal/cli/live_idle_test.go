@@ -172,6 +172,17 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 		checkSavedSleep(t, dirs, saved)
 		checkStopped(0)
 		checkStopped(1)
+		// Pause takeover after election, while idle-port and the host
+		// acknowledgement still refer to the dead gateway.
+		func() {
+			lock, err := state.AcquireLock(filepath.Join(base, "watch.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Release()
+			checkSleepingCLI(t, envs, dirs, hosts, port, false)
+			checkSavedSleep(t, dirs, saved)
+		}()
 		// No explicit reload or resume after the crash.
 		child = startLiveWatcher(t, envs[0])
 		wait(func() bool { return lifecycle.GatewayPort(base) > 0 && strings.HasPrefix(get(0, "health"), "503 ") })
