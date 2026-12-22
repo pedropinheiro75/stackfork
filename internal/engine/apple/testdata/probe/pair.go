@@ -7,10 +7,28 @@ import (
 )
 
 const (
-	PairCreate = "pair-create"
-	PairResume = "pair-resume"
-	PairHTTP   = "pair-http"
+	PairCreate     = "pair-create"
+	PairResume     = "pair-resume"
+	PairHTTP       = "pair-http"
+	PairConcurrent = "pair-concurrent"
+	PairStopMain   = "pair-stop-main"
+	PairStopTopic  = "pair-stop-topic"
 )
+
+func PairRoutes(phase string) bool {
+	return phase == PairHTTP || phase == PairConcurrent || phase == PairStopMain || phase == PairStopTopic
+}
+
+// Withdrawn selects the one host route to retire while both reads are live.
+func Withdrawn(phase string) int {
+	switch phase {
+	case PairStopMain:
+		return 0
+	case PairStopTopic:
+		return 1
+	}
+	return -1
+}
 
 // PairDisk binds the two fixed slots to the prepared project digests.
 // Proof holds a random hex value on creation and only its digest on resume.
@@ -31,12 +49,21 @@ func DecodePair(phase string, data []byte) (PairDisk, error) {
 	if err != nil || n != len(data) || p[0].Project == p[1].Project || p[0].Proof == p[1].Proof {
 		return PairDisk{}, errLaunch
 	}
-	gen := uint64(2)
-	if phase == PairHTTP {
-		gen += 2
-	} else if phase == PairResume {
-		gen++
-	} else if phase != PairCreate {
+	var gen uint64
+	switch phase {
+	case PairCreate:
+		gen = 2
+	case PairResume:
+		gen = 3
+	case PairHTTP:
+		gen = 4
+	case PairConcurrent:
+		gen = 5
+	case PairStopMain:
+		gen = 6
+	case PairStopTopic:
+		gen = 7
+	default:
 		return PairDisk{}, errLaunch
 	}
 	for i, item := range p {

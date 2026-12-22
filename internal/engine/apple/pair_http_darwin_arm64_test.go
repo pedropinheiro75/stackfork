@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
@@ -71,10 +72,11 @@ func (r *pairedRead) handler(store *recovery.Store, call func(context.Context, r
 	}
 }
 
-func checkPairHTTP(t *testing.T, ctx context.Context, link *relay.Projects, owners probe.PairDisk, store *recovery.Store, pair *[2]preparedInput, ports [2]*forward.Port) {
+func checkPairHTTP(t *testing.T, ctx context.Context, phase string, link *relay.Projects, client *control.Client, owners probe.PairDisk, store *recovery.Store, pair *[2]preparedInput, ports [2]*forward.Port) {
 	t.Helper()
 	var reads [2]pairedRead
 	var routes []proxy.Route
+	var calls [2]pairedStream
 	for i, item := range pair {
 		ready, err := store.Update(item.launch, recovery.Ready)
 		if err != nil {
@@ -88,7 +90,12 @@ func checkPairHTTP(t *testing.T, ctx context.Context, link *relay.Projects, owne
 		if relayRoute(r.route()) != owners.Route(i) {
 			t.Fatal("mismatched application route")
 		}
-		if err := ports[i].Activate(r.route(), r.handler(store, link.Call)); err != nil {
+		call := link.Call
+		if phase != probe.PairHTTP {
+			calls[i] = pairedStream{link: link, ready: make(chan struct{}), release: make(chan struct{})}
+			call = calls[i].read
+		}
+		if err := ports[i].Activate(r.route(), r.handler(store, call)); err != nil {
 			t.Fatal(err)
 		}
 		routes = append(routes, proxy.Route{Hostname: r.host, Target: ports[i].Address()})
@@ -119,37 +126,50 @@ func checkPairHTTP(t *testing.T, ctx context.Context, link *relay.Projects, owne
 	}()
 	transport := &http.Transport{DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
-	get := func(host string, r *pairedRead, want int) {
+	type result struct {
+		status int
+		body   []byte
+		err    error
+	}
+	request := func(host string, r *pairedRead) <-chan result {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, "GET", "http://"+addr.String()+"/"+r.token, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Host = host
-		res, err := transport.RoundTrip(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer res.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
-		if err != nil || res.StatusCode != want || want == 200 && !r.valid(body) {
-			t.Fatal("wrong paired response", host, res.StatusCode, err)
+		out := make(chan result, 1)
+		go func() {
+			res, err := transport.RoundTrip(req)
+			if err != nil {
+				out <- result{err: err}
+				return
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(res.Body, relay.Limit+1))
+			out <- result{res.StatusCode, body, err}
+		}()
+		return out
+	}
+	expect := func(out <-chan result, r *pairedRead, want int) {
+		t.Helper()
+		got := <-out
+		if got.err != nil || got.status != want || want == 200 && !r.valid(got.body) || want != 200 && strings.Contains(string(got.body), r.token) {
+			t.Fatal("wrong paired response", r.host, got.status, got.err)
 		}
 	}
-	get("missing.localhost", &reads[0], 404)
+	expect(request("missing.localhost", &reads[0]), &reads[0], 404)
 	for i := range reads {
-		get(reads[i].host, &reads[1-i], 502)
+		expect(request(reads[i].host, &reads[1-i]), &reads[i], 502)
 	}
 	for i := range reads {
-		r := &reads[i]
-		if r.used.Load() {
+		if reads[i].used.Load() {
 			t.Fatal("wrong request used the relay")
 		}
-		get(r.host, r, 200)
-		if !r.used.Load() {
-			t.Fatal("missing application read")
-		}
-		get(r.host, r, 502)
+	}
+	retire := func(i int) {
+		t.Helper()
+		r := &reads[i]
 		stopped, err := store.Update(r.record, recovery.Stopped)
 		if err != nil {
 			t.Fatal(err)
@@ -159,12 +179,102 @@ func checkPairHTTP(t *testing.T, ctx context.Context, link *relay.Projects, owne
 			t.Fatal(err)
 		}
 		visits := r.visits.Load()
-		get(r.host, r, 502)
+		expect(request(r.host, r), r, 502)
 		if r.visits.Load() != visits {
 			t.Fatal("retired port admitted another request")
 		}
+	}
+	success := func(i int, out <-chan result) {
+		t.Helper()
+		r := &reads[i]
+		expect(out, r, 200)
+		if !r.used.Load() {
+			t.Fatal("missing application read")
+		}
+		expect(request(r.host, r), r, 502)
+		retire(i)
 		t.Log("verified saved value and retired route", r.host)
 	}
+	if phase == probe.PairHTTP {
+		for i := range reads {
+			success(i, request(reads[i].host, &reads[i]))
+		}
+		return
+	}
+
+	var pending [2]<-chan result
+	for i := range reads {
+		pending[i] = request(reads[i].host, &reads[i])
+	}
+	for i := range calls {
+		select {
+		case <-calls[i].ready:
+		case got := <-pending[i]:
+			t.Fatal("early paired response", i, got.status, got.err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	status, err := client.Status(ctx)
+	if err != nil || status.Running != 2 || status.MemoryBytes == 0 {
+		t.Fatal("lost control during paired reads", status, err)
+	}
+	for i := range pending {
+		select {
+		case got := <-pending[i]:
+			t.Fatal("unreleased paired response", i, got.status, got.err)
+		default:
+		}
+	}
+	withdraw := probe.Withdrawn(phase)
+	if withdraw >= 0 {
+		retire(withdraw)
+		expect(pending[withdraw], &reads[withdraw], 502)
+		t.Log("withdrew active read", reads[withdraw].host)
+	}
+	for i := range calls {
+		if i != withdraw {
+			close(calls[i].release)
+		}
+	}
+	for i := range reads {
+		if i != withdraw {
+			success(i, pending[i])
+		}
+	}
+}
+
+// Each stream stays open after the guest acknowledges the application read.
+// The host either retires its port or permits it to finish.
+type pairedStream struct {
+	link           *relay.Projects
+	ready, release chan struct{}
+}
+
+func (p *pairedStream) read(ctx context.Context, route relay.Route, token []byte) ([]byte, error) {
+	var body []byte
+	err := p.link.Exchange(ctx, route, token, func(call context.Context, s *relay.Stream) error {
+		if err := s.Send([]byte("read")); err != nil {
+			return err
+		}
+		close(p.ready)
+		select {
+		case <-call.Done():
+			return call.Err()
+		case <-p.release:
+		}
+		if err := s.Finish(); err != nil {
+			return err
+		}
+		return s.Receive(func(chunk []byte) error {
+			if body != nil {
+				return relay.ErrProtocol
+			}
+			body = chunk
+			return nil
+		})
+	})
+	return body, err
 }
 
 // A late valid reply must not outlive the launch that authorized it.

@@ -101,7 +101,7 @@ func main() {
 	checkout := sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
 	var savedValue os.FileInfo
 	var advanceDisk func()
-	pairedHTTP := string(phase) == probe.PairHTTP
+	pairedHTTP := probe.PairRoutes(string(phase))
 	paired := string(phase) == probe.PairCreate || string(phase) == probe.PairResume || pairedHTTP
 	var owners probe.PairDisk
 	if paired {
@@ -232,7 +232,12 @@ func main() {
 		clear(relayKey[:])
 		check(err)
 		stream = link
-		respond = func(ctx context.Context) error { return servePaired(ctx, link, owners, jobs) }
+		respond = func(ctx context.Context) error {
+			if string(phase) == probe.PairHTTP {
+				return servePaired(ctx, link, owners, jobs)
+			}
+			return serveConcurrent(ctx, link, owners, jobs, probe.Withdrawn(string(phase)))
+		}
 	} else if app != nil {
 		route := launch.Primary
 		if probe.Shared(app.mode) {
