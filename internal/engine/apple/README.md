@@ -127,8 +127,19 @@ The test harness checks each saved snapshot against the checkout, branch,
 source, manifest and fixed API profile before reserving a port. It serves
 the prepared hostname on loopback and refuses the other branch's hostname.
 Each boot must answer its requests and report the prepared project in
-inventory. The CLI prepares the snapshot. The harness owns the VM and
-controls sleep and stop.
+inventory. The harness owns the VM and controls sleep and stop.
+
+On `main`, the same untagged CLI records the API entry and starts a
+separate host proxy with `proxy up --host`. The URL from `open --print`
+must match the prepared hostname and proxy port. Compose discovers the reserved
+loopback port through a private Unix socket. The test supplies one running
+gateway row for the prepared project. It describes the listener that stays
+bound across boots. Only authenticated guest status can release a request.
+After the last stop, the route still returns 502. The test withdraws the
+row, requires Compose to retrieve an empty list during `proxy reload`,
+checks for 404 on the same hostname and runs `proxy down`. The other cases
+use the proxy handler in the test process. This does not change how
+`stackfork up` starts a project.
 
 1. Save sleep and force the guest off with its temporary disk mounted.
 2. Wake on the same disk. Guest init checks the project marker and previous
