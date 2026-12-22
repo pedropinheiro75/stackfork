@@ -101,7 +101,11 @@ func main() {
 	checkout := sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
 	var savedValue os.FileInfo
 	var advanceDisk func()
-	if len(phase) != 0 && !checkout {
+	paired := string(phase) == probe.PairCreate || string(phase) == probe.PairResume
+	var owners probe.PairDisk
+	if paired {
+		owners = pairDisk(string(phase))
+	} else if len(phase) != 0 && !checkout {
 		exerciseDisk(string(phase))
 		projects = recoverProjects(string(phase))
 	} else {
@@ -141,7 +145,7 @@ func main() {
 		}
 	}
 	var application guest.Application
-	if app != nil && app.job != nil {
+	if paired || (app != nil && app.job != nil) {
 		application, e = guest.LoadApplication(context.Background(), os.DirFS("/application"), "/")
 		check(e)
 		check(os.RemoveAll("/application"))
@@ -197,7 +201,13 @@ func main() {
 			panic("missing peer channel")
 		}
 	}
-	companion, forced, restart := exercise(supervisor, budget, string(phase), projects, request, job, peer)
+	var companion, forced *guest.Child
+	var restart func() *guest.Child
+	if paired {
+		companion, forced = exercisePair(supervisor, budget, owners, string(phase) == probe.PairCreate)
+	} else {
+		companion, forced, restart = exercise(supervisor, budget, string(phase), projects, request, job, peer)
+	}
 	if c == nil {
 		c = acceptHost()
 	}
@@ -294,8 +304,8 @@ func main() {
 		check(e)
 	}
 	var previousNS *os.File
-	apiRunning := job != nil
-	peerRunning := peer != nil
+	apiRunning := job != nil || paired
+	peerRunning := peer != nil || paired
 	var retired *transition
 	for {
 		select {
@@ -399,7 +409,7 @@ func main() {
 			_, err := supervisor.Reap(ctx)
 			cancel()
 			check(err)
-			if job != nil && supervisor.Running() != before {
+			if (paired || job != nil) && supervisor.Running() != before {
 				panic("unexpected job exit")
 			}
 		case err := <-result:
@@ -417,7 +427,11 @@ func main() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			check(supervisor.Shutdown(ctx, 100*time.Millisecond))
-			if peer != nil {
+			if paired {
+				if companion.Status.Signal() != syscall.SIGKILL {
+					panic("unexpected paired API exit")
+				}
+			} else if peer != nil {
 				if peerRunning || companion.Status.Signal() != syscall.SIGKILL {
 					panic("peer survived explicit stop")
 				}

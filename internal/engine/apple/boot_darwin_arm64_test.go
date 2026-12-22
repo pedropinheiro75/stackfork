@@ -44,6 +44,16 @@ func boot(t *testing.T, disconnect bool, disk, phase string) {
 }
 
 func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness) {
+	t.Helper()
+	runGuestDisk(t, disconnect, disk, phase, gate, nil)
+}
+
+type pairBoot struct {
+	owners probe.PairDisk
+	stop   func()
+}
+
+func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readiness, paired *pairBoot) {
 	source := os.Getenv("STACKFORK_VM_INPUTS")
 	if source == "" {
 		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
@@ -57,6 +67,18 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 	}
 	must(os.Chmod(private, 0700))
 	entries := []string{"init", "boot-key"}
+	if paired != nil {
+		if gate != nil || disk == "" || disconnect || paired.stop == nil {
+			t.Fatal("invalid disk pair boot")
+		}
+		data, err := binary.Append(nil, binary.BigEndian, paired.owners)
+		must(err)
+		_, err = probe.DecodePair(phase, data)
+		must(err)
+		must(os.WriteFile(filepath.Join(private, "pair"), data, 0600))
+		entries = append(entries, "pair")
+		entries = append(entries, packApplication(t, private)...)
+	}
 	var keys delivery.Keys
 	deliver := disk == "" || gate != nil
 	fileKeyPath := filepath.Join(private, "file-keys")
@@ -313,6 +335,15 @@ func runGuest(t *testing.T, disconnect bool, disk, phase string, gate *readiness
 		gate.awaitInterruption(t, ctx)
 		if _, err := client.Status(ctx); err == nil {
 			t.Fatal("status survived host suspend")
+		}
+	}
+	if paired != nil {
+		paired.stop()
+		// Both jobs must still be alive after the host saves both stops.
+		s, err := client.Status(ctx)
+		must(err)
+		if s.Running != 2 || s.MemoryBytes == 0 {
+			t.Fatal("lost paired jobs before shutdown", s)
 		}
 	}
 	if disconnect || phase == "interrupt" {

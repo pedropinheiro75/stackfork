@@ -26,6 +26,16 @@ func (s *Supervisor) StartCheckoutProbe(budget Budget, ready *os.File, fresh boo
 	return s.startProbe(budget, ready, mode, VolumeA)
 }
 
+// StartSecondCheckoutProbe gives only the paired checkout its own fixed
+// lease on volume B. The job uses the same pinned binary and two pipes.
+func (s *Supervisor) StartSecondCheckoutProbe(budget Budget, ready *os.File, fresh bool) (*Child, *[3]*Probe, error) {
+	mode := "api:resume"
+	if fresh {
+		mode = "api:create"
+	}
+	return s.startProbe(budget, ready, mode, VolumeB)
+}
+
 // StartRestoredProbe allows repeated reads only on the restored checkout.
 func (s *Supervisor) StartRestoredProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
 	return s.startProbe(budget, ready, "api:restore", VolumeA)
