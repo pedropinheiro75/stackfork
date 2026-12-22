@@ -25,25 +25,25 @@ type supervisedRun struct {
 	stdin  *io.PipeWriter
 	stdout *syncBuffer
 	stderr *syncBuffer
-	done   chan int
-	cancel context.CancelFunc
-	state  string
+	done   chan struct{}
+	code   int
 }
 
 func startSupervised(t *testing.T, state string, args ...string) *supervisedRun {
 	t.Helper()
-	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
 	pr, pw := io.Pipe()
-	old := dashboardStdin
-	dashboardStdin = pr
-	t.Cleanup(func() { dashboardStdin = old })
+	legacy := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &supervisedRun{stdin: pw, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1), cancel: cancel, state: state}
+	r := &supervisedRun{stdin: pw, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})}
 	go func() {
-		code, _ := cmdDashboard(ctx, r.stdout, r.stderr, append([]string{"--supervised"}, args...), state, t.TempDir())
-		r.done <- code
+		r.code, _ = runDashboard(ctx, pr, r.stdout, r.stderr, append([]string{"--supervised"}, args...), state, legacy)
+		close(r.done)
 	}()
-	t.Cleanup(func() { cancel(); pw.Close() })
+	t.Cleanup(func() {
+		cancel()
+		pw.Close()
+		r.waitExit(t, 10*time.Second)
+	})
 	return r
 }
 
@@ -109,10 +109,10 @@ func (r *supervisedRun) post(t *testing.T, rl readyJSON, token, body string) *ht
 func (r *supervisedRun) waitExit(t *testing.T, within time.Duration) int {
 	t.Helper()
 	select {
-	case code := <-r.done:
-		return code
+	case <-r.done:
+		return r.code
 	case <-time.After(within):
-		t.Fatalf("command did not exit within %s; stdout=%q", within, r.stdout.String())
+		t.Fatalf("command did not exit within %s", within)
 		return -1
 	}
 }
@@ -143,6 +143,7 @@ func TestStablePortFilesAreIndependent(t *testing.T) {
 }
 
 func TestSupervisedReadyLineAndExitOnStdinEOF(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
 	old := registerDashboardWithProxy
 	calls := 0
 	registerDashboardWithProxy = func(io.Writer, string, string) { calls++ }
@@ -188,7 +189,33 @@ func TestSupervisedReadyLineAndExitOnStdinEOF(t *testing.T) {
 	}
 }
 
+func TestSupervisedIndependentParents(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
+	a := startSupervised(t, t.TempDir())
+	b := startSupervised(t, t.TempDir())
+	a.ready(t)
+	second := b.ready(t)
+	a.stdin.Close()
+	if code := a.waitExit(t, 3*time.Second); code != 0 {
+		t.Fatalf("first dashboard exited with %d", code)
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(second.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second dashboard returned %d", resp.StatusCode)
+	}
+	b.stdin.Close()
+	if code := b.waitExit(t, 3*time.Second); code != 0 {
+		t.Fatalf("second dashboard exited with %d", code)
+	}
+}
+
 func TestSupervisedKeepsItsPortOnTheNextLaunch(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
 	// ponytail: the one-port range is picked from the kernel's ephemeral pool
 	// and can be taken by another process between launches (parallel suites);
 	// a real regression fails every attempt, a lost race only one.
@@ -211,6 +238,8 @@ func TestSupervisedKeepsItsPortOnTheNextLaunch(t *testing.T) {
 		a.waitExit(t, 3*time.Second)
 		b := startSupervised(t, state)
 		second = b.ready(t)
+		b.stdin.Close()
+		b.waitExit(t, 3*time.Second)
 		if second.Port == first.Port && second.Token != first.Token {
 			return
 		}
@@ -219,6 +248,7 @@ func TestSupervisedKeepsItsPortOnTheNextLaunch(t *testing.T) {
 }
 
 func TestSupervisedFallsBackToKernelPortWhenRangeIsTaken(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -312,7 +342,6 @@ func TestSupervisedShutdownWaitsForRunningAction(t *testing.T) {
 		t.Fatal(e.String())
 	}
 	r := startSupervised(t, t.TempDir())
-	t.Setenv("STACKFORK_CONFIG_DIR", cfgDir) // startSupervised gave itself a fresh one
 	rl := r.ready(t)
 
 	body := `{"action":"start","repo":` + strconv.Quote(repo) + `,"path":` + strconv.Quote(repo) + `}`
@@ -356,6 +385,7 @@ func TestSupervisedShutdownWaitsForRunningAction(t *testing.T) {
 // The CLI dashboard's recorded port counts as taken, even while the CLI
 // dashboard is stopped: the next `stackfork dashboard` must find its URL free.
 func TestSupervisedAvoidsTheCLIDashboardsRecordedPort(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
 	probe, err := stablePort(t.TempDir(), "app-port", "dashboard-app", 0) // the app's first choice
 	if err != nil {
 		t.Fatal(err)
