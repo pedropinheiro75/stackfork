@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
@@ -186,4 +187,96 @@ func TestIdlePendingRecoveryMenu(t *testing.T) {
 			t.Fatal("missing or duplicate recovery action", status)
 		}
 	}
+}
+
+func TestIdleTransitionWarnings(t *testing.T) {
+	s := resourcesServer(t)
+	defer s.Close()
+	instances := s.cache.last.Instances
+	for i := range instances {
+		instances[i].IdleMinutes = 30
+		instances[i].WantRunning = true
+	}
+	original := []string{"existing", "untouched"}
+	instances[0].Warnings = original[:1]
+	dir := t.TempDir()
+	instances[0].Project = filepath.Base(dir)
+	g := &idleGateway{s: s}
+	tr := g.traffic(instances[0].Project)
+	attempt := func(wake bool, failure error, want string) {
+		t.Helper()
+		g.transition = func(context.Context, string, bool, time.Time) error { return failure }
+		tr.mu.Lock()
+		f := g.begin(tr, dir, wake)
+		tr.mu.Unlock()
+		<-f.done
+		inv, err := s.cardInventory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := inv.Instances[0].Warnings
+		if len(got) == 0 || got[0] != "existing" || original[1] != "untouched" || len(inv.Instances[1].Warnings) != 0 {
+			t.Fatal("changed cached or unrelated warnings", got)
+		}
+		if want == "" {
+			if len(got) != 1 {
+				t.Fatal("obsolete failure", got)
+			}
+		} else if len(got) != 2 || !strings.Contains(got[1], want) || strings.Contains(got[1], "private") {
+			t.Fatal("missing or unsafe warning", got)
+		}
+	}
+	failure := errors.New("private docker output")
+	attempt(false, state.ErrLocked, "")
+	attempt(false, failure, "sleep failed")
+	attempt(false, nil, "sleep failed") // skipped while busy
+	if err := (state.Idle{Minutes: 30, Containers: []string{"web"}}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	instances[0].Sleeping = true
+	attempt(false, nil, "")
+	attempt(true, failure, "wake failed")
+	instances[0].Sleeping = false
+	// Manual up can clear the reservation without rewriting the manifest.
+	if s.idleWarning(&instances[0]) != "" {
+		t.Fatal("stale warning after manual up")
+	}
+	instances[0].IdlePending = true
+	attempt(true, failure, "wake failed")
+	instances[0].Used = time.Now().Add(time.Minute)
+	if s.idleWarning(&instances[0]) != "" {
+		t.Fatal("stale warning after a manual change")
+	}
+	instances[0].Used = time.Time{}
+	attempt(true, nil, "")
+	instances[0].IdleMinutes = 0
+	attempt(false, failure, "")
+}
+
+func TestIdleGatewayBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, delay := range []time.Duration{59 * time.Second, 76 * time.Second} {
+			g := &idleGateway{transition: func(ctx context.Context, _ string, _ bool, _ time.Time) error {
+				select {
+				case <-time.After(delay):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}}
+			tr := g.traffic("sf-test")
+			start := time.Now()
+			tr.mu.Lock()
+			f := g.begin(tr, "sf-test", true)
+			tr.mu.Unlock()
+			<-f.done
+			if delay < 75*time.Second {
+				if f.err != nil || time.Since(start) != delay {
+					t.Fatal("slow wake cut short", f.err)
+				}
+			} else if f.err != context.DeadlineExceeded || time.Since(start) != 75*time.Second {
+				t.Fatal("gateway deadline", time.Since(start), f.err)
+			}
+		}
+	})
 }

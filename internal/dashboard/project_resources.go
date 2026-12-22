@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
@@ -116,6 +117,9 @@ func (s *Server) cardInventory() (inventory.Inventory, error) {
 	sampler := s.sampler()
 	for i := range inv.Instances {
 		in := &inv.Instances[i]
+		if msg := s.idleWarning(in); msg != "" {
+			in.Warnings = append(slices.Clip(in.Warnings), msg)
+		}
 		if n, ok := sampler.Memory(resourceTargets(*in)); ok && inv.Docker.Reachable {
 			in.Memory = fmt.Sprintf("%d MiB", (n+(1<<20)-1)>>20)
 		}

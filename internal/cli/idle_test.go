@@ -78,6 +78,21 @@ func TestIdleWakeChecksContainerAndIntent(t *testing.T) {
 }
 
 func TestIdleRequiresStableInputs(t *testing.T) {
+	testIdleRefusal(t, "manual start", func(model map[string]any) {
+		model["secrets"] = map[string]any{"sample": map[string]string{"environment": "SF_INPUT"}}
+		model["services"].(map[string]any)["web"].(map[string]any)["secrets"] = []string{"sample"}
+	})
+}
+
+func TestIdleRequiresManualSetup(t *testing.T) {
+	testIdleRefusal(t, "service_completed_successfully", func(model map[string]any) {
+		model["services"].(map[string]any)["web"].(map[string]any)["depends_on"] = map[string]any{
+			"db": map[string]any{"condition": "service_completed_successfully", "required": true},
+		}
+	})
+}
+
+func testIdleRefusal(t *testing.T, reason string, change func(map[string]any)) {
 	_, _, project, flags, log := worktreeFixture(t)
 	dir := filepath.Join(flags[1], project)
 	config := filepath.Join(dir, "compose.json")
@@ -94,8 +109,7 @@ func TestIdleRequiresStableInputs(t *testing.T) {
 	if err := json.Unmarshal(raw, &model); err != nil {
 		t.Fatal(err)
 	}
-	model["secrets"] = map[string]any{"sample": map[string]string{"environment": "SF_INPUT"}}
-	model["services"].(map[string]any)["web"].(map[string]any)["secrets"] = []string{"sample"}
+	change(model)
 	if err := state.WritePrivate(config, model); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +124,7 @@ func TestIdleRequiresStableInputs(t *testing.T) {
 
 	t.Setenv("SF_INPUT", "synthetic-only")
 	_, stderr, code := runCLI(t, append(flags, "--instance", project, "idle", "on")...)
-	if code == 0 || !strings.Contains(stderr, "manual start") || strings.Contains(stderr, "SF_INPUT") || strings.Contains(stderr, "synthetic-only") {
+	if code == 0 || !strings.Contains(stderr, "manual start") || !strings.Contains(stderr, reason) || strings.Contains(stderr, "SF_INPUT") || strings.Contains(stderr, "synthetic-only") {
 		t.Fatalf("expected advice to start manually, got %d %q", code, stderr)
 	}
 	if p, err := state.ReadIdle(dir); err != nil || p.Minutes != 0 {
@@ -136,7 +150,7 @@ func TestIdleRequiresStableInputs(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := lifecycle.IdleTransition(t.Context(), dir, wake, old); err == nil || !strings.Contains(err.Error(), "manual start") {
+		if err := lifecycle.IdleTransition(t.Context(), dir, wake, old); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Fatalf("wake=%v: %v", wake, err)
 		}
 		if got, err := state.ReadIdle(dir); err != nil || !reflect.DeepEqual(p, got) {

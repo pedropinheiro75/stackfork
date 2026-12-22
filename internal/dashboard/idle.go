@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
@@ -41,6 +42,31 @@ type traffic struct {
 	flight *transition
 	hash   string
 	port   int
+}
+
+type idleFailure struct {
+	at   time.Time
+	wake bool
+}
+
+// Keep Docker output out of the card. A manual change to the manifest
+// supersedes any failure from the previous launch.
+func (s *Server) idleWarning(in *inventory.Instance) string {
+	v, ok := s.idleFailures.Load(in.Project)
+	if !ok || in.IdleMinutes == 0 || !in.WantRunning {
+		return ""
+	}
+	failure := v.(idleFailure)
+	if in.Used.After(failure.at) {
+		return ""
+	}
+	if failure.wake {
+		if !in.Sleeping && !in.IdlePending {
+			return ""
+		}
+		return "URL wake failed. Check the services and try Start manually."
+	}
+	return "Auto sleep failed. Check the services and the dashboard log."
 }
 
 type transition struct {
@@ -198,7 +224,23 @@ func (g *idleGateway) begin(t *traffic, dir string, wake bool) *transition {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 		defer cancel()
+		started := time.Now()
 		f.err = g.transition(ctx, dir, wake, last)
+		if g.s != nil && !errors.Is(f.err, state.ErrLocked) && !errors.Is(f.err, runs.ErrBusy) {
+			project := filepath.Base(dir)
+			switch {
+			case f.err != nil:
+				g.s.idleFailures.Store(project, idleFailure{at: started, wake: wake})
+			case wake:
+				g.s.idleFailures.Delete(project)
+			default:
+				// A skipped sleep also returns nil. Clear the warning
+				// only after the stop was confirmed.
+				if p, err := state.ReadIdle(dir); err == nil && p.Sleeping() {
+					g.s.idleFailures.Delete(project)
+				}
+			}
+		}
 		if f.err != nil {
 			log.Printf("idle %s (wake=%t): %v", filepath.Base(dir), wake, f.err)
 		}
