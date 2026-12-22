@@ -745,3 +745,113 @@ func TestSleepingHostInventorySkipsDaemon(t *testing.T) {
 		t.Fatal("ignored wake")
 	}
 }
+
+func TestWakeURLMatchesReload(t *testing.T) {
+	installFakeDocker(t)
+	base, legacy := t.TempDir(), t.TempDir()
+	opts := Options{NewStateBase: base, LegacyStateBase: legacy}
+	root := gitRepo(t, "main")
+	project := "sf-site"
+	writeInstance(t, base, project, root, "main", []string{"web"}, []state.PortAlloc{{Service: "web", Target: 8080, Host: 21111}}, map[string][]int{"web": {8080}})
+	dir := filepath.Join(base, project)
+	path := filepath.Join(dir, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.WantRunning = true
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	proxyDir := filepath.Join(base, "proxy")
+	check(t, os.MkdirAll(proxyDir, 0700))
+	check(t, state.WritePrivate(filepath.Join(proxyDir, "host.json"), struct{}{}))
+	lock := func(path string) func() {
+		l, err := state.AcquireLock(path)
+		check(t, err)
+		return func() { check(t, l.Release()) }
+	}
+	defer lock(filepath.Join(proxyDir, "host.lock"))()
+	check(t, state.WritePrivate(filepath.Join(base, "idle-port"), 51112))
+
+	assert := func(t *testing.T, info state.Manifest, idle state.Idle, want bool) {
+		t.Helper()
+		check(t, state.WritePrivate(path, &info))
+		check(t, idle.Save(dir))
+		inv, err := Collect(opts)
+		check(t, err)
+		if len(inv.Instances) != 1 || !inv.Proxy.Running || inv.Instances[0].State != StateStopped {
+			t.Fatal("expected a stopped stack and running proxy")
+		}
+		item := inv.Instances[0]
+		if item.Sleeping != idle.Sleeping() || item.IdlePending != idle.Pending {
+			t.Fatal("lost recovery state")
+		}
+		routes, err := lifecycle.GatherRoutes(base, legacy, "host")
+		check(t, err)
+		if want {
+			if len(routes) != 1 || routes[0].IdleProject != project || routes[0].Target != "127.0.0.1:51112" || routes[0].Hostname != m.Hostname || item.WakeURL != knowledge.ProxyURL(m.Hostname, false, inv.Proxy.Port) {
+				t.Fatalf("missing wake route or URL: %v %q", routes, item.WakeURL)
+			}
+		} else if len(routes) != 0 || item.WakeURL != "" {
+			t.Fatalf("unavailable wake advertised: routes %v URL %q", routes, item.WakeURL)
+		}
+	}
+	sleep := state.Idle{Minutes: 1, Containers: []string{"id"}}
+	assert(t, *m, sleep, false)
+	defer lock(filepath.Join(base, "watch.lock"))()
+	assert(t, *m, sleep, true)
+	pending := sleep
+	pending.Pending = true
+	assert(t, *m, pending, true)
+	t.Run("malformed confirmation", func(t *testing.T) {
+		// A type error may leave the minutes and IDs in the decoded value.
+		check(t, state.WritePrivate(filepath.Join(dir, "idle.json"), map[string]any{
+			"minutes": 1, "containers": []string{"id"}, "confirmed": "true",
+		}))
+		if _, err := state.ReadIdle(dir); err == nil {
+			t.Fatal("invalid idle record accepted")
+		}
+		inv, err := Collect(opts)
+		check(t, err)
+		routes, err := lifecycle.GatherRoutes(base, legacy, "host")
+		check(t, err)
+		if len(inv.Instances) != 1 || inv.Docker.Deferred || !inv.Docker.Reachable || inv.Instances[0].WakeURL != "" || len(routes) != 0 {
+			t.Fatal("partial idle record used for wake", routes)
+		}
+
+		// A damaged policy cannot authorize wake, but Compose can
+		// independently confirm the normal route of a running service.
+		bin := t.TempDir()
+		const running = `{"ID":"a","Name":"web-1","Service":"web","State":"running","Publishers":[{"Protocol":"tcp","PublishedPort":21111,"TargetPort":8080}]}`
+		testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\nprintf '%s' '"+running+"'\n")
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		routes, err = lifecycle.GatherRoutes(base, legacy, "host")
+		check(t, err)
+		if len(routes) != 1 || routes[0].IdleProject != "" || routes[0].Target != "127.0.0.1:21111" {
+			t.Fatal("lost ordinary running route", routes)
+		}
+	})
+	disabled := sleep
+	disabled.Minutes = 0
+	t.Run("disabled", func(t *testing.T) { assert(t, *m, disabled, false) })
+	for name, change := range map[string]func(*state.Manifest){
+		"manual stop":        func(m *state.Manifest) { m.WantRunning = false; m.Stopped = true },
+		"no intent":          func(m *state.Manifest) { m.WantRunning = false },
+		"conflicting intent": func(m *state.Manifest) { m.Stopped = true },
+		"other project":      func(m *state.Manifest) { m.Project = "sf-other" },
+		"invalid hostname":   func(m *state.Manifest) { m.Hostname = "invalid" },
+		"dashboard":          func(m *state.Manifest) { m.Hostname = "stackfork.localhost" },
+		"host route":         func(m *state.Manifest) { m.Routes = map[string]int{"web": 21111} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			info := *m
+			change(&info)
+			assert(t, info, sleep, false)
+			assert(t, info, pending, false)
+		})
+	}
+}

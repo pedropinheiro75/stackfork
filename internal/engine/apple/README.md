@@ -125,9 +125,7 @@ The service, target and published port must match the
 saved snapshot. An occupied port must fail the reservation. The test
 then uses the same loopback port across all four boots. After shutdown,
 it checks for a live listener and tries the allocator's bind probe.
-It also runs `idle on 1` and
-`idle off` with the recorded API entry and checks the selected port.
-This checks enrollment separately from the guest's sleep cycle.
+The CLI turns off the idle policy after the last stop.
 
 The other single-checkout cases use `prepare --random-ports` on two
 branches of a temporary Git repository, one at a time. The CLI uses a
@@ -160,23 +158,31 @@ project, volume, generation and phase still match. A lookup of the old
 container ID must return 404. `TestDormantView` also checks that a stale
 record or a closed journal returns 503.
 
-The harness maps a confirmed sleep to a temporary idle record in the
-disposable checkout. It removes the record after each observation. The
+For the initial exit checks, the harness maps each confirmed sleep to a
+temporary idle record and removes it after the observation. The
 CLI must report a reachable backend and show `sleeping` for the first
 three exits and `stopped` for the last one. Without a registered wake
 gateway, neither state offers a URL.
 
-Before the fourth boot, the harness registers its loopback listener
-under the private watch lock and records a fresh entry path. With the
-same sleep record still on disk, `list --json` and `open --print` must
-agree on the wake URL without a single connection to the service port.
-The test sends the printed host, port and path through the CLI proxy. The
-token that reserves the next generation must match that path. The API
-must return the last saved value. After manual stop the journal gate
-must refuse the same request with 502 while the port is still active.
-The CLI must then suppress the URL even with the listener registered.
-The harness stands in for the watcher. This test does not enable
-automatic sleep or change the installed CLI.
+Before the fourth boot the test records a fresh entry path. On
+`main`, a registered gateway alone must leave the random-port
+checkout without a wake URL.
+
+On `stable`, the CLI runs `idle on 1` for the prepared API. The test
+supervisor checks the sleeping journal record and mirrors the last
+launch's ID and intent in the temporary state directory. With a stale
+port file and no watch lock, `proxy reload` must leave the hostname
+unrouted. The test then takes the lock and reloads. Only then may
+`list --json` and `open --print` offer the wake URL. Both checks must
+defer Docker and leave the service port untouched.
+
+The first application GET must carry the project header set by the
+proxy. The printed path must reserve the next generation, and the
+API must return the last saved value. Manual stop blocks that path
+at the journal gate before the service port retires. The CLI then
+withholds the URL and a proxy reload must return the route to 404.
+The harness controls guest sleep, wake and stop. It stands in for
+the watcher and does not wait for the idle timer.
 
 The test then withdraws the route. Compose must retrieve an empty list
 during `proxy reload`. The test checks for 404 on the same hostname

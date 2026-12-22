@@ -365,13 +365,7 @@ func Collect(opts Options) (Inventory, error) {
 
 	snap := &psSnapshot{}
 	for _, e := range entries {
-		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap)
-		if (inst.Sleeping || inst.IdlePending) && inv.Proxy.Running && inst.State == StateStopped && lifecycle.GatewayPort(opts.NewStateBase) != 0 {
-			inst.WakeURL = knowledge.ProxyURL(inst.Hostname, false, inv.Proxy.Port)
-			if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {
-				inst.WakeURL += k.Entry.Path
-			}
-		}
+		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap, opts.NewStateBase)
 		inv.Instances = append(inv.Instances, inst)
 	}
 
@@ -407,7 +401,7 @@ func Collect(opts Options) (Inventory, error) {
 
 // buildInstance turns one manifest into an Instance, given the containers
 // (if any) already parsed for its Compose project.
-func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyStatus ProxyStatus, snap *psSnapshot) Instance {
+func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyStatus ProxyStatus, snap *psSnapshot, base string) Instance {
 	project := filepath.Base(filepath.Dir(manifestPath))
 	info, err := state.ReadManifest(manifestPath)
 	if err != nil || info == nil {
@@ -429,9 +423,10 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 	inst.IsMain = inst.RelRoot == "main checkout"
 	inst.SeedOnce, inst.SeedService = info.SeedOnce, info.SeedService
 	inst.WantRunning = info.WantRunning
-	if p, err := state.ReadIdle(filepath.Dir(manifestPath)); err == nil {
-		inst.IdlePending = p.Pending
-		inst.Sleeping, inst.IdleMinutes, inst.Pinned, inst.Protected = p.Sleeping(), p.Minutes, p.Pinned, p.Until > time.Now().Unix()
+	idle, idleErr := state.ReadIdle(filepath.Dir(manifestPath))
+	if idleErr == nil {
+		inst.IdlePending = idle.Pending
+		inst.Sleeping, inst.IdleMinutes, inst.Pinned, inst.Protected = idle.Sleeping(), idle.Minutes, idle.Pinned, idle.Until > time.Now().Unix()
 	}
 	fillSeed(&inst, info, filepath.Dir(manifestPath))
 	inst.LastRun = lastRun(filepath.Dir(manifestPath))
@@ -502,6 +497,13 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 		}
 	}
 
+	if inst.State == StateStopped && proxyStatus.Running && idleErr == nil && idle.Reserved() &&
+		lifecycle.IdleHostname(filepath.Dir(manifestPath), info, idle) != "" && lifecycle.GatewayPort(base) != 0 {
+		inst.WakeURL = knowledge.ProxyURL(hostname, false, proxyStatus.Port)
+		if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {
+			inst.WakeURL += k.Entry.Path
+		}
+	}
 	return inst
 }
 

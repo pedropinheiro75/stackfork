@@ -95,6 +95,7 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 		}
 		var rounds, exits int
 		var active *launchInventory
+		var confirmPhase func(bool)
 		want := "http://" + net.JoinHostPort(routes[0].Hostname, strconv.Itoa(addr.Port))
 		t.Cleanup(func() {
 			if !t.Failed() && (rounds != 4 || exits != rounds || active != nil) {
@@ -127,6 +128,9 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 				active = v
 				gateway.launch.Store(v)
 			}
+			if confirmPhase != nil {
+				confirmPhase(retired)
+			}
 			checkCLIInventory(t, v, gateway, retired, want, execCLI)
 		}
 		// Register the actual loopback port only for the final wake. Keep
@@ -136,15 +140,6 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			if "http://"+g.hostname != want || exits != 3 || printed != "" || gateway.launch.Load() != prior.inventory || g.primaryPort.Address() != target.String() {
 				t.Fatal("unexpected CLI wake")
 			}
-			lock, err := state.TryLock(filepath.Join(base, "watch.lock"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := lock.Release(); err != nil {
-					t.Error(err)
-				}
-			})
 			port := filepath.Join(base, "idle-port")
 			if _, err := os.Lstat(port); !os.IsNotExist(err) {
 				t.Fatal("unexpected existing gateway registration", err)
@@ -160,7 +155,37 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			path := g.probePath()
 			entry(path)
 			defer entry("")
-			url := gateway.checkDormant(t, base, prior, g.launch.store, recovery.Sleeping, want+path, execCLI)
+			if g.idleProject != "" {
+				run("idle", "on", "1")
+				confirmPhase = enrollSleep(t, filepath.Join(base, plan.Project), prior, g, int(target.Port()))
+				// The stale port file alone grants no wake route.
+				run("proxy", "reload")
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				if g.get(ctx, g.hostname, path) != http.StatusNotFound {
+					t.Fatal("stale gateway routed a request")
+				}
+				gateway.checkDormant(t, base, prior, g.launch.store, recovery.Sleeping, "", true, execCLI)
+			}
+			lock, err := state.TryLock(filepath.Join(base, "watch.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := lock.Release(); err != nil {
+					t.Error(err)
+				}
+			})
+			if g.idleProject == "" {
+				// A watcher for another checkout cannot enable a random-port reservation.
+				gateway.checkDormant(t, base, prior, g.launch.store, recovery.Sleeping, "", false, execCLI)
+				if g.visits.Load() != 0 {
+					t.Fatal("unexpected traffic from inventory")
+				}
+				return ""
+			}
+			run("proxy", "reload")
+			url := gateway.checkDormant(t, base, prior, g.launch.store, recovery.Sleeping, want+path, true, execCLI)
 			// The CLI must print the exact prepared authority and path.
 			// Dial the proxy's loopback address without resolving the name.
 			printed = strings.TrimPrefix(url, want)
@@ -174,15 +199,30 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			if active != nil || exits+1 != rounds || g.inventory != gateway.launch.Load() {
 				t.Fatal("unexpected checkout exit")
 			}
-			gateway.checkDormant(t, base, g, g.launch.store, phase, "", execCLI)
+			gateway.checkDormant(t, base, g, g.launch.store, phase, "", false, execCLI)
 			if phase == recovery.Stopped {
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
 				if lifecycle.GatewayPort(base) != int(target.Port()) {
 					t.Fatal("gateway registration lost before manual stop check")
 				}
-				if printed == "" || g.get(ctx, g.hostname, printed) != http.StatusBadGateway {
-					t.Fatal("retired port accepted the previous wake URL")
+				path := printed
+				if confirmPhase == nil {
+					path = g.probePath()
+				}
+				if path == "" || g.get(ctx, g.hostname, path) != http.StatusBadGateway {
+					t.Fatal("retired port accepted a request")
+				}
+				if confirmPhase != nil {
+					// Require a successful empty listing. A failed lookup
+					// also removes the route and would mask a regression.
+					gateway.withdrawn.Store(true)
+					run("proxy", "reload")
+					after, stop := context.WithTimeout(t.Context(), 3*time.Second)
+					defer stop()
+					if !gateway.listedEmpty.Swap(false) || g.get(after, g.hostname, path) != http.StatusNotFound {
+						t.Fatal("manual stop left a wake route")
+					}
 				}
 			}
 			exits++

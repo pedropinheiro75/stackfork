@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `list` and `open` now withhold the wake URL when the proxy would skip the sleeping branch on reload. The dashboard also hides Wake for these branches. If the idle policy is unreadable, the proxy only routes to a running service confirmed by Compose.
+
 - `idle on` now checks for setup jobs that must finish successfully before it saves a sleep policy. If an existing sleeper depends on a successful setup job, start it manually. The dashboard shows failed sleep and wake attempts on the affected branch.
 
 - Auto sleep now checks every selected service before stopping and verifies the same containers after stop and wake. The dashboard keeps checking Docker while a transition is incomplete. After upgrading, start branches that use profiles or a service subset manually once to record that selection.
