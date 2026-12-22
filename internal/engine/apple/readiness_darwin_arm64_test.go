@@ -31,6 +31,7 @@ import (
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
 	checkCLI        inventoryCheck
+	wakePath        string
 	primaryPort     *forward.Port
 	replacement     *readiness
 	hostname, other string
@@ -50,6 +51,7 @@ type readiness struct {
 	loseAPI         bool
 	changed         atomic.Bool
 	mode            byte
+	visits          atomic.Uint32
 	admitted        atomic.Uint32
 	link            *relay.Link
 	pair            *projectPair
@@ -78,6 +80,9 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 		host = firstHost
 	} else if route != g.route {
 		return
+	} else {
+		// Count even a request that arrives before the session opens.
+		g.visits.Add(1)
 	}
 	if c.SetDeadline(deadline) != nil {
 		return
@@ -268,6 +273,9 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 		g.written = strings.TrimPrefix(first, g.path)
 	}
 	if g.readWake {
+		if g.wakePath != "" {
+			first = g.wakePath
+		}
 		go func() { g.results <- g.getValue(ctx, g.hostname, first, g.previous) }()
 	} else if g.mode == probe.UploadClose {
 		go func() { g.results <- g.abortUpload(ctx, path()) }()
@@ -276,6 +284,9 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 	}
 	select {
 	case <-g.wake:
+		if g.wakePath != "" && g.path+g.launch.trigger != g.wakePath {
+			t.Fatal("a different request claimed the wake")
+		}
 		// On a restored disk, wait for the first reply before sending the second probe.
 		if !g.warmProbe {
 			go func() { g.results <- g.getValue(ctx, g.hostname, path(), g.previous) }()
@@ -433,6 +444,7 @@ type inventoryCheck func(view *launchInventory, retired bool)
 type checkoutChecks struct {
 	inventory inventoryCheck
 	afterExit func(*readiness, recovery.Phase)
+	offerWake func(*readiness, *readiness) string
 }
 type publishCheckout func(*testing.T, []proxy.Route) (string, checkoutChecks)
 
@@ -578,8 +590,19 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 				g.startPeer(t, peer, generation == 1)
 			}
 		}
+		if phase == "checkout-wake" && checks.offerWake != nil {
+			_, proxyPort, err := net.SplitHostPort(g.addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A client following the printed URL includes its port in Host.
+			g.hostname = net.JoinHostPort(g.hostname, proxyPort)
+		}
 		if err := port.Activate(g.route, g.serve); err != nil {
 			t.Fatal(err)
+		}
+		if phase == "checkout-wake" && checks.offerWake != nil {
+			g.wakePath = checks.offerWake(prior, g)
 		}
 		if mode == stopPending {
 			g.stopPending(t)

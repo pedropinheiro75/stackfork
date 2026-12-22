@@ -23,7 +23,9 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/dockerapi"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 // Compose discovers the reserved gateway even while the VM is off. The
@@ -62,7 +64,14 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			}
 		}
 		// The API target is outside the list of inferred HTTP ports.
-		run("learn", "record", "entry", "--service", service.Name, "--port", strconv.Itoa(int(service.Target)))
+		entry := func(path string) {
+			args := []string{"learn", "record", "entry", "--service", service.Name, "--port", strconv.Itoa(int(service.Target))}
+			if path != "" {
+				args = append(args, "--path", path)
+			}
+			run(args...)
+		}
+		entry("")
 		t.Cleanup(func() { run("learn", "record", "entry", "--remove") })
 		listener, err := proxy.ListenLoopback(0)
 		if err != nil {
@@ -89,7 +98,7 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 		want := "http://" + net.JoinHostPort(routes[0].Hostname, strconv.Itoa(addr.Port))
 		t.Cleanup(func() {
 			if !t.Failed() && (rounds != 4 || exits != rounds || active != nil) {
-				t.Error("incomplete live and retired CLI inventory checks", rounds)
+				t.Error("incomplete CLI inventory checks", rounds, exits)
 			}
 			gateway.withdrawn.Store(true)
 			run("proxy", "reload")
@@ -120,14 +129,65 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			}
 			checkCLIInventory(t, v, gateway, retired, want, execCLI)
 		}
+		// Register the actual loopback port only for the final wake. Keep
+		// it registered through manual stop to check that stop wins.
+		var printed string
+		offerWake := func(prior, g *readiness) string {
+			if "http://"+g.hostname != want || exits != 3 || printed != "" || gateway.launch.Load() != prior.inventory || g.primaryPort.Address() != target.String() {
+				t.Fatal("unexpected CLI wake")
+			}
+			lock, err := state.TryLock(filepath.Join(base, "watch.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := lock.Release(); err != nil {
+					t.Error(err)
+				}
+			})
+			port := filepath.Join(base, "idle-port")
+			if _, err := os.Lstat(port); !os.IsNotExist(err) {
+				t.Fatal("unexpected existing gateway registration", err)
+			}
+			if err := state.WritePrivate(port, int(target.Port())); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Remove(port); err != nil {
+					t.Error(err)
+				}
+			})
+			path := g.probePath()
+			entry(path)
+			defer entry("")
+			url := gateway.checkDormant(t, base, prior, g.launch.store, recovery.Sleeping, want+path, execCLI)
+			// The CLI must print the exact prepared authority and path.
+			// Dial the proxy's loopback address without resolving the name.
+			printed = strings.TrimPrefix(url, want)
+			if printed != path || g.visits.Load() != 0 {
+				t.Fatal("unexpected traffic before URL wake")
+			}
+			t.Log("CLI offered a wake URL without starting the guest")
+			return printed
+		}
 		afterExit := func(g *readiness, phase recovery.Phase) {
 			if active != nil || exits+1 != rounds || g.inventory != gateway.launch.Load() {
 				t.Fatal("unexpected checkout exit")
 			}
-			checkDormant(t, base, g, phase, gateway, execCLI)
+			gateway.checkDormant(t, base, g, g.launch.store, phase, "", execCLI)
+			if phase == recovery.Stopped {
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				if lifecycle.GatewayPort(base) != int(target.Port()) {
+					t.Fatal("gateway registration lost before manual stop check")
+				}
+				if printed == "" || g.get(ctx, g.hostname, printed) != http.StatusBadGateway {
+					t.Fatal("retired port accepted the previous wake URL")
+				}
+			}
 			exits++
 		}
-		return addr.String(), checkoutChecks{inventory: inventory, afterExit: afterExit}
+		return addr.String(), checkoutChecks{inventory: inventory, afterExit: afterExit, offerWake: offerWake}
 	}
 }
 
