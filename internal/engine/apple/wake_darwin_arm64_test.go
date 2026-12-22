@@ -25,6 +25,7 @@ type launch struct {
 	store     *recovery.Store
 	gate      *wake.Gate
 	expected  recovery.Record
+	trigger   string // Published by closing the wake channel.
 	refused   atomic.Uint32
 	served    atomic.Uint32
 	completed chan error
@@ -153,6 +154,7 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		return
 	}
 	if first {
+		l.trigger = token
 		close(g.wake)
 	}
 	if !serial || first {
@@ -235,8 +237,12 @@ func (g *readiness) checkRetiredLaunch(t *testing.T, ctx context.Context) {
 		t.Fatal("accepted late readiness", err)
 	}
 	// The port is still active. Require refusal by the journal gate.
+	path := g.wakePath
+	if path == "" {
+		path = g.path + strings.Repeat("0", 32)
+	}
 	before := l.refused.Load()
-	if code := g.get(ctx, g.hostname, g.path+strings.Repeat("0", 32)); code != http.StatusBadGateway || l.refused.Load() != before+1 {
+	if code := g.get(ctx, g.hostname, path); code != http.StatusBadGateway || l.refused.Load() != before+1 {
 		t.Fatal("expected refusal by retired gate, got HTTP", code)
 	}
 }

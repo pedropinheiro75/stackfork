@@ -49,7 +49,7 @@ func (d *dormantView) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Only this test writes the disposable checkout. Project its confirmed
 // sleep into the CLI's existing display format during the observation.
-// Leave auto sleep off and never publish a URL that could start the job.
+// Auto sleep stays off. Only a registered gateway can offer a wake URL.
 func projectSleep(t *testing.T, base string, v *launchInventory) func() {
 	t.Helper()
 	dir := filepath.Join(base, v.plan.Project)
@@ -72,7 +72,7 @@ func projectSleep(t *testing.T, base string, v *launchInventory) func() {
 	}
 }
 
-func checkDormant(t *testing.T, base string, g *readiness, phase recovery.Phase, gateway *gatewayView, run func(...string) (string, error)) {
+func (gateway *gatewayView) checkDormant(t *testing.T, base string, g *readiness, store *recovery.Store, phase recovery.Phase, wakeURL string, run func(...string) (string, error)) string {
 	t.Helper()
 	v := g.inventory
 	before := v.observations.Load()
@@ -86,7 +86,7 @@ func checkDormant(t *testing.T, base string, g *readiness, phase recovery.Phase,
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &dormantView{store: g.launch.store, record: want, empty: empty}
+	d := &dormantView{store: store, record: want, empty: empty}
 	if !d.current() {
 		t.Fatal("unconfirmed exit record")
 	}
@@ -108,7 +108,7 @@ func checkDormant(t *testing.T, base string, g *readiness, phase recovery.Phase,
 	}
 	item := inv.Instances[0]
 	if item.Project != v.plan.Project || item.State != inventory.StateStopped ||
-		item.Sleeping != sleeping || item.IdlePending || item.WakeURL != "" {
+		item.Sleeping != sleeping || item.IdlePending || item.WakeURL != wakeURL {
 		t.Fatal("wrong checkout state after VM exit", phase)
 	}
 	if len(item.Services) != 1 || item.Services[0].Name != v.plan.Services[0].Name || item.Services[0].State != inventory.StateStopped {
@@ -124,7 +124,11 @@ func checkDormant(t *testing.T, base string, g *readiness, phase recovery.Phase,
 		t.Fatal("wrong CLI state after VM exit", label, err)
 	}
 	out, err = run("open", "--print")
-	if err == nil || strings.Contains(out, "http://") || !strings.Contains(out, "not running") {
+	if wakeURL != "" {
+		if !sleeping || err != nil || out != wakeURL {
+			t.Fatal("wrong CLI wake URL", err)
+		}
+	} else if err == nil || strings.Contains(out, "http://") || !strings.Contains(out, "not running") {
 		t.Fatal("unexpected URL after exit", err)
 	}
 	if !d.current() || d.lists.Load() != 3 {
@@ -134,7 +138,11 @@ func checkDormant(t *testing.T, base string, g *readiness, phase recovery.Phase,
 	if v.observations.Load() != before {
 		t.Fatal("guest queried after exit")
 	}
+	if wakeURL != "" {
+		return out
+	}
 	t.Log("supervisor reported", label, "after VM exit")
+	return ""
 }
 
 func TestDormantView(t *testing.T) {

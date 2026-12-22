@@ -149,16 +149,27 @@ project, volume, generation and phase still match. A lookup of the old
 container ID must return 404. `TestDormantView` also checks that a stale
 record or a closed journal returns 503.
 
-For these checks only, the harness maps a confirmed sleep to a temporary
-idle record in the disposable checkout. It removes the record before
-the next boot. The CLI must report a reachable backend and show
-`sleeping` for the first three exits and `stopped` for the last one.
-Neither state can provide a URL or start a job. The test does not
-enable automatic sleep or change the installed CLI.
+The harness maps a confirmed sleep to a temporary idle record in the
+disposable checkout. It removes the record after each observation. The
+CLI must report a reachable backend and show `sleeping` for the first
+three exits and `stopped` for the last one. Without a registered wake
+gateway, neither state offers a URL.
 
-After the last stop, the route still returns 502. The test withdraws the
-route, requires Compose to retrieve an empty list during `proxy reload`,
-checks for 404 on the same hostname and runs `proxy down`. The other cases
+Before the fourth boot, the harness registers its loopback listener
+under the private watch lock and records a fresh entry path. With the
+same sleep record still on disk, `list --json` and `open --print` must
+agree on the wake URL without a single connection to the service port.
+The test sends the printed host, port and path through the CLI proxy. The
+token that reserves the next generation must match that path. The API
+must return the last saved value. After manual stop the journal gate
+must refuse the same request with 502 while the port is still active.
+The CLI must then suppress the URL even with the listener registered.
+The harness stands in for the watcher. This test does not enable
+automatic sleep or change the installed CLI.
+
+The test then withdraws the route. Compose must retrieve an empty list
+during `proxy reload`. The test checks for 404 on the same hostname
+and runs `proxy down`. The other cases
 use the proxy handler in the test process. This does not change how
 `stackfork up` starts a project.
 
