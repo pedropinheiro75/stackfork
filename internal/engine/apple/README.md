@@ -27,6 +27,41 @@ The test removes the initramfs as soon as the first status reply arrives.
 A forced termination of the test process can leave its private temporary
 directory behind. This delivery method is suitable for disposable tests only.
 
+## Live Docker handoff
+
+This separate test uses a real local Docker daemon. Use the
+[prepared checkout prerequisites](#prepared-checkouts) and set
+`socket_path` to the absolute path of a local Docker Unix socket serving
+Linux arm64. Run from the repository root with the guest inputs exported.
+
+```sh
+STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
+  go test -race -tags enginevm,enginecli,enginehandoff -count=1 -timeout 10m \
+  -v -run '^TestTrustedHandoff$' ./internal/engine/apple
+```
+
+Expect `recover` and `wrong-owner` to pass. Each gets a temporary checkout,
+a private Docker config and a new project. The test imports a local scratch
+image and creates a network and a named volume. The Docker program uses the
+guest application's Go storage code with an HTTP entry point. The guest
+keeps its original pinned executable and pipe protocol.
+
+The built CLI starts the Docker service. The test writes one value, restarts
+the container and reads it back. After `down` retains the volume, the test
+allows up to 90 seconds for an exclusive bind on the same service port.
+It never retries the write. The guest uses a separate host proxy URL.
+On `recover`, the test supplies the acknowledged value to the first guest
+write, verifies it after forced shutdown, restores a backup and checks the
+guest's later value on a read-only wake. On `wrong-owner`, the project
+check must refuse the transfer before a VM starts.
+
+Both cases prepare Docker again on the same checkout. A new container must
+serve the original value on the original URL from the retained Docker
+volume. The test removes its own containers, volume, network and image.
+The test harness controls the guest and the return to Docker. The CLI
+still uses Docker. It never mounts the Docker volume in the guest or
+copies guest changes back.
+
 ## Prepared checkouts
 
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),

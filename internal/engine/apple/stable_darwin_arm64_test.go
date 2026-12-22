@@ -5,12 +5,14 @@ package apple
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +33,7 @@ const stableHost = "stable.localhost"
 const stablePortEnd = 25999
 
 func stablePlan(root string, source, snapshot []byte, m *state.Manifest) (composeplan.Plan, error) {
-	if checkoutIdentity(root, "main", stableHost, source, snapshot, m) != nil || len(m.Ports) != 1 {
+	if checkoutIdentity(root, "main", stableHost, source, snapshot, m) != nil || len(m.Ports) != 1 || len(m.Routes)+len(m.HostProcs)+len(m.HostPorts) != 0 {
 		return composeplan.Plan{}, composeplan.ErrIdentity
 	}
 	port := m.Ports[0]
@@ -48,7 +50,46 @@ func stablePlan(root string, source, snapshot []byte, m *state.Manifest) (compos
 	return plan, nil
 }
 
-func checkStable(t *testing.T, root, base string, command func(context.Context, ...string) *exec.Cmd) {
+// An explicit handoff carries only a synthetic value for the same
+// prepared service. Docker and the guest never share a disk.
+type valueTransfer struct {
+	project string
+	port    state.PortAlloc
+	value   string
+}
+
+func (v valueTransfer) check(project string, port state.PortAlloc) error {
+	data, err := hex.DecodeString(v.value)
+	if v.project != project || v.port != port || err != nil || len(data) != 16 {
+		return composeplan.ErrIdentity
+	}
+	return nil
+}
+
+func checkValueTransfer(t *testing.T) {
+	port := state.PortAlloc{Host: 21003, Target: 18080, Service: "api"}
+	valid := valueTransfer{project: "sf-test", port: port, value: strings.Repeat("ab", 16)}
+	if err := valid.check(valid.project, port); err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string]func(*valueTransfer){
+		"project": func(v *valueTransfer) { v.project += "-other" },
+		"host":    func(v *valueTransfer) { v.port.Host++ },
+		"target":  func(v *valueTransfer) { v.port.Target++ },
+		"service": func(v *valueTransfer) { v.port.Service = "web" },
+		"short":   func(v *valueTransfer) { v.value = v.value[:30] },
+		"long":    func(v *valueTransfer) { v.value += "ab" },
+		"invalid": func(v *valueTransfer) { v.value = strings.Repeat("z", 32) },
+	} {
+		v := valid
+		edit(&v)
+		if !errors.Is(v.check(valid.project, port), composeplan.ErrIdentity) {
+			t.Error("accepted invalid transfer", name)
+		}
+	}
+}
+
+func checkStable(t *testing.T, root, base string, command func(context.Context, ...string) *exec.Cmd, transfer *valueTransfer) error {
 	run := func(args ...string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -57,6 +98,7 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 			t.Fatal("stable checkout", args[0], err)
 		}
 	}
+	checkValueTransfer(t)
 	run("prepare", "--hostname", stableHost, "-f", "compose.yaml")
 	project, err := identity.ProjectName(root, "main")
 	if err != nil {
@@ -82,6 +124,13 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 		t.Fatal("default prepare rejected", err)
 	}
 	port := m.Ports[0]
+	var initial string
+	if transfer != nil {
+		if err := transfer.check(plan.Project, port); err != nil {
+			return err
+		}
+		initial = transfer.value
+	}
 	if _, err := stablePlan(root, []byte("changed"), snapshot, m); !errors.Is(err, composeplan.ErrIdentity) {
 		t.Fatal("accepted changed source")
 	}
@@ -124,7 +173,7 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 	publish := checkoutProxy(plan, base, command)
 	if !t.Run("recovery", func(t *testing.T) {
 		runProfile(t, probe.Normal, noFault, coldProfile{
-			hostPort: port.Host, plan: plan, hostname: stableHost, other: "topic.localhost", disk: newDisk(t),
+			initialValue: initial, hostPort: port.Host, plan: plan, hostname: stableHost, other: "topic.localhost", disk: newDisk(t),
 			publish: func(t *testing.T, routes []proxy.Route) (string, checkoutChecks) {
 				if len(routes) != 1 || routes[0].Target != want {
 					t.Fatal("wrong reserved service port")
@@ -133,7 +182,7 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 			},
 		})
 	}) {
-		return
+		return errors.New("stable checkout recovery failed")
 	}
 
 	// The exclusive listener also refuses connections in TIME_WAIT.
@@ -150,6 +199,7 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 		t.Fatal("idle policy still active", err)
 	}
 	t.Log("released the prepared service port and verified CLI idle enrollment")
+	return nil
 }
 
 // The disposable supervisor owns this checkout. Only project an exact

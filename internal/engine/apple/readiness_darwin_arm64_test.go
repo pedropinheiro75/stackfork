@@ -271,8 +271,12 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 		return
 	}
 	g.started = time.Now()
-	// Keep the expected value on the host. Each GET carries a fresh token.
+	// Only the first write may carry a value from the Docker trial.
+	// Reads always carry a fresh token, never their expected value.
 	first := path()
+	if g.written != "" {
+		first = g.path + g.written
+	}
 	if !g.readWake {
 		g.written = strings.TrimPrefix(first, g.path)
 	}
@@ -453,6 +457,7 @@ type checkoutChecks struct {
 type publishCheckout func(*testing.T, []proxy.Route) (string, checkoutChecks)
 
 type coldProfile struct {
+	initialValue    string
 	hostPort        int
 	publish         publishCheckout
 	plan            composeplan.Plan
@@ -558,6 +563,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			transport:     transport, addr: addr, wake: make(chan struct{}), accepted: make(chan struct{}), path: "/" + rand.Text() + "/",
 			pending: make(chan struct{}, 2), ready: make(chan struct{}), results: make(chan int, 2),
 		}
+		if phase == "checkout-interrupt" {
+			g.written = profile.initialValue
+		}
 		if g.mode == probe.SharedWake {
 			g.idle = &idleProbe{held: make(chan struct{}), release: make(chan struct{})}
 		}
@@ -566,6 +574,14 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		}
 		if phase != "" && prior != nil {
 			g.previous = prior.written
+			if profile.initialValue != "" {
+				if phase == "checkout-recover" && g.previous != profile.initialValue {
+					t.Fatal("did not recover the Docker write")
+				}
+				if phase == "checkout-wake" && g.previous == profile.initialValue {
+					t.Fatal("guest never replaced the Docker value")
+				}
+			}
 			if len(g.previous) != 32 {
 				t.Fatal("missing previous checkout value")
 			}
