@@ -31,8 +31,8 @@ directory behind. This delivery method is suitable for disposable tests only.
 
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
 Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
-root, run `.harness/check.sh --engine-checkout`. Expect `main`, `topic`
-and `interrupted-write` to pass with four boots each. The `shared-wake`, `stopped-retry`
+root, run `.harness/check.sh --engine-checkout`. Expect `main`, `stable`,
+`topic` and `interrupted-write` to pass with four boots each. The `shared-wake`, `stopped-retry`
 and `in-place-retry` cases use one boot each. The `interrupted-wake` case
 uses two.
 
@@ -118,9 +118,20 @@ on every status call. Neither wake may change the saved files or leave
 a pending write. The ninth boot checks both previous generations on
 disk and reads both values again through the proxy.
 
-The remaining cases run `prepare --random-ports` on two branches of a
-temporary Git repository, one at a time. The CLI uses a private home
-and state directory. Compose renders the pinned API source with Docker
+The `stable` case runs the ordinary `prepare` on the main branch in a
+separate state directory. It limits the port range to 20000 through 25999
+to avoid the desktop app port. It requires exactly one allocation.
+The service, target and published port must match the
+saved snapshot. An occupied port must fail the reservation. The test
+then uses the same loopback port across all four boots. After shutdown,
+it checks for a live listener and tries the allocator's bind probe.
+It also runs `idle on 1` and
+`idle off` with the recorded API entry and checks the selected port.
+This checks enrollment separately from the guest's sleep cycle.
+
+The other single-checkout cases use `prepare --random-ports` on two
+branches of a temporary Git repository, one at a time. The CLI uses a
+private home and state directory. Compose renders the pinned API source with Docker
 pointing at an absent socket. No daemon or image pull is needed.
 
 The test harness checks each saved snapshot against the checkout, branch,
@@ -129,7 +140,7 @@ the prepared hostname on loopback and refuses the other branch's hostname.
 Each boot must answer its requests and report the prepared project in
 inventory. The harness owns the VM and controls sleep and stop.
 
-On `main`, the same untagged CLI records the API entry and starts a
+On `main` and `stable`, the untagged CLI records the API entry and starts a
 separate host proxy with `proxy up --host`. Compose discovers the reserved
 loopback port through a private Unix socket. For that initial discovery,
 the test supplies one gateway row for the listener that stays bound

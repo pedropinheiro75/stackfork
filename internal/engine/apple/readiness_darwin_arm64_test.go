@@ -400,9 +400,9 @@ func (g *readiness) interrupted() bool {
 	return g.mode == probe.InterruptResponse || g.mode == probe.InterruptUpload
 }
 
-func reserve(t *testing.T, service forward.Service) *forward.Port {
+func reserve(t *testing.T, service forward.Service, hostPort int) *forward.Port {
 	t.Helper()
-	port, err := forward.Reserve(service, 0)
+	port, err := forward.Reserve(service, hostPort)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,6 +449,7 @@ type checkoutChecks struct {
 type publishCheckout func(*testing.T, []proxy.Route) (string, checkoutChecks)
 
 type coldProfile struct {
+	hostPort        int
 	publish         publishCheckout
 	plan            composeplan.Plan
 	hostname, other string
@@ -510,11 +511,11 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 	var host session.Host
 	var prior *readiness
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
-	port := reserve(t, service)
+	port := reserve(t, service, profile.hostPort)
 	routes := []proxy.Route{{Hostname: profile.hostname, Target: port.Address()}}
 	var first *forward.Port
 	if probe.Shared(mode) {
-		first = reserve(t, firstService())
+		first = reserve(t, firstService(), 0)
 		routes = append(routes, proxy.Route{Hostname: firstHost, Target: first.Address()})
 	}
 	var addr string

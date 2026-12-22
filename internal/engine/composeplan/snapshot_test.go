@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
+
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 func TestPreparedSnapshot(t *testing.T) {
@@ -62,4 +65,83 @@ func TestPreparedSnapshot(t *testing.T) {
 	}
 	api["mem_limit"] = "68157440"
 	reject(encode(), ErrCapacity)
+}
+
+func TestStableSnapshot(t *testing.T) {
+	root := t.TempDir()
+	model := isolated(t, root, "a")
+	services := model["services"].(object)
+	api := services["api"].(object)
+	ports := api["ports"].([]any)
+	port := ports[0].(object)
+	alloc := state.PortAlloc{Service: "api", Target: 18080, Host: 23456}
+	encode := func() []byte {
+		t.Helper()
+		b, err := json.Marshal(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	reject := func(b []byte, a state.PortAlloc) {
+		t.Helper()
+		p, err := FromStableSnapshot(b, root, "a", one, a)
+		if err == nil || p.Project != "" || p.Services != nil {
+			t.Fatalf("accepted invalid allocation %+v", a)
+		}
+	}
+	reject(encode(), alloc)
+	port["published"] = "23456"
+	data := encode()
+	p, err := FromStableSnapshot(data, root, "a", one, alloc)
+	if err != nil || p.Project != model["name"] || len(p.Services) != 1 || p.Services[0].Target != 18080 || p.Services[0].Budget != one {
+		t.Fatal("failed to plan stable service", err)
+	}
+	if _, err := FromSnapshot(data, root, "a", one); err == nil {
+		t.Fatal("random profile accepted a published port")
+	}
+	if _, err := FromStableSnapshot(data, root, "b", one, alloc); !errors.Is(err, ErrIdentity) {
+		t.Fatal("wrong branch", err)
+	}
+	reject(append(bytes.Clone(data), 'x'), alloc)
+	reject(bytes.Replace(data, []byte(`"published":"23456"`), []byte(`"published":"23456","published":"23456"`), 1), alloc)
+	for _, a := range []state.PortAlloc{
+		{Service: "other", Target: 18080, Host: 23456},
+		{Service: "api", Target: 18081, Host: 23456},
+		{Service: "api", Target: 18080, Host: 23457},
+		{Service: "api", Target: 18080 + 65536, Host: 23456},
+	} {
+		reject(data, a)
+	}
+	for _, host := range []int{-1, 0, 65536} {
+		a := alloc
+		a.Host = host
+		port["published"] = strconv.Itoa(host)
+		reject(encode(), a)
+	}
+	for _, bad := range []any{nil, 23456, "023456", "+23456", "23456-23457", "23456 "} {
+		port["published"] = bad
+		reject(encode(), alloc)
+	}
+	port["published"] = "23456"
+	for k, v := range (object{"host_ip": "0.0.0.0", "protocol": "udp", "mode": "host", "target": 18081}) {
+		old := port[k]
+		port[k] = v
+		reject(encode(), alloc)
+		port[k] = old
+	}
+	api["ports"] = []any{port, port}
+	reject(encode(), alloc)
+	api["ports"] = ports
+	services["other"] = isolated(t, root, "a")["services"].(object)["api"]
+	double := one
+	double.CPU *= 2
+	double.Memory *= 2
+	double.Tasks *= 2
+	if _, err := FromStableSnapshot(encode(), root, "a", double, alloc); !errors.Is(err, ErrUnsupported) {
+		t.Fatal("accepted an extra random-port service", err)
+	}
+	delete(services, "other")
+	api["privileged"] = true
+	reject(encode(), alloc)
 }
