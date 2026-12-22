@@ -178,6 +178,20 @@ func proxyRoutes(base, legacy, mode string) ([]proxy.Route, error) {
 	return routes, err
 }
 
+// IdleHostname returns the hostname the proxy can route through a
+// registered idle gateway. A reservation alone does not authorize wake.
+func IdleHostname(dir string, info *state.Manifest, idle state.Idle) string {
+	if idle.Minutes <= 0 || !info.WantRunning || info.Stopped || info.Project != filepath.Base(dir) ||
+		!identity.InstancePattern.MatchString(info.Project) || len(info.HostProcs)+len(info.Routes) != 0 {
+		return ""
+	}
+	host, err := identity.BrowserHostname(info.Project, info.Hostname)
+	if err != nil || host == identity.ReservedHostname {
+		return ""
+	}
+	return host
+}
+
 // GatherRoutes builds the proxy's full route table from every manifest in
 // both state directories (task 9.2: "all RUNNING instances' manifests (both
 // state dirs)"). A manifest that fails to resolve to a route (invalid
@@ -201,13 +215,16 @@ func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, er
 				continue
 			}
 			dir := filepath.Dir(m)
-			idle, _ := state.ReadIdle(dir)
-			enrolled := gateway != 0 && idle.Minutes > 0 && info.WantRunning && info.Project == filepath.Base(dir) && identity.InstancePattern.MatchString(info.Project) && len(info.HostProcs)+len(info.Routes) == 0
-			if idle.Reserved() && !enrolled {
-				continue
+			idle, err := state.ReadIdle(dir)
+			if err != nil {
+				// Ignore partial fields. Only a running service confirmed
+				// by Compose can supply a route without a valid policy.
+				idle = state.Idle{}
 			}
-			if enrolled && idle.Reserved() {
-				if hostname, err := identity.BrowserHostname(info.Project, info.Hostname); err == nil {
+			hostname := IdleHostname(dir, info, idle)
+			enrolled := gateway != 0 && hostname != ""
+			if idle.Reserved() {
+				if enrolled {
 					routes = append(routes, proxy.Route{Hostname: hostname, Target: proxy.HostTarget(mode, gateway), IdleProject: info.Project})
 				}
 				continue

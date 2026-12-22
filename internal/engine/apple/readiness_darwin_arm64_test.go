@@ -32,6 +32,7 @@ import (
 type readiness struct {
 	checkCLI        inventoryCheck
 	wakePath        string
+	idleProject     string
 	primaryPort     *forward.Port
 	replacement     *readiness
 	hostname, other string
@@ -101,6 +102,9 @@ func (g *readiness) serve(ctx context.Context, route forward.Route, c net.Conn) 
 			return
 		}
 	} else if r.Method != "GET" || r.Body != http.NoBody {
+		return
+	}
+	if g.idleProject != "" && r.Header.Get("X-Stackfork-Project") != g.idleProject {
 		return
 	}
 	if r.Host != host || !strings.HasPrefix(r.RequestURI, g.path) {
@@ -598,6 +602,9 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			}
 			// A client following the printed URL includes its port in Host.
 			g.hostname = net.JoinHostPort(g.hostname, proxyPort)
+			if profile.hostPort != 0 {
+				g.idleProject = profile.plan.Project
+			}
 		}
 		if err := port.Activate(g.route, g.serve); err != nil {
 			t.Fatal(err)

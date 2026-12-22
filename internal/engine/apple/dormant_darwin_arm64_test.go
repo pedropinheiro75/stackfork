@@ -49,7 +49,7 @@ func (d *dormantView) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Only this test writes the disposable checkout. Project its confirmed
 // sleep into the CLI's existing display format during the observation.
-// Auto sleep stays off. Only a registered gateway can offer a wake URL.
+// This display-only record has no wake permission, even with a watcher.
 func projectSleep(t *testing.T, base string, v *launchInventory) func() {
 	t.Helper()
 	dir := filepath.Join(base, v.plan.Project)
@@ -72,7 +72,7 @@ func projectSleep(t *testing.T, base string, v *launchInventory) func() {
 	}
 }
 
-func (gateway *gatewayView) checkDormant(t *testing.T, base string, g *readiness, store *recovery.Store, phase recovery.Phase, wakeURL string, run func(...string) (string, error)) string {
+func (gateway *gatewayView) checkDormant(t *testing.T, base string, g *readiness, store *recovery.Store, phase recovery.Phase, wakeURL string, deferred bool, run func(...string) (string, error)) string {
 	t.Helper()
 	v := g.inventory
 	before := v.observations.Load()
@@ -90,7 +90,7 @@ func (gateway *gatewayView) checkDormant(t *testing.T, base string, g *readiness
 	if !d.current() {
 		t.Fatal("unconfirmed exit record")
 	}
-	if sleeping {
+	if sleeping && !deferred {
 		clear := projectSleep(t, base, v)
 		defer clear()
 	}
@@ -103,7 +103,7 @@ func (gateway *gatewayView) checkDormant(t *testing.T, base string, g *readiness
 	if err != nil || json.Unmarshal([]byte(out), &inv) != nil || len(inv.Instances) != 1 {
 		t.Fatal("missing inventory after VM exit", err)
 	}
-	if !inv.Proxy.Running || !inv.Docker.Reachable || inv.Docker.Deferred || inv.Docker.Error != "" {
+	if !inv.Proxy.Running || inv.Docker.Reachable == deferred || inv.Docker.Deferred != deferred || inv.Docker.Error != "" {
 		t.Fatal("supervisor unreachable after VM exit")
 	}
 	item := inv.Instances[0]
@@ -131,8 +131,12 @@ func (gateway *gatewayView) checkDormant(t *testing.T, base string, g *readiness
 	} else if err == nil || strings.Contains(out, "http://") || !strings.Contains(out, "not running") {
 		t.Fatal("unexpected URL after exit", err)
 	}
-	if !d.current() || d.lists.Load() != 3 {
-		t.Fatal("expected three supervisor reads and unchanged intent", d.lists.Load())
+	reads := uint32(3)
+	if deferred {
+		reads = 0
+	}
+	if !d.current() || d.lists.Load() != reads {
+		t.Fatal("unexpected supervisor reads or changed intent", d.lists.Load())
 	}
 	v.checkRetired(t, t.Context())
 	if v.observations.Load() != before {
