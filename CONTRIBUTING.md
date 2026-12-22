@@ -122,6 +122,12 @@ default offline suite separately. Missing or skipped cases fail the check.
   It prepares two temporary branches with the built CLI and checks guest
   recovery through each branch's loopback URL.
 
+The separate [live Docker handoff](internal/engine/apple/README.md#live-docker-handoff)
+requires an explicit local Docker socket on an Apple silicon Mac. It checks
+the same checkout and saved value across a Docker restart, a disposable
+guest trial and a return to the original Docker volume. None of the three
+engine checks above runs it.
+
 The live check needs a running local Docker daemon. It covers the dashboard
 proxy and idle wake through both Caddy and the host proxy. The host case
 also kills and restarts its own supervised dashboard process. It checks

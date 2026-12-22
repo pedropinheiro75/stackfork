@@ -53,7 +53,20 @@ func checkoutPlan(root, branch, host string, source, snapshot []byte, m *state.M
 	return plan, nil
 }
 
-func TestPreparedCheckouts(t *testing.T) {
+type checkoutFixture struct {
+	dir, root, cli string
+	command        checkoutCommand
+	runIn          func(*testing.T, string, string, ...string)
+}
+
+func (f checkoutFixture) stableCommand(ctx context.Context, args ...string) *exec.Cmd {
+	args = append([]string{"--state-dir", filepath.Join(f.dir, "stable"), "--legacy-state-dir", filepath.Join(f.dir, "stable-legacy")}, args...)
+	cmd := f.command(ctx, f.root, filepath.Dir(f.cli), f.cli, args...)
+	cmd.Env = append(cmd.Env, "STACKFORK_PORT_RANGE_END="+strconv.Itoa(stablePortEnd))
+	return cmd
+}
+
+func newCheckout(t *testing.T) checkoutFixture {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +132,14 @@ func TestPreparedCheckouts(t *testing.T) {
 	run("/usr/bin/git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "Add API fixture")
 	run("/usr/bin/git", "branch", "topic")
 	run(cli, "--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "legacy"), "learn")
+	return checkoutFixture{dir, root, cli, command, runIn}
+}
+
+func TestPreparedCheckouts(t *testing.T) {
+	f := newCheckout(t)
+	dir, root, cli, command, runIn := f.dir, f.root, f.cli, f.command, f.runIn
+	bin, base := filepath.Dir(cli), filepath.Join(dir, "state")
+	run := func(name string, args ...string) { t.Helper(); runIn(t, root, name, args...) }
 	branches := []string{"main", "topic"}
 	t.Run("paired", func(t *testing.T) {
 		checkPair(t, dir, root, cli, runIn, command, false)
@@ -128,11 +149,9 @@ func TestPreparedCheckouts(t *testing.T) {
 	})
 	t.Run("stable", func(t *testing.T) {
 		stable := filepath.Join(dir, "stable")
-		checkStable(t, root, stable, func(ctx context.Context, args ...string) *exec.Cmd {
-			cmd := command(ctx, root, bin, cli, append([]string{"--state-dir", stable, "--legacy-state-dir", filepath.Join(dir, "stable-legacy")}, args...)...)
-			cmd.Env = append(cmd.Env, "STACKFORK_PORT_RANGE_END="+strconv.Itoa(stablePortEnd))
-			return cmd
-		})
+		if err := checkStable(t, root, stable, f.stableCommand, nil); err != nil {
+			t.Fatal(err)
+		}
 	})
 	var previous []byte
 	for i, branch := range branches {
@@ -163,13 +182,13 @@ func TestPreparedCheckouts(t *testing.T) {
 		if _, err := checkoutPlan(root, branch, host, []byte("changed"), snapshot, m); !errors.Is(err, composeplan.ErrIdentity) {
 			t.Fatal("accepted changed source")
 		}
-		if _, err := checkoutPlan(root, branch, host, source, append(bytes.Clone(snapshot), ' '), m); !errors.Is(err, composeplan.ErrIdentity) {
+		if _, err := checkoutPlan(root, branch, host, current, append(bytes.Clone(snapshot), ' '), m); !errors.Is(err, composeplan.ErrIdentity) {
 			t.Fatal("accepted stale snapshot")
 		}
 		if previous != nil {
 			swapped := *m
 			swapped.ConfigSHA256 = digest(previous)
-			if _, err := checkoutPlan(root, branch, host, source, previous, &swapped); !errors.Is(err, composeplan.ErrIdentity) {
+			if _, err := checkoutPlan(root, branch, host, current, previous, &swapped); !errors.Is(err, composeplan.ErrIdentity) {
 				t.Fatal("accepted the other branch's snapshot")
 			}
 		}
