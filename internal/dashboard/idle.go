@@ -29,6 +29,7 @@ import (
 type idleGateway struct {
 	s          *Server
 	server     *http.Server
+	withdraw   func()
 	projects   sync.Map
 	started    time.Time
 	probe      string
@@ -87,14 +88,26 @@ func (s *Server) startIdleGateway() *idleGateway {
 		return nil
 	}
 	token, err := randomToken()
-	if err != nil || state.WritePrivate(filepath.Join(s.NewStateBase, "idle-port"), ln.Addr().(*net.TCPAddr).Port) != nil {
+	if err != nil {
+		ln.Close()
+		log.Print("cannot create idle probe")
+		return nil
+	}
+	release, err := lifecycle.RegisterGateway(s.NewStateBase, ln.Addr().(*net.TCPAddr).Port)
+	if err != nil {
 		ln.Close()
 		log.Print("cannot register idle listener")
 		return nil
 	}
 	g := &idleGateway{s: s, started: time.Now(), probe: token, transition: lifecycle.IdleTransition}
+	g.withdraw = func() {
+		if err := release(); err != nil {
+			log.Printf("withdraw idle listener: %v", err)
+		}
+	}
 	g.server = &http.Server{Handler: g, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	go func() {
+		defer g.withdraw()
 		if err := g.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("idle listener: %v", err)
 		}
@@ -112,7 +125,7 @@ func (g *idleGateway) refresh() {
 }
 
 func (g *idleGateway) close() {
-	os.Remove(filepath.Join(g.s.NewStateBase, "idle-port"))
+	g.withdraw()
 	g.refresh()
 	g.server.Close()
 }

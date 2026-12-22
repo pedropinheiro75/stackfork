@@ -147,11 +147,6 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			if err := state.WritePrivate(port, int(target.Port())); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() {
-				if err := os.Remove(port); err != nil {
-					t.Error(err)
-				}
-			})
 			path := g.probePath()
 			entry(path)
 			defer entry("")
@@ -173,6 +168,18 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			}
 			t.Cleanup(func() {
 				if err := lock.Release(); err != nil {
+					t.Error(err)
+				}
+			})
+			if lifecycle.GatewayPort(base) != 0 {
+				t.Fatal("revived stale gateway on election")
+			}
+			withdraw, err := lifecycle.RegisterGateway(base, int(target.Port()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := withdraw(); err != nil {
 					t.Error(err)
 				}
 			})

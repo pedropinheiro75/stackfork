@@ -5,7 +5,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- After a dashboard restart, `list`, `open` and the dashboard wait for the host proxy to confirm the new route before showing a wake link. This avoids a 502 from the previous route.
+- After a crash, `list`, `open` and the dashboard hide wake links until the replacement dashboard registers its listener and the host proxy confirms the route. Restart the dashboard after upgrading to restore wake links.
 
 - `list` and `open` now withhold the wake URL when the proxy would skip the sleeping branch on reload. The dashboard also hides Wake for these branches. If the idle policy is unreadable, the proxy only routes to a running service confirmed by Compose.
 

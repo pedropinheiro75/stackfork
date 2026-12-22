@@ -177,7 +177,18 @@ func renderVersion(t *testing.T, i inventory.Instance) string {
 // Each outcome shows the right card pieces, and app.js renders the same card.
 func TestVersionCardLastRunTemplateAndScriptAgree(t *testing.T) {
 	var insts []inventory.Instance
+	// The cases are built at package init. Earlier tests can take minutes.
+	// Give both renderers the same five-minute-old runs and keep each duration.
+	start := time.Now().Add(-5 * time.Minute)
 	for _, c := range runCardCases {
+		if r := c.inst.LastRun; r != nil {
+			run := *r
+			run.StartedAt = start
+			if !r.EndedAt.IsZero() {
+				run.EndedAt = start.Add(r.EndedAt.Sub(r.StartedAt))
+			}
+			c.inst.LastRun = &run
+		}
 		insts = append(insts, c.inst)
 		got := renderVersion(t, c.inst)
 		for _, w := range c.want {
@@ -210,7 +221,7 @@ func TestVersionCardLastRunTemplateAndScriptAgree(t *testing.T) {
 		t.Fatalf("%v %s", err, raw)
 	}
 	for i, c := range runCardCases {
-		a, b := normalizeCard(renderVersion(t, c.inst)), normalizeCard(js[i])
+		a, b := normalizeCard(renderVersion(t, insts[i])), normalizeCard(js[i])
 		if a != b {
 			t.Errorf("%s: template and app.js differ\ntemplate: %s\napp.js:   %s", c.name, a, b)
 		}
