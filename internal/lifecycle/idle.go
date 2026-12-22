@@ -52,7 +52,7 @@ func ConfigureIdle(dir, op string, minutes int) error {
 			if _, err := IdlePort(dir, m); err != nil {
 				return err
 			}
-			if err := checkIdlePolicy(dir); err != nil {
+			if err := checkIdlePolicy(dir, m); err != nil {
 				return err
 			}
 			p.Minutes = minutes
@@ -68,7 +68,7 @@ func ConfigureIdle(dir, op string, minutes int) error {
 	return p.Save(dir)
 }
 
-func checkIdlePolicy(dir string) error {
+func checkIdlePolicy(dir string, m *state.Manifest) error {
 	data, err := os.ReadFile(filepath.Join(dir, "compose.json"))
 	if err != nil {
 		return err
@@ -77,7 +77,10 @@ func checkIdlePolicy(dir string) error {
 	if err := json.Unmarshal(data, &model); err != nil {
 		return errors.New("cannot check auto sleep requirements")
 	}
-	return compose.CheckIdlePolicy(model)
+	if err := compose.CheckIdlePolicy(model); err != nil {
+		return err
+	}
+	return checkIdleServices(model, m, nil)
 }
 
 // IdlePort allows only an existing stable Compose mapping. Host processes
@@ -174,7 +177,7 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		return errors.New("prepared inputs changed, start manually")
 	}
 	// A new prepare can change the inputs of an enrolled environment.
-	if err := checkIdlePolicy(dir); err != nil {
+	if err := checkIdlePolicy(dir, m); err != nil {
 		return err
 	}
 	port, err := IdlePort(dir, m)

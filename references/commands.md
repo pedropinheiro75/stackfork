@@ -297,8 +297,17 @@ To return to manual starts, use **Start manually** on a sleeping branch and run
 run `stackfork idle on` again.
 Stackfork skips a stop if it cannot confirm the route, branch or container state.
 It checks the services and profiles selected by the last whole-stack start,
-including required dependencies. A setup job that must finish successfully
-requires a manual start. URL wake cannot safely repeat it.
+including required dependencies. If a selected service depends on a setup job
+with `service_completed_successfully`, `idle on` refuses the change and keeps
+the current policy. Use a manual start for that selection. An optional
+dependency confined to an inactive profile does not block enrollment.
+Naming a service explicitly enables its profiles only if the current
+selection does not already include it.
+
+The dashboard that manages sleep shows a warning on the branch card after a
+failed sleep or wake. Check its log for details. A successful retry clears
+the warning. Restarting the dashboard clears these notices and keeps the
+saved sleep records.
 
 After upgrading, start a branch manually once if its previous start used
 profiles or a subset of services. Older records lack that selection.

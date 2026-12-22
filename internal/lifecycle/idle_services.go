@@ -13,23 +13,53 @@ import (
 // to return. An explicit mode starts only its targets and their dependencies.
 func idleSelection(dir string, m *state.Manifest, actual map[string]string) bool {
 	model, _ := snapshotModel(dir).(map[string]any)
+	return len(actual) > 0 && checkIdleServices(model, m, actual) == nil
+}
+
+func activeForIdle(service map[string]any, enabled []string) bool {
+	profiles, _ := service["profiles"].([]any)
+	if len(profiles) == 0 || slices.Contains(enabled, "*") {
+		return true
+	}
+	for _, profile := range profiles {
+		if name, ok := profile.(string); ok && slices.Contains(enabled, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// Enrollment has no container IDs. At transition time also require every
+// selected service to be present and refuse any unexpected containers.
+func checkIdleServices(model map[string]any, m *state.Manifest, actual map[string]string) error {
+	invalid := errors.New("cannot verify the selected services for auto sleep")
 	services, _ := model["services"].(map[string]any)
 	queue := slices.Clone(m.UpServices)
+	// Compose enables the profiles of an explicit target only when
+	// the selected profiles do not already enable that target.
+	enabled := slices.Clone(m.UpProfiles)
+	for _, name := range queue {
+		target, _ := services[name].(map[string]any)
+		if activeForIdle(target, m.UpProfiles) {
+			continue
+		}
+		profiles, _ := target["profiles"].([]any)
+		for _, profile := range profiles {
+			if value, ok := profile.(string); ok {
+				enabled = append(enabled, value)
+			}
+		}
+	}
 	if len(queue) == 0 {
 		for name, raw := range services {
 			service, _ := raw.(map[string]any)
-			profiles, _ := service["profiles"].([]any)
-			active := len(profiles) == 0 || slices.Contains(m.UpProfiles, "*")
-			for _, profile := range profiles {
-				name, _ := profile.(string)
-				active = active || slices.Contains(m.UpProfiles, name)
-			}
-			if active {
+			if activeForIdle(service, enabled) {
 				queue = append(queue, name)
 			}
 		}
 	}
 	seen := make(map[string]bool)
+	var completed []string
 	for len(queue) > 0 {
 		name := queue[0]
 		queue = queue[1:]
@@ -37,24 +67,39 @@ func idleSelection(dir string, m *state.Manifest, actual map[string]string) bool
 			continue
 		}
 		service, ok := services[name].(map[string]any)
-		if !ok || actual[name] == "" {
-			return false
+		if !ok || actual != nil && actual[name] == "" {
+			return invalid
 		}
 		seen[name] = true
-		// A URL wake must never replay a completed setup job.
 		deps, _ := service["depends_on"].(map[string]any)
 		for _, dep := range dependsOn(service["depends_on"]) {
 			edge, _ := deps[dep].(map[string]any)
-			if edge["required"] == false && actual[dep] == "" {
-				continue
-			}
 			if edge["condition"] == "service_completed_successfully" {
-				return false
+				completed = append(completed, dep)
+			}
+			if edge["required"] == false {
+				if actual != nil && actual[dep] == "" {
+					continue
+				}
+				target, _ := services[dep].(map[string]any)
+				if actual == nil && (target == nil || !activeForIdle(target, enabled)) {
+					continue
+				}
 			}
 			queue = append(queue, dep)
 		}
 	}
-	return len(seen) > 0 && len(seen) == len(actual)
+	// An optional dependency in an inactive profile can still be selected
+	// explicitly or required by another service.
+	for _, dep := range completed {
+		if seen[dep] {
+			return errors.New("setup jobs with service_completed_successfully require a manual start. Leave auto sleep off for this selection")
+		}
+	}
+	if len(seen) == 0 || actual != nil && len(seen) != len(actual) {
+		return invalid
+	}
+	return nil
 }
 
 func sameState(rows []compose.StatusRow, expected map[string]string, want string) bool {

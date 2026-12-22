@@ -113,12 +113,13 @@ type Server struct {
 	// Live backs the Live switch and the live state on the page; nil hides it.
 	Live *LiveOps
 
-	mux      http.Handler
-	cache    *inventoryCache
-	disk     diskState
-	repos    reposState
-	configMu sync.Mutex
-	secrets  secretsState
+	mux          http.Handler
+	cache        *inventoryCache
+	idleFailures sync.Map // project to idleFailure, local to the watching dashboard
+	disk         diskState
+	repos        reposState
+	configMu     sync.Mutex
+	secrets      secretsState
 
 	// actionMu serializes actions per project (design.md D4: "one at a
 	// time per instance"); a project already running an action gets 409.

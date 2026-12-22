@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `idle on` now checks for setup jobs that must finish successfully before it saves a sleep policy. If an existing sleeper depends on a successful setup job, start it manually. The dashboard shows failed sleep and wake attempts on the affected branch.
+
 - Auto sleep now checks every selected service before stopping and verifies the same containers after stop and wake. The dashboard keeps checking Docker while a transition is incomplete. After upgrading, start branches that use profiles or a service subset manually once to record that selection.
 
 - Try a local Go proxy with `stackfork proxy up --host`. When every branch sleeps, the dashboard shows **Docker idle** and skips automatic container checks. Stop the proxy and use `stackfork proxy up --caddy` to return to Caddy.
