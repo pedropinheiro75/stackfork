@@ -408,12 +408,18 @@ func (g *readiness) interrupted() bool {
 	return g.mode == probe.InterruptResponse || g.mode == probe.InterruptUpload
 }
 
-func reserve(t *testing.T, service forward.Service, hostPort int) *forward.Port {
+func reserve(t *testing.T, service forward.Service) *forward.Port {
 	t.Helper()
-	port, err := forward.Reserve(service, hostPort)
+	port, err := forward.Reserve(service, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	releasePort(t, port)
+	return port
+}
+
+func releasePort(t *testing.T, port *forward.Port) {
+	t.Helper()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -421,7 +427,6 @@ func reserve(t *testing.T, service forward.Service, hostPort int) *forward.Port 
 			t.Error(err)
 		}
 	})
-	return port
 }
 
 type firstBootFault byte
@@ -458,7 +463,7 @@ type publishCheckout func(*testing.T, []proxy.Route) (string, checkoutChecks)
 
 type coldProfile struct {
 	initialValue    string
-	hostPort        int
+	reserved        *forward.Port
 	publish         publishCheckout
 	plan            composeplan.Plan
 	hostname, other string
@@ -520,11 +525,14 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 	var host session.Host
 	var prior *readiness
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
-	port := reserve(t, service, profile.hostPort)
+	port := profile.reserved
+	if port == nil {
+		port = reserve(t, service)
+	}
 	routes := []proxy.Route{{Hostname: profile.hostname, Target: port.Address()}}
 	var first *forward.Port
 	if probe.Shared(mode) {
-		first = reserve(t, firstService(), 0)
+		first = reserve(t, firstService())
 		routes = append(routes, proxy.Route{Hostname: firstHost, Target: first.Address()})
 	}
 	var addr string
@@ -618,7 +626,7 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			}
 			// A client following the printed URL includes its port in Host.
 			g.hostname = net.JoinHostPort(g.hostname, proxyPort)
-			if profile.hostPort != 0 {
+			if profile.reserved != nil {
 				g.idleProject = profile.plan.Project
 			}
 		}

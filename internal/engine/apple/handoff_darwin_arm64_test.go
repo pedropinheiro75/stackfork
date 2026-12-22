@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -178,9 +177,6 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, refuse bool) {
 	}
 	// Finish all guest cleanups before attempting the explicit Docker return.
 	t.Run("guest", func(t *testing.T) {
-		if !refuse {
-			waitForRelease(t, port.Host)
-		}
 		err := checkStable(t, c.root, base, c.stableCommand, &transfer)
 		if refuse {
 			if !errors.Is(err, composeplan.ErrIdentity) {
@@ -225,26 +221,6 @@ func (c liveCheckout) prepareDocker(t *testing.T, base, source string) state.Por
 		t.Fatal("unexpected prepared Docker service")
 	}
 	return p
-}
-
-// The previous listener can leave connections in TIME_WAIT on macOS.
-// Retry only a failed exclusive bind, never an application request.
-func waitForRelease(t *testing.T, port int) {
-	start := time.Now()
-	for {
-		ln, err := proxy.ListenLoopback(port)
-		if err == nil {
-			if err := ln.Close(); err != nil {
-				t.Fatal(err)
-			}
-			t.Log("exclusive bind after Docker stop", time.Since(start))
-			return
-		}
-		if !errors.Is(err, syscall.EADDRINUSE) || time.Since(start) > 90*time.Second {
-			t.Fatal(err)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
 }
 
 func valueRequest(t *testing.T, url, method, body string, status int, want string) string {
