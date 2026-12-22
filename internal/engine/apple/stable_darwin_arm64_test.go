@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,28 +153,51 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 			t.Fatal("accepted an inconsistent allocation")
 		}
 	}
-	// An occupied port must stop this launch before the proxy or VM starts.
-	held, err := proxy.ListenLoopback(port.Host)
-	if err != nil {
-		t.Fatal(err)
+	// This fixture uses a fresh, single-worktree repository. A change
+	// to the branch or prepared inputs invalidates the handoff.
+	current := func() error {
+		got, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+		if err != nil || !reflect.DeepEqual(got, m) {
+			return composeplan.ErrIdentity
+		}
+		for name, want := range map[string][]byte{
+			filepath.Join(root, ".git", "HEAD"): []byte("ref: refs/heads/main\n"),
+			filepath.Join(root, "compose.yaml"): source,
+			filepath.Join(dir, "compose.json"):  snapshot,
+		} {
+			data, err := os.ReadFile(name)
+			if err != nil || !bytes.Equal(data, want) {
+				return composeplan.ErrIdentity
+			}
+		}
+		return nil
 	}
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
-	conflict, err := forward.Reserve(service, port.Host)
-	if closeErr := held.Close(); closeErr != nil {
-		t.Fatal(closeErr)
-	}
-	if conflict != nil || err == nil {
-		if conflict != nil {
-			conflict.Close(t.Context())
-		}
-		t.Fatal("expected a refused reservation on an occupied port")
-	}
-
 	want := net.JoinHostPort("127.0.0.1", strconv.Itoa(port.Host))
 	publish := checkoutProxy(plan, base, command)
 	if !t.Run("recovery", func(t *testing.T) {
+		var held *forward.Port
+		var err error
+		if transfer != nil {
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+			held, err = forward.Reclaim(ctx, service, port.Host, current)
+			cancel()
+			t.Log("exclusive reservation after Docker stop", time.Since(start))
+		} else {
+			held, err = forward.Reserve(service, port.Host)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		releasePort(t, held)
+		// Keep this exact reservation until the proxy has withdrawn its route.
+		if conflict, err := forward.Reserve(service, port.Host); err == nil {
+			conflict.Close(t.Context())
+			t.Fatal("accepted a second reservation on the service port")
+		}
 		runProfile(t, probe.Normal, noFault, coldProfile{
-			initialValue: initial, hostPort: port.Host, plan: plan, hostname: stableHost, other: "topic.localhost", disk: newDisk(t),
+			initialValue: initial, reserved: held, plan: plan, hostname: stableHost, other: "topic.localhost", disk: newDisk(t),
 			publish: func(t *testing.T, routes []proxy.Route) (string, checkoutChecks) {
 				if len(routes) != 1 || routes[0].Target != want {
 					t.Fatal("wrong reserved service port")

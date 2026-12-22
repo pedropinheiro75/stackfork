@@ -16,6 +16,21 @@ for as long as any proxy route points at the address.
    an interrupted request again. The caller must reconcile its outcome.
 5. Remove the proxy route before calling `Close`. Retry on timeout.
 
+After stopping a previous owner, a supervisor can call `Reclaim` with the
+exact port and a deadline. Supply a short, read-only check of the current
+allocation. It runs before each attempt and once more after binding.
+Keep changes to the prepared project serialized with activation.
+
+On macOS, the kernel can return `EADDRINUSE` while old connections are
+in `TIME_WAIT`. Only errors matching Go's `syscall.EADDRINUSE` get another
+attempt, every 500 ms. Other socket errors, including distinct Winsock
+errors, end the wait.
+As with `Reserve`, a successful TCP connection to an existing listener
+ends the attempt immediately. The probe sends no application bytes.
+The deadline bounds the wait between attempts. A validation or TCP
+probe already in progress must finish before cancellation returns.
+A successful call transfers the bound port to the supervisor.
+
 The listener admits up to 64 streams. It closes excess and offline
 connections without reading them. Admission happens when the accept loop
 checks the current route. Connections still in the kernel backlog have

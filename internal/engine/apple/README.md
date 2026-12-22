@@ -49,7 +49,11 @@ keeps its original pinned executable and pipe protocol.
 The built CLI starts the Docker service. The test writes one value, restarts
 the container and reads it back. After `down` retains the volume, the test
 allows up to 90 seconds for an exclusive bind on the same service port.
-It never retries the write. The guest uses a separate host proxy URL.
+Before each attempt and after binding, the test checks the current branch,
+manifest, Compose source and prepared snapshot. A changed input aborts
+the launch. The same listener stays reserved through all four boots and
+proxy withdrawal. The test never retries the write. The guest uses a
+separate host proxy URL.
 On `recover`, the test supplies the acknowledged value to the first guest
 write, verifies it after forced shutdown, restores a backup and checks the
 guest's later value on a read-only wake. On `wrong-owner`, the project
