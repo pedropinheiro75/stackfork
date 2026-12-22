@@ -17,6 +17,19 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
+func pairRecord(pair probe.PairDisk, previous bool) string {
+	var b []byte
+	for _, item := range pair {
+		b = append(b, item.Project[:]...)
+		b = binary.BigEndian.AppendUint32(b, item.Volume)
+		if previous {
+			item.Generation--
+		}
+		b = binary.BigEndian.AppendUint64(b, item.Generation)
+	}
+	return string(b)
+}
+
 // Check both ordered project bindings and quota owners before either job
 // starts. Only the supervisor can see the binding on the private disk.
 func pairDisk(phase string) probe.PairDisk {
@@ -27,18 +40,6 @@ func pairDisk(phase string) probe.PairDisk {
 	check(err)
 	mountDisk()
 	const dir = "/volumes/pair"
-	record := func(previous bool) string {
-		var b []byte
-		for _, item := range pair {
-			b = append(b, item.Project[:]...)
-			b = binary.BigEndian.AppendUint32(b, item.Volume)
-			if previous {
-				item.Generation--
-			}
-			b = binary.BigEndian.AppendUint64(b, item.Generation)
-		}
-		return string(b)
-	}
 	fresh := phase == probe.PairCreate
 	if fresh {
 		check(guest.VolumeA.Create())
@@ -46,10 +47,10 @@ func pairDisk(phase string) probe.PairDisk {
 		check(os.Mkdir(dir, 0700))
 		syncDir("/volumes")
 	} else {
-		expect(dir+"/value", record(true))
+		expect(dir+"/value", pairRecord(pair, true))
 	}
 	volumeLimits(fresh, "/volumes/a", "/volumes/b")
-	stage(dir, record(false))
+	stage(dir, pairRecord(pair, false))
 	commit(dir)
 	return pair
 }

@@ -47,7 +47,7 @@ checks ownership and crossed routes without serving HTTP. It does
 not attach volumes or run the two checkouts in one guest.
 
 The `paired-volumes` case repeats that preparation with a new pair
-of copies and boots a guest six times on the same temporary disk. The
+of copies and boots a guest nine times on the same temporary disk. The
 host checks both snapshots and reserves both ports on each boot.
 Each application has its own ext4 directory, owner, quota and exclusive
 lease. Only guest init sees the ordered project digests and generations
@@ -77,19 +77,36 @@ retire before the second read. Both jobs stay alive until the host
 requests shutdown. This tests routing and saved data in a fixed order.
 The relay passes each token to the application over its private pipes.
 
-On the last three boots the proxy receives both GETs at once. Each
+On boots four through six the proxy receives both GETs at once. Each
 guest stream acknowledges a fixed read command only after its own
 application returns the expected data. The host waits for both
 acknowledgements and checks the guest status before it releases any
 reply. On the fourth boot both clients must receive their own value.
 
 The fifth boot withdraws the main route while both reads are open.
-The last boot withdraws the topic route instead. The host saves the
+The sixth boot withdraws the topic route instead. The host saves the
 stop before retiring the port. The affected client must get 502.
 The other stream returns its value only after the guest observes
 cancellation. Both processes stay alive until shutdown. This checks
 overlapping requests through the host proxy. The guest jobs use pipes
 and have no HTTP listener.
+
+Boots seven and eight put one application to sleep, first main and
+then topic. The host explicitly saves sleep after one read and retires
+that route. Guest init reaps the job before reporting one live peer.
+The peer must return its own value while the other job is absent.
+
+The same port then accepts a new random path. The old path must get
+502 and leave the journal asleep. Only the new GET may reserve the
+next generation. Guest init reopens the same volume under a new PID
+and user namespace. The host waits for a signed two-job status before
+releasing the request. A late stop for the old generation must fail.
+A manual stop of the replacement must prevent another wake.
+
+Guest init checks the surviving process and its original user namespace
+on every status call. Neither wake may change the saved files or leave
+a pending write. The ninth boot checks both previous generations on
+disk and reads both values again through the proxy.
 
 The remaining cases run `prepare --random-ports` on two branches of a
 temporary Git repository, one at a time. The CLI uses a private home

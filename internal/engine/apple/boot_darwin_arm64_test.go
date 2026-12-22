@@ -260,7 +260,7 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	var stream control.Stream = conn
 	var pairLink *relay.Projects
 	if pairedHTTP {
-		pairLink, err = relay.OpenProjects(conn, relay.Host, paired.owners.Route(0), paired.owners.Route(1), relayKey)
+		pairLink, err = paired.owners.Open(phase, conn, relay.Host, relayKey)
 		clear(relayKey[:])
 		must(err)
 		stream = pairLink
@@ -303,6 +303,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		}
 		if i == 0 && pairedHTTP {
 			paired.serve(ctx, pairLink, client)
+			if probe.WakeTarget(phase) >= 0 {
+				wantRunning = 1
+			}
 		}
 		if i == 0 && gate != nil {
 			gate.confirm(t, ctx, client)
@@ -357,10 +360,10 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	}
 	if paired != nil {
 		paired.stop()
-		// Both jobs must still be alive after the host saves both stops.
+		// In a wake cycle only the original peer remains after manual stop.
 		s, err := client.Status(ctx)
 		must(err)
-		if s.Running != 2 || s.MemoryBytes == 0 {
+		if s.Running != wantRunning || s.MemoryBytes == 0 {
 			t.Fatal("lost paired jobs before shutdown", s)
 		}
 	}

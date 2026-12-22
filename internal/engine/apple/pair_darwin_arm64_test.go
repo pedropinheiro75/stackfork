@@ -297,7 +297,8 @@ func checkPairDisks(t *testing.T, dir string, store *recovery.Store, pair [2]pre
 	disk := newDisk(t)
 	var owners probe.PairDisk
 	for _, phase := range []string{probe.PairCreate, probe.PairResume, probe.PairHTTP,
-		probe.PairConcurrent, probe.PairStopMain, probe.PairStopTopic} {
+		probe.PairConcurrent, probe.PairStopMain, probe.PairStopTopic,
+		probe.PairWakeMain, probe.PairWakeTopic, probe.PairVerify} {
 		for i, item := range pair {
 			if phase != probe.PairCreate {
 				r, err := store.Update(item.launch, recovery.Starting)
@@ -430,6 +431,32 @@ func TestPairDiskAdmission(t *testing.T) {
 		}
 		if got, err := probe.DecodePair(phase, raw(third)); err != nil || got != third {
 			t.Fatal("valid paired boot refused", phase, err)
+		}
+	}
+	for _, tc := range []struct {
+		phase      string
+		generation [2]uint64
+		target     int
+	}{
+		{probe.PairWakeMain, [2]uint64{8, 8}, 0},
+		{probe.PairWakeTopic, [2]uint64{10, 9}, 1},
+		{probe.PairVerify, [2]uint64{11, 11}, -1},
+	} {
+		if probe.WakeTarget(tc.phase) != tc.target || !probe.PairRoutes(tc.phase) {
+			t.Fatal("wrong wake target", tc.phase)
+		}
+		for i := range third {
+			third[i].Generation = tc.generation[i]
+		}
+		if got, err := probe.DecodePair(tc.phase, raw(third)); err != nil || got != third {
+			t.Fatal("valid wake boot refused", tc.phase, err)
+		}
+		for i := range third {
+			stale := third
+			stale[i].Generation--
+			if _, err := probe.DecodePair(tc.phase, raw(stale)); err == nil {
+				t.Fatal("accepted stale owner", tc.phase, i)
+			}
 		}
 	}
 	resumed[1].Proof = [32]byte{}
