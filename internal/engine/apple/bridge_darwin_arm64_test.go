@@ -21,6 +21,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/dockerapi"
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
@@ -28,7 +29,7 @@ import (
 // Compose discovers the reserved gateway even while the VM is off. The
 // guest's authenticated status still controls admission behind that port.
 func checkoutProxy(plan composeplan.Plan, base string, command func(context.Context, ...string) *exec.Cmd) publishCheckout {
-	return func(t *testing.T, routes []proxy.Route) (string, inventoryCheck) {
+	return func(t *testing.T, routes []proxy.Route) (string, checkoutChecks) {
 		t.Helper()
 		if len(routes) != 1 {
 			t.Fatal("expected one checkout route")
@@ -83,11 +84,11 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 		if !proxy.HostRunning(base) {
 			t.Fatal("missing CLI host proxy")
 		}
-		var rounds int
+		var rounds, exits int
 		var active *launchInventory
 		want := "http://" + net.JoinHostPort(routes[0].Hostname, strconv.Itoa(addr.Port))
 		t.Cleanup(func() {
-			if !t.Failed() && (rounds != 4 || active != nil) {
+			if !t.Failed() && (rounds != 4 || exits != rounds || active != nil) {
 				t.Error("incomplete live and retired CLI inventory checks", rounds)
 			}
 			gateway.withdrawn.Store(true)
@@ -103,7 +104,7 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			}
 			t.Log("CLI proxy withdrew the checkout route")
 		})
-		return addr.String(), func(v *launchInventory, retired bool) {
+		inventory := func(v *launchInventory, retired bool) {
 			if retired {
 				if active != v {
 					t.Fatal("retired a different CLI inventory view")
@@ -111,7 +112,7 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 				active = nil
 				rounds++
 			} else {
-				if active != nil || gateway.launch.Load() == v {
+				if exits != rounds || active != nil || gateway.launch.Load() == v {
 					t.Fatal("missing retirement or reused CLI inventory view")
 				}
 				active = v
@@ -119,6 +120,14 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 			}
 			checkCLIInventory(t, v, gateway, retired, want, execCLI)
 		}
+		afterExit := func(g *readiness, phase recovery.Phase) {
+			if active != nil || exits+1 != rounds || g.inventory != gateway.launch.Load() {
+				t.Fatal("unexpected checkout exit")
+			}
+			checkDormant(t, base, g, phase, gateway, execCLI)
+			exits++
+		}
+		return addr.String(), checkoutChecks{inventory: inventory, afterExit: afterExit}
 	}
 }
 
@@ -126,6 +135,7 @@ func checkoutProxy(plan composeplan.Plan, base string, command func(context.Cont
 // authenticated launch view may answer the two CLI inventory commands.
 type gatewayView struct {
 	launch                 atomic.Pointer[launchInventory]
+	dormant                atomic.Pointer[dormantView]
 	withdrawn, listedEmpty atomic.Bool
 	refusals               atomic.Uint32
 }
@@ -159,7 +169,9 @@ func gatewaySocket(t *testing.T, row dockerapi.Container) (string, *gatewayView)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := empty
 		withdrawn := gateway.withdrawn.Load()
-		if !withdrawn {
+		if d := gateway.dormant.Load(); !withdrawn && d != nil {
+			h = d
+		} else if !withdrawn {
 			v := gateway.launch.Load()
 			if v == nil {
 				live.ServeHTTP(w, r)
@@ -218,7 +230,7 @@ func checkCLIInventory(t *testing.T, v *launchInventory, gateway *gatewayView, r
 	}
 	check("list")
 	item := inv.Instances[0]
-	if !inv.Proxy.Running || item.Project != v.plan.Project || len(item.Services) != 1 || item.Services[0].Name != v.plan.Services[0].Name {
+	if item.Sleeping || item.IdlePending || !inv.Proxy.Running || item.Project != v.plan.Project || len(item.Services) != 1 || item.Services[0].Name != v.plan.Services[0].Name {
 		t.Fatal("wrong project or API in CLI inventory")
 	}
 	if retired {

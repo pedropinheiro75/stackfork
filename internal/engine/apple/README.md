@@ -143,6 +143,19 @@ both commands must get a refusal from the same inventory before the
 control connection closes. The list reports the backend as unreachable,
 and Open refuses to print a URL. Neither command may query the guest.
 
+Once the VM exits and the service port retires, the test checks the
+supervisor separately. It serves an empty container list while the saved
+project, volume, generation and phase still match. A lookup of the old
+container ID must return 404. `TestDormantView` also checks that a stale
+record or a closed journal returns 503.
+
+For these checks only, the harness maps a confirmed sleep to a temporary
+idle record in the disposable checkout. It removes the record before
+the next boot. The CLI must report a reachable backend and show
+`sleeping` for the first three exits and `stopped` for the last one.
+Neither state can provide a URL or start a job. The test does not
+enable automatic sleep or change the installed CLI.
+
 After the last stop, the route still returns 502. The test withdraws the
 route, requires Compose to retrieve an empty list during `proxy reload`,
 checks for 404 on the same hostname and runs `proxy down`. The other cases

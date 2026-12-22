@@ -63,7 +63,8 @@ case "$*" in
       skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       fail) exit 1 ;;
     esac ;;
-  *' -tags enginevm,enginecli -run ^(TestPairDiskAdmission|TestPreparedCheckouts)$ '*)
+  *' -tags enginevm,enginecli -run ^(TestDormantView|TestPairDiskAdmission|TestPreparedCheckouts)$ '*)
+    [ "$OMIT" = TestDormantView ] || echo '--- PASS: TestDormantView (0s)'
     [ "$OMIT" = TestPairDiskAdmission ] || echo '--- PASS: TestPairDiskAdmission (0s)'
     echo '--- PASS: TestPreparedCheckouts (0s)'
     for sub in main topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
@@ -103,11 +104,13 @@ for name in TestGuestControl TestRetireProjectSeries TestSharedWake; do
   grep -q "Missing passing test $name" out
 done
 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out
-if OMIT=TestPairDiskAdmission STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
-  echo "Accepted missing TestPairDiskAdmission" >&2
-  exit 1
-fi
-grep -q "Missing passing test TestPairDiskAdmission" out
+for name in TestDormantView TestPairDiskAdmission; do
+  if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
+    echo "Accepted missing $name" >&2
+    exit 1
+  fi
+  grep -q "Missing passing test $name" out
+done
 for sub in main topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
   if OMIT="$sub" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
     echo "Accepted missing $sub" >&2
