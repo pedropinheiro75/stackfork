@@ -83,7 +83,11 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 	}
 	closeWatch := func(s *dashboard.Server) { s.Close(); s.WaitWatch(nil) }
 	srv := watch()
-	defer func() { closeWatch(srv) }()
+	defer func() {
+		if srv != nil {
+			closeWatch(srv)
+		}
+	}()
 	get := func(i int, path string) string {
 		client := http.Client{Timeout: 90 * time.Second}
 		req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/%s", port, path), nil)
@@ -135,7 +139,7 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 	}
 	envs[1].run(t, "idle", "unpin")
 	wait(func() bool { return sleeping(1) })
-	checkStopped := func(i int) {
+	checkStopped := func(i int) string {
 		t.Helper()
 		p, err := state.ReadIdle(dirs[i])
 		if err != nil || len(p.Containers) != 1 {
@@ -144,17 +148,40 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 		if got := strings.TrimSpace(mustRun(t, "docker", "inspect", "--format", "{{.State.Status}}", p.Containers[0])); got != "exited" {
 			t.Fatalf("sleep left container %s", got)
 		}
+		return p.Containers[0]
 	}
-	checkStopped(0)
+	firstID := checkStopped(0)
 	checkStopped(1)
 	closeWatch(srv)
+	srv = nil
+	var child *liveWatcher
 	if hostProxy {
 		envs[0].run(t, "proxy", "down")
 		envs[0].run(t, "proxy", "up")
+		child = startLiveWatcher(t, envs[0])
+		defer func() { child.close(t) }()
+	} else {
+		srv = watch()
 	}
-	srv = watch()
 	wait(func() bool { return lifecycle.GatewayPort(base) > 0 && strings.HasPrefix(get(0, "health"), "503 ") })
 	envs[0].run(t, "resume")
+	if hostProxy {
+		saved := [][]byte{savedSleep(t, dirs[0]), savedSleep(t, dirs[1])}
+		child.crash(t, base)
+		checkSleepingCLI(t, envs, dirs, hosts, port, false)
+		checkSavedSleep(t, dirs, saved)
+		checkStopped(0)
+		checkStopped(1)
+		// No explicit reload or resume after the crash.
+		child = startLiveWatcher(t, envs[0])
+		wait(func() bool { return lifecycle.GatewayPort(base) > 0 && strings.HasPrefix(get(0, "health"), "503 ") })
+		if !strings.HasPrefix(get(1, "health"), "503 ") {
+			t.Fatal("second sleeping route did not recover")
+		}
+		checkSleepingCLI(t, envs, dirs, hosts, port, true)
+		checkSavedSleep(t, dirs, saved)
+		t.Log("watcher restart restored both wake URLs without starting either container")
+	}
 	if !sleeping(0) || !sleeping(1) {
 		t.Fatal("resume started a sleeper")
 	}
@@ -178,6 +205,41 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 		t.Fatal("wake not isolated")
 	}
 	checkStopped(1)
+	if hostProxy {
+		status := func() string {
+			return strings.TrimSpace(mustRun(t, "docker", "inspect", "--format", "{{.State.Status}}", firstID))
+		}
+		if status() != "running" {
+			t.Fatal("wake did not reuse the original container")
+		}
+		startedAt := func() string {
+			return strings.TrimSpace(mustRun(t, "docker", "inspect", "--format", "{{.State.StartedAt}}", firstID))
+		}
+		lastStart := startedAt()
+		envs[0].run(t, "stop", "web")
+		child.crash(t, base)
+		child = startLiveWatcher(t, envs[0])
+		wait(func() bool { return lifecycle.GatewayPort(base) > 0 && strings.HasPrefix(get(1, "health"), "503 ") })
+		// Routes are published before the first watcher poll. Keep checking
+		// through two five-second intervals. StartedAt also catches a brief
+		// restart that finishes between samples.
+		until := time.Now().Add(12 * time.Second)
+		for {
+			if got := get(0, ""); !strings.HasPrefix(got, "404 ") || sleeping(0) {
+				t.Fatal("stopped route returned after watcher restart", got)
+			}
+			if status() != "exited" || startedAt() != lastStart {
+				t.Fatal("watcher restarted a manually stopped container")
+			}
+			if time.Now().After(until) {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		checkNoWakeURL(t, envs[0])
+		checkStopped(1)
+		t.Log("manual stop survived a second watcher crash")
+	}
 	envs[1].run(t, "down")
 	if sleeping(1) || get(1, "") == "200 second" {
 		t.Fatal("manual stop did not cancel wake")

@@ -123,4 +123,7 @@ default offline suite separately. Missing or skipped cases fail the check.
   recovery through each branch's loopback URL.
 
 The live check needs a running local Docker daemon. It covers the dashboard
-proxy and idle wake through both Caddy and the host proxy.
+proxy and idle wake through both Caddy and the host proxy. The host case
+also kills and restarts its own supervised dashboard process. It checks
+that a stale port cannot advertise a wake URL, the new watcher restores
+both routes and a manual stop survives a second restart.
