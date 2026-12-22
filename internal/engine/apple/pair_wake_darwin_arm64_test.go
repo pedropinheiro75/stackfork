@@ -16,13 +16,13 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
 
-func checkPairWake(t *testing.T, ctx context.Context, target int, client *control.Client, link *relay.Projects, store *recovery.Store, pair *[2]preparedInput, ports [2]*forward.Port, reads *[2]pairedRead, request func(string, *pairedRead, int)) {
+func checkPairWake(t *testing.T, ctx context.Context, target int, client *control.Client, link *relay.Projects, store *recovery.Store, pair *[2]preparedInput, ports [2]*forward.Port, reads *[2]pairedRead, idle [2]*pairedIdle, request func(string, *pairedRead) func(int)) {
 	t.Helper()
 	old, peer := &reads[target], &reads[1-target]
 	port := ports[target]
 	get := func(r *pairedRead, want int) {
 		t.Helper()
-		request(r.host, r, want)
+		request(r.host, r)(want)
 	}
 	must := func(err error) {
 		t.Helper()
@@ -51,20 +51,45 @@ func checkPairWake(t *testing.T, ctx context.Context, target int, client *contro
 		}
 		must(<-sampleRetirement(t, ctx, client, action, send))
 	}
-	get(old, 200)
-	asleep, err := store.Update(old.record, recovery.Sleeping)
-	must(err)
-	retire(old, "sleep")
-	saved(asleep)
-	saved(peer.record)
-	gate, err := wake.Open(store, asleep.Key, 3*time.Second)
-	must(err)
-	defer gate.Interrupt()
 	next := &pairedRead{record: old.record, host: old.host, digest: old.digest}
 	next.record.Generation++
 	var token [16]byte
 	rand.Read(token[:])
 	next.token = hex.EncodeToString(token[:])
+	request(peer.host, next)(502)
+	if peer.used.Load() {
+		t.Fatal("crossed request consumed the peer read")
+	}
+	first, other := request(old.host, old), request(peer.host, peer)
+	for _, p := range idle {
+		select {
+		case <-p.entered:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	app, survivor := idle[target], idle[1-target]
+	time.Sleep(pairedQuiet)
+	app.tick(t, false)
+	survivor.tick(t, false)
+	close(app.release)
+	first(200)
+	app.observe(t, ctx, client)
+	app.tick(t, true)
+	survivor.tick(t, false)
+	asleep := old.record
+	asleep.Phase = recovery.Sleeping
+	saved(asleep)
+	saved(peer.record)
+	retire(old, "sleep")
+	survivor.tick(t, false)
+	close(survivor.release)
+	other(200)
+	saved(peer.record)
+	t.Log("idle sleep", old.host, "with an active GET on", peer.host)
+	gate, err := wake.Open(store, asleep.Key, 3*time.Second)
+	must(err)
+	defer gate.Interrupt()
 	// Only the new, exact GET may claim a reservation or send the wake.
 	next.resume = func(ctx context.Context) (err error) {
 		defer func() {
@@ -110,11 +135,7 @@ func checkPairWake(t *testing.T, ctx context.Context, target int, client *contro
 	}
 	must(port.Activate(next.route(), next.handler(store, dispatch)))
 	get(old, 502)
-	request(peer.host, next, 502)
-	if peer.used.Load() {
-		t.Fatal("crossed request consumed the peer read")
-	}
-	get(peer, 200)
+	request(peer.host, next)(502)
 	saved(peer.record)
 	saved(asleep)
 	if next.used.Load() {
@@ -144,8 +165,8 @@ func checkPairWake(t *testing.T, ctx context.Context, target int, client *contro
 	}
 	pair[target].launch = stopped
 	saved(peer.record)
-	pair[1-target].launch, err = store.Update(peer.record, recovery.Stopped)
-	must(err)
+	pair[1-target].launch = survivor.stop(t, store)
+	saved(pair[1-target].launch)
 	must(ports[1-target].Retire(ctx, peer.route()))
 	t.Log("woke and stopped", next.host, "generation", next.record.Generation, "with live peer", peer.host)
 }

@@ -91,10 +91,17 @@ cancellation. Both processes stay alive until shutdown. This checks
 overlapping requests through the host proxy. The guest jobs use pipes
 and have no HTTP listener.
 
-Boots seven and eight put one application to sleep, first main and
-then topic. The host explicitly saves sleep after one read and retires
-that route. Guest init reaps the job before reporting one live peer.
-The peer must return its own value while the other job is absent.
+Boots seven and eight check idle sleep, first for main and then topic.
+The host holds both GETs inside their own admission gates before the
+relay. Neither project may sleep after the 100 ms test interval. The
+host releases one GET and polls authenticated guest status three times
+through the gate’s Observe method. Those reads must leave the idle
+clock alone. The next tick must put only that project to sleep.
+
+The host saves sleep and retires the route. Guest init reaps the job
+before reporting one live peer. The other GET stays admitted until
+then. It must return its own value while the first job is absent.
+The harness schedules these ticks. It does not poll a Docker daemon.
 
 The same port then accepts a new random path. The old path must get
 502 and leave the journal asleep. Only the new GET may reserve the
@@ -102,6 +109,9 @@ next generation. Guest init reopens the same volume under a new PID
 and user namespace. The host waits for a signed two-job status before
 releasing the request. A late stop for the old generation must fail.
 A manual stop of the replacement must prevent another wake.
+Once the peer also becomes idle, the host saves sleep and overrides it
+with a manual stop before shutdown. A delayed wake using the earlier
+sleep record must fail. The peer job runs until VM shutdown.
 
 Guest init checks the surviving process and its original user namespace
 on every status call. Neither wake may change the saved files or leave

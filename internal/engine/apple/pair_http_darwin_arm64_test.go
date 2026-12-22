@@ -85,10 +85,20 @@ func checkPairHTTP(t *testing.T, ctx context.Context, phase string, link *relay.
 	var reads [2]pairedRead
 	var routes []proxy.Route
 	var calls [2]pairedStream
+	var idle [2]*pairedIdle
+	target := probe.WakeTarget(phase)
 	for i, item := range pair {
-		ready, err := store.Update(item.launch, recovery.Ready)
-		if err != nil {
-			t.Fatal(err)
+		var ready recovery.Record
+		if target >= 0 {
+			idle[i] = publishPair(t, store, item.launch, link)
+			defer idle[i].gate.Interrupt()
+			ready = idle[i].record
+		} else {
+			var err error
+			ready, err = store.Update(item.launch, recovery.Ready)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		r := &reads[i]
 		r.host, r.record, r.digest = item.manifest.Hostname, ready, owners[i].Proof
@@ -99,7 +109,9 @@ func checkPairHTTP(t *testing.T, ctx context.Context, phase string, link *relay.
 			t.Fatal("mismatched application route")
 		}
 		call := link.Call
-		if phase != probe.PairHTTP && phase != probe.PairVerify && probe.WakeTarget(phase) < 0 {
+		if target >= 0 {
+			call = idle[i].read
+		} else if phase != probe.PairHTTP && phase != probe.PairVerify {
 			calls[i] = pairedStream{link: link, ready: make(chan struct{}), release: make(chan struct{})}
 			call = calls[i].read
 		}
@@ -211,10 +223,11 @@ func checkPairHTTP(t *testing.T, ctx context.Context, phase string, link *relay.
 		retire(i)
 		t.Log("verified saved value and retired route", r.host)
 	}
-	if target := probe.WakeTarget(phase); target >= 0 {
-		checkPairWake(t, ctx, target, client, link, store, pair, ports, &reads, func(host string, r *pairedRead, want int) {
+	if target >= 0 {
+		checkPairWake(t, ctx, target, client, link, store, pair, ports, &reads, idle, func(host string, r *pairedRead) func(int) {
 			t.Helper()
-			expect(request(host, r), r, want)
+			out := request(host, r)
+			return func(want int) { t.Helper(); expect(out, r, want) }
 		})
 		return
 	}

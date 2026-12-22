@@ -164,3 +164,144 @@ func TestIdleDuringObservation(t *testing.T) {
 		}
 	})
 }
+
+func TestPublishStart(t *testing.T) {
+	s := journal(t, t.TempDir())
+	rec, err := s.Create(recovery.Key{Project: [32]byte{1}, Volume: 1})
+	check(t, err)
+	reject := func(s *recovery.Store, r recovery.Record, want error) {
+		t.Helper()
+		if g, err := PublishStart(s, r); g != nil || err != want {
+			t.Fatal("unexpected publication", g, err)
+		}
+	}
+	reject(s, rec, recovery.ErrInvalid)
+	rec, err = s.Update(rec, recovery.Starting)
+	check(t, err)
+	reject(nil, rec, recovery.ErrInvalid)
+	other := rec
+	other.Generation++
+	reject(s, other, recovery.ErrStale)
+	other = rec
+	other.Project[0]++
+	reject(s, other, recovery.ErrInvalid)
+	synctest.Test(t, func(t *testing.T) {
+		g, err := PublishStart(s, rec)
+		check(t, err)
+		reject(s, rec, recovery.ErrStale)
+		ready := rec
+		ready.Phase = recovery.Ready
+		reject(s, ready, recovery.ErrInvalid)
+		if got, first, err := g.Join(t.Context()); first || got != ready || err != nil {
+			t.Fatal("published launch reserved again", got, first, err)
+		}
+		time.Sleep(time.Second - 1)
+		if slept, err := g.SleepIfIdle(time.Second); slept || err != nil {
+			t.Fatal("early sleep", slept, err)
+		}
+		check(t, g.Observe(t.Context(), func(_ context.Context, got recovery.Record) error {
+			if got != ready {
+				t.Fatal("wrong launch", got)
+			}
+			return nil
+		}))
+		time.Sleep(1)
+		if slept, err := g.SleepIfIdle(time.Second); !slept || err != nil {
+			t.Fatal("missed idle sleep", slept, err)
+		}
+		pending, err := Open(s, rec.Key, time.Second)
+		check(t, err)
+		defer pending.Interrupt()
+		check(t, g.Stop())
+		if _, first, err := pending.Join(t.Context()); first || err != recovery.ErrStale {
+			t.Fatal("stale wake won over stop", first, err)
+		}
+		stopped := rec
+		stopped.Phase = recovery.Stopped
+		if got, err := s.Load(rec.Key); got != stopped || err != nil {
+			t.Fatal("lost manual stop", got, err)
+		}
+	})
+	check(t, s.Close())
+	reject(s, rec, os.ErrClosed)
+}
+
+func TestSinglePublisher(t *testing.T) {
+	s := journal(t, t.TempDir())
+	r, err := s.Create(recovery.Key{Project: [32]byte{1}, Volume: 1})
+	check(t, err)
+	r, err = s.Update(r, recovery.Starting)
+	check(t, err)
+	type result struct {
+		g   *Gate
+		err error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			g, err := PublishStart(s, r)
+			results <- result{g, err}
+		}()
+	}
+	a, b := <-results, <-results
+	if a.g == nil {
+		a, b = b, a
+	}
+	if a.g == nil || a.err != nil || b.g != nil || b.err != recovery.ErrStale {
+		t.Fatal("expected exactly one publisher", a.err, b.err)
+	}
+	check(t, a.g.Stop())
+}
+
+func TestPublishedRequestCancellation(t *testing.T) {
+	s := journal(t, t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		for i, stop := range []bool{false, true} {
+			r, err := s.Create(recovery.Key{Project: [32]byte{byte(i + 1)}, Volume: uint32(i + 1)})
+			check(t, err)
+			r, err = s.Update(r, recovery.Starting)
+			check(t, err)
+			g, err := PublishStart(s, r)
+			check(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			entered := make(chan struct{})
+			go func() {
+				done <- g.Dispatch(ctx, func(ctx context.Context, _ recovery.Record) error {
+					close(entered)
+					<-ctx.Done()
+					return ctx.Err()
+				})
+			}()
+			<-entered
+			tick := func(want bool) {
+				t.Helper()
+				if slept, err := g.SleepIfIdle(time.Minute); slept != want || err != nil {
+					t.Fatal("sleep decision", slept, err)
+				}
+			}
+			time.Sleep(2 * time.Minute)
+			tick(false)
+			if stop {
+				check(t, g.Stop())
+			} else {
+				cancel()
+			}
+			if err := <-done; err != context.Canceled {
+				t.Fatal("request survived cancellation", err)
+			}
+			if stop {
+				r.Phase = recovery.Stopped
+				if saved, err := s.Load(r.Key); saved != r || err != nil {
+					t.Fatal("lost manual stop", saved, err)
+				}
+			} else {
+				time.Sleep(time.Minute - 1)
+				tick(false)
+				time.Sleep(1)
+				tick(true)
+			}
+		}
+	})
+}
