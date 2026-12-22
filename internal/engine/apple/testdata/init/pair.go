@@ -124,6 +124,29 @@ func servePaired(ctx context.Context, link *relay.Projects, owners probe.PairDis
 	return nil
 }
 
+// Hold the old namespace open so the kernel cannot reuse its inode.
+// The survivor must answer on its original pipe before the restart.
+func restartPaired(s *guest.Supervisor, budget guest.Budget, volume guest.Volume, old, survivor pairedJob, request func()) pairedJob {
+	ns, err := os.Open(userNS(old.child))
+	check(err)
+	defer ns.Close()
+	before, err := ns.Stat()
+	check(err)
+	killAPI(s, old.child)
+	if s.Running() != 1 || !apiExecutable(survivor.child.PID) {
+		panic("lost surviving checkout")
+	}
+	request()
+	next := startPaired(s, budget, volume, false)
+	after, err := os.Stat(userNS(next.child))
+	check(err)
+	if next.child.PID == old.child.PID || next.child.UID != old.child.UID || os.SameFile(before, after) {
+		panic("unexpected checkout replacement")
+	}
+	assertPeers(next.child, survivor.child)
+	return next
+}
+
 func exercisePair(s *guest.Supervisor, budget guest.Budget, p probe.PairDisk, phase string) [2]pairedJob {
 	fresh := phase == probe.PairCreate
 	a := startPaired(s, budget, guest.VolumeA, fresh)
@@ -132,18 +155,17 @@ func exercisePair(s *guest.Supervisor, budget guest.Budget, p probe.PairDisk, ph
 	if fresh {
 		_, err := a.write.Exchange(context.Background(), string(p[0].Proof[:]))
 		check(err)
-		killAPI(s, a.child)
-		if s.Running() != 1 || !apiExecutable(b.child.PID) {
-			panic("lost second checkout")
-		}
-		_, err = b.write.Exchange(context.Background(), string(p[1].Proof[:]))
-		check(err)
-		a = startPaired(s, budget, guest.VolumeA, false)
-		assertPeers(a.child, b.child)
-		a.verify(sha256.Sum256(p[0].Proof[:]))
+		a = restartPaired(s, budget, guest.VolumeA, a, b, func() {
+			_, err := b.write.Exchange(context.Background(), string(p[1].Proof[:]))
+			check(err)
+		})
 		// The same second process must still handle its other request.
 		_, err = b.read.Exchange(context.Background(), challenge())
 		check(err)
+		b = restartPaired(s, budget, guest.VolumeB, b, a, func() {
+			a.verify(sha256.Sum256(p[0].Proof[:]))
+		})
+		b.verify(sha256.Sum256(p[1].Proof[:]))
 	} else if phase == probe.PairResume {
 		a.verify(p[0].Proof)
 		b.verify(p[1].Proof)

@@ -54,9 +54,14 @@ lease. Only guest init sees the ordered project digests and generations
 on disk. The test rejects a mismatch before launching either process.
 
 On the first boot, application A saves a random value. Guest init stops
-A and asks B to save a different value. It starts A again, reads back
-A's value and requires another reply from the original B process. On
-the second boot, the host supplies only the two value digests. Both
+A and asks B to save a different value. It restarts A and requires
+another reply from the original B process. Guest init then stops B.
+A must return its saved value while B is down. After restarting, B
+must return its own value. Each replacement keeps the volume owner
+and gets a new PID and user namespace. These restarts happen before
+the host connects.
+
+On the second boot, the host supplies only the two value digests. Both
 applications must return their own saved bytes over private pipes.
 The host saves both stops while the jobs still answer status checks,
 then requests a clean shutdown.
