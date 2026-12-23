@@ -124,12 +124,53 @@ binary pin. An ordinary build without the embedded digests refuses
 `-boot-inputs`. The check never executes these files. It cannot guarantee
 they stay unchanged or that this Mac will boot the VM.
 
+### Run a diskless probe
+
+Use the same disposable checkout, private state, inputs and local build
+as above. Keep other writers out of the checkout and state directory.
+Leave the prepared service port free. Run this in Bash on the Mac.
+
+```bash
+set -o pipefail
+"$bundle/stackfork-guest" probe -boot-inputs "$inputs" "$root" "$state" |
+  while IFS= read -r line; do
+    case "$line" in
+      http://127.0.0.1:*) /usr/bin/curl -q --noproxy '*' -fsS "$line" || exit 1; echo ;;
+      stopped) echo stopped ;;
+      *) exit 1 ;;
+    esac
+  done
+```
+
+The command starts a private VM and prints two one-use loopback URLs
+after the guest authenticates and checks the API. Fetch both immediately.
+The window lasts up to eight seconds and ends at most eleven seconds
+after launch to leave time for shutdown. Each response should be `api:` followed by the last path
+component. Expect `stopped` and exit 0 after both replies, guest shutdown
+and port release. A missing reply, cancellation or occupied port fails
+the probe. A recent connection can delay exclusive port reuse on macOS.
+The command never selects another port.
+
+The journal under `guest-probe` in the prepared project directory is
+private to the trial. Another invocation requires a recorded stop.
+Losing the launcher or putting the Mac to sleep interrupts the trial.
+After an interruption, check that the launcher has exited and discard
+the disposable trial before starting fresh. A forced exit may leave a
+private `/private/tmp/sf-guest-*` directory with boot material. Remove
+only the directory that belongs to that trial.
+
+This is a bounded check of the pinned API. The VM has no persistent
+volume. It does not sleep on idle or retry a launch. The standard CLI
+continues to use Docker.
+
 ## Prepared checkouts
 
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
 Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
 root, run `.harness/check.sh --engine-checkout`. Expect `main`, `stable`,
-`topic` and `interrupted-write` to pass with four boots each. The `shared-wake`, `stopped-retry`
+`topic` and `interrupted-write` to pass with four boots each. The `probe` case
+stops the standalone command before traffic and then runs it again to
+check both URLs on the same port. The `shared-wake`, `stopped-retry`
 and `in-place-retry` cases use one boot each. The `interrupted-wake` case
 uses two.
 

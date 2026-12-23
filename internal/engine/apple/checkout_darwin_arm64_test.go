@@ -143,6 +143,7 @@ func TestPreparedCheckouts(t *testing.T) {
 			t.Fatal("accepted main state on topic")
 		}
 	})
+	t.Run("probe", checkForegroundProbe)
 	var previous []byte
 	for i, branch := range branches {
 		run("/usr/bin/git", "switch", "-q", branch)
