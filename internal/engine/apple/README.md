@@ -248,11 +248,21 @@ use the proxy handler in the test process. This does not change how
 3. Back up the detached disk, restore it to a new file and verify its digest.
    Wake from that file and check the newer generation. Wait for the first
    response. Reject the old launch path, then send 32 reads in order to
-   the same ready API. The next request must get 502. Save sleep.
-4. Wake on the restored disk through the same hostname. The first GET
+   the same ready API. The next request must get 502. Save sleep except
+   on `topic`, which loses the launcher while the journal still says ready.
+4. Resume on the restored disk through the same hostname. The first GET
    must return the value committed on boot 3. Make 31 more reads and
    reject the next request. Stop manually and check that the value file
    has the same inode and modification time, with no pending write.
+
+On `topic` the test kills its own foreground launcher after the restored
+write and reads. It checks the exit signal, withdrawal of the old
+inventory and the saved generation. The test supervisor explicitly
+reserves one replacement on the original listener. It starts a fresh
+VM and authenticates it before sending any request to that service.
+The old URL and inventory ID must fail on the replacement. The first
+reply timing on this boot excludes launch. The other checkouts still
+wake on a request.
 
 The first two boots exercise concurrent cold requests. The last two
 use the serial relay profile. On boot 3 the first GET commits once.
@@ -269,8 +279,8 @@ It checks the destination on each new connection and never retries a
 failed request. Three spare sockets in the same private namespace cover
 the 15-second VM lifetime. Each active exchange still has a one-second
 I/O deadline. Timings exclude the pause, CLI build, checkout preparation
-and disk copy. The test requires exactly one replacement on boot 3
-and none on boot 4.
+and disk copy. The test requires exactly one HTTP socket replacement
+on boot 3 and none on boot 4.
 
 Each branch has its own disk and host journal. Guest init stores the project
 digest and generation outside the API volume. Only the API job can use
