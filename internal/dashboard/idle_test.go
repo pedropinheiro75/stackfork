@@ -466,11 +466,20 @@ func TestIdleAfterDirectRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	var probes atomic.Int32
+	var direct atomic.Bool
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if direct.Load() && r.Host == m.Hostname && r.Method == "GET" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		if r.Host != m.Hostname || r.Method != "HEAD" || r.Header.Get("X-Stackfork-Probe") != "new" {
 			t.Error("unexpected probe")
 		}
 		probes.Add(1)
+		if direct.Load() {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		w.Header().Set("X-Stackfork-Probe", "new")
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -483,6 +492,63 @@ func TestIdleAfterDirectRoute(t *testing.T) {
 
 	now := time.Now()
 	old := now.Add(-2 * time.Minute)
+	tick := func(g *idleGateway, tr *traffic) {
+		g.tick()
+		tr.mu.Lock()
+		f := tr.flight
+		tr.mu.Unlock()
+		if f != nil {
+			<-f.done
+		}
+	}
+	t.Run("route restored", func(t *testing.T) {
+		direct.Store(true)
+		defer direct.Store(false)
+		g := &idleGateway{s: s, projects: new(sync.Map), started: old, probe: "new"}
+		var stops atomic.Int32
+		g.transition = func(_ context.Context, got string, wake bool, last time.Time) error {
+			if got != dir || wake {
+				t.Error("unexpected transition")
+			}
+			stops.Add(1)
+			return nil
+		}
+		tr := g.traffic(m.Project)
+		tick(g, tr)
+		tick(g, tr)
+		if probes.Load() != 2 || stops.Load() != 0 {
+			t.Fatal("failed probes must keep the project awake and retry")
+		}
+		req, err := http.NewRequest("GET", router.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = m.Hostname
+		res, err := router.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatal("direct request failed")
+		}
+		direct.Store(false)
+		gapEnd := time.Now()
+		tick(g, tr)
+		if probes.Load() != 3 || stops.Load() != 0 || tr.last.Before(gapEnd) {
+			t.Fatal("no fresh quiet interval on route return")
+		}
+		tick(g, tr)
+		if probes.Load() != 3 || stops.Load() != 0 {
+			t.Fatal("checked too soon after route return")
+		}
+		// Advance the age of the same record, leaving the listener up.
+		tr.last = tr.last.Add(-time.Minute)
+		tick(g, tr)
+		if probes.Load() != 4 || stops.Load() != 1 {
+			t.Fatal("missed sleep after route recovery")
+		}
+	})
 	for _, tc := range []struct {
 		name          string
 		started, last time.Time
@@ -505,13 +571,7 @@ func TestIdleAfterDirectRoute(t *testing.T) {
 			}
 			tr := g.traffic(m.Project)
 			tr.last = tc.last
-			g.tick()
-			tr.mu.Lock()
-			f := tr.flight
-			tr.mu.Unlock()
-			if f != nil {
-				<-f.done
-			}
+			tick(g, tr)
 			if !tc.wantSleep {
 				if probes.Load() != 0 || len(requested) != 0 {
 					t.Fatal("considered sleep before a full quiet interval")

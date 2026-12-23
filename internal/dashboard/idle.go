@@ -38,12 +38,13 @@ type idleGateway struct {
 }
 
 type traffic struct {
-	mu     sync.Mutex
-	active int
-	last   time.Time
-	flight *transition
-	hash   string
-	port   int
+	mu        sync.Mutex
+	active    int
+	last      time.Time
+	routeLost bool
+	flight    *transition
+	hash      string
+	port      int
 }
 
 type idleFailure struct {
@@ -326,7 +327,8 @@ func (g *idleGateway) tick() {
 		if t.last.Before(g.started) {
 			t.last = g.started
 		}
-		due := t.active == 0 && t.flight == nil && time.Since(t.last) >= time.Duration(p.Minutes)*time.Minute
+		quiet := time.Duration(p.Minutes) * time.Minute
+		due := t.active == 0 && t.flight == nil && (t.routeLost || time.Since(t.last) >= quiet)
 		t.mu.Unlock()
 		if !due {
 			continue
@@ -336,11 +338,17 @@ func (g *idleGateway) tick() {
 			continue
 		}
 		host, err := identity.BrowserHostname(project, m.Hostname)
-		if err != nil || !g.routed(host) {
-			continue
-		}
+		routed := err == nil && g.routed(host)
 		t.mu.Lock()
-		if t.active == 0 && t.flight == nil && time.Since(t.last) >= time.Duration(p.Minutes)*time.Minute {
+		switch {
+		case !routed:
+			t.routeLost = true
+		case t.routeLost:
+			// A direct route could have served traffic right up to this
+			// probe. Start observing a full interval from confirmation.
+			t.routeLost = false
+			t.last = time.Now()
+		case t.active == 0 && t.flight == nil && time.Since(t.last) >= quiet:
 			g.begin(t, dir, false)
 		}
 		t.mu.Unlock()
