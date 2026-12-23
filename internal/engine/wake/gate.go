@@ -94,6 +94,15 @@ func (g *Gate) Join(ctx context.Context) (reservation recovery.Record, first boo
 		return recovery.Record{}, false, err
 	}
 	g.record = r
+	g.startTimer()
+	if g.demand != nil {
+		close(g.demand.requested)
+	}
+	return r, true, nil
+}
+
+// Caller holds g.mu and has reserved a Starting record.
+func (g *Gate) startTimer() {
 	g.deadline = time.Now().Add(g.timeout)
 	g.timer = time.AfterFunc(g.timeout, func() {
 		g.mu.Lock()
@@ -102,10 +111,6 @@ func (g *Gate) Join(ctx context.Context) (reservation recovery.Record, first boo
 			g.finish(recovery.Stopped, context.DeadlineExceeded)
 		}
 	})
-	if g.demand != nil {
-		close(g.demand.requested)
-	}
-	return r, true, nil
 }
 
 // Done tells the supervisor to abort startup or tear down this launch.

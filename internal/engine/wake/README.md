@@ -91,14 +91,31 @@ whose wait times out can call `Finish` again with the same mode and a
 new deadline. This joins the same cleanup and preserves the failure.
 A handler that ignores cancellation can keep cleanup pending.
 
-Only after the child exits and both the route and the boot drain can
-the supervisor explicitly call `Process.Recover` for an interrupted
-launch. It compares the exact saved record and reserves one replacement.
-It never starts a child. Use the returned `Starting` record for an
-explicit start. Publish it with `PublishStart` only after verifying the
-replacement. Do not arm a sleeping route with it. To stop instead,
-after teardown save `Stopped` against the interrupted record with
-`Store.Update`. The interrupted gate can no longer write a stop.
+## Explicit recovery
+
+After an interruption, wait for the child to exit and both the route and
+the boot to drain. To stop instead of restarting, save `Stopped` against
+the interrupted record with `Store.Update`. The old gate can no longer
+write a stop.
+
+For one supervised retry, call `Process.PrepareReplacement`. It compares
+the exact saved record, reserves one new generation and installs the
+handler on the original listener. The handler can run immediately. Use
+the gate passed to the handler, validate the request and call
+`DispatchService` before accessing the guest. Never replay a previous
+request. If activation fails, the supervisor tries to save a stop.
+
+Use the returned gate and `Starting` record to call `Launch` with fresh
+boot inputs, then `Connect` before the startup deadline. This path needs
+no incoming traffic. It refuses a plain `Claim` or `Ready`. If preparation
+succeeds but no process starts, stop the gate and drain the route.
+If the boot was revoked and the interrupted gate refuses the stop,
+drain the route and use `Store.Update` to save `Stopped` against the
+returned reservation. Reconcile any error before trying again.
+
+For a reservation alone use `Process.Recover` instead. Publish that
+reservation with `PublishStart` only after verifying the replacement.
+Neither recovery method starts a child or schedules a retry.
 
 A failed stop or sleep write requires separate
 reconciliation. A failed transport close blocks reuse. Check the last
