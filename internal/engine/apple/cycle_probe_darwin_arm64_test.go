@@ -24,6 +24,14 @@ import (
 // Only the built owner can write the journal or attach the disk.
 func checkForegroundCycle(t *testing.T) {
 	t.Run("before-arm", checkInterruptedSleep)
+	bundle := buildCycleBundle(t)
+	for _, mode := range []string{"resume", "stop", "changed", "handoff"} {
+		t.Run(mode, func(t *testing.T) { runForegroundCycle(t, newCheckout(t), bundle, mode, nil) })
+	}
+}
+
+func buildCycleBundle(t *testing.T) string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -34,14 +42,11 @@ func checkForegroundCycle(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "../../../scripts/build-guest-trial.sh", bundle, os.Getenv("STACKFORK_VM_MKE2FS")).CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	for _, mode := range []string{"resume", "stop", "changed"} {
-		t.Run(mode, func(t *testing.T) { runForegroundCycle(t, bundle, mode) })
-	}
+	return bundle
 }
 
-func runForegroundCycle(t *testing.T, bundle, mode string) {
-	f := newCheckout(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	if out, err := f.stableCommand(ctx, "prepare", "--hostname", stableHost, "-f", "compose.yaml").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
@@ -59,11 +64,73 @@ func runForegroundCycle(t *testing.T, bundle, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	invocation := "cycle"
+	var record string
+	if mode == "handoff" || mode == "foreground-refusal" {
+		invocation = "handoff"
+		if transfer == nil {
+			transfer = &valueTransfer{project: p.manifest.Project, port: p.manifest.Ports[0], value: strings.Repeat("ab", 16)}
+		}
+		record = fmt.Sprintf("%s %s %d %d %s\n", transfer.project, transfer.port.Service, transfer.port.Host, transfer.port.Target, transfer.value)
+	}
 	command := func() *exec.Cmd {
-		cmd := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), "cycle", "-boot-inputs", inputs, f.root, base)
+		cmd := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), invocation, "-boot-inputs", inputs, f.root, base)
 		cmd.Dir = f.dir
 		cmd.Env = []string{}
+		if invocation == "handoff" {
+			cmd.Stdin = strings.NewReader(record)
+		}
 		return cmd
+	}
+	if transfer != nil {
+		refuse := func(input string) {
+			t.Helper()
+			cmd := command()
+			cmd.Stdin = strings.NewReader(input)
+			if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || string(out) != "guest handoff refused\n" {
+				t.Fatalf("expected explicit handoff refusal, got %v %q", err, out)
+			}
+			if _, err := os.Lstat(journal); !os.IsNotExist(err) {
+				t.Fatal("invalid transfer created state")
+			}
+		}
+		if mode == "foreground-refusal" {
+			if transfer.project == p.manifest.Project {
+				t.Fatal("refusal case has a valid owner")
+			}
+			refuse(record)
+			t.Log("foreground owner refused a foreign project before launch")
+			return
+		}
+		if transfer.project != p.manifest.Project || transfer.port != p.manifest.Ports[0] {
+			t.Fatal("prepared identity changed before handoff")
+		}
+		for _, invalid := range []string{"", "other-" + record, strings.Replace(record, " api ", " web ", 1),
+			strings.Replace(record, fmt.Sprintf(" %d ", port), " 0 ", 1), strings.Replace(record, " 18080 ", " 18081 ", 1),
+			record[:len(record)-2] + "\n", record + "x", strings.Repeat("x", 257), record[:len(record)-2] + "z\n", record[:len(record)-2] + "A\n"} {
+			if invalid == record {
+				t.Fatal("invalid input control did not change")
+			}
+			refuse(invalid)
+		}
+		// A complete-looking line without EOF must not grant a launch.
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+		if _, err := io.WriteString(w, record); err != nil {
+			t.Fatal(err)
+		}
+		cmd := command()
+		cmd.Stdin = r
+		if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || string(out) != "guest handoff refused\n" {
+			t.Fatal("expected a bounded refusal without EOF", err)
+		}
+		if _, err := os.Lstat(journal); !os.IsNotExist(err) {
+			t.Fatal("unfinished record created state")
+		}
 	}
 	reject := func() {
 		t.Helper()
@@ -101,6 +168,7 @@ func runForegroundCycle(t *testing.T, bundle, mode string) {
 		t.Fatal("existing trial changed", err)
 	}
 
+	started := time.Now()
 	cmd := command()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -182,12 +250,20 @@ func runForegroundCycle(t *testing.T, bundle, mode string) {
 		t.Fatal("duplicate token")
 	}
 	request("GET", write, 404, "")
-	request("PUT", write, 200, "api:"+write)
+	value := write
+	if transfer != nil {
+		value = transfer.value
+		if value == write || value == read {
+			t.Fatal("transferred data used as URL")
+		}
+		t.Logf("prepared foreground handoff on port %d after %s", port, time.Since(started))
+	}
+	request("PUT", write, 200, "api:"+value)
 	request("PUT", write, 404, "")
 	last := time.Now()
 	request("GET", read, 200, "api:"+read)
 	next := token()
-	if next == write || next == read || time.Since(last) < time.Second {
+	if next == write || next == value || next == read || time.Since(last) < time.Second {
 		t.Fatal("premature or stale wake URL")
 	}
 	if lock, err := recovery.Open(journal); err == nil {
@@ -211,7 +287,7 @@ func runForegroundCycle(t *testing.T, bundle, mode string) {
 	if inspect() != saved {
 		t.Fatal("rejected traffic changed the disk")
 	}
-	if mode != "resume" {
+	if mode == "stop" || mode == "changed" {
 		if mode == "stop" {
 			if err := cmd.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
@@ -260,7 +336,7 @@ func runForegroundCycle(t *testing.T, bundle, mode string) {
 		checkRecord(3, recovery.Stopped)
 		return
 	}
-	request("GET", next, 200, "api:"+next+":"+write)
+	request("GET", next, 200, "api:"+next+":"+value)
 	if !scanner.Scan() || scanner.Text() != "stopped" || scanner.Scan() || scanner.Err() != nil {
 		t.Fatal("missing clean stop", scanner.Err())
 	}

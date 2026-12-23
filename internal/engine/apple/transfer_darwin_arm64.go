@@ -1,0 +1,44 @@
+//go:build enginevm
+
+package apple
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// ErrHandoff reports invalid input before claiming a port or disk.
+var ErrHandoff = errors.New("invalid guest handoff")
+
+type cycleRequest struct {
+	handoff string
+}
+
+// HandoffPrepared consumes one synthetic application value from an
+// explicit caller. It never contacts Docker or mounts its volume.
+func HandoffPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string) error {
+	if entry == "" || len(entry) > 256 {
+		return ErrHandoff
+	}
+	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{handoff: entry})
+}
+
+// Match the canonical prefix from the checked preparation. No input
+// field can choose a project, service or port.
+func (p preparedAPI) handoffValue(entry string) (string, error) {
+	port := p.manifest.Ports[0]
+	prefix := fmt.Sprintf("%s %s %d %d ", p.manifest.Project, port.Service, port.Host, port.Target)
+	value, ok := strings.CutPrefix(entry, prefix)
+	if !ok || len(value) != 33 || value[32] != '\n' {
+		return "", ErrHandoff
+	}
+	raw, err := hex.DecodeString(value[:32])
+	if err != nil || hex.EncodeToString(raw) != value[:32] {
+		return "", ErrHandoff
+	}
+	return value[:32], nil
+}
