@@ -5,8 +5,11 @@ package wake
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
+	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
 
@@ -110,4 +113,33 @@ func (p *Process) Recover() (recovery.Record, error) {
 		return recovery.Record{}, recovery.ErrInvalid
 	}
 	return g.store.RecoverLaunch(g.record)
+}
+
+// PrepareReplacement reserves one explicit restart instead of calling Recover
+// separately. It keeps the old listener and service. The handler can run before
+// this method returns. Use the supplied gate to wait for authenticated service
+// with DispatchService. Launch the new process within timeout.
+func (p *Process) PrepareReplacement(timeout time.Duration, serve func(context.Context, *Gate, forward.Route, net.Conn)) (*Gate, recovery.Record, error) {
+	if timeout <= 0 || serve == nil {
+		return nil, recovery.Record{}, recovery.ErrInvalid
+	}
+	r, err := p.Recover()
+	if err != nil {
+		return nil, recovery.Record{}, err
+	}
+	old := p.gate.demand
+	route := forward.Route{Service: old.route.Service, Generation: r.Generation}
+	g := newGate(p.gate.store, r)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.timeout = timeout
+	g.demand = &demand{port: old.port, route: route}
+	err = old.port.Activate(route, func(ctx context.Context, route forward.Route, c net.Conn) {
+		serve(ctx, g, route, c)
+	})
+	if err != nil {
+		return nil, recovery.Record{}, errors.Join(err, g.finish(recovery.Stopped, err))
+	}
+	g.startTimer()
+	return g, r, nil
 }

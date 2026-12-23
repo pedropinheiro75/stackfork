@@ -15,7 +15,7 @@ import (
 type demand struct {
 	port      *forward.Port
 	route     forward.Route
-	requested chan struct{}
+	requested chan struct{} // nil for an explicit replacement that only Launch can claim
 	claimed   bool
 	process   *Process
 }
@@ -59,11 +59,17 @@ func (g *Gate) claim(ctx context.Context, process *Process) (recovery.Record, er
 	if d == nil {
 		return recovery.Record{}, recovery.ErrInvalid
 	}
-	select {
-	case <-ctx.Done():
-		return recovery.Record{}, ctx.Err()
-	case <-g.Done():
-	case <-d.requested:
+	if d.requested == nil {
+		if process == nil {
+			return recovery.Record{}, recovery.ErrInvalid
+		}
+	} else {
+		select {
+		case <-ctx.Done():
+			return recovery.Record{}, ctx.Err()
+		case <-g.Done():
+		case <-d.requested:
+		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
