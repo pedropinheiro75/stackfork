@@ -42,11 +42,11 @@ Linux arm64. Run from the repository root with the guest inputs exported.
 
 ```sh
 STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
-  go test -race -tags enginevm,enginecli,enginehandoff -count=1 -timeout 10m \
+  go test -race -tags enginevm,enginecli,enginehandoff -count=1 -timeout 15m \
   -v -run '^TestTrustedHandoff$' ./internal/engine/apple
 ```
 
-Each of the five cases gets a disposable checkout, private Docker config
+Each of the seven cases gets a disposable checkout, private Docker config
 and new project. The test imports a local scratch image and creates a
 network and a named volume. The Docker program uses the guest application's
 Go storage code with an HTTP entry point. The guest keeps its original
@@ -68,6 +68,12 @@ again after binding. A changed input aborts the launch. No write is retried.
   executable owns the disk, listener and two boots without a host proxy.
   The test sends the PUT and GET, waits for idle shutdown and uses the
   fresh wake URL to read the value acknowledged by Docker.
+- `foreground-recover` uses `handoff -recoverable`. After the second
+  idle shutdown the test kills only the sleeping foreground owner.
+  It runs `recover` with the receipt and checks that a new GET on the
+  same port returns the original Docker value without another write.
+- `foreground-manual` stops the owner at the same point. The same
+  recovery attempt must fail before Docker returns.
 - `foreground-refusal` sends the wrong project to the same executable.
   It must refuse the transfer before creating a journal or starting a VM.
 - `foreground-changed` waits for the guest to save the value and shut
@@ -381,6 +387,16 @@ limit, including input, both boots and the wait for the wake request.
 The PUT URL still has a fresh token. The application saves the supplied
 value instead of the token and the wake reply must end with that value.
 The command has no Docker client and never performs the return itself.
+
+For two idle shutdowns, use `handoff -recoverable` with the same input
+line. This option raises the total limit to 165 seconds and follows the
+`repeat -auto-idle` sequence. Send PUT, GET and GET to the first three
+URLs, then read and skip the optional fourth URL. Read the receipt line
+before the fifth URL and keep the code separately. If the owner is
+alive, use the fifth URL for the final GET. If it died while waiting
+for that GET, follow [Recover after losing the sleeping owner](#recover-after-losing-the-sleeping-owner).
+Send only the receipt to `recover`. Both wake replies must end with the
+original sample value.
 
 ## Prepared checkouts
 

@@ -32,15 +32,19 @@ func main() {
 	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle" || os.Args[1] == "repeat" || os.Args[1] == "handoff" || os.Args[1] == "rehearse-loss" || os.Args[1] == "recover")
 	if probe {
 		var autoIdle, recoverable bool
-		if os.Args[1] == "repeat" {
+		if os.Args[1] == "repeat" || os.Args[1] == "handoff" {
 			check.BoolVar(&recoverable, "recoverable", false, "print a recovery receipt at the second sleep")
+		}
+		if os.Args[1] == "repeat" {
 			check.BoolVar(&autoIdle, "auto-idle", false, "expire an unused warm read after a second")
 		}
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
 			if os.Args[1] == "repeat" {
 				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle] [-recoverable] -boot-inputs DIR ROOT STATE_DIR")
+			} else if os.Args[1] == "handoff" {
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] -boot-inputs DIR ROOT STATE_DIR")
 			} else {
-				fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|handoff|rehearse-loss|recover -boot-inputs DIR ROOT STATE_DIR")
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|rehearse-loss|recover -boot-inputs DIR ROOT STATE_DIR")
 			}
 			os.Exit(2)
 		}
@@ -62,7 +66,21 @@ func main() {
 		case "rehearse-loss":
 			run, limit = apple.RehearseLoss, 45*time.Second
 		case "handoff", "recover":
-			run, limit = fromStdin, 140*time.Second
+			limit = 140 * time.Second
+			if recoverable {
+				// Allow for stdin, port reclaim and the full repeat cycle.
+				limit = 165 * time.Second
+			}
+			run = func(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+				entry, err := readEntry(ctx)
+				if err != nil {
+					return err
+				}
+				if os.Args[1] == "recover" {
+					return apple.RecoverPrepared(ctx, root, base, bundle, kernel, out, entry)
+				}
+				return apple.HandoffPrepared(ctx, root, base, bundle, kernel, out, entry, recoverable)
+			}
 		}
 		ctx, cancel := context.WithTimeout(ctx, limit)
 		if err == nil {
@@ -103,7 +121,7 @@ func main() {
 
 // Read exactly one small record and EOF. A blocked stdin must not prevent
 // exit on a signal or keep the command alive without a prepared service.
-func fromStdin(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+func readEntry(ctx context.Context) (string, error) {
 	input := make(chan string, 1)
 	go func() {
 		data, err := io.ReadAll(io.LimitReader(os.Stdin, 257))
@@ -115,16 +133,11 @@ func fromStdin(ctx context.Context, root, base, bundle, kernel string, out io.Wr
 	}()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	case <-time.After(5 * time.Second):
-		if os.Args[1] == "recover" {
-			return context.DeadlineExceeded
-		}
-		return apple.ErrHandoff
+		// Both consumers reject an empty record before touching state.
+		return "", nil
 	case entry := <-input:
-		if os.Args[1] == "recover" {
-			return apple.RecoverPrepared(ctx, root, base, bundle, kernel, out, entry)
-		}
-		return apple.HandoffPrepared(ctx, root, base, bundle, kernel, out, entry)
+		return entry, nil
 	}
 }

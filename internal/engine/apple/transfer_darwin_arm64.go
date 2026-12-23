@@ -24,11 +24,17 @@ type cycleRequest struct {
 
 // HandoffPrepared consumes one synthetic application value from an
 // explicit caller. It never contacts Docker or mounts its volume.
-func HandoffPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string) error {
+// A recoverable transfer offers a receipt after a second idle shutdown.
+func HandoffPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, recoverable bool) error {
 	if entry == "" || len(entry) > 256 {
 		return ErrHandoff
 	}
-	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{handoff: entry})
+	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{
+		handoff:     entry,
+		repeat:      recoverable,
+		autoIdle:    recoverable,
+		recoverable: recoverable,
+	})
 }
 
 // Match the canonical prefix from the checked preparation. No input
