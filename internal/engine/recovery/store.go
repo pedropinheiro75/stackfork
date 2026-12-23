@@ -55,6 +55,16 @@ type Store struct {
 // Open acquires the sole writer lock. The directory must already exist,
 // remain at the same path and be private to the supervisor.
 func Open(path string) (*Store, error) {
+	return open(path, true)
+}
+
+// OpenCommitted refuses an interrupted update without discarding it.
+// A replacement owner cannot tell whether a pending write was a stop.
+func OpenCommitted(path string) (*Store, error) {
+	return open(path, false)
+}
+
+func open(path string, discard bool) (*Store, error) {
 	if !filepath.IsAbs(path) {
 		return nil, ErrInvalid
 	}
@@ -74,7 +84,12 @@ func Open(path string) (*Store, error) {
 	}
 	s := &Store{dir: dir}
 	// A crash before rename can leave only this uncommitted file.
-	if err := s.discardPending(); err != nil {
+	if !discard {
+		if _, err := os.Lstat(filepath.Join(path, "pending")); !os.IsNotExist(err) {
+			dir.Close()
+			return nil, ErrInvalid
+		}
+	} else if err := s.discardPending(); err != nil {
 		dir.Close()
 		return nil, err
 	}

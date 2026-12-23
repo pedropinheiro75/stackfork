@@ -315,3 +315,38 @@ func TestStopArmed(t *testing.T) {
 		t.Fatal("changed exhausted record", got, err)
 	}
 }
+
+func TestOpenCommitted(t *testing.T) {
+	dir := privateDir(t)
+	s := openStore(t, dir)
+	if other, err := OpenCommitted(dir); err == nil {
+		other.Close()
+		t.Fatal("second writer")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(dir, "pending")
+	data := encode(Record{key, 4, Stopped})
+	if err := os.WriteFile(pending, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenCommitted(dir); !errors.Is(err, ErrInvalid) {
+		t.Fatal("accepted pending stop", err)
+	}
+	if got, err := os.ReadFile(pending); err != nil || string(got) != string(data) {
+		t.Fatal("changed pending stop", err)
+	}
+	// The refused open released the lock. Only ordinary Open may discard.
+	s = openStore(t, dir)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenCommitted(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

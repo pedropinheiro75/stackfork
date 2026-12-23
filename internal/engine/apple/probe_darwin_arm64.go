@@ -29,19 +29,20 @@ import (
 // Each URL is single-use. Only the first boot of the disk trial permits
 // PUT. The two reads on a warm boot share the second slot in order.
 type probeReads struct {
-	current   func() error
-	addr      string
-	write     bool
-	rehearse  bool
-	warm      bool
-	warmReady atomic.Bool
-	initial   string
-	previous  string
-	demand    chan recovery.Record
-	tokens    [2]string
-	published atomic.Bool
-	used      [2]atomic.Bool
-	results   chan error
+	current      func() error
+	addr         string
+	write        bool
+	rehearse     bool
+	warm         bool
+	warmReady    atomic.Bool
+	initial      string
+	previous     string
+	previousHash string
+	demand       chan recovery.Record
+	tokens       [2]string
+	published    atomic.Bool
+	used         [2]atomic.Bool
+	results      chan error
 }
 
 func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Route, c net.Conn) {
@@ -96,7 +97,7 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 					slot = 2
 				}
 				body, err := link.Call(call, slot, []byte(payload))
-				if err != nil || string(body) != want {
+				if err != nil || !r.matches(body, want) {
 					return relay.ErrProtocol
 				}
 				_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
@@ -110,7 +111,7 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 
 func (r *probeReads) publish(out io.Writer) error {
 	for i := range r.tokens {
-		if r.previous != "" && !r.warm && i == 0 {
+		if (r.previous != "" || r.previousHash != "") && !r.warm && i == 0 {
 			continue
 		}
 		var token [16]byte
@@ -272,6 +273,9 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 		bundle:   bundle, kernel: kernel, store: store, port: port, disk: disk, out: out,
 		current: func() error { return p.current(root, base) },
 	}
+	if cycle && request.recoverable {
+		owner.receiptManifest = p.manifestHash
+	}
 	reads := owner.requests()
 	reads.initial = initial
 	reads.rehearse = cycle && request.rehearse
@@ -300,14 +304,15 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 }
 
 type probeOwner struct {
-	autoIdle       bool
-	bundle, kernel string
-	store          *recovery.Store
-	port           *forward.Port
-	disk           *cycleDisk
-	lost           *wake.Process
-	out            io.Writer
-	current        func() error
+	receiptManifest string
+	autoIdle        bool
+	bundle, kernel  string
+	store           *recovery.Store
+	port            *forward.Port
+	disk            *cycleDisk
+	lost            *wake.Process
+	out             io.Writer
+	current         func() error
 }
 
 func (o *probeOwner) requests() *probeReads {

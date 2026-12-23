@@ -30,11 +30,12 @@ func checkForegroundCycle(t *testing.T) {
 	t.Run("before-arm", checkInterruptedSleep)
 	t.Run("phases", checkCyclePhases)
 	t.Run("warm-admission", checkWarmAdmission)
+	t.Run("receipt", checkReceipt)
 	bundle := buildCycleBundle(t)
 	for _, mode := range []string{
 		"resume", "stop", "changed", "handoff", "loss", "loss-stop",
 		"repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed",
-		"repeat-idle", "repeat-active", "repeat-idle-stop",
+		"repeat-idle", "repeat-active", "repeat-idle-stop", "repeat-recover", "repeat-manual", "repeat-failed-stop",
 	} {
 		t.Run(mode, func(t *testing.T) { runForegroundCycle(t, newCheckout(t), bundle, mode, nil) })
 	}
@@ -94,9 +95,14 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		}
 		record = fmt.Sprintf("%s %s %d %d %s\n", transfer.project, transfer.port.Service, transfer.port.Host, transfer.port.Target, transfer.value)
 	}
-	skipWarm := mode == "repeat-idle" || mode == "repeat-idle-stop"
+	failedStop := mode == "repeat-failed-stop"
+	recoverable := mode == "repeat-recover" || mode == "repeat-manual" || failedStop
+	skipWarm := recoverable || mode == "repeat-idle" || mode == "repeat-idle-stop"
 	command := func() *exec.Cmd {
 		args := []string{invocation}
+		if recoverable {
+			args = append(args, "-recoverable")
+		}
 		if skipWarm || mode == "repeat-active" {
 			args = append(args, "-auto-idle")
 		}
@@ -337,6 +343,21 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	}
 	generation := uint64(3)
 	warmStop := mode == "repeat-warm-stop"
+	recoverCmd := func(code string) *exec.Cmd {
+		c := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), "recover", "-boot-inputs", inputs, f.root, base)
+		c.Stdin = strings.NewReader(code + "\n")
+		c.Env = []string{}
+		c.Dir = f.dir
+		return c
+	}
+	refuse := func(code string) {
+		t.Helper()
+		c := recoverCmd(code)
+		if out, err := c.CombinedOutput(); err == nil || c.ProcessState.ExitCode() != 1 || string(out) != "guest probe failed\n" {
+			t.Fatalf("unexpected recovery result %v", err)
+		}
+	}
+	var receipt string
 	var cold, warm time.Duration
 	if repeat {
 		start := time.Now()
@@ -361,6 +382,15 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				warm = time.Since(start)
 				checkRecord(3, recovery.Ready)
 			}
+			if recoverable {
+				if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), "receipt ") {
+					t.Fatal("missing recovery receipt")
+				}
+				receipt = strings.TrimPrefix(scanner.Text(), "receipt ")
+				if b, err := hex.DecodeString(receipt); err != nil || len(b) != 32 {
+					t.Fatal("bad receipt")
+				}
+			}
 			again := token()
 			if time.Since(start) < time.Second || again == active || again == next || again == write || again == read {
 				t.Fatal("premature or stale second wake URL")
@@ -383,7 +413,77 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			if inspect() != saved {
 				t.Fatal("rejected request changed the sleeping disk")
 			}
+			firstWake := next
 			generation, next = 4, again
+			if recoverable {
+				proof, err := os.ReadFile(filepath.Join(journal, "wake-proof"))
+				if err != nil || string(proof) != digest([]byte(value)) {
+					t.Fatal("wrong saved value verifier", err)
+				}
+				refuse(receipt) // The first owner still holds the journal.
+				if mode == "repeat-manual" || failedStop {
+					gen, phase := uint64(4), recovery.Stopped
+					if failedStop {
+						// Refuse creation of pending in this disposable journal only.
+						if err := os.Chmod(journal, 0500); err != nil {
+							t.Fatal(err)
+						}
+						defer os.Chmod(journal, 0700)
+						gen, phase = 3, recovery.Sleeping
+					}
+					if err := cmd.Process.Signal(os.Interrupt); err != nil {
+						t.Fatal(err)
+					}
+					if scanner.Scan() || scanner.Err() != nil || cmd.Wait() == nil || cmd.ProcessState.ExitCode() != 1 {
+						t.Fatal("manual stop failed")
+					}
+					if failedStop {
+						if err := os.Chmod(journal, 0700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					checkRecord(gen, phase)
+					if proof, err := os.ReadFile(filepath.Join(journal, "wake-proof")); err != nil || len(proof) != 0 {
+						t.Fatal("recovery proof survived stop", err)
+					}
+					refuse(receipt)
+					checkRecord(gen, phase)
+					if ports.Listening(port) || ports.Bound(port) || inspect() != saved {
+						t.Fatal("changed after manual stop")
+					}
+					return
+				}
+				loseSleepingOwner(t, cmd, disk, port, saved, receipt, refuse)
+				checkRecord(3, recovery.Sleeping)
+				if inspect() != saved {
+					t.Fatal("changed after refusal")
+				}
+				cmd = recoverCmd(receipt)
+				cmd.Stderr = &stderr
+				output, err = cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				scanner = bufio.NewScanner(output)
+				next = token()
+				for _, old := range []string{write, read, firstWake, active, again} {
+					if next == old {
+						t.Fatal("reused token")
+					}
+					request("GET", old, 404, "")
+				}
+				request("PUT", next, 404, "")
+				checkRecord(3, recovery.Sleeping)
+				if inspect() != saved {
+					t.Fatal("early attach")
+				}
+				if _, err := os.Lstat(filepath.Join(journal, "wake-proof")); !os.IsNotExist(err) {
+					t.Fatal("proof still available")
+				}
+			}
 		}
 	}
 	changedDisk := mode == "changed" || mode == "foreground-changed" || mode == "repeat-changed"
@@ -395,19 +495,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		} else {
 			// Change a byte outside the ext4 superblock. The owner must
 			// reject the image before the next mount, even if it boots.
-			file, err := os.OpenFile(disk, os.O_RDWR, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var b [1]byte
-			_, err = file.ReadAt(b[:], 0)
-			if err == nil {
-				b[0] ^= 1
-				_, err = file.WriteAt(b[:], 0)
-			}
-			if closeErr := file.Close(); err != nil || closeErr != nil {
-				t.Fatal(err, closeErr)
-			}
+			flipByte(t, disk)
 			changed := inspect()
 			if changed == saved {
 				t.Fatal("disk did not change")
@@ -458,6 +546,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		t.Fatal("listener or preparation after exit")
 	}
 	checkRecord(generation, recovery.Stopped)
+	if recoverable {
+		refuse(receipt)
+	}
 	final := inspect()
 	if !loss && final == saved {
 		t.Fatal("disk generation did not advance")
@@ -478,7 +569,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if got, err := store.Load(want.Key); err != nil || got != want {
 		t.Fatal("cycle journal", got, err)
 	}
-	if skipWarm {
+	if recoverable {
+		t.Log("reclaimed the original port and read the saved value after owner loss")
+	} else if skipWarm {
 		t.Log("second wake returned the original value without a warm read")
 	} else if repeat {
 		t.Logf("client GET first wake %s, warm %s, second wake %s", cold, warm, wakeAgain)

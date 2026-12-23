@@ -102,11 +102,19 @@ func (d *cycleDisk) attach(ctx context.Context, dir string, start recovery.Recor
 	return nil
 }
 
-func (o *probeOwner) resume(ctx context.Context, first recovery.Record, previous string) (result error) {
+func (o *probeOwner) resume(ctx context.Context, first recovery.Record, previous string) error {
 	// Until Arm succeeds no gate owns the sleeping record. A failed
 	// inspection or cancellation must not leave an offer without a listener.
 	sleeping := first
 	sleeping.Phase = recovery.Sleeping
+	if err := o.prepareRead(ctx); err != nil {
+		_, stop := o.store.Update(sleeping, recovery.Stopped)
+		return errors.Join(err, stop)
+	}
+	return o.armRead(ctx, sleeping, previous, "")
+}
+
+func (o *probeOwner) armRead(ctx context.Context, sleeping recovery.Record, previous, previousHash string) (result error) {
 	armed := false
 	defer func() {
 		if !armed {
@@ -114,10 +122,14 @@ func (o *probeOwner) resume(ctx context.Context, first recovery.Record, previous
 			result = errors.Join(result, err)
 		}
 	}()
-	if err := o.prepareRead(ctx); err != nil {
-		return err
+	if o.receiptManifest != "" && o.disk.phase == probe.CycleAgain {
+		revoke, err := o.issueReceipt(filepath.Dir(o.disk.path), o.receiptManifest, sleeping, previous)
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, revoke()) }()
 	}
-	g, err := wake.Open(o.store, first.Key, 12*time.Second)
+	g, err := wake.Open(o.store, sleeping.Key, 12*time.Second)
 	if err != nil {
 		return err
 	}
@@ -127,6 +139,7 @@ func (o *probeOwner) resume(ctx context.Context, first recovery.Record, previous
 	reads := o.requests()
 	reads.demand = make(chan recovery.Record, 1)
 	reads.previous = previous
+	reads.previousHash = previousHash
 	route := forward.Route{Service: o.port.Service(), Generation: start.Generation}
 	if err := g.Arm(sleeping, o.port, route, func(ctx context.Context, r forward.Route, c net.Conn) { reads.serve(ctx, g, r, c) }); err != nil {
 		return err
