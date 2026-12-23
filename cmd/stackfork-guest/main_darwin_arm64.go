@@ -31,9 +31,12 @@ func main() {
 	})
 	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle" || os.Args[1] == "repeat" || os.Args[1] == "handoff" || os.Args[1] == "rehearse-loss" || os.Args[1] == "recover")
 	if probe {
-		var autoIdle, recoverable bool
+		var autoIdle, recoverable, readURL bool
 		if os.Args[1] == "repeat" || os.Args[1] == "handoff" {
 			check.BoolVar(&recoverable, "recoverable", false, "print a recovery receipt at the second sleep")
+		}
+		if os.Args[1] == "handoff" {
+			check.BoolVar(&readURL, "read-url", false, "keep one read URL across idle shutdowns")
 		}
 		if os.Args[1] == "repeat" {
 			check.BoolVar(&autoIdle, "auto-idle", false, "expire an unused warm read after a second")
@@ -42,7 +45,7 @@ func main() {
 			if os.Args[1] == "repeat" {
 				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle] [-recoverable] -boot-inputs DIR ROOT STATE_DIR")
 			} else if os.Args[1] == "handoff" {
-				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] -boot-inputs DIR ROOT STATE_DIR")
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] [-read-url] -boot-inputs DIR ROOT STATE_DIR")
 			} else {
 				fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|rehearse-loss|recover -boot-inputs DIR ROOT STATE_DIR")
 			}
@@ -67,7 +70,7 @@ func main() {
 			run, limit = apple.RehearseLoss, 45*time.Second
 		case "handoff", "recover":
 			limit = 140 * time.Second
-			if recoverable {
+			if recoverable || readURL {
 				// Allow for stdin, port reclaim and the full repeat cycle.
 				limit = 165 * time.Second
 			}
@@ -79,7 +82,7 @@ func main() {
 				if os.Args[1] == "recover" {
 					return apple.RecoverPrepared(ctx, root, base, bundle, kernel, out, entry)
 				}
-				return apple.HandoffPrepared(ctx, root, base, bundle, kernel, out, entry, recoverable)
+				return apple.HandoffPrepared(ctx, root, base, bundle, kernel, out, entry, apple.HandoffOptions{Recoverable: recoverable, ReadURL: readURL})
 			}
 		}
 		ctx, cancel := context.WithTimeout(ctx, limit)

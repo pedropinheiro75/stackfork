@@ -31,9 +31,10 @@ func checkForegroundCycle(t *testing.T) {
 	t.Run("phases", checkCyclePhases)
 	t.Run("warm-admission", checkWarmAdmission)
 	t.Run("receipt", checkReceipt)
+	t.Run("read-admission", checkReadAdmission)
 	bundle := buildCycleBundle(t)
 	for _, mode := range []string{
-		"resume", "stop", "changed", "handoff", "handoff-recover", "loss", "loss-stop",
+		"resume", "stop", "changed", "handoff", "handoff-recover", "handoff-reads", "handoff-reads-stop", "handoff-reads-recover", "loss", "loss-stop",
 		"repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed",
 		"repeat-idle", "repeat-active", "repeat-idle-stop", "repeat-recover", "repeat-manual", "repeat-failed-stop",
 	} {
@@ -57,10 +58,11 @@ func buildCycleBundle(t *testing.T) string {
 }
 
 func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
-	handoffRecovery := mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
+	readURL := mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
+	handoffRecovery := mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
 	limit := 3 * time.Minute
-	if handoffRecovery {
-		// Both the handoff and recovery may wait for the original port.
+	if handoffRecovery || readURL {
+		// Allow for refusal checks, the longer handoff and a possible second bind.
 		limit = 6 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), limit)
@@ -82,7 +84,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		t.Fatal(err)
 	}
 	invocation := "cycle"
-	repeat := handoffRecovery || strings.HasPrefix(mode, "repeat")
+	repeat := readURL || handoffRecovery || strings.HasPrefix(mode, "repeat")
 	if repeat {
 		invocation = "repeat"
 	}
@@ -94,7 +96,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if strings.HasPrefix(mode, "foreground") && transfer == nil {
 		t.Fatal("missing Docker transfer")
 	}
-	if mode == "handoff" || mode == "handoff-recover" || transfer != nil {
+	if strings.HasPrefix(mode, "handoff") || transfer != nil {
 		invocation = "handoff"
 		if transfer == nil {
 			transfer = &valueTransfer{project: p.manifest.Project, port: p.manifest.Ports[0], value: strings.Repeat("ab", 16)}
@@ -106,6 +108,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	skipWarm := recoverable || mode == "repeat-idle" || mode == "repeat-idle-stop"
 	command := func() *exec.Cmd {
 		args := []string{invocation}
+		if readURL {
+			args = append(args, "-read-url")
+		}
 		if recoverable {
 			args = append(args, "-recoverable")
 		}
@@ -347,6 +352,33 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Fatal("rejected traffic changed the disk")
 		}
 	}
+	var reads *trialReader
+	if readURL {
+		reads = &trialReader{url: prefix + next, value: value, transport: transport}
+		reads.rejectOther(ctx, t)
+		checkRecord(2, recovery.Sleeping)
+		if inspect() != saved {
+			t.Fatal("unrelated traffic changed the disk")
+		}
+	}
+	turn := func(event string) string {
+		t.Helper()
+		if !readURL {
+			return token()
+		}
+		if !scanner.Scan() || scanner.Text() != event {
+			t.Fatal("missing read event", event)
+		}
+		return next
+	}
+	get := func(path string) {
+		t.Helper()
+		if reads != nil {
+			reads.do(ctx, t, "read")
+			return
+		}
+		request("GET", path, 200, "api:"+path+":"+value)
+	}
 	generation := uint64(3)
 	warmStop := mode == "repeat-warm-stop"
 	recoverCmd := func(code string) *exec.Cmd {
@@ -367,15 +399,17 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	var cold, warm time.Duration
 	if repeat {
 		start := time.Now()
-		request("GET", next, 200, "api:"+next+":"+value)
+		get(next)
 		cold = time.Since(start)
 		start = time.Now()
-		active := token()
-		if active == next || active == write || active == read {
+		active := turn("warm")
+		if !readURL && (active == next || active == write || active == read) {
 			t.Fatal("repeated warm token")
 		}
 		checkRecord(3, recovery.Ready)
-		request("GET", next, 404, "")
+		if !readURL {
+			request("GET", next, 404, "")
+		}
 		request("PUT", active, 404, "")
 		if !warmStop {
 			if !skipWarm {
@@ -384,7 +418,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					time.Sleep(300 * time.Millisecond)
 				}
 				start = time.Now()
-				request("GET", active, 200, "api:"+active+":"+value)
+				get(active)
 				warm = time.Since(start)
 				checkRecord(3, recovery.Ready)
 			}
@@ -397,8 +431,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Fatal("bad receipt")
 				}
 			}
-			again := token()
-			if time.Since(start) < time.Second || again == active || again == next || again == write || again == read {
+			again := turn("sleeping")
+			if time.Since(start) < time.Second || (!readURL && (again == active || again == next || again == write || again == read)) {
 				t.Fatal("premature or stale second wake URL")
 			}
 			checkRecord(3, recovery.Sleeping)
@@ -411,7 +445,13 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			if saved == before {
 				t.Fatal("first wake did not advance the disk")
 			}
-			for _, stale := range []string{write, read, next, active} {
+			stalePaths := []string{write, read}
+			if !readURL {
+				stalePaths = append(stalePaths, next, active)
+			} else {
+				reads.rejectOther(ctx, t)
+			}
+			for _, stale := range stalePaths {
 				request("GET", stale, 404, "")
 			}
 			request("PUT", again, 404, "")
@@ -427,7 +467,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Fatal("wrong saved value verifier", err)
 				}
 				refuse(receipt) // The first owner still holds the journal.
-				if mode == "repeat-manual" || mode == "foreground-manual" || failedStop {
+				if mode == "repeat-manual" || mode == "foreground-manual" || mode == "handoff-reads-stop" || failedStop {
 					gen, phase := uint64(4), recovery.Stopped
 					if failedStop {
 						// Refuse creation of pending in this disposable journal only.
@@ -475,6 +515,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Fatal(err)
 				}
 				scanner = bufio.NewScanner(output)
+				reads = nil // A new owner has its own single-use URL.
 				next = token()
 				for _, old := range []string{write, read, firstWake, active, again} {
 					if next == old {
@@ -541,7 +582,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		return
 	}
 	finalRead := time.Now()
-	request("GET", next, 200, "api:"+next+":"+value)
+	get(next)
 	wakeAgain := time.Since(finalRead)
 	if !scanner.Scan() || scanner.Text() != "stopped" || scanner.Scan() || scanner.Err() != nil {
 		t.Fatal("missing clean stop", scanner.Err())
@@ -576,7 +617,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if got, err := store.Load(want.Key); err != nil || got != want {
 		t.Fatal("cycle journal", got, err)
 	}
-	if recoverable {
+	if reads != nil {
+		t.Logf("one read URL, client GET first wake %s, warm %s, second wake %s", cold, warm, wakeAgain)
+	} else if recoverable {
 		t.Log("reclaimed the original port and read the saved value after owner loss")
 	} else if skipWarm {
 		t.Log("second wake returned the original value without a warm read")
