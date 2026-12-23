@@ -20,20 +20,30 @@ type cycleRequest struct {
 	repeat      bool
 	autoIdle    bool
 	recoverable bool
+	readURL     bool
+}
+
+// HandoffOptions selects the optional second idle shutdown and the
+// lifetime of the read address. Neither option changes write admission.
+type HandoffOptions struct {
+	Recoverable bool
+	ReadURL     bool
 }
 
 // HandoffPrepared consumes one synthetic application value from an
 // explicit caller. It never contacts Docker or mounts its volume.
 // A recoverable transfer offers a receipt after a second idle shutdown.
-func HandoffPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, recoverable bool) error {
+func HandoffPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, opts HandoffOptions) error {
 	if entry == "" || len(entry) > 256 {
 		return ErrHandoff
 	}
+	repeat := opts.Recoverable || opts.ReadURL
 	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{
 		handoff:     entry,
-		repeat:      recoverable,
-		autoIdle:    recoverable,
-		recoverable: recoverable,
+		repeat:      repeat,
+		autoIdle:    repeat,
+		recoverable: opts.Recoverable,
+		readURL:     opts.ReadURL,
 	})
 }
 

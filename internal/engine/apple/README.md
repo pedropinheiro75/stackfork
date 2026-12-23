@@ -46,7 +46,7 @@ STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
   -v -run '^TestTrustedHandoff$' ./internal/engine/apple
 ```
 
-Each of the seven cases gets a disposable checkout, private Docker config
+Each of the eight cases gets a disposable checkout, private Docker config
 and new project. The test imports a local scratch image and creates a
 network and a named volume. The Docker program uses the guest application's
 Go storage code with an HTTP entry point. The guest keeps its original
@@ -68,6 +68,9 @@ again after binding. A changed input aborts the launch. No write is retried.
   executable owns the disk, listener and two boots without a host proxy.
   The test sends the PUT and GET, waits for idle shutdown and uses the
   fresh wake URL to read the value acknowledged by Docker.
+- `foreground-reads` uses the same GET address on both wakes and
+  between them. Each reply must include a different challenge and
+  the original Docker value.
 - `foreground-recover` uses `handoff -recoverable`. After the second
   idle shutdown the test kills only the sleeping foreground owner.
   It runs `recover` with the receipt and checks that a new GET on the
@@ -397,6 +400,56 @@ alive, use the fifth URL for the final GET. If it died while waiting
 for that GET, follow [Recover after losing the sleeping owner](#recover-after-losing-the-sleeping-owner).
 Send only the receipt to `recover`. Both wake replies must end with the
 original sample value.
+
+### Keep one read URL across two idle shutdowns
+
+Use `handoff -read-url` on a fresh trial with the same sample input.
+The initial PUT and confirmation GET each have a single-use URL. After
+the first shutdown the command prints one private loopback URL. Keep
+it out of logs. Only a GET with the exact address and path and no
+body can use it. Each successful read returns `api:<challenge>:<value>`
+with a fresh challenge and the saved sample. Responses disable caching.
+
+Run this example in Bash with the variables from the handoff above.
+
+```bash
+set -eo pipefail
+printf '%s api %s 18080 %s\n' "$project" "$port" "$value" |
+  "$bundle/stackfork-guest" handoff -read-url -boot-inputs "$inputs" "$root" "$state" |
+  {
+    for method in PUT GET; do
+      read -r url
+      /usr/bin/curl -q --noproxy '*' -fsS -X "$method" "$url"
+      echo
+    done
+    read -r shared
+    /usr/bin/curl -q --noproxy '*' -fsS "$shared"
+    echo
+    read -r event
+    test "$event" = warm
+    /usr/bin/curl -q --noproxy '*' -fsS "$shared"
+    echo
+    read -r event
+    test "$event" = sleeping
+    /usr/bin/curl -q --noproxy '*' -fsS "$shared"
+    echo
+    read -r result
+    test "$result" = stopped
+  }
+```
+
+Wait for each event before sending the next GET. After `warm` the
+extra GET is optional and expires after one quiet second. After
+`sleeping` use the same URL once more. Each wake allows 12 seconds
+for demand. A competing GET can consume the available turn. Requests
+during teardown can fail. The command ends after the last reply and
+has a total limit of 165 seconds.
+
+To allow recovery, add `-recoverable` and read the extra receipt line
+immediately before `sleeping`. Keep the code separately. If the owner
+dies at that point, [recover with the receipt](#recover-after-losing-the-sleeping-owner).
+The new owner prints a fresh single-use URL and refuses the old one.
+A manual stop revokes the offer.
 
 ## Prepared checkouts
 

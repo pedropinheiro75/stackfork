@@ -36,7 +36,7 @@ func TestTrustedHandoff(t *testing.T) {
 	// Verify the pinned guest program before creating any Docker resources.
 	packApplication(t, t.TempDir())
 	program := dockerProgram(t)
-	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual"} {
+	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCheckout(t)
 			project, err := identity.ProjectName(f.root, "main")
@@ -179,7 +179,7 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	// Finish all guest cleanups before attempting the explicit Docker return.
 	t.Run("guest", func(t *testing.T) {
 		switch mode {
-		case "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual":
+		case "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads":
 			runForegroundCycle(t, c.checkoutFixture, buildCycleBundle(t), mode, &transfer)
 			return
 		case "recover", "wrong-owner":

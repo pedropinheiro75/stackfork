@@ -26,11 +26,12 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
 
-// Each URL is single-use. Only the first boot of the disk trial permits
+// Each turn has a fresh challenge. Only the first boot of the disk trial permits
 // PUT. The two reads on a warm boot share the second slot in order.
 type probeReads struct {
 	current      func() error
 	addr         string
+	readPath     string
 	write        bool
 	rehearse     bool
 	warm         bool
@@ -58,55 +59,84 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		return
 	}
 	defer req.Body.Close()
-	if req.Body == http.NoBody && req.Host == r.addr {
-		for i, token := range r.tokens {
-			method := http.MethodGet
-			if r.write && i == 0 {
-				method = http.MethodPut
-			}
-			if r.warm && i == 1 && !r.warmReady.Load() {
-				continue
-			}
-			if token == "" || req.Method != method || req.RequestURI != "/"+token || !r.used[i].CompareAndSwap(false, true) {
-				continue
-			}
-			payload := token
-			if r.write && i == 0 && r.initial != "" {
-				payload = r.initial
-			}
-			want := "api:" + payload
-			if r.demand != nil && (!r.warm || i == 0) {
-				start, first, err := g.Join(ctx)
-				if err != nil || !first {
-					return
-				}
-				r.demand <- start
-			}
-			if r.previous != "" {
-				want += ":" + r.previous
-			}
-			r.results <- g.DispatchService(ctx, func(call context.Context, ready recovery.Record, link *relay.Link) error {
-				if ready.Project != route.Project || ready.Generation != route.Generation || ready.Volume != 1 || route.Slot != 1 {
-					return forward.ErrRoute
-				}
-				if err := r.current(); err != nil {
-					return err
-				}
-				slot := byte(i + 1)
-				if r.warm {
-					slot = 2
-				}
-				body, err := link.Call(call, slot, []byte(payload))
-				if err != nil || !r.matches(body, want) {
-					return relay.ErrProtocol
-				}
-				_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
-				return err
-			})
+	i := r.claim(req)
+	if i < 0 {
+		io.WriteString(c, "HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	payload := r.tokens[i]
+	if r.write && i == 0 && r.initial != "" {
+		payload = r.initial
+	}
+	want := "api:" + payload
+	if r.demand != nil && (!r.warm || i == 0) {
+		start, first, err := g.Join(ctx)
+		if err != nil || !first {
 			return
 		}
+		r.demand <- start
 	}
-	io.WriteString(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	if r.previous != "" {
+		want += ":" + r.previous
+	}
+	r.results <- g.DispatchService(ctx, func(call context.Context, ready recovery.Record, link *relay.Link) error {
+		if ready.Project != route.Project || ready.Generation != route.Generation || ready.Volume != 1 || route.Slot != 1 {
+			return forward.ErrRoute
+		}
+		if err := r.current(); err != nil {
+			return err
+		}
+		slot := byte(i + 1)
+		if r.warm {
+			slot = 2
+		}
+		body, err := link.Call(call, slot, []byte(payload))
+		if err != nil || !r.matches(body, want) {
+			return relay.ErrProtocol
+		}
+		_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+		return err
+	})
+}
+
+// Select exactly one turn before competing for it. A caller that loses
+// the cold read cannot fall through to a newly opened warm turn.
+func (r *probeReads) claim(req *http.Request) int {
+	if req.Body != http.NoBody || req.Host != r.addr {
+		return -1
+	}
+	if r.readPath != "" {
+		if r.write || req.Method != http.MethodGet || req.RequestURI != "/"+r.readPath {
+			return -1
+		}
+		i := 1
+		if r.warm && !r.warmReady.Load() {
+			i = 0
+		}
+		if r.tokens[i] != "" && r.used[i].CompareAndSwap(false, true) {
+			return i
+		}
+		return -1
+	}
+	for i, token := range r.tokens {
+		method := http.MethodGet
+		if r.write && i == 0 {
+			method = http.MethodPut
+		}
+		if r.warm && i == 1 && !r.warmReady.Load() {
+			continue
+		}
+		if token != "" && req.Method == method && req.RequestURI == "/"+token && r.used[i].CompareAndSwap(false, true) {
+			return i
+		}
+	}
+	return -1
+}
+
+func newTrialToken() string {
+	var token [16]byte
+	rand.Read(token[:])
+	return hex.EncodeToString(token[:])
 }
 
 func (r *probeReads) publish(out io.Writer) error {
@@ -114,11 +144,17 @@ func (r *probeReads) publish(out io.Writer) error {
 		if (r.previous != "" || r.previousHash != "") && !r.warm && i == 0 {
 			continue
 		}
-		var token [16]byte
-		rand.Read(token[:])
-		r.tokens[i] = hex.EncodeToString(token[:])
+		r.tokens[i] = newTrialToken()
 	}
 	r.published.Store(true)
+	if r.readPath != "" {
+		if r.warm {
+			_, err := fmt.Fprintf(out, "http://%s/%s\n", r.addr, r.readPath)
+			return err
+		}
+		_, err := fmt.Fprintln(out, "sleeping")
+		return err
+	}
 	for i, token := range r.tokens {
 		if token == "" || r.warm && i == 1 {
 			continue
@@ -132,7 +168,7 @@ func (r *probeReads) publish(out io.Writer) error {
 
 const trialQuiet = time.Second
 
-// Expiry and the handler compete for the same one-use URL. If the
+// Expiry and the handler compete for the same read turn. If the
 // handler won, it owns the turn even before Dispatch increments active.
 func (r *probeReads) awaitReply(ctx context.Context, done <-chan struct{}, optional bool) (idle bool, err error) {
 	var expiry <-chan time.Time
@@ -170,6 +206,12 @@ func (r *probeReads) receive(ctx context.Context, g *wake.Gate, out io.Writer, a
 		if r.warm && i == 0 {
 			// Dispatch has returned and released the first relay turn.
 			r.warmReady.Store(true)
+			if r.readPath != "" {
+				if _, err := fmt.Fprintln(out, "warm"); err != nil {
+					return false, err
+				}
+				continue
+			}
 			if _, err := fmt.Fprintf(out, "http://%s/%s\n", r.addr, r.tokens[1]); err != nil {
 				return false, err
 			}
@@ -300,10 +342,16 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 	if initial == "" {
 		initial = reads.tokens[0]
 	}
+	if request.readURL {
+		// Only the original owner knows this path. A recovery invocation
+		// creates its own single-use URL even when it reclaims the same port.
+		owner.readPath = newTrialToken()
+	}
 	return owner.resume(ctx, start, initial)
 }
 
 type probeOwner struct {
+	readPath        string
 	receiptManifest string
 	autoIdle        bool
 	bundle, kernel  string
@@ -317,7 +365,7 @@ type probeOwner struct {
 
 func (o *probeOwner) requests() *probeReads {
 	return &probeReads{
-		current: o.current, addr: o.port.Address(),
+		current: o.current, addr: o.port.Address(), readPath: o.readPath,
 		write:   o.disk != nil && o.disk.phase == probe.CycleCreate,
 		warm:    o.disk != nil && o.disk.phase == probe.CycleWarm,
 		results: make(chan error, 2),
