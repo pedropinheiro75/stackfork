@@ -255,6 +255,38 @@ read. Interrupting the command while it waits for a read also saves a
 stop and exits with an error. This bounded trial uses a new disposable
 disk. It cannot reopen a previous trial or run an arbitrary service.
 
+#### Allow an unused warm URL to expire
+
+Use `repeat -auto-idle` when the client may stop reading after the
+first wake. The fourth URL is optional. After one second without a
+claim on that URL the owner expires it and shuts the VM down. If the
+GET wins the race, the owner waits for its reply and starts a new
+quiet second. An admitted request that fails ends the trial.
+
+In either case use the fifth URL for the next wake. An expired URL
+cannot wake the VM. Without `-auto-idle` the fourth request is required
+and a missed read window stops the trial with an error.
+
+To skip the warm read on a fresh preparation, run this in Bash.
+
+```bash
+set -eo pipefail
+"$bundle/stackfork-guest" repeat -auto-idle -boot-inputs "$inputs" "$root" "$state" |
+  {
+    for method in PUT GET GET; do
+      read -r url
+      /usr/bin/curl -q --noproxy '*' -fsS -X "$method" "$url"
+      echo
+    done
+    read -r unused
+    read -r wake
+    /usr/bin/curl -q --noproxy '*' -fsS "$wake"
+    echo
+    read -r result
+    test "$result" = stopped
+  }
+```
+
 ### Rehearse a lost launcher
 
 Use the same fresh disposable checkout, disk build and three requests as
@@ -309,8 +341,9 @@ Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
 root, run `.harness/check.sh --engine-checkout`. Expect `main`, `stable`,
 `topic` and `interrupted-write` to pass with four boots each. The `probe` case
 stops the standalone command before traffic and then runs it again to
-check both URLs on the same port. The `cycle` case uses two disk boots
-for a write, idle shutdown and a read on demand. The `shared-wake`, `stopped-retry`
+check both URLs on the same port. The ordinary `cycle` run uses two disk boots
+for a write, idle shutdown and a read on demand. Its `repeat` cases also
+exercise another shutdown and wake, with and without a warm read. The `shared-wake`, `stopped-retry`
 and `in-place-retry` cases use one boot each. The `interrupted-wake` case
 uses two.
 

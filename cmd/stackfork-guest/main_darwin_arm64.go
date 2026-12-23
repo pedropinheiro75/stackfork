@@ -31,8 +31,16 @@ func main() {
 	})
 	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle" || os.Args[1] == "repeat" || os.Args[1] == "handoff" || os.Args[1] == "rehearse-loss")
 	if probe {
+		var autoIdle bool
+		if os.Args[1] == "repeat" {
+			check.BoolVar(&autoIdle, "auto-idle", false, "expire an unused warm read after a second")
+		}
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
-			fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|repeat|handoff|rehearse-loss -boot-inputs DIR ROOT STATE_DIR")
+			if os.Args[1] == "repeat" {
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle] -boot-inputs DIR ROOT STATE_DIR")
+			} else {
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|handoff|rehearse-loss -boot-inputs DIR ROOT STATE_DIR")
+			}
 			os.Exit(2)
 		}
 		exe, err := os.Executable()
@@ -43,6 +51,9 @@ func main() {
 			run, limit = apple.CyclePrepared, 45*time.Second
 		case "repeat":
 			run, limit = apple.RepeatPrepared, 70*time.Second
+			if autoIdle {
+				run = apple.RepeatIdlePrepared
+			}
 		case "rehearse-loss":
 			run, limit = apple.RehearseLoss, 45*time.Second
 		case "handoff":
