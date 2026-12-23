@@ -5,7 +5,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- If the dashboard loses its local wake listener, it now tries to restore branch URLs on the next watcher poll. Running branches get a full idle interval after the listener returns, even if the proxy served requests directly during the outage.
+- If the dashboard loses its local wake listener, it now tries to restore branch URLs on the next watcher poll. Running branches get a full idle interval after the listener returns. If a route check fails, the interval restarts when the dashboard confirms the proxy is sending requests through it again.
 
 - After a crash, `list`, `open` and the dashboard hide wake links until the replacement dashboard registers its listener and the host proxy confirms the route. Restart the dashboard after upgrading to restore wake links.
 
