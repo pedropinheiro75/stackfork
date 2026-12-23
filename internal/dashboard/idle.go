@@ -307,7 +307,25 @@ func (g *idleGateway) begin(t *traffic, dir string, wake bool) *transition {
 	return f
 }
 
+// The host proxy can serve several apps directly during the same outage.
+// Check its installed routes even for branches whose idle probe isn't due.
+func (g *idleGateway) directHosts() map[string]bool {
+	base := g.s.NewStateBase
+	port, err := proxy.ReadPort(base)
+	if err != nil {
+		return nil
+	}
+	direct := make(map[string]bool)
+	for host, route := range proxy.AcknowledgedHostRoutes(base, port) {
+		if route.IdleProject == "" {
+			direct[host] = true
+		}
+	}
+	return direct
+}
+
 func (g *idleGateway) tick() {
+	direct := g.directHosts()
 	for _, dir := range lifecycle.InstanceDirs(g.s.NewStateBase, g.s.LegacyStateBase) {
 		p, err := state.ReadIdle(dir)
 		if err != nil || !p.Pending && !p.Eligible(time.Now()) {
@@ -330,7 +348,7 @@ func (g *idleGateway) tick() {
 		quiet := time.Duration(p.Minutes) * time.Minute
 		due := t.active == 0 && t.flight == nil && (t.routeLost || time.Since(t.last) >= quiet)
 		t.mu.Unlock()
-		if !due {
+		if !due && len(direct) == 0 {
 			continue
 		}
 		m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
@@ -338,6 +356,15 @@ func (g *idleGateway) tick() {
 			continue
 		}
 		host, err := identity.BrowserHostname(project, m.Hostname)
+		if direct[host] {
+			t.mu.Lock()
+			t.routeLost = true
+			t.mu.Unlock()
+			continue
+		}
+		if !due {
+			continue
+		}
 		routed := err == nil && g.routed(host)
 		t.mu.Lock()
 		switch {
