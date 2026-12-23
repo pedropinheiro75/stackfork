@@ -268,3 +268,97 @@ func TestAdvance(t *testing.T) {
 		t.Fatal("advanced retired boot")
 	}
 }
+
+func TestOpenRelay(t *testing.T) {
+	var h Host
+	for _, routes := range [][]relay.Route{{a, b}, {a}} {
+		wire, peer := net.Pipe()
+		defer peer.Close()
+		boot := begin(t, &h, wire, routes...)
+		open := func(route relay.Route, want error) {
+			t.Helper()
+			err := boot.Run(t.Context(), a, func(context.Context) error {
+				link, err := boot.OpenRelay(route, relay.NewKey(), false)
+				if link != nil {
+					defer link.Close()
+				}
+				if (link == nil) != (want != nil) {
+					t.Fatal("unexpected link", err)
+				}
+				return err
+			})
+			if err != want {
+				t.Fatal("relay admission", err, want)
+			}
+		}
+		if len(routes) == 2 {
+			open(a, relay.ErrProtocol)
+		} else {
+			open(b, ErrRetired)
+			open(a, nil)
+			open(a, relay.ErrProtocol)
+		}
+		if err := boot.Retire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := boot.OpenRelay(a, relay.NewKey(), false); err != ErrRetired {
+			t.Fatal("retired relay", err)
+		}
+	}
+}
+
+type countedWire struct {
+	net.Conn
+	calls   atomic.Int32
+	failure error
+}
+
+func (w *countedWire) Close() error {
+	if w.calls.Add(1) != 1 {
+		return net.ErrClosed
+	}
+	w.Conn.Close()
+	return w.failure
+}
+
+func TestOpenRelayClose(t *testing.T) {
+	for _, mode := range []string{"link first", "boot first", "close failure"} {
+		t.Run(mode, func(t *testing.T) {
+			var h Host
+			wire, peer := net.Pipe()
+			defer peer.Close()
+			w := &countedWire{Conn: wire}
+			if mode == "close failure" {
+				w.failure = io.ErrUnexpectedEOF
+			}
+			boot := begin(t, &h, w, a)
+			var link *relay.Link
+			err := boot.Run(t.Context(), a, func(context.Context) error {
+				var err error
+				link, err = boot.OpenRelay(a, relay.NewKey(), true)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "boot first" {
+				link.Close()
+			}
+			if err := boot.Retire(t.Context()); err != w.failure {
+				t.Fatal("wrong close result", err)
+			}
+			link.Close()
+			if got := w.calls.Load(); got != 1 {
+				t.Fatal("wire closes", got)
+			}
+			next, err := h.Begin(nop, a)
+			if w.failure != nil {
+				if err != ErrBusy {
+					t.Fatal("reused after failed close", err)
+				}
+			} else if err != nil || next.Retire(t.Context()) != nil {
+				t.Fatal("failed to reuse host", err)
+			}
+		})
+	}
+}

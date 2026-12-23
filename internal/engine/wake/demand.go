@@ -17,6 +17,7 @@ type demand struct {
 	route     forward.Route
 	requested chan struct{}
 	claimed   bool
+	process   *Process
 }
 
 // Arm connects an observed sleep to the next generation of an existing
@@ -48,6 +49,10 @@ func (g *Gate) Arm(sleep recovery.Record, port *forward.Port, route forward.Rout
 // Use the supervisor's context. Losing a client cannot abort startup.
 // Monitor Done through launch and call Stop on a launch failure.
 func (g *Gate) Claim(ctx context.Context) (recovery.Record, error) {
+	return g.claim(ctx, nil)
+}
+
+func (g *Gate) claim(ctx context.Context, process *Process) (recovery.Record, error) {
 	g.mu.Lock()
 	d := g.demand
 	g.mu.Unlock()
@@ -80,6 +85,7 @@ func (g *Gate) Claim(ctx context.Context) (recovery.Record, error) {
 		return recovery.Record{}, err
 	}
 	d.claimed = true
+	d.process = process
 	return g.record, nil
 }
 

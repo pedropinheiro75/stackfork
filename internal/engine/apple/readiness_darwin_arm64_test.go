@@ -316,12 +316,10 @@ func (g *readiness) confirm(t *testing.T, ctx context.Context, client *control.C
 		g.confirmProjects(t, ctx)
 		return
 	}
-	g.waitPending(t, ctx)
-	if g.launch != nil {
-		g.checkReady(t)
-		if g.loseAPI {
-			g.inventory.checkRunning(t, ctx, g, client)
-		}
+	if g.launch == nil {
+		g.waitPending(t, ctx)
+	} else if g.loseAPI {
+		g.inventory.checkRunning(t, ctx, g, client)
 	}
 	close(g.ready)
 	count := 2

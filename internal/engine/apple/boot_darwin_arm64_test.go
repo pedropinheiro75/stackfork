@@ -23,6 +23,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
+	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
 
 var inputs = map[string]string{
@@ -254,9 +255,10 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		}
 	}
 	start := time.Now()
+	var process *wake.Process
 	wait := cmd.Wait
 	if supervised {
-		process, err := gate.launch.gate.Launch(ctx, gate.launch.expected, cmd)
+		process, err = gate.launch.gate.Launch(ctx, gate.launch.expected, gate.connection.Load().boot, cmd)
 		must(err)
 		wait = process.Wait
 		defer func() {
@@ -278,7 +280,14 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	}
 	var stream control.Stream = conn
 	var pairLink *relay.Projects
-	if pairedHTTP {
+	var client *control.Client
+	if supervised {
+		gate.waitPending(t, ctx)
+		gate.checkStarting(t)
+		client, err = process.Connect(key, relayKey, gate.warmProbe)
+		clear(relayKey[:])
+		must(err)
+	} else if pairedHTTP {
 		pairLink, err = paired.owners.Open(phase, conn, relay.Host, relayKey)
 		clear(relayKey[:])
 		must(err)
@@ -298,20 +307,18 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 			gate.pair.link, err = open(conn, relay.Host, relayRoute(gate.pair.first), route, relayKey)
 			stream = gate.pair.link
 		} else {
-			open := relay.Open
-			if gate.warmProbe {
-				open = relay.OpenSeries
-			}
-			gate.link, err = open(conn, relay.Host, route, relayKey)
+			gate.link, err = relay.Open(conn, relay.Host, route, relayKey)
 			stream = gate.link
 		}
 		clear(relayKey[:])
 		must(err)
 	}
-	client, err := control.Connect(ctx, stream, key)
-	must(err)
+	if !supervised {
+		client, err = control.Connect(ctx, stream, key)
+		must(err)
+	}
 	defer client.Close()
-	t.Logf("process start to first authenticated status %s", time.Since(start))
+	t.Logf("process start to authenticated control %s", time.Since(start))
 	must(os.Remove(ramdisk))
 	wantRunning := uint32(2)
 	for i := range 100 {

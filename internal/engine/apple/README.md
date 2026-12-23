@@ -179,8 +179,10 @@ inventory. For a single service, the wake gate checks the saved sleep
 record before it activates the route. It checks the launch reservation
 again when the supervisor claims it. The gate drains that route after
 retirement. The gate starts and reaps the private VM launcher. The
-harness still builds the guest, checks readiness and controls sleep,
-stop and shutdown. The shared VM tests manage their own launcher.
+launcher owner authenticates the boot and checks service status before
+releasing the waiting requests. The harness still builds the guest,
+delivers the file and controls sleep, stop
+and shutdown. The shared VM tests manage their own launcher.
 
 On `main` and `stable`, the untagged CLI records the API entry and starts a
 separate host proxy with `proxy up --host`. Compose discovers the reserved

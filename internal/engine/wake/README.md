@@ -51,6 +51,29 @@ Leave the standard streams unset and pass the control socket in
 `ExtraFiles`. Do not use a command from project data.
 The launcher must stay in the foreground and start no descendants.
 
+Pass the session boot that owns the host end of the private socket to
+`Launch`. Give the launcher the other end. Finish file delivery, then
+call `Process.Connect` once with fresh control and relay keys. A direct
+`Gate.Ready` cannot publish a supervised claim. The owner opens the
+single-service relay on that boot, authenticates control and requests
+a fresh status. The pinned guest challenges its API before serving
+control and checks the executable at each sample. This profile expects
+two running jobs and memory use within the 512 MiB VM. It spends no
+application request on the check.
+
+Call `DispatchService` for requests waiting on that launch. It supplies
+the same authenticated link to each handler after the journal commits.
+Keep the returned control client for observations and shutdown. If the
+connection fails, drain the gate, wait for the launcher and retire the
+boot. The relay and the boot share one close of the transport.
+
+A valid status outside the expected profile saves a stop. If startup
+loses the connection without a verdict, the gate preserves the saved
+intent. This also covers a failed handshake. Whether the socket closes
+first or the child exits first, `Wait` reports `ErrStartupLost`. Reconcile
+the interrupted record before trying again. Never retry the handshake
+on the same transport.
+
 A failed spawn attempts to save a stop. A stop during startup aborts
 the child. After readiness, send the normal shutdown request over the
 control connection. Keep the launch context alive until `Process.Wait`

@@ -34,6 +34,7 @@ type boot struct {
 	cancel   context.CancelFunc
 	active   sync.WaitGroup
 	inFlight [2]int
+	opened   bool
 	drained  chan struct{}
 	failure  error
 }
@@ -63,10 +64,47 @@ func (h *Host) Begin(wire io.Closer, routes ...relay.Route) (*Boot, error) {
 // Allows checks the boot and route at admission. Check the project's
 // journal separately. Revocation cannot recall a file already released.
 func (s *Boot) Allows(r relay.Route) bool {
+	if s == nil || s.boot == nil {
+		return false
+	}
 	h := s.host
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return s.routeIndex(r) >= 0
+}
+
+// The relay and boot retirement can both close this transport. Share
+// the first result, including a failure that must block the next boot.
+type relayWire struct {
+	relay.Wire
+	closeOnce func() error
+}
+
+func (w relayWire) Close() error { return w.closeOnce() }
+
+// OpenRelay starts the host relay on the original single-service wire.
+// Call it inside Run after any startup file delivery. A failed open
+// consumes the transport. Retire this boot before attempting another.
+func (s *Boot) OpenRelay(r relay.Route, key relay.Key, series bool) (*relay.Link, error) {
+	h := s.host
+	h.mu.Lock()
+	wire, ok := s.wire.(relay.Wire)
+	if s.routeIndex(r) < 0 {
+		h.mu.Unlock()
+		return nil, ErrRetired
+	}
+	if !ok || len(s.routes) != 1 || s.opened {
+		h.mu.Unlock()
+		return nil, relay.ErrProtocol
+	}
+	s.opened = true
+	wire = relayWire{wire, sync.OnceValue(wire.Close)}
+	s.wire = wire
+	h.mu.Unlock()
+	if series {
+		return relay.OpenSeries(wire, relay.Host, r, key)
+	}
+	return relay.Open(wire, relay.Host, r, key)
 }
 
 // Caller holds the host lock.
