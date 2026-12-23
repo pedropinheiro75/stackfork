@@ -34,6 +34,12 @@ func RepeatPrepared(ctx context.Context, root, base, bundle, kernel string, out 
 	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{repeat: true})
 }
 
+// RepeatIdlePrepared lets an unused warm URL expire instead of requiring
+// a second read before the next idle shutdown.
+func RepeatIdlePrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{repeat: true, autoIdle: true})
+}
+
 type cycleDisk struct {
 	repeat   bool
 	phase    string

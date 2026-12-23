@@ -18,6 +18,7 @@ type cycleRequest struct {
 	handoff  string
 	rehearse bool
 	repeat   bool
+	autoIdle bool
 }
 
 // HandoffPrepared consumes one synthetic application value from an

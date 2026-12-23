@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
@@ -28,8 +29,13 @@ import (
 func checkForegroundCycle(t *testing.T) {
 	t.Run("before-arm", checkInterruptedSleep)
 	t.Run("phases", checkCyclePhases)
+	t.Run("warm-admission", checkWarmAdmission)
 	bundle := buildCycleBundle(t)
-	for _, mode := range []string{"resume", "stop", "changed", "handoff", "loss", "loss-stop", "repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed"} {
+	for _, mode := range []string{
+		"resume", "stop", "changed", "handoff", "loss", "loss-stop",
+		"repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed",
+		"repeat-idle", "repeat-active", "repeat-idle-stop",
+	} {
 		t.Run(mode, func(t *testing.T) { runForegroundCycle(t, newCheckout(t), bundle, mode, nil) })
 	}
 }
@@ -88,8 +94,14 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		}
 		record = fmt.Sprintf("%s %s %d %d %s\n", transfer.project, transfer.port.Service, transfer.port.Host, transfer.port.Target, transfer.value)
 	}
+	skipWarm := mode == "repeat-idle" || mode == "repeat-idle-stop"
 	command := func() *exec.Cmd {
-		cmd := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), invocation, "-boot-inputs", inputs, f.root, base)
+		args := []string{invocation}
+		if skipWarm || mode == "repeat-active" {
+			args = append(args, "-auto-idle")
+		}
+		args = append(args, "-boot-inputs", inputs, f.root, base)
+		cmd := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), args...)
 		cmd.Dir = f.dir
 		cmd.Env = []string{}
 		if invocation == "handoff" {
@@ -330,6 +342,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		start := time.Now()
 		request("GET", next, 200, "api:"+next+":"+value)
 		cold = time.Since(start)
+		start = time.Now()
 		active := token()
 		if active == next || active == write || active == read {
 			t.Fatal("repeated warm token")
@@ -338,10 +351,16 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		request("GET", next, 404, "")
 		request("PUT", active, 404, "")
 		if !warmStop {
-			start = time.Now()
-			request("GET", active, 200, "api:"+active+":"+value)
-			warm = time.Since(start)
-			checkRecord(3, recovery.Ready)
+			if !skipWarm {
+				if mode == "repeat-active" {
+					// A successful turn must move the next sleep deadline.
+					time.Sleep(300 * time.Millisecond)
+				}
+				start = time.Now()
+				request("GET", active, 200, "api:"+active+":"+value)
+				warm = time.Since(start)
+				checkRecord(3, recovery.Ready)
+			}
 			again := token()
 			if time.Since(start) < time.Second || again == active || again == next || again == write || again == read {
 				t.Fatal("premature or stale second wake URL")
@@ -368,7 +387,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		}
 	}
 	changedDisk := mode == "changed" || mode == "foreground-changed" || mode == "repeat-changed"
-	if mode == "stop" || mode == "loss-stop" || warmStop || mode == "repeat-stop" || changedDisk {
+	if mode == "stop" || mode == "loss-stop" || warmStop || mode == "repeat-idle-stop" || mode == "repeat-stop" || changedDisk {
 		if !changedDisk {
 			if err := cmd.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
@@ -414,6 +433,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Fatal("expected cycle failure", err, stderr.String())
 		}
 		after := inspect()
+		if warmStop && after == saved {
+			t.Fatal("first wake did not advance the disk before stop")
+		}
 		if ports.Listening(port) || ports.Bound(port) || (!loss && !warmStop && after != saved) {
 			t.Fatal("listener retained or disk modified after abort")
 		}
@@ -456,7 +478,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if got, err := store.Load(want.Key); err != nil || got != want {
 		t.Fatal("cycle journal", got, err)
 	}
-	if repeat {
+	if skipWarm {
+		t.Log("second wake returned the original value without a warm read")
+	} else if repeat {
 		t.Logf("client GET first wake %s, warm %s, second wake %s", cold, warm, wakeAgain)
 	} else if loss {
 		t.Log("confirmed saved API value after explicit launcher loss, replacement and final stop")
@@ -564,5 +588,65 @@ func checkCyclePhases(t *testing.T) {
 				t.Fatal("expected refusal before linking", tc, n, err, statErr)
 			}
 		}
+	}
+}
+
+// Hold a claim across the deadline without scheduling a network race.
+// A claimed URL must deliver its result, even when dispatch has not begun.
+func checkWarmAdmission(t *testing.T) {
+	for _, mode := range []string{"unused", "claimed", "failed", "stopped", "required"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := probeReads{results: make(chan error, 1)}
+				done := make(chan struct{})
+				type result struct {
+					idle bool
+					err  error
+				}
+				reply := make(chan result, 1)
+				go func() {
+					idle, err := r.awaitReply(t.Context(), done, mode != "required")
+					reply <- result{idle, err}
+				}()
+				synctest.Wait()
+				time.Sleep(time.Second - time.Nanosecond)
+				synctest.Wait()
+				if len(reply) != 0 || r.used[1].Load() {
+					t.Fatal("early expiry")
+				}
+				if mode == "claimed" || mode == "failed" || mode == "stopped" {
+					if !r.used[1].CompareAndSwap(false, true) {
+						t.Fatal("claim refused")
+					}
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				if mode == "unused" {
+					if len(reply) != 1 || <-reply != (result{idle: true}) || r.used[1].CompareAndSwap(false, true) {
+						t.Fatal("unused URL survived the deadline")
+					}
+					return
+				}
+				if len(reply) != 0 {
+					t.Fatal("abandoned required or active read")
+				}
+				var want error
+				if mode == "stopped" {
+					want = context.Canceled
+					close(done)
+				} else {
+					if mode == "required" && !r.used[1].CompareAndSwap(false, true) {
+						t.Fatal("required URL expired")
+					}
+					if mode == "failed" {
+						want = io.ErrUnexpectedEOF
+					}
+					r.results <- want
+				}
+				if got := <-reply; got.idle || got.err != want {
+					t.Fatal("lost read result", got)
+				}
+			})
+		})
 	}
 }

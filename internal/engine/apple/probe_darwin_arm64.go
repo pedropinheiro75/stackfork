@@ -129,32 +129,52 @@ func (r *probeReads) publish(out io.Writer) error {
 	return nil
 }
 
-func (r *probeReads) receive(ctx context.Context, g *wake.Gate, out io.Writer) error {
+const trialQuiet = time.Second
+
+// Expiry and the handler compete for the same one-use URL. If the
+// handler won, it owns the turn even before Dispatch increments active.
+func (r *probeReads) awaitReply(ctx context.Context, done <-chan struct{}, optional bool) (idle bool, err error) {
+	var expiry <-chan time.Time
+	if optional {
+		expiry = time.After(trialQuiet)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-done:
+			return false, context.Canceled
+		case err := <-r.results:
+			return false, err
+		case <-expiry:
+			if r.used[1].CompareAndSwap(false, true) {
+				return true, nil
+			}
+			expiry = nil
+		}
+	}
+}
+
+func (r *probeReads) receive(ctx context.Context, g *wake.Gate, out io.Writer, autoIdle bool) (bool, error) {
 	window, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	for i, token := range r.tokens {
 		if token == "" {
 			continue
 		}
-		select {
-		case <-window.Done():
-			return window.Err()
-		case <-g.Done():
-			return context.Canceled
-		case err := <-r.results:
-			if err != nil {
-				return err
-			}
+		idle, err := r.awaitReply(window, g.Done(), autoIdle && r.warm && i == 1)
+		if err != nil || idle {
+			return idle, err
 		}
 		if r.warm && i == 0 {
 			// Dispatch has returned and released the first relay turn.
 			r.warmReady.Store(true)
 			if _, err := fmt.Fprintf(out, "http://%s/%s\n", r.addr, r.tokens[1]); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // ProbePrepared runs the fixed diskless API once on the prepared port.
@@ -248,7 +268,8 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 		}
 	}
 	owner := probeOwner{
-		bundle: bundle, kernel: kernel, store: store, port: port, disk: disk, out: out,
+		autoIdle: cycle && request.autoIdle,
+		bundle:   bundle, kernel: kernel, store: store, port: port, disk: disk, out: out,
 		current: func() error { return p.current(root, base) },
 	}
 	reads := owner.requests()
@@ -279,6 +300,7 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 }
 
 type probeOwner struct {
+	autoIdle       bool
 	bundle, kernel string
 	store          *recovery.Store
 	port           *forward.Port
@@ -413,7 +435,8 @@ func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Recor
 			return err
 		}
 	}
-	if err := reads.receive(readsCtx, g, o.out); err != nil {
+	idle, err := reads.receive(readsCtx, g, o.out, o.autoIdle)
+	if err != nil {
 		return err
 	}
 	if !reads.write && !reads.warm {
@@ -432,15 +455,19 @@ func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Recor
 	}
 	// The last admitted callback has returned. The gate also checks its
 	// own clock and refuses sleep if any work is still in flight.
-	const quiet = time.Second
-	select {
-	case <-readsCtx.Done():
-		return readsCtx.Err()
-	case <-g.Done():
-		return context.Canceled
-	case <-time.After(quiet):
+	if !idle {
+		select {
+		case <-readsCtx.Done():
+			return readsCtx.Err()
+		case <-g.Done():
+			return context.Canceled
+		case <-time.After(trialQuiet):
+		}
 	}
-	sleeping, err = g.SleepIfIdle(quiet)
+	if err := readsCtx.Err(); err != nil {
+		return err
+	}
+	sleeping, err = g.SleepIfIdle(trialQuiet)
 	if err == nil && !sleeping {
 		return recovery.ErrInvalid
 	}
