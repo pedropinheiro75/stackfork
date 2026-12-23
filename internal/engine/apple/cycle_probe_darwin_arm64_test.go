@@ -261,7 +261,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		}
 		defer res.Body.Close()
 		data, err := io.ReadAll(io.LimitReader(res.Body, 100))
-		if err != nil || res.StatusCode != code || string(data) != want {
+		if err != nil || res.StatusCode != code || string(data) != want || len(res.Header.Values("Stackfork-Read")) != 0 {
 			t.Fatalf("cycle %s: %d %v", method, res.StatusCode, err)
 		}
 	}
@@ -292,6 +292,10 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		}
 	}
 	write, read := token(), token()
+	if readURL {
+		request("HEAD", write, 404, "")
+		request("HEAD", read, 404, "")
+	}
 	checkRecord(2, recovery.Ready)
 	if write == read {
 		t.Fatal("duplicate token")
@@ -355,7 +359,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	var reads *trialReader
 	if readURL {
 		reads = &trialReader{url: prefix + next, value: value, transport: transport}
+		reads.wait(ctx, t, "first")
 		reads.rejectOther(ctx, t)
+		reads.wait(ctx, t, "first")
 		checkRecord(2, recovery.Sleeping)
 		if inspect() != saved {
 			t.Fatal("unrelated traffic changed the disk")
@@ -366,15 +372,24 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if !readURL {
 			return token()
 		}
+		// Only receipt tests still need the owner's output during the trial.
+		if !recoverable {
+			if event == "warm" {
+				reads.wait(ctx, t, "warm")
+			} else {
+				reads.wait(ctx, t, "final")
+			}
+			return next
+		}
 		if !scanner.Scan() || scanner.Text() != event {
 			t.Fatal("missing read event", event)
 		}
 		return next
 	}
-	get := func(path string) {
+	get := func(path, turn string) {
 		t.Helper()
 		if reads != nil {
-			reads.do(ctx, t, "read")
+			reads.read(ctx, t, turn)
 			return
 		}
 		request("GET", path, 200, "api:"+path+":"+value)
@@ -399,7 +414,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	var cold, warm time.Duration
 	if repeat {
 		start := time.Now()
-		get(next)
+		get(next, "first")
 		cold = time.Since(start)
 		start = time.Now()
 		active := turn("warm")
@@ -418,8 +433,11 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					time.Sleep(300 * time.Millisecond)
 				}
 				start = time.Now()
-				get(active)
+				get(active, "warm")
 				warm = time.Since(start)
+				if reads != nil {
+					reads.wait(ctx, t, "busy")
+				}
 				checkRecord(3, recovery.Ready)
 			}
 			if recoverable {
@@ -450,6 +468,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				stalePaths = append(stalePaths, next, active)
 			} else {
 				reads.rejectOther(ctx, t)
+				reads.wait(ctx, t, "final")
 			}
 			for _, stale := range stalePaths {
 				request("GET", stale, 404, "")
@@ -582,8 +601,14 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		return
 	}
 	finalRead := time.Now()
-	get(next)
+	get(next, "final")
 	wakeAgain := time.Since(finalRead)
+	if reads != nil {
+		if !scanner.Scan() || scanner.Text() != "warm" || !scanner.Scan() || scanner.Text() != "sleeping" {
+			t.Fatal("missing read events after final GET")
+		}
+		t.Log("HTTP alone selected all three reads after URL publication")
+	}
 	if !scanner.Scan() || scanner.Text() != "stopped" || scanner.Scan() || scanner.Err() != nil {
 		t.Fatal("missing clean stop", scanner.Err())
 	}

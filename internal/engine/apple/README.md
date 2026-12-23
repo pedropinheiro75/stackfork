@@ -406,11 +406,30 @@ original sample value.
 Use `handoff -read-url` on a fresh trial with the same sample input.
 The initial PUT and confirmation GET each have a single-use URL. After
 the first shutdown the command prints one private loopback URL. Keep
-it out of logs. Only a GET with the exact address and path and no
-body can use it. Each successful read returns `api:<challenge>:<value>`
+it out of logs. Use a GET with the exact address and path and no body
+to read the sample. A successful read returns `api:<challenge>:<value>`
 with a fresh challenge and the saved sample. Responses disable caching.
 
-Run this example in Bash with the variables from the handoff above.
+After the URL appears, a client can use HEAD to see which GET is
+available. Use the same address and path with no body. HEAD returns
+204 with a `Stackfork-Read` header. It never claims the read, starts the
+VM or extends the one-second idle interval.
+
+| Header | What a GET can do |
+| --- | --- |
+| `first` | Start the first wake and read the value. |
+| `warm` | Read once more before the VM shuts down. This read is optional. |
+| `busy` | No read is available on this launch right now. |
+| `final` | Wake the VM again and read once. The command then stops. |
+
+A successful GET identifies the actual read in the same header.
+A HEAD response reserves nothing. Another client or the idle timer can
+take the turn first. During shutdown a request can get a 404 or a closed
+connection. Only check again while the original owner is alive. Never
+replay a failed GET automatically.
+
+Run this single-client example in Bash with the handoff variables above.
+It uses HTTP to choose each read and checks the terminal events afterward.
 
 ```bash
 set -eo pipefail
@@ -423,27 +442,25 @@ printf '%s api %s 18080 %s\n' "$project" "$port" "$value" |
       echo
     done
     read -r shared
-    /usr/bin/curl -q --noproxy '*' -fsS "$shared"
-    echo
-    read -r event
-    test "$event" = warm
-    /usr/bin/curl -q --noproxy '*' -fsS "$shared"
-    echo
-    read -r event
-    test "$event" = sleeping
-    /usr/bin/curl -q --noproxy '*' -fsS "$shared"
-    echo
-    read -r result
-    test "$result" = stopped
+    for turn in first warm final; do
+      offer=$(/usr/bin/curl -q --noproxy '*' -fsSI "$shared" |
+        awk '$1 == "Stackfork-Read:" { sub(/\r$/, "", $2); print $2 }')
+      test "$offer" = "$turn"
+      /usr/bin/curl -q --noproxy '*' -fsS "$shared"
+      echo
+      if test "$turn" = warm; then sleep 2; fi
+    done
+    for event in warm sleeping stopped; do
+      read -r result
+      test "$result" = "$event"
+    done
   }
 ```
 
-Wait for each event before sending the next GET. After `warm` the
-extra GET is optional and expires after one quiet second. After
-`sleeping` use the same URL once more. Each wake allows 12 seconds
-for demand. A competing GET can consume the available turn. Requests
-during teardown can fail. The command ends after the last reply and
-has a total limit of 165 seconds.
+The two-second pause gives the VM time to shut down before the example
+checks for the final offer. The script stops if the expected offer is
+unavailable. Each wake allows 12 seconds for demand. The command has
+a total limit of 165 seconds.
 
 To allow recovery, add `-recoverable` and read the extra receipt line
 immediately before `sleeping`. Keep the code separately. If the owner
