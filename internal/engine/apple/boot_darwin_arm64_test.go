@@ -229,6 +229,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		conn = bound
 		gate.request(t, ctx)
 		if gate.launch != nil {
+			if gate.pair == nil {
+				gate.claimLaunch(t, ctx)
+			}
 			gate.checkStarting(t)
 			// If the reservation expires before readiness, abort the
 			// launcher. After publication, use the normal shutdown path.

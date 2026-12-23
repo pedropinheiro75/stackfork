@@ -630,7 +630,15 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 				g.idleProject = profile.plan.Project
 			}
 		}
-		if err := port.Activate(g.route, g.serve); err != nil {
+		// The shared relay advances routes independently within one boot.
+		demand := g.launch != nil && g.pair == nil
+		var err error
+		if demand {
+			err = g.launch.gate.Arm(saved, port, g.route, g.serve)
+		} else {
+			err = port.Activate(g.route, g.serve)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		if phase == "checkout-wake" && checks.offerWake != nil {
@@ -667,7 +675,11 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			prior = g
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		err := port.Retire(ctx, g.route)
+		if demand {
+			err = g.launch.gate.Drain(ctx)
+		} else {
+			err = port.Retire(ctx, g.route)
+		}
 		if err != nil {
 			cancel()
 			t.Fatal(err)

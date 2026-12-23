@@ -175,7 +175,10 @@ The test harness checks each saved snapshot against the checkout, branch,
 source, manifest and fixed API profile before reserving a port. It serves
 the prepared hostname on loopback and refuses the other branch's hostname.
 Each boot must answer its requests and report the prepared project in
-inventory. The harness owns the VM and controls sleep and stop.
+inventory. For a single service, the wake gate checks the saved sleep
+record before it activates the route. It checks the launch reservation
+again when the supervisor claims it. The gate drains that route after
+retirement. The harness still owns the VM and controls sleep and stop.
 
 On `main` and `stable`, the untagged CLI records the API entry and starts a
 separate host proxy with `proxy up --host`. Compose discovers the reserved

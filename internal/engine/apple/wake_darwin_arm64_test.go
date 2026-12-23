@@ -256,6 +256,7 @@ func (g *readiness) stopPending(t *testing.T) {
 	defer cancel()
 	g.request(t, ctx)
 	g.waitPending(t, ctx)
+	g.claimLaunch(t, ctx)
 	g.finishLaunch(t, ctx, false)
 	for range 2 {
 		select {
@@ -289,6 +290,14 @@ func (l *launch) checkOne(t *testing.T, ctx context.Context, want error) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+func (g *readiness) claimLaunch(t *testing.T, ctx context.Context) {
+	t.Helper()
+	r, err := g.launch.gate.Claim(ctx)
+	if err != nil || r != g.launch.expected {
+		t.Fatal("unexpected guest launch claim", r, err)
 	}
 }
 

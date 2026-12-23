@@ -22,6 +22,7 @@ type Gate struct {
 	cancel  context.CancelFunc
 
 	mu          sync.Mutex
+	demand      *demand
 	record      recovery.Record
 	deadline    time.Time
 	timer       *time.Timer
@@ -71,8 +72,9 @@ func newGate(store *recovery.Store, r recovery.Record) *Gate {
 	return &Gate{store: store, record: r, ready: make(chan struct{}), life: life, cancel: cancel}
 }
 
-// Join reserves the launch for the first caller. Only that caller may
-// signal the supervisor. The supervisor owns startup even if it disconnects.
+// Join reserves the launch for the first caller and signals Claim on an
+// armed gate. Otherwise the first caller must notify the supervisor.
+// The supervisor owns startup even if the client disconnects.
 func (g *Gate) Join(ctx context.Context) (reservation recovery.Record, first bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -99,6 +101,9 @@ func (g *Gate) Join(ctx context.Context) (reservation recovery.Record, first boo
 			g.finish(recovery.Stopped, context.DeadlineExceeded)
 		}
 	})
+	if g.demand != nil {
+		close(g.demand.requested)
+	}
 	return r, true, nil
 }
 
@@ -114,6 +119,9 @@ func (g *Gate) Ready(r recovery.Record) error {
 	}
 	if r != g.record || r.Phase != recovery.Starting {
 		return recovery.ErrStale
+	}
+	if g.demand != nil && !g.demand.claimed {
+		return recovery.ErrInvalid
 	}
 	if time.Now().Before(g.deadline) {
 		ready, err := g.store.Update(r, recovery.Ready)
