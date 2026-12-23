@@ -148,9 +148,12 @@ func readPrepared(root, base string) (preparedAPI, error) {
 }
 
 func trialFile(path string, private bool) ([]byte, error) {
+	return boundedFile(path, private, 1<<20)
+}
+
+func boundedFile(path string, private bool, limit int64) ([]byte, error) {
 	// Darwin's O_NOFOLLOW_ANY rejects links in parent directories too.
 	const noFollowAny = 0x20000000
-	const limit = 1 << 20
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
 		return nil, composeplan.ErrIdentity
@@ -165,7 +168,7 @@ func trialFile(path string, private bool) ([]byte, error) {
 		return nil, composeplan.ErrIdentity
 	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || len(data) > limit {
+	if err != nil || int64(len(data)) > limit {
 		return nil, composeplan.ErrIdentity
 	}
 	return data, nil
