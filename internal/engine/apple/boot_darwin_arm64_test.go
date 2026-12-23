@@ -214,6 +214,7 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	supervised := gate != nil && gate.launch != nil && gate.pair == nil
+	replacing := supervised && gate.loss != nil && gate.readWake
 	var cmd *exec.Cmd
 	if supervised {
 		cmd = exec.Command(launcher)
@@ -234,7 +235,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		must(err)
 		defer bound.retire(t)
 		conn = bound
-		gate.request(t, ctx)
+		if !replacing {
+			gate.request(t, ctx)
+		}
 		if gate.launch != nil {
 			gate.checkStarting(t)
 		}
@@ -280,7 +283,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	var pairLink *relay.Projects
 	var client *control.Client
 	if supervised {
-		gate.waitPending(t, ctx)
+		if !replacing {
+			gate.waitPending(t, ctx)
+		}
 		gate.checkStarting(t)
 		client, err = process.Connect(key, relayKey, gate.warmProbe)
 		clear(relayKey[:])
@@ -332,6 +337,10 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 			}
 		}
 		if i == 0 && gate != nil {
+			if replacing {
+				gate.checkReplacement(t)
+				gate.request(t, ctx)
+			}
 			gate.confirm(t, ctx, client)
 			if gate.mode == probe.SharedWake {
 				wantRunning = 1
@@ -369,6 +378,10 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		}
 		if gate.checkCLI != nil {
 			gate.checkCLI(gate.inventory, false)
+		}
+		if gate.loss != nil && phase == "checkout-restore" {
+			gate.loseLauncher(t, ctx, cmd, process)
+			return
 		}
 		gate.finishLaunch(t, ctx, disconnect || phase == "checkout-recover" || phase == "checkout-restore")
 		gate.inventory.checkRetired(t, ctx)

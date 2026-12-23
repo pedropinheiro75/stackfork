@@ -30,6 +30,7 @@ import (
 // Only probes, fixed test chunks and the shared wake steps reach the guest. No client headers
 // or destinations pass through the relay. Closing ready publishes link to both handlers.
 type readiness struct {
+	loss            *launcherLoss
 	checkCLI        inventoryCheck
 	wakePath        string
 	idleProject     string
@@ -285,6 +286,10 @@ func (g *readiness) request(t *testing.T, ctx context.Context) {
 			first = g.wakePath
 		}
 		go func() { g.results <- g.getValue(ctx, g.hostname, first, g.previous) }()
+		if g.loss != nil {
+			// The supervisor already authenticated this replacement.
+			return
+		}
 	} else if g.mode == probe.UploadClose {
 		go func() { g.results <- g.abortUpload(ctx, path()) }()
 	} else {
@@ -460,6 +465,7 @@ type checkoutChecks struct {
 type publishCheckout func(*testing.T, []proxy.Route) (string, checkoutChecks)
 
 type coldProfile struct {
+	loss            *launcherLoss
 	initialValue    string
 	reserved        *forward.Port
 	publish         publishCheckout
@@ -602,8 +608,16 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		if initial != http.StatusBadGateway {
 			t.Fatal("unpublished service answered", initial)
 		}
+		if profile.loss != nil && (phase == "checkout-restore" || phase == "checkout-wake") {
+			g.loss = profile.loss
+		}
+		explicit := g.loss != nil && g.readWake
 		if dir != "" {
-			g.prepareLaunch(t, dir, saved, peer)
+			if explicit {
+				g.replaceLauncher(t, prior, peer)
+			} else {
+				g.prepareLaunch(t, dir, saved, peer)
+			}
 			if g.mode == probe.Normal || (g.mode == probe.SharedWake && profile.disk != "") {
 				g.inventory = &launchInventory{plan: profile.plan}
 				if prior != nil {
@@ -631,7 +645,10 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 		// The shared relay advances routes independently within one boot.
 		demand := g.launch != nil && g.pair == nil
 		var err error
-		if demand {
+		if explicit {
+			// PrepareReplacement already activated this route.
+			g.checkStarting(t)
+		} else if demand {
 			err = g.launch.gate.Arm(saved, port, g.route, g.serve)
 		} else {
 			err = port.Activate(g.route, g.serve)
@@ -696,6 +713,10 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			checks.afterExit(g, phase)
 		}
 		if g.launch != nil {
+			if g.loss != nil && phase == "checkout-restore" {
+				// The next boot must use the interrupted process's store.
+				continue
+			}
 			if err := g.launch.store.Close(); err != nil {
 				t.Fatal(err)
 			}

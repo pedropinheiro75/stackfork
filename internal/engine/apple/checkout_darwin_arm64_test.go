@@ -199,12 +199,18 @@ func TestPreparedCheckouts(t *testing.T) {
 					plan: plan, hostname: m.Hostname, other: branches[1-i] + ".localhost",
 					disk: newDisk(t), partialWrite: partial,
 				}
+				if name == "topic" {
+					profile.loss = &launcherLoss{}
+				}
 				if name == "main" {
 					profile.publish = checkoutProxy(plan, base, func(ctx context.Context, args ...string) *exec.Cmd {
 						return command(ctx, root, bin, cli, append([]string{"--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "legacy")}, args...)...)
 					})
 				}
 				runProfile(t, probe.Normal, noFault, profile)
+				if name == "topic" && (profile.loss == nil || !profile.loss.replaced) {
+					t.Fatal("missing supervised replacement")
+				}
 			})
 		}
 		run(branch, false)
