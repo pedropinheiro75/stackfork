@@ -8,10 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,35 +19,11 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
-	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/ports"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
-
-const stableHost = "stable.localhost"
-
-// Keep the test allocation below the desktop app's reserved port.
-const stablePortEnd = 25999
-
-func stablePlan(root string, source, snapshot []byte, m *state.Manifest) (composeplan.Plan, error) {
-	if checkoutIdentity(root, "main", stableHost, source, snapshot, m) != nil || len(m.Ports) != 1 || len(m.Routes)+len(m.HostProcs)+len(m.HostPorts) != 0 {
-		return composeplan.Plan{}, composeplan.ErrIdentity
-	}
-	port := m.Ports[0]
-	if port.Host < ports.DefaultStart || port.Host > stablePortEnd {
-		return composeplan.Plan{}, composeplan.ErrIdentity
-	}
-	plan, err := composeplan.FromStableSnapshot(snapshot, root, "main", fixtureBudget(), port)
-	if err != nil {
-		return composeplan.Plan{}, err
-	}
-	if _, err := selectAPI(plan); err != nil {
-		return composeplan.Plan{}, err
-	}
-	return plan, nil
-}
 
 // An explicit handoff carries only a synthetic value for the same
 // prepared service. Docker and the guest never share a disk.
@@ -101,28 +75,15 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 	}
 	checkValueTransfer(t)
 	run("prepare", "--hostname", stableHost, "-f", "compose.yaml")
-	project, err := identity.ProjectName(root, "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(base, project)
-	m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := func(path string) []byte {
-		t.Helper()
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	source := read(filepath.Join(root, "compose.yaml"))
-	snapshot := read(filepath.Join(dir, "compose.json"))
-	plan, err := stablePlan(root, source, snapshot, m)
+	prepared, err := readPrepared(root, base)
 	if err != nil {
 		t.Fatal("default prepare rejected", err)
+	}
+	m, plan := &prepared.manifest, prepared.plan
+	dir := filepath.Join(base, m.Project)
+	source, snapshot := prepared.source, prepared.snapshot
+	if transfer == nil {
+		checkAdmission(t, root, base, prepared)
 	}
 	port := m.Ports[0]
 	var initial string
@@ -153,25 +114,7 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 			t.Fatal("accepted an inconsistent allocation")
 		}
 	}
-	// This fixture uses a fresh, single-worktree repository. A change
-	// to the branch or prepared inputs invalidates the handoff.
-	current := func() error {
-		got, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
-		if err != nil || !reflect.DeepEqual(got, m) {
-			return composeplan.ErrIdentity
-		}
-		for name, want := range map[string][]byte{
-			filepath.Join(root, ".git", "HEAD"): []byte("ref: refs/heads/main\n"),
-			filepath.Join(root, "compose.yaml"): source,
-			filepath.Join(dir, "compose.json"):  snapshot,
-		} {
-			data, err := os.ReadFile(name)
-			if err != nil || !bytes.Equal(data, want) {
-				return composeplan.ErrIdentity
-			}
-		}
-		return nil
-	}
+	current := func() error { return prepared.current(root, base) }
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
 	want := net.JoinHostPort("127.0.0.1", strconv.Itoa(port.Host))
 	publish := checkoutProxy(plan, base, command)
@@ -185,12 +128,18 @@ func checkStable(t *testing.T, root, base string, command func(context.Context, 
 			cancel()
 			t.Log("exclusive reservation after Docker stop", time.Since(start))
 		} else {
+			if err := current(); err != nil {
+				t.Fatal(err)
+			}
 			held, err = forward.Reserve(service, port.Host)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		releasePort(t, held)
+		if err := current(); err != nil {
+			t.Fatal(err)
+		}
 		// Keep this exact reservation until the proxy has withdrawn its route.
 		if conflict, err := forward.Reserve(service, port.Host); err == nil {
 			conflict.Close(t.Context())

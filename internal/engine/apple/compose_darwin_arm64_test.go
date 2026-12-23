@@ -3,7 +3,6 @@
 package apple
 
 import (
-	"errors"
 	"os"
 	"testing"
 
@@ -12,10 +11,6 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 )
-
-func fixtureBudget() guest.Budget {
-	return guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
-}
 
 // This is the only Compose input to the test. No checkout or model is
 // copied into the guest. The fixture keeps its fixed guest project ID.
@@ -48,15 +43,6 @@ func plannedAPI(t *testing.T) composeplan.Plan {
 		t.Fatal(err)
 	}
 	return plan
-}
-
-// A valid offline plan can describe workloads this fixture must never run.
-func selectAPI(plan composeplan.Plan) (composeplan.Service, error) {
-	want := composeplan.Service{Name: "api", Image: "local.invalid/api@" + guest.ApplicationPin, Target: 18080, Budget: fixtureBudget()}
-	if len(plan.Services) != 1 || plan.Services[0] != want {
-		return composeplan.Service{}, errors.New("Compose plan does not match the guest API fixture")
-	}
-	return plan.Services[0], nil
 }
 
 func TestComposeApplication(t *testing.T) {

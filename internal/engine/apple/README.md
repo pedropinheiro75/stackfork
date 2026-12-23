@@ -72,6 +72,31 @@ The test harness controls the guest and the return to Docker. The CLI
 still uses Docker. It never mounts the Docker volume in the guest or
 copies guest changes back.
 
+## Check a prepared API without booting a VM
+
+On Apple silicon, build the trial command from the repository root with
+`go build -tags enginevm -o "$out/stackfork-guest" ./cmd/stackfork-guest`.
+Use an existing disposable output directory for `$out`. The normal
+Stackfork CLI still uses Docker.
+
+For a trusted, disposable Git checkout on `main`, use the pinned
+[Compose file](../composeplan/testdata/compose.yaml) as `compose.yaml`.
+Use a fresh private state directory and a private home. Run the ordinary
+CLI's `learn` and `prepare --hostname stable.localhost -f compose.yaml`
+with that state directory and `STACKFORK_PORT_RANGE_END=25999`. Then run
+`"$out/stackfork-guest" check "$root" "$state"` with the absolute checkout
+and state directories. The state argument is the parent of the project
+directory. The command prints the prepared loopback address on success.
+It reads the current branch, source, private manifest and snapshot. It
+does not call Git or Docker, test the listener, start a guest or write state.
+
+Use resolved paths without symlinks and a single worktree. The command
+accepts only the pinned API, its resource limits and one stable allocation.
+Any extra manifest fields, including secret references and startup intent,
+invalidate the check. The check describes one point in time. Keep other
+writers out of the trial. The stable test repeats the check before and
+after reserving the port and refuses a changed allocation.
+
 ## Prepared checkouts
 
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
