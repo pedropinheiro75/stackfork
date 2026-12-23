@@ -59,6 +59,18 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		return
 	}
 	defer req.Body.Close()
+	// This snapshot never claims a turn or contacts the guest. A competing
+	// GET or the idle deadline can take the offer before the client does.
+	if req.Method == http.MethodHead {
+		if i := r.sharedSlot(req); i >= 0 {
+			turn := r.turn(i)
+			if r.used[i].Load() {
+				turn = "busy"
+			}
+			fmt.Fprintf(c, "HTTP/1.1 204 No Content\r\nStackfork-Read: %s\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", turn)
+			return
+		}
+	}
 	i := r.claim(req)
 	if i < 0 {
 		io.WriteString(c, "HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -94,28 +106,50 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		if err != nil || !r.matches(body, want) {
 			return relay.ErrProtocol
 		}
-		_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+		var header string
+		if r.readPath != "" {
+			header = "Stackfork-Read: " + r.turn(i) + "\r\n"
+		}
+		_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\n%sCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", header, len(body), body)
 		return err
 	})
 }
 
 // Select exactly one turn before competing for it. A caller that loses
 // the cold read cannot fall through to a newly opened warm turn.
-func (r *probeReads) claim(req *http.Request) int {
-	if req.Body != http.NoBody || req.Host != r.addr {
+func (r *probeReads) sharedSlot(req *http.Request) int {
+	if r.readPath == "" || r.write || req.Body != http.NoBody || req.Host != r.addr || req.RequestURI != "/"+r.readPath {
 		return -1
 	}
+	i := 1
+	if r.warm && !r.warmReady.Load() {
+		i = 0
+	}
+	if r.tokens[i] == "" {
+		return -1
+	}
+	return i
+}
+
+func (r *probeReads) turn(i int) string {
+	if !r.warm {
+		return "final"
+	}
+	if i == 0 {
+		return "first"
+	}
+	return "warm"
+}
+
+func (r *probeReads) claim(req *http.Request) int {
 	if r.readPath != "" {
-		if r.write || req.Method != http.MethodGet || req.RequestURI != "/"+r.readPath {
-			return -1
-		}
-		i := 1
-		if r.warm && !r.warmReady.Load() {
-			i = 0
-		}
-		if r.tokens[i] != "" && r.used[i].CompareAndSwap(false, true) {
+		i := r.sharedSlot(req)
+		if req.Method == http.MethodGet && i >= 0 && r.used[i].CompareAndSwap(false, true) {
 			return i
 		}
+		return -1
+	}
+	if req.Body != http.NoBody || req.Host != r.addr {
 		return -1
 	}
 	for i, token := range r.tokens {
