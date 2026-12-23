@@ -15,8 +15,12 @@ For a request that wakes a sleeping project, use the same gate from
 reservation through readiness.
 
 1. Call `Open` for a sleeping project. Give the gate a startup timeout.
-2. After validating each request, call `Join`. Only the first caller
-   signals a launch. Pass its exact reservation to the supervisor.
+2. For a dedicated service port, call `Arm` with the observed sleep
+   record, reserved listener and next route. The handler must validate
+   each request before it calls `Join`. Have the supervisor wait in
+   `Claim` with its own context. The first join signals it, even if that
+   client later disconnects. Only one claim can succeed. Without
+   `Arm`, the first caller of `Join` must signal the supervisor itself.
 3. Monitor `Done` before and during launch. Abort on cancellation.
    After authenticating the guest and checking service readiness,
    call `Ready` with the reservation. Call `Stop` on startup failure.
@@ -25,9 +29,16 @@ reservation through readiness.
    The callback must honor cancellation. It can already be running
    when the supervisor stops the project.
 5. Call `Sleep` or `Stop` before teardown. Both cancel active work.
-   Drain the port and stop the job before opening another gate.
+   For an armed gate, call `Drain` after retirement. Retry a timed-out
+   drain. It cancels the handlers and keeps the listener bound.
+   Finish draining and stop the job before arming the next gate.
    A manual stop can supersede a completed sleep. A stale stop
    cannot change a newer reservation.
+
+If `Claim` cannot read the journal, it retires the gate and cancels its
+timer. The saved record can still say `Starting`. Drain the route and
+reconcile the journal before another launch. Do not assume that the
+timeout or a later `Stop` on this gate will change the saved record.
 
 For automatic sleep, call `SleepIfIdle` on a supervisor tick with a
 positive interval. The clock starts at readiness. Each dispatch blocks
