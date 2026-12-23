@@ -5,9 +5,7 @@ package apple
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,24 +18,6 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
-
-// Pin the source before passing it to Compose, which can read other files.
-const checkoutPin = "770e4d55c7685105236f61e7ea5f81bd8bfe323ee1db0a52b17c50e0a9f030e6"
-
-func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
-
-// Accept only prepare's own private output for the fixed test source.
-// Check the original file too. Isolation can remove unsupported options.
-func checkoutIdentity(root, branch, host string, source, snapshot []byte, m *state.Manifest) error {
-	project, err := identity.ProjectName(root, branch)
-	path := filepath.Join(root, "compose.yaml")
-	if err != nil || m == nil || m.Root != root || m.Branch != branch || m.Project != project || m.Hostname != host ||
-		len(m.Files) != 1 || m.Files[0] != path || len(m.Inputs) != 1 || m.Inputs[path] != checkoutPin || digest(source) != checkoutPin || m.ConfigSHA256 != digest(snapshot) ||
-		m.EnvFile != nil || len(m.ResolvedSecrets()) != 0 {
-		return composeplan.ErrIdentity
-	}
-	return nil
-}
 
 func checkoutPlan(root, branch, host string, source, snapshot []byte, m *state.Manifest) (composeplan.Plan, error) {
 	if checkoutIdentity(root, branch, host, source, snapshot, m) != nil || len(m.Ports) != 0 {
@@ -151,6 +131,16 @@ func TestPreparedCheckouts(t *testing.T) {
 		stable := filepath.Join(dir, "stable")
 		if err := checkStable(t, root, stable, f.stableCommand, nil); err != nil {
 			t.Fatal(err)
+		}
+		// Both branches have the same source. Only HEAD changes.
+		if _, err := CheckPrepared(root, stable); err != nil {
+			t.Fatal("prepared main checkout no longer matches", err)
+		}
+		run("/usr/bin/git", "switch", "-q", "topic")
+		_, err := CheckPrepared(root, stable)
+		run("/usr/bin/git", "switch", "-q", "main")
+		if !errors.Is(err, composeplan.ErrIdentity) {
+			t.Fatal("accepted main state on topic")
 		}
 	})
 	var previous []byte
