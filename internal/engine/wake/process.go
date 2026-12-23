@@ -8,14 +8,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
+	"github.com/pedropinheiro75/stackfork/internal/engine/session"
 )
 
 var ErrUnexpectedExit = errors.New("guest launcher exited before retirement")
 
 // Process owns the wait for one trusted foreground VM launcher.
 type Process struct {
+	gate       *Gate
+	boot       *session.Boot
+	ctx        context.Context
+	route      relay.Route
+	starting   recovery.Record
+	connecting atomic.Bool
+	link       *relay.Link
+
 	done chan struct{}
 	err  error
 }
@@ -28,9 +39,9 @@ func (p *Process) Wait() error {
 
 // Launch takes ownership of a fresh command prepared by the supervisor.
 // The caller verifies the executable and supplies its private inputs.
-// Use exec.Command and pass the control connection in ExtraFiles. Keep
+// Supply the boot owning the host end and pass the guest end in ExtraFiles. Keep
 // ctx alive through shutdown. Call Wait before reusing the disk or port.
-func (g *Gate) Launch(ctx context.Context, expected recovery.Record, cmd *exec.Cmd) (*Process, error) {
+func (g *Gate) Launch(ctx context.Context, expected recovery.Record, boot *session.Boot, cmd *exec.Cmd) (*Process, error) {
 	if _, ok := ctx.Deadline(); !ok || cmd == nil || cmd.Process != nil || cmd.Cancel != nil ||
 		!filepath.IsAbs(cmd.Path) || len(cmd.Args) == 0 || cmd.Args[0] != cmd.Path ||
 		!filepath.IsAbs(cmd.Dir) || cmd.Env == nil ||
@@ -41,15 +52,28 @@ func (g *Gate) Launch(ctx context.Context, expected recovery.Record, cmd *exec.C
 	g.mu.Lock()
 	match := g.demand != nil && expected.Phase == recovery.Starting &&
 		expected.Key == g.record.Key && expected.Generation == g.demand.route.Generation
+	var route relay.Route
+	if match {
+		route = relay.Route{Project: expected.Project, Generation: expected.Generation, Service: g.demand.route.Slot}
+	}
 	g.mu.Unlock()
 	if !match {
 		return nil, recovery.ErrStale
 	}
-	if _, err := g.Claim(ctx); err != nil {
+	if !boot.Allows(route) {
+		return nil, session.ErrRetired
+	}
+	p := &Process{gate: g, boot: boot, ctx: ctx, route: route, starting: expected, done: make(chan struct{})}
+	if _, err := g.claim(ctx, p); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, g.Stop())
+	}
+	// Claim may have waited for the first request.
+	if !boot.Allows(route) {
+		g.Interrupt()
+		return nil, session.ErrRetired
 	}
 	if err := g.launchFailure(); err != nil {
 		return nil, err
@@ -57,7 +81,6 @@ func (g *Gate) Launch(ctx context.Context, expected recovery.Record, cmd *exec.C
 	if err := cmd.Start(); err != nil {
 		return nil, errors.Join(err, g.Stop())
 	}
-	p := &Process{done: make(chan struct{})}
 	go p.supervise(ctx, g, cmd)
 	return p, nil
 }
@@ -69,14 +92,14 @@ func (g *Gate) launchFailure() error {
 }
 
 // Preserve an earlier sleep or stop, including a failed journal write.
-func (g *Gate) launcherLost() bool {
+func (g *Gate) interruptIfActive(cause error) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.failure != nil {
 		return false
 	}
 	g.interrupted = true
-	g.retire(context.Canceled)
+	g.retire(cause)
 	return true
 }
 
@@ -89,15 +112,21 @@ func (p *Process) supervise(ctx context.Context, g *Gate, cmd *exec.Cmd) {
 		select {
 		case err := <-exit:
 			p.err = err
-			if g.launcherLost() {
-				// Even a clean exit is unexpected while serving. The
-				// saved intent belongs to recovery after teardown.
+			if g.interruptIfActive(context.Canceled) {
+				// Even a clean exit is unexpected while serving.
 				p.err = errors.Join(ErrUnexpectedExit, err)
+				select {
+				case <-g.ready:
+				default:
+					p.err = errors.Join(ErrStartupLost, p.err)
+				}
+			} else if g.launchFailure() == ErrStartupLost {
+				p.err = errors.Join(ErrStartupLost, ErrUnexpectedExit, err)
 			}
 			return
 		case <-ctx.Done():
 			p.err = ctx.Err()
-			g.launcherLost()
+			g.interruptIfActive(context.Canceled)
 		case <-retired:
 			select {
 			case <-g.ready:

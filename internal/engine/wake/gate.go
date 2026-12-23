@@ -112,6 +112,10 @@ func (g *Gate) Done() <-chan struct{} { return g.life.Done() }
 
 // Ready publishes the authenticated launch only after the journal commits.
 func (g *Gate) Ready(r recovery.Record) error {
+	return g.publish(r, nil)
+}
+
+func (g *Gate) publish(r recovery.Record, owner *Process) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.failure != nil {
@@ -120,7 +124,7 @@ func (g *Gate) Ready(r recovery.Record) error {
 	if r != g.record || r.Phase != recovery.Starting {
 		return recovery.ErrStale
 	}
-	if g.demand != nil && !g.demand.claimed {
+	if g.demand != nil && (!g.demand.claimed || g.demand.process != owner) {
 		return recovery.ErrInvalid
 	}
 	if time.Now().Before(g.deadline) {
@@ -134,6 +138,15 @@ func (g *Gate) Ready(r recovery.Record) error {
 	if !time.Now().Before(g.deadline) {
 		g.finish(recovery.Stopped, context.DeadlineExceeded)
 		return g.failure
+	}
+	// Retirement can race with the journal write. Do not release
+	// waiters if the observed boot or its control stream went away.
+	if owner != nil {
+		if err := owner.live(); err != nil {
+			g.interrupted = true
+			g.retire(err)
+			return err
+		}
 	}
 	g.timer.Stop()
 	g.last = time.Now()

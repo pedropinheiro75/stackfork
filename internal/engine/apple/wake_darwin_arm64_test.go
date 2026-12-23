@@ -16,6 +16,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
 
@@ -166,7 +167,7 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 	}
 	// An admission error closes the upstream without a reply. The proxy
 	// reports 502 to the caller.
-	l.completed <- l.gate.Dispatch(ctx, func(ctx context.Context, ready recovery.Record) error {
+	serve := func(ctx context.Context, ready recovery.Record, link *relay.Link) error {
 		want := l.expected
 		want.Phase = recovery.Ready
 		if ready != want {
@@ -174,9 +175,6 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		}
 		if g.mode == probe.StopProject {
 			return g.holdResponse(ctx, token)
-		}
-		if !probe.Shared(g.mode) && g.link == nil {
-			return recovery.ErrStale
 		}
 		// Observe the live API before either request can trigger its loss.
 		if g.loseAPI {
@@ -192,7 +190,7 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		if probe.Shared(g.mode) {
 			body, err = g.pair.link.Call(ctx, relayRoute(g.route), []byte(token))
 		} else {
-			body, err = g.link.Call(ctx, byte(id), []byte(token))
+			body, err = link.Call(ctx, byte(id), []byte(token))
 		}
 		if err != nil {
 			return err
@@ -207,7 +205,12 @@ func (g *readiness) joinLaunch(ctx context.Context, c net.Conn, token string) {
 		}
 		_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 		return err
-	})
+	}
+	if probe.Shared(g.mode) {
+		l.completed <- l.gate.Dispatch(ctx, func(ctx context.Context, ready recovery.Record) error { return serve(ctx, ready, nil) })
+	} else {
+		l.completed <- l.gate.DispatchService(ctx, serve)
+	}
 }
 
 func (g *readiness) finishLaunch(t *testing.T, ctx context.Context, sleep bool) {

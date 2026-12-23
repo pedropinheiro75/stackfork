@@ -123,6 +123,9 @@ func openLink(wire Wire, role Role, route, peer Route, key Key, series *series) 
 	return l, nil
 }
 
+// Done closes when the relay starts shutting down, including on wire loss.
+func (l *Link) Done() <-chan struct{} { return l.life.Done() }
+
 func (l *Link) Close() error {
 	l.close(false)
 	return nil
