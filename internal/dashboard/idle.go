@@ -30,7 +30,8 @@ type idleGateway struct {
 	s          *Server
 	server     *http.Server
 	withdraw   func()
-	projects   sync.Map
+	projects   *sync.Map
+	exited     chan struct{}
 	started    time.Time
 	probe      string
 	transition func(context.Context, string, bool, time.Time) error
@@ -81,7 +82,37 @@ func (g *idleGateway) traffic(project string) *traffic {
 	return v.(*traffic)
 }
 
-func (s *Server) startIdleGateway() *idleGateway {
+// The watcher retains its traffic records across listener failures. A
+// request or a wake that started on the old listener can still be active.
+func (s *Server) ensureIdleGateway(g *idleGateway, projects *sync.Map, dockerUp bool) *idleGateway {
+	if g != nil {
+		select {
+		case <-g.exited:
+		default:
+			return g
+		}
+	}
+	select {
+	case <-s.done:
+		if g != nil {
+			g.close()
+		}
+		return nil
+	default:
+	}
+	next := s.startIdleGateway(projects)
+	if proxy.UsesHost(s.NewStateBase) || dockerUp {
+		if next != nil {
+			next.refresh()
+		} else if g != nil {
+			// Withdraw the dead target even when the first retry fails.
+			g.refresh()
+		}
+	}
+	return next
+}
+
+func (s *Server) startIdleGateway(projects *sync.Map) *idleGateway {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Printf("idle listener: %v", err)
@@ -96,10 +127,13 @@ func (s *Server) startIdleGateway() *idleGateway {
 	release, err := lifecycle.RegisterGateway(s.NewStateBase, ln.Addr().(*net.TCPAddr).Port)
 	if err != nil {
 		ln.Close()
-		log.Print("cannot register idle listener")
+		log.Printf("cannot register idle listener: %v", err)
 		return nil
 	}
-	g := &idleGateway{s: s, started: time.Now(), probe: token, transition: lifecycle.IdleTransition}
+	g := &idleGateway{
+		s: s, started: time.Now(), probe: token, transition: lifecycle.IdleTransition,
+		projects: projects, exited: make(chan struct{}),
+	}
 	g.withdraw = func() {
 		if err := release(); err != nil {
 			log.Printf("withdraw idle listener: %v", err)
@@ -107,8 +141,12 @@ func (s *Server) startIdleGateway() *idleGateway {
 	}
 	g.server = &http.Server{Handler: g, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	go func() {
-		defer g.withdraw()
-		if err := g.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		err := g.server.Serve(ln)
+		g.withdraw()
+		// Let a current response finish but retire old idle connections.
+		g.server.SetKeepAlivesEnabled(false)
+		close(g.exited)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("idle listener: %v", err)
 		}
 	}()
@@ -283,6 +321,11 @@ func (g *idleGateway) tick() {
 			continue
 		}
 		t.mu.Lock()
+		// The proxy can serve the app directly while registration is
+		// down. Only count quiet time observed by this listener.
+		if t.last.Before(g.started) {
+			t.last = g.started
+		}
 		due := t.active == 0 && t.flight == nil && time.Since(t.last) >= time.Duration(p.Minutes)*time.Minute
 		t.mu.Unlock()
 		if !due {
