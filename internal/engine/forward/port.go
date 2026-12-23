@@ -69,6 +69,9 @@ func Reserve(service Service, port int) (*Port, error) {
 	return p, nil
 }
 
+// Service returns the immutable owner of this reservation.
+func (p *Port) Service() Service { return p.service }
+
 func (p *Port) Address() string { return p.listener.Addr().String() }
 
 // Activate admits connections to a strictly newer launch. The caller

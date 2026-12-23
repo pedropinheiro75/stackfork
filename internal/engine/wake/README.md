@@ -5,7 +5,23 @@ approved host and service to the project and volume before opening it.
 Use a private recovery store. All changes to that project must go through
 the gate while it owns the route.
 
-For an explicit start, reserve `Starting` in the journal before launch.
+For an explicit start on a dedicated port, reserve the approved listener
+and call `PrepareStart` with the exact `Stopped` record. Only a supervisor
+acting on a start request can do this. Never call it for incoming traffic.
+It reserves the next generation, activates the handler and starts the
+deadline. A failed activation attempts to save a stop at the new generation.
+Reload the journal before another explicit attempt. Use `Launch` and
+`Connect` as for a replacement. Incoming requests must use `DispatchService`
+on the gate supplied to the handler. On failure, stop and drain as below.
+
+When stopping an armed sleep before traffic, `Stop` saves the generation
+already installed by `Arm`. Drain that route before reusing the listener.
+Read the resulting stop from the store for the next explicit start. The
+supervisor must keep the approved volume and service slot together for
+the lifetime of the port.
+
+For an explicit start without a supervised launcher, reserve `Starting`
+in the journal before launch.
 After checking guest identity and service readiness, pass that reservation
 to `PublishStart`. It commits `Ready` and starts the idle clock. A stale
 or already published reservation fails. The supervisor owns the startup

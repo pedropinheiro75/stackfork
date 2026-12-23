@@ -135,6 +135,18 @@ func (s *Store) Wake(prev Record) (Record, error) {
 	return s.update(prev, Starting, wake)
 }
 
+// StopArmed stops an observed sleep whose next generation is already
+// installed on the listener. Consume that generation without ever saving
+// Starting, so a crash cannot turn this stop into a launch.
+func (s *Store) StopArmed(prev Record) (Record, error) {
+	if prev.Phase != Sleeping {
+		return Record{}, ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.update(prev, Stopped, armedStop)
+}
+
 // Update compares the complete saved state before committing a change.
 // Reserve Starting before launching a job. Persist stop or sleep before
 // teardown so an interrupted shutdown cannot cause an automatic restart.
@@ -150,6 +162,7 @@ const (
 	explicit intent = iota
 	wake
 	boot
+	armedStop
 )
 
 func (s *Store) update(prev Record, next Phase, reason intent) (Record, error) {
@@ -174,6 +187,12 @@ func (s *Store) update(prev Record, next Phase, reason intent) (Record, error) {
 			return Record{}, ErrInvalid
 		}
 	case Sleeping, Stopped:
+		if reason == armedStop {
+			if current.Generation == ^uint64(0) {
+				return Record{}, ErrInvalid
+			}
+			current.Generation++
+		}
 		if current.Phase != Starting && current.Phase != Ready && !(current.Phase == Sleeping && next == Stopped) {
 			return Record{}, ErrInvalid
 		}

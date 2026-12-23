@@ -283,7 +283,14 @@ func (g *Gate) Sleep() error {
 
 // Caller holds mu. A failed save can leave the old intent on disk.
 func (g *Gate) finish(phase recovery.Phase, cause error) error {
-	r, err := g.store.Update(g.record, phase)
+	var r recovery.Record
+	var err error
+	if phase == recovery.Stopped && g.record.Phase == recovery.Sleeping && g.demand != nil && g.demand.route.Generation > g.record.Generation {
+		// Arm installed the next generation before any request arrived.
+		r, err = g.store.StopArmed(g.record)
+	} else {
+		r, err = g.store.Update(g.record, phase)
+	}
 	if err == nil {
 		g.record = r
 	} else {

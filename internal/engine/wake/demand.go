@@ -15,7 +15,7 @@ import (
 type demand struct {
 	port      *forward.Port
 	route     forward.Route
-	requested chan struct{} // nil for an explicit replacement that only Launch can claim
+	requested chan struct{} // nil for an explicit start or replacement, claimed only by Launch
 	claimed   bool
 	process   *Process
 }
