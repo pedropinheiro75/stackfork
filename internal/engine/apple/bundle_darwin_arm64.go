@@ -3,8 +3,12 @@
 package apple
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"maps"
+	"os"
 	"path/filepath"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
@@ -46,7 +50,7 @@ func kernelFiles(disk bool) map[string]string {
 
 // CheckBundle verifies the local build beside the trial executable and
 // the external kernel and modules for a disk boot. This grants no lease.
-// A launcher must consume freshly checked bytes from pinnedFile.
+// The launcher must consume a fresh copy checked against the same pin.
 func CheckBundle(dir, kernel string) error {
 	if len(initPin) != 64 || len(launcherPin) != 64 {
 		return errBootFile
@@ -57,12 +61,12 @@ func CheckBundle(dir, kernel string) error {
 		}
 	}
 	for name, pin := range map[string]string{"init": initPin, "api": guest.ApplicationSHA256, "launcher": launcherPin} {
-		if _, err := pinnedFile(dir, name, pin); err != nil {
+		if _, err := streamPinned(dir, name, pin, io.Discard); err != nil {
 			return err
 		}
 	}
 	for name, pin := range kernelFiles(true) {
-		if _, err := pinnedFile(kernel, name, pin); err != nil {
+		if _, err := streamPinned(kernel, name, pin, io.Discard); err != nil {
 			return err
 		}
 	}
@@ -75,4 +79,36 @@ func pinnedFile(dir, name, pin string) ([]byte, error) {
 		return nil, errBootFile
 	}
 	return data, nil
+}
+
+// Stream large boot inputs without keeping a kernel or disk image on
+// the heap. The destination is untrusted until the final digest matches.
+func streamPinned(dir, name, pin string, dst io.Writer) (int64, error) {
+	const limit = 64 << 20
+	file, err := openBounded(filepath.Join(dir, name), false, limit)
+	if err != nil {
+		return 0, errBootFile
+	}
+	defer file.Close()
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(hash, dst), io.LimitReader(file, limit+1))
+	if err != nil || n > limit || hex.EncodeToString(hash.Sum(nil)) != pin {
+		return 0, errBootFile
+	}
+	return n, nil
+}
+
+// Only stage files in the new private boot directory. A failed copy
+// must never be given to cpio or the launcher.
+func stageKernel(src, dst, name, pin string) error {
+	path := filepath.Join(dst, name)
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = streamPinned(src, name, pin, out)
+	if err = errors.Join(err, out.Close()); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
 }

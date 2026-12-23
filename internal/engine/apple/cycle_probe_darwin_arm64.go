@@ -42,8 +42,8 @@ func blankDisk(bundle, project string) (*cycleDisk, error) {
 	if err != nil || len(pin) != 32 {
 		return nil, errBootFile
 	}
-	data, err := pinnedFile(bundle, "blank.img", blankPin)
-	if err != nil || len(data) != 32<<20 {
+	size, err := streamPinned(bundle, "blank.img", blankPin, io.Discard)
+	if err != nil || size != 32<<20 {
 		return nil, errBootFile
 	}
 	return &cycleDisk{

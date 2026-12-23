@@ -152,6 +152,19 @@ func trialFile(path string, private bool) ([]byte, error) {
 }
 
 func boundedFile(path string, private bool, limit int64) ([]byte, error) {
+	file, err := openBounded(path, private, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, composeplan.ErrIdentity
+	}
+	return data, nil
+}
+
+func openBounded(path string, private bool, limit int64) (*os.File, error) {
 	// Darwin's O_NOFOLLOW_ANY rejects links in parent directories too.
 	const noFollowAny = 0x20000000
 	info, err := os.Lstat(path)
@@ -162,14 +175,10 @@ func boundedFile(path string, private bool, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, composeplan.ErrIdentity
 	}
-	defer file.Close()
 	actual, err := file.Stat()
-	if err != nil || !os.SameFile(info, actual) || !actual.Mode().IsRegular() || private && actual.Mode().Perm() != 0600 {
+	if err != nil || !os.SameFile(info, actual) || !actual.Mode().IsRegular() || actual.Size() > limit || private && actual.Mode().Perm() != 0600 {
+		file.Close()
 		return nil, composeplan.ErrIdentity
 	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, composeplan.ErrIdentity
-	}
-	return data, nil
+	return file, nil
 }
