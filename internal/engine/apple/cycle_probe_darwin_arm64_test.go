@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 func checkForegroundCycle(t *testing.T) {
 	t.Run("before-arm", checkInterruptedSleep)
 	bundle := buildCycleBundle(t)
-	for _, mode := range []string{"resume", "stop", "changed", "handoff"} {
+	for _, mode := range []string{"resume", "stop", "changed", "handoff", "loss", "loss-stop"} {
 		t.Run(mode, func(t *testing.T) { runForegroundCycle(t, newCheckout(t), bundle, mode, nil) })
 	}
 }
@@ -65,6 +66,10 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		t.Fatal(err)
 	}
 	invocation := "cycle"
+	loss := mode == "loss" || mode == "loss-stop"
+	if loss {
+		invocation = "rehearse-loss"
+	}
 	var record string
 	if mode == "handoff" || mode == "foreground-refusal" {
 		invocation = "handoff"
@@ -263,12 +268,12 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	last := time.Now()
 	request("GET", read, 200, "api:"+read)
 	next := token()
-	if next == write || next == value || next == read || time.Since(last) < time.Second {
+	if next == write || next == value || next == read || (!loss && time.Since(last) < time.Second) {
 		t.Fatal("premature or stale wake URL")
 	}
 	if lock, err := recovery.Open(journal); err == nil {
 		lock.Close()
-		t.Fatal("lost sleeping journal lock")
+		t.Fatal("lost foreground journal lock")
 	}
 	inspect := func() recovery.Disk {
 		t.Helper()
@@ -276,19 +281,34 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if err != nil || got.Size != pin.Size || got == pin {
 			t.Fatal("detached disk", err)
 		}
+		st, err := os.Lstat(disk)
+		if err != nil || st.Sys().(*syscall.Stat_t).Nlink != 1 {
+			t.Fatal("disk still linked to a boot", err)
+		}
 		return got
 	}
-	checkRecord(2, recovery.Sleeping)
-	saved := inspect()
+	var saved recovery.Disk
+	if loss {
+		// The new process must already be Ready before the client
+		// sends anything. Its disk is mounted and cannot be inspected.
+		checkRecord(3, recovery.Ready)
+	} else {
+		checkRecord(2, recovery.Sleeping)
+		saved = inspect()
+	}
 	request("PUT", write, 404, "")
 	request("GET", read, 404, "")
 	request("PUT", next, 404, "")
-	checkRecord(2, recovery.Sleeping)
-	if inspect() != saved {
-		t.Fatal("rejected traffic changed the disk")
+	if loss {
+		checkRecord(3, recovery.Ready)
+	} else {
+		checkRecord(2, recovery.Sleeping)
+		if inspect() != saved {
+			t.Fatal("rejected traffic changed the disk")
+		}
 	}
-	if mode == "stop" || mode == "changed" {
-		if mode == "stop" {
+	if mode == "stop" || mode == "loss-stop" || mode == "changed" {
+		if mode != "changed" {
 			if err := cmd.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
 			}
@@ -330,7 +350,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 1 || stderr.String() != "guest probe failed\n" {
 			t.Fatal("expected cycle failure", err, stderr.String())
 		}
-		if ports.Listening(port) || ports.Bound(port) || inspect() != saved {
+		after := inspect()
+		if ports.Listening(port) || ports.Bound(port) || (!loss && after != saved) {
 			t.Fatal("listener retained or disk modified after abort")
 		}
 		checkRecord(3, recovery.Stopped)
@@ -348,7 +369,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	}
 	checkRecord(3, recovery.Stopped)
 	final := inspect()
-	if final == saved {
+	if !loss && final == saved {
 		t.Fatal("disk generation did not advance")
 	}
 	if got, err := recovery.InspectDisk(ctx, blank); err != nil || got != pin {
@@ -367,7 +388,11 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if got, err := store.Load(want.Key); err != nil || got != want {
 		t.Fatal("cycle journal", got, err)
 	}
-	t.Log("confirmed saved API value after idle, demand wake and final stop")
+	if loss {
+		t.Log("confirmed saved API value after explicit launcher loss, replacement and final stop")
+	} else {
+		t.Log("confirmed saved API value after idle, demand wake and final stop")
+	}
 }
 
 // Interrupt inspection after the first launcher exits but before the
@@ -394,12 +419,30 @@ func checkInterruptedSleep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Update(ready, recovery.Sleeping); err != nil {
-		t.Fatal(err)
-	}
 	o := probeOwner{store: store, disk: &cycleDisk{}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	// A cancelled replacement must also give up the interrupted Ready
+	// record when it cannot reserve the next generation.
+	if err := o.replace(ctx, first, "", nil); err == nil {
+		t.Fatal("accepted interrupted replacement")
+	}
+	stopped = ready
+	stopped.Phase = recovery.Stopped
+	if got, err := store.Load(first.Key); err != nil || got != stopped {
+		t.Fatal("abandoned replacement", got, err)
+	}
+	first, err = store.Update(stopped, recovery.Starting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, err = store.Update(first, recovery.Ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Update(ready, recovery.Sleeping); err != nil {
+		t.Fatal(err)
+	}
 	if err := o.resume(ctx, first, ""); err == nil {
 		t.Fatal("accepted interrupted disk check")
 	}

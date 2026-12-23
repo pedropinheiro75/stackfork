@@ -15,7 +15,8 @@ import (
 var ErrHandoff = errors.New("invalid guest handoff")
 
 type cycleRequest struct {
-	handoff string
+	handoff  string
+	rehearse bool
 }
 
 // HandoffPrepared consumes one synthetic application value from an

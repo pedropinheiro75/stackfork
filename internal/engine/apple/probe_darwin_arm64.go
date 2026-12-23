@@ -32,6 +32,7 @@ type probeReads struct {
 	current   func() error
 	addr      string
 	write     bool
+	rehearse  bool
 	initial   string
 	previous  string
 	demand    chan recovery.Record
@@ -74,6 +75,8 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 					return
 				}
 				r.demand <- start
+			}
+			if r.previous != "" {
 				want += ":" + r.previous
 			}
 			r.results <- g.DispatchService(ctx, func(call context.Context, ready recovery.Record, link *relay.Link) error {
@@ -98,7 +101,7 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 
 func (r *probeReads) publish(out io.Writer) error {
 	for i := range r.tokens {
-		if r.demand != nil && i == 0 {
+		if r.previous != "" && i == 0 {
 			continue
 		}
 		var token [16]byte
@@ -233,11 +236,18 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 	}
 	reads := owner.requests()
 	reads.initial = initial
+	reads.rehearse = cycle && request.rehearse
 	g, start, err := wake.PrepareStart(store, stopped, port, 12*time.Second, reads.serve)
 	if err != nil {
 		return err
 	}
-	if err := owner.run(ctx, g, start, reads); err != nil || !cycle {
+	err = owner.run(ctx, g, start, reads)
+	// A launcher can exit between the last reply and Kill. Reconcile
+	// that exact Ready record even if Kill reports an error.
+	if reads.rehearse {
+		return owner.replace(ctx, start, reads.tokens[0], err)
+	}
+	if err != nil || !cycle {
 		if cycle {
 			// Even after saving sleep the first boot can fail to shut
 			// down cleanly. Withdraw its offer before releasing the store.
@@ -256,6 +266,7 @@ type probeOwner struct {
 	store          *recovery.Store
 	port           *forward.Port
 	disk           *cycleDisk
+	lost           *wake.Process
 	out            io.Writer
 	current        func() error
 }
@@ -283,10 +294,15 @@ func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Recor
 			result = errors.Join(result, os.RemoveAll(dir))
 		}
 	}()
-	var sleeping bool
+	var sleeping, killed bool
 	var process *wake.Process
 	var wire *powerConn
 	defer func() {
+		if killed {
+			o.lost = process
+			result = errors.Join(result, finishKilled(process))
+			return
+		}
 		var stop error
 		if !sleeping {
 			stop = g.Stop()
@@ -383,6 +399,17 @@ func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Recor
 		return err
 	}
 	if !reads.write {
+		return nil
+	}
+	if reads.rehearse {
+		// Only after both HTTP replies, and only this invocation's child.
+		if err := readsCtx.Err(); err != nil {
+			return err
+		}
+		if err := cmd.Process.Kill(); err != nil {
+			return err
+		}
+		killed = true
 		return nil
 	}
 	// The last admitted callback has returned. The gate also checks its

@@ -81,7 +81,7 @@ case ${1:-} in
     if [ "$1" = --engine-checkout ]; then
       require docker
       require docker-compose
-      run_cases 'TestDormantView TestPairDiskAdmission TestPreparedCheckouts TestPreparedCheckouts/main TestPreparedCheckouts/stable TestPreparedCheckouts/stable/recovery TestPreparedCheckouts/probe TestPreparedCheckouts/cycle TestPreparedCheckouts/cycle/before-arm TestPreparedCheckouts/cycle/resume TestPreparedCheckouts/cycle/stop TestPreparedCheckouts/cycle/changed TestPreparedCheckouts/cycle/handoff TestPreparedCheckouts/topic TestPreparedCheckouts/interrupted-write TestPreparedCheckouts/shared-wake TestPreparedCheckouts/interrupted-wake TestPreparedCheckouts/stopped-retry TestPreparedCheckouts/in-place-retry TestPreparedCheckouts/paired TestPreparedCheckouts/paired-volumes' \
+      run_cases 'TestDormantView TestPairDiskAdmission TestPreparedCheckouts TestPreparedCheckouts/main TestPreparedCheckouts/stable TestPreparedCheckouts/stable/recovery TestPreparedCheckouts/probe TestPreparedCheckouts/cycle TestPreparedCheckouts/cycle/before-arm TestPreparedCheckouts/cycle/resume TestPreparedCheckouts/cycle/stop TestPreparedCheckouts/cycle/changed TestPreparedCheckouts/cycle/handoff TestPreparedCheckouts/cycle/loss TestPreparedCheckouts/cycle/loss-stop TestPreparedCheckouts/topic TestPreparedCheckouts/interrupted-write TestPreparedCheckouts/shared-wake TestPreparedCheckouts/interrupted-wake TestPreparedCheckouts/stopped-retry TestPreparedCheckouts/in-place-retry TestPreparedCheckouts/paired TestPreparedCheckouts/paired-volumes' \
         -race -tags enginevm,enginecli \
         -run '^(TestDormantView|TestPairDiskAdmission|TestPreparedCheckouts)$' ./internal/engine/apple
     else
