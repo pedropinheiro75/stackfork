@@ -10,6 +10,12 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
+// The standalone owner starts directly from Stopped at generation 1.
+const (
+	CycleCreate = "cycle-create"
+	CycleRead   = "cycle-read"
+)
+
 // Launch describes the diskless relay fixture in the trusted boot image.
 // Budget applies to each job. Only the primary job may receive a file.
 type Launch struct {

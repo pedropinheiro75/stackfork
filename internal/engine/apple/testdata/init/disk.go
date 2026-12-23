@@ -143,15 +143,24 @@ func checkoutDisk(phase string, generation uint64) func() {
 	mountDisk()
 	const dir = "/volumes/checkout"
 	record := func(n uint64) string { return string(binary.BigEndian.AppendUint64(marker, n)) }
-	// The host journal starts stopped at 1 and sleeps at 2 before the first URL.
+	// Only the standalone cycle boots directly from the initial stop.
 	switch phase {
-	case "checkout-interrupt", "checkout-shared", "checkout-fail", probe.RetryPhase:
-		if generation != 3 {
+	case probe.CycleCreate, "checkout-interrupt", "checkout-shared", "checkout-fail", probe.RetryPhase:
+		first := uint64(3)
+		if phase == probe.CycleCreate {
+			first = 2
+		}
+		if generation != first {
 			panic("wrong initial generation")
 		}
 		check(guest.VolumeA.Create())
 		check(os.Mkdir(dir, 0700))
 		syncDir("/volumes")
+	case probe.CycleRead:
+		if generation != 3 {
+			panic("wrong cycle wake generation")
+		}
+		expect(dir+"/value", record(2))
 	case "checkout-recover":
 		if generation != 4 {
 			panic("wrong recovery generation")
@@ -171,7 +180,7 @@ func checkoutDisk(phase string, generation uint64) func() {
 		panic("unexpected checkout phase")
 	}
 	shared := phase == "checkout-shared" || phase == "checkout-fail" || phase == probe.RetryPhase
-	volumeLimits(phase == "checkout-interrupt" || shared, "/volumes/a")
+	volumeLimits(phase == probe.CycleCreate || phase == "checkout-interrupt" || shared, "/volumes/a")
 	stage(dir, record(generation))
 	commit(dir)
 	if !shared {

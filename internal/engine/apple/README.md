@@ -163,6 +163,55 @@ This is a bounded check of the pinned API. The VM has no persistent
 volume. It does not sleep on idle or retry a launch. The standard CLI
 continues to use Docker.
 
+### Keep one value across idle shutdown
+
+Use a fresh disposable preparation as above. Give the trusted build
+script an absolute path to the local `mke2fs` from the disk test.
+It formats a new 32 MiB file in the private build directory and pins its
+digest in the command. The command never runs the formatter. It copies
+the checked image once into `guest-cycle` under the prepared project
+directory. Keep the state on the same filesystem as `/private/tmp`.
+The command refuses an existing trial directory, even an empty one.
+
+Run this in Bash on the Mac with a new bundle directory. The two
+initial requests and the wake request each use a fresh URL. The PUT
+saves the random last path component as the entire application value.
+
+```bash
+set -eo pipefail
+scripts/build-guest-trial.sh "$bundle" "$STACKFORK_VM_MKE2FS"
+"$bundle/stackfork-guest" cycle -boot-inputs "$inputs" "$root" "$state" |
+  {
+    read -r write
+    read -r readback
+    /usr/bin/curl -q --noproxy '*' -fsS -X PUT "$write"
+    echo
+    /usr/bin/curl -q --noproxy '*' -fsS "$readback"
+    echo
+    read -r wake
+    /usr/bin/curl -q --noproxy '*' -fsS "$wake"
+    echo
+    read -r result
+    test "$result" = stopped
+  }
+```
+
+Send both initial requests within the probe window. The second reply
+checks the live API. After both replies and a second of inactivity the
+owner shuts down the VM, keeps the listener and prints the wake URL.
+Use it within 12 seconds. Only that GET can start a new VM. Its reply
+must be `api:<wake token>:<saved PUT token>`. The guest checks the
+project and previous generation before starting the API, closes the
+write pipe and checks the saved file's identity and timestamps at exit.
+
+The wake updates the disk's generation marker. The application value
+itself stays unchanged.
+
+The owner stops after that read. The private disk and journal stay in
+the disposable state directory. Use a new preparation to repeat the
+trial. This command cannot recover a lost supervisor or import a Docker
+volume. It does not change the normal CLI's idle policy.
+
 ## Prepared checkouts
 
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),
@@ -170,7 +219,8 @@ Git, Docker CLI and standalone `docker-compose` on PATH. From the repository
 root, run `.harness/check.sh --engine-checkout`. Expect `main`, `stable`,
 `topic` and `interrupted-write` to pass with four boots each. The `probe` case
 stops the standalone command before traffic and then runs it again to
-check both URLs on the same port. The `shared-wake`, `stopped-retry`
+check both URLs on the same port. The `cycle` case uses two disk boots
+for a write, idle shutdown and a read on demand. The `shared-wake`, `stopped-retry`
 and `in-place-retry` cases use one boot each. The `interrupted-wake` case
 uses two.
 

@@ -19,14 +19,21 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
 
+// Each URL belongs to exactly one service slot. Only the first boot of
+// the disk trial permits PUT. Its wake exposes just the second slot.
 type probeReads struct {
+	current   func() error
 	addr      string
+	write     bool
+	previous  string
+	demand    chan recovery.Record
 	tokens    [2]string
 	published atomic.Bool
 	used      [2]atomic.Bool
@@ -34,7 +41,11 @@ type probeReads struct {
 }
 
 func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Route, c net.Conn) {
-	if !r.published.Load() || c.SetDeadline(time.Now().Add(3*time.Second)) != nil {
+	limit := 3 * time.Second
+	if r.demand != nil {
+		limit = 15 * time.Second
+	}
+	if !r.published.Load() || c.SetDeadline(time.Now().Add(limit)) != nil {
 		return
 	}
 	req, err := http.ReadRequest(bufio.NewReader(io.LimitReader(c, 4096)))
@@ -42,17 +53,33 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		return
 	}
 	defer req.Body.Close()
-	if req.Method == http.MethodGet && req.Body == http.NoBody && req.Host == r.addr {
+	if req.Body == http.NoBody && req.Host == r.addr {
 		for i, token := range r.tokens {
-			if req.RequestURI != "/"+token || !r.used[i].CompareAndSwap(false, true) {
+			method := http.MethodGet
+			if r.write && i == 0 {
+				method = http.MethodPut
+			}
+			if token == "" || req.Method != method || req.RequestURI != "/"+token || !r.used[i].CompareAndSwap(false, true) {
 				continue
+			}
+			want := "api:" + token
+			if r.demand != nil {
+				start, first, err := g.Join(ctx)
+				if err != nil || !first {
+					return
+				}
+				r.demand <- start
+				want += ":" + r.previous
 			}
 			r.results <- g.DispatchService(ctx, func(call context.Context, ready recovery.Record, link *relay.Link) error {
 				if ready.Project != route.Project || ready.Generation != route.Generation || ready.Volume != 1 || route.Slot != 1 {
 					return forward.ErrRoute
 				}
+				if err := r.current(); err != nil {
+					return err
+				}
 				body, err := link.Call(call, byte(i+1), []byte(token))
-				if err != nil || string(body) != "api:"+token {
+				if err != nil || string(body) != want {
 					return relay.ErrProtocol
 				}
 				_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
@@ -64,21 +91,34 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 	io.WriteString(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
 
-func (r *probeReads) receive(ctx context.Context, g *wake.Gate, out io.Writer) error {
+func (r *probeReads) publish(out io.Writer) error {
 	for i := range r.tokens {
+		if r.demand != nil && i == 0 {
+			continue
+		}
 		var token [16]byte
 		rand.Read(token[:])
 		r.tokens[i] = hex.EncodeToString(token[:])
 	}
 	r.published.Store(true)
 	for _, token := range r.tokens {
+		if token == "" {
+			continue
+		}
 		if _, err := fmt.Fprintf(out, "http://%s/%s\n", r.addr, token); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (r *probeReads) receive(ctx context.Context, g *wake.Gate) error {
 	window, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	for range r.tokens {
+	for _, token := range r.tokens {
+		if token == "" {
+			continue
+		}
 		select {
 		case <-window.Done():
 			return window.Err()
@@ -96,7 +136,11 @@ func (r *probeReads) receive(ctx context.Context, g *wake.Gate, out io.Writer) e
 // ProbePrepared runs the fixed diskless API once on the prepared port.
 // Its two URLs are valid only for this invocation. The journal belongs to
 // this disposable preparation, separate from Docker intent and storage.
-func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer) (result error) {
+func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+	return runPrepared(ctx, root, base, bundle, kernel, out, false)
+}
+
+func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, cycle bool) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -106,6 +150,15 @@ func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out i
 	}
 	if err := CheckBundle(bundle, kernel); err != nil {
 		return err
+	}
+	var disk *cycleDisk
+	journalName := "guest-probe"
+	if cycle {
+		journalName = "guest-cycle"
+		disk, err = blankDisk(bundle, p.manifest.Project)
+		if err != nil {
+			return err
+		}
 	}
 	if err := p.current(root, base); err != nil {
 		return err
@@ -122,10 +175,10 @@ func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out i
 
 	// The pinned init has one local service and volume. Scope that fixed
 	// identity to the checked project. Never recreate a missing record.
-	journal := filepath.Join(base, p.manifest.Project, "guest-probe")
+	journal := filepath.Join(base, p.manifest.Project, journalName)
 	err = os.Mkdir(journal, 0700)
 	fresh := err == nil
-	if !fresh && !os.IsExist(err) {
+	if !fresh && (cycle || !os.IsExist(err)) {
 		return err
 	}
 	store, err := recovery.Open(journal)
@@ -143,26 +196,71 @@ func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out i
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("/private/tmp", "sf-guest-")
-	if err != nil {
-		return err
+	if cycle {
+		if err := disk.create(ctx, bundle, journal); err != nil {
+			return err
+		}
 	}
-	defer func() { result = errors.Join(result, os.RemoveAll(dir)) }()
-	reads := probeReads{addr: port.Address(), results: make(chan error, 2)}
+	owner := probeOwner{
+		bundle: bundle, kernel: kernel, store: store, port: port, disk: disk, out: out,
+		current: func() error { return p.current(root, base) },
+	}
+	reads := owner.requests()
 	g, start, err := wake.PrepareStart(store, stopped, port, 12*time.Second, reads.serve)
 	if err != nil {
 		return err
 	}
+	if err := owner.run(ctx, g, start, reads); err != nil || !cycle {
+		if cycle {
+			// Even after saving sleep the first boot can fail to shut
+			// down cleanly. Withdraw its offer before releasing the store.
+			return errors.Join(err, g.Stop())
+		}
+		return err
+	}
+	return owner.resume(ctx, start, reads.tokens[0])
+}
+
+type probeOwner struct {
+	bundle, kernel string
+	store          *recovery.Store
+	port           *forward.Port
+	disk           *cycleDisk
+	out            io.Writer
+	current        func() error
+}
+
+func (o *probeOwner) requests() *probeReads {
+	return &probeReads{
+		current: o.current, addr: o.port.Address(),
+		write:   o.disk != nil && o.disk.phase == probe.CycleCreate,
+		results: make(chan error, 2),
+	}
+}
+
+func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Record, reads *probeReads) (result error) {
 	// Stop admission and persist intent before aborting the child. Giving
 	// Launch the signal context can otherwise leave Ready on a manual stop.
-	lifetime, release := context.WithTimeout(context.Background(), 20*time.Second)
+	// Include the bounded wait for a wake request in the owner lifetime.
+	const demandLimit = 12 * time.Second
+	lifetime, release := context.WithTimeout(context.Background(), 20*time.Second+demandLimit)
 	defer release()
 	stopOnCancel := context.AfterFunc(ctx, func() { _ = g.Stop() })
 	defer stopOnCancel()
+	var dir string
+	defer func() {
+		if dir != "" {
+			result = errors.Join(result, os.RemoveAll(dir))
+		}
+	}()
+	var sleeping bool
 	var process *wake.Process
 	var wire *powerConn
 	defer func() {
-		stop := g.Stop()
+		var stop error
+		if !sleeping {
+			stop = g.Stop()
+		}
 		if process == nil {
 			result = errors.Join(result, stop, g.Drain(context.Background()))
 			if wire != nil {
@@ -181,13 +279,38 @@ func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out i
 		}
 		result = errors.Join(result, stop, shutdown, exit)
 	}()
-	b := trialBoot{dir: dir}
+	if reads.demand != nil {
+		if err := reads.publish(o.out); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-g.Done():
+			return context.Canceled
+		case <-time.After(demandLimit):
+			return context.DeadlineExceeded
+		case got := <-reads.demand:
+			if got != start {
+				return recovery.ErrStale
+			}
+		}
+	}
+	if err := o.current(); err != nil {
+		return err
+	}
+	var err error
+	dir, err = os.MkdirTemp("/private/tmp", "sf-guest-")
+	if err != nil {
+		return err
+	}
+	b := trialBoot{dir: dir, disk: o.disk}
 	defer func() {
 		clear(b.files[:])
 		clear(b.service[:])
 		clear(b.control[:])
 	}()
-	if err := b.pack(ctx, bundle, kernel, start); err != nil {
+	if err := b.pack(ctx, o.bundle, o.kernel, start); err != nil {
 		return err
 	}
 	wire, peer, err := b.socket(g)
@@ -197,6 +320,9 @@ func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out i
 	cmd := exec.Command(filepath.Join(dir, "launcher"))
 	// Let the owner handle terminal interrupts before the launcher exits.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if o.disk != nil {
+		cmd.Args = append(cmd.Args, "volume", o.disk.phase)
+	}
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir}
 	cmd.ExtraFiles = []*os.File{peer}
@@ -209,14 +335,39 @@ func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out i
 	if err != nil {
 		return err
 	}
-	if err := b.connect(ctx, wire, store, start, g, process); err != nil {
+	if err := b.connect(ctx, wire, o.store, start, g, process); err != nil {
 		return err
 	}
-	if err := p.current(root, base); err != nil {
+	if err := o.current(); err != nil {
 		return err
 	}
 	if err := readsCtx.Err(); err != nil {
 		return err
 	}
-	return reads.receive(readsCtx, g, out)
+	if reads.demand == nil {
+		if err := reads.publish(o.out); err != nil {
+			return err
+		}
+	}
+	if err := reads.receive(readsCtx, g); err != nil {
+		return err
+	}
+	if !reads.write {
+		return nil
+	}
+	// The last admitted callback has returned. The gate also checks its
+	// own clock and refuses sleep if any work is still in flight.
+	const quiet = time.Second
+	select {
+	case <-readsCtx.Done():
+		return readsCtx.Err()
+	case <-g.Done():
+		return context.Canceled
+	case <-time.After(quiet):
+	}
+	sleeping, err = g.SleepIfIdle(quiet)
+	if err == nil && !sleeping {
+		return recovery.ErrInvalid
+	}
+	return err
 }
