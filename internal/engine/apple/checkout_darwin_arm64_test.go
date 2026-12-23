@@ -144,6 +144,7 @@ func TestPreparedCheckouts(t *testing.T) {
 		}
 	})
 	t.Run("probe", checkForegroundProbe)
+	t.Run("cycle", checkForegroundCycle)
 	var previous []byte
 	for i, branch := range branches {
 		run("/usr/bin/git", "switch", "-q", branch)

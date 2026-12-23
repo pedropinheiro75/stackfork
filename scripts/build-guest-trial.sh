@@ -3,8 +3,8 @@
 # The output is a private, disposable trial. Never install it or ship it.
 set -euo pipefail
 umask 077
-if [[ $# != 1 || $1 != /* || $(uname -sm) != 'Darwin arm64' ]]; then
-    echo 'usage on Apple silicon: build-guest-trial.sh /absolute/new-directory' >&2
+if [[ $# -lt 1 || $# -gt 2 || $1 != /* || ( $# == 2 && ${2:-} != /* ) || $(uname -sm) != 'Darwin arm64' ]]; then
+    echo 'usage on Apple silicon: build-guest-trial.sh /absolute/new-directory [/absolute/mke2fs]' >&2
     exit 2
 fi
 out=$1
@@ -43,10 +43,26 @@ hash() {
     [[ ${result:0:64} =~ ^[a-f0-9]{64}$ ]] || return 1
     printf '%s' "${result:0:64}"
 }
+# A trusted formatter is used only here. The command can only copy the
+# exact blank image produced in this fresh, private build directory.
+blank=
+if [[ $# == 2 ]]; then
+    printf '[fs_types]\n ext4 = {\n features = has_journal,extent,filetype,quota\n }\n' > "$work/mke2fs.conf"
+    (
+        cd "$work"
+        set -C
+        : > blank.img
+        "${tools[@]}" MKE2FS_CONFIG="$work/mke2fs.conf" "$2" -q -t ext4 -b 4096 -N 256 \
+            -E lazy_itable_init=0,lazy_journal_init=0 blank.img 8192
+        [[ -f blank.img && ! -L blank.img && $(/usr/bin/stat -f %z blank.img) == 33554432 ]] || exit 1
+        /bin/mv blank.img "$out/"
+    )
+    blank=$(hash "$out/blank.img") || exit 1
+fi
 pkg=github.com/pedropinheiro75/stackfork/internal/engine/apple
 init=$(hash "$out/init") || exit 1
 launcher=$(hash "$out/launcher") || exit 1
 "${build[@]}" "$go" build -trimpath -buildvcs=false -tags enginevm \
-    -ldflags="-X $pkg.initPin=$init -X $pkg.launcherPin=$launcher" \
+    -ldflags="-X $pkg.initPin=$init -X $pkg.launcherPin=$launcher -X $pkg.blankPin=$blank" \
     -o "$work/stackfork-guest" ./cmd/stackfork-guest
 /bin/mv "$work/stackfork-guest" "$out/"

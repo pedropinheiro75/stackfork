@@ -27,6 +27,7 @@ import (
 
 type trialBoot struct {
 	dir     string
+	disk    *cycleDisk
 	launch  probe.Launch
 	control control.Key
 	service relay.Key
@@ -80,7 +81,18 @@ func (b *trialBoot) pack(ctx context.Context, bundle, kernel string, start recov
 			return err
 		}
 	}
-	for name, pin := range kernelFiles(false) {
+	if b.disk != nil {
+		if err := b.disk.attach(ctx, b.dir, start); err != nil {
+			return err
+		}
+		if err := write("phase", []byte(b.disk.phase), 0600); err != nil {
+			return err
+		}
+		if err := write("checkout", b.disk.owner[:], 0600); err != nil {
+			return err
+		}
+	}
+	for name, pin := range kernelFiles(b.disk != nil) {
 		body, err := pinnedFile(kernel, name, pin)
 		if err != nil {
 			return err

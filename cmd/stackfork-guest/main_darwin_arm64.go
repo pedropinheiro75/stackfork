@@ -28,17 +28,21 @@ func main() {
 		kernel = dir
 		return nil
 	})
-	probe := len(os.Args) > 1 && os.Args[1] == "probe"
+	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle")
 	if probe {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
-			fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe -boot-inputs DIR ROOT STATE_DIR")
+			fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle -boot-inputs DIR ROOT STATE_DIR")
 			os.Exit(2)
 		}
 		exe, err := os.Executable()
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
-		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		run, limit := apple.ProbePrepared, 20*time.Second
+		if os.Args[1] == "cycle" {
+			run, limit = apple.CyclePrepared, 45*time.Second
+		}
+		ctx, cancel := context.WithTimeout(ctx, limit)
 		if err == nil {
-			err = apple.ProbePrepared(ctx, check.Arg(0), check.Arg(1), filepath.Dir(exe), kernel, os.Stdout)
+			err = run(ctx, check.Arg(0), check.Arg(1), filepath.Dir(exe), kernel, os.Stdout)
 		}
 		cancel()
 		stop()

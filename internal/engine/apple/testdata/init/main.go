@@ -93,12 +93,12 @@ func main() {
 	var launch probe.Launch
 	var relayKey [32]byte
 	var projects *projectStore
-	readWake := string(phase) == "checkout-wake" || string(phase) == "checkout-retry"
-	serial := string(phase) == "checkout-restore" || readWake
+	readWake := string(phase) == probe.CycleRead || string(phase) == "checkout-wake" || string(phase) == "checkout-retry"
+	serial := string(phase) == "checkout-restore" || (readWake && string(phase) != probe.CycleRead)
 	retry := string(phase) == probe.RetryPhase
 	interruptWake := string(phase) == "checkout-fail" || retry
 	sharedDisk := string(phase) == "checkout-shared" || interruptWake
-	checkout := sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
+	checkout := string(phase) == probe.CycleCreate || readWake || sharedDisk || string(phase) == "checkout-interrupt" || string(phase) == "checkout-recover" || serial
 	var savedValue os.FileInfo
 	var advanceDisk func()
 	pairedHTTP := probe.PairRoutes(string(phase))

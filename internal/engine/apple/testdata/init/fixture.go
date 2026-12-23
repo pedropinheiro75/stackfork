@@ -150,16 +150,16 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	checkout := job != nil && phase != ""
 	interrupt := phase == "checkout-fail" || phase == probe.RetryPhase
 	sharedDisk := phase == "checkout-shared" || interrupt
-	readWake := phase == "checkout-wake" || phase == "checkout-retry"
+	readWake := phase == probe.CycleRead || phase == "checkout-wake" || phase == "checkout-retry"
 	if job != nil {
 		second = "api"
 	}
 	if checkout {
-		if phase != "checkout-interrupt" && phase != "checkout-recover" && phase != "checkout-restore" && !readWake && !sharedDisk {
+		if phase != probe.CycleCreate && phase != "checkout-interrupt" && phase != "checkout-recover" && phase != "checkout-restore" && !readWake && !sharedDisk {
 			panic("unexpected API disk")
 		}
-		fresh := phase == "checkout-interrupt" || sharedDisk
-		restored := phase == "checkout-restore" || readWake
+		fresh := phase == probe.CycleCreate || phase == "checkout-interrupt" || sharedDisk
+		restored := phase == "checkout-restore" || (readWake && phase != probe.CycleRead)
 		startProbe = func(b guest.Budget, w *os.File) (*guest.Child, *[3]*guest.Probe, error) {
 			if restored {
 				return s.StartRestoredProbe(b, w)

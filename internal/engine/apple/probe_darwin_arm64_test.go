@@ -65,6 +65,15 @@ func checkForegroundProbe(t *testing.T) {
 			t.Fatal("refused probe wrote state")
 		}
 	}
+	// A diskless build cannot provision a volume.
+	cycle := command()
+	cycle.Args[1] = "cycle"
+	if out, err := cycle.CombinedOutput(); err == nil || cycle.ProcessState == nil || cycle.ProcessState.ExitCode() != 1 || string(out) != "guest probe failed\n" {
+		t.Fatal("diskless cycle", err, string(out))
+	}
+	if _, err := os.Lstat(filepath.Join(base, p.manifest.Project, "guest-cycle")); !os.IsNotExist(err) {
+		t.Fatal("diskless cycle wrote state")
+	}
 	launcher := filepath.Join(bundle, "launcher")
 	if err := os.Rename(launcher, launcher+".saved"); err != nil {
 		t.Fatal(err)
