@@ -67,7 +67,7 @@ func (b *trialBoot) pack(ctx context.Context, bundle, kernel string, start recov
 	}
 	entries = append(entries, sample...)
 	write := func(name string, body []byte, mode os.FileMode) error {
-		if name != "Image" && name != "launcher" {
+		if name != "launcher" {
 			entries = append(entries, name)
 		}
 		return os.WriteFile(filepath.Join(b.dir, name), body, mode)
@@ -93,12 +93,11 @@ func (b *trialBoot) pack(ctx context.Context, bundle, kernel string, start recov
 		}
 	}
 	for name, pin := range kernelFiles(b.disk != nil) {
-		body, err := pinnedFile(kernel, name, pin)
-		if err != nil {
+		if err := stageKernel(kernel, b.dir, name, pin); err != nil {
 			return err
 		}
-		if err := write(name, body, 0600); err != nil {
-			return err
+		if name != "Image" {
+			entries = append(entries, name)
 		}
 	}
 	keys := map[string][]byte{"boot-key": b.control[:], "file-keys": b.files[:], "relay": data}

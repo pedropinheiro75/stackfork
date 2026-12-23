@@ -3,9 +3,11 @@
 package apple
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,6 +110,9 @@ func TestPinnedBootFile(t *testing.T) {
 		if b, err := pinnedFile(dir, name, pin); !errors.Is(err, errBootFile) || b != nil {
 			t.Fatal("accepted invalid file", name)
 		}
+		if _, err := streamPinned(dir, name, pin, io.Discard); !errors.Is(err, errBootFile) {
+			t.Fatal("streamed invalid input", name, err)
+		}
 	}
 	reject(name, digest([]byte("other")))
 	if err := os.Symlink(path, path+".link"); err != nil {
@@ -120,7 +125,57 @@ func TestPinnedBootFile(t *testing.T) {
 	if _, err := boundedFile(path, false, 64<<20); !errors.Is(err, composeplan.ErrIdentity) {
 		t.Fatal("accepted oversized kernel file")
 	}
+	reject(name, digest(data))
 	if len(kernelFiles(false)) != 6 || len(kernelFiles(true)) != 14 {
 		t.Fatal("missing guest boot files")
+	}
+}
+
+type bootSink struct {
+	data bytes.Buffer
+	max  int
+}
+
+func (s *bootSink) Write(p []byte) (int, error) {
+	if len(p) > s.max {
+		return 0, io.ErrShortWrite
+	}
+	return s.data.Write(p)
+}
+
+func TestStreamBootFile(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "Image"
+	data := bytes.Repeat([]byte("a kernel block"), 10001)
+	pin := digest(data)
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sink := &bootSink{max: 64 << 10}
+	if n, err := streamPinned(dir, name, pin, sink); err != nil || n != int64(len(data)) || !bytes.Equal(sink.data.Bytes(), data) {
+		t.Fatal("lost or oversized chunk", n, err)
+	}
+	if _, err := streamPinned(dir, name, pin, &bootSink{}); !errors.Is(err, errBootFile) {
+		t.Fatal("lost write failure", err)
+	}
+	dst := t.TempDir()
+	path := filepath.Join(dst, name)
+	if err := stageKernel(dir, dst, name, digest(nil)); !errors.Is(err, errBootFile) {
+		t.Fatal("accepted changed kernel", err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("failed copy remains")
+	}
+	if err := stageKernel(dir, dst, name, pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageKernel(dir, dst, name, pin); !errors.Is(err, os.ErrExist) {
+		t.Fatal("overwrote staged kernel", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("changed staged bytes", err)
 	}
 }
