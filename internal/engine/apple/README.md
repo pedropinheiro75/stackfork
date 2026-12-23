@@ -46,31 +46,36 @@ STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
   -v -run '^TestTrustedHandoff$' ./internal/engine/apple
 ```
 
-Expect `recover` and `wrong-owner` to pass. Each gets a temporary checkout,
-a private Docker config and a new project. The test imports a local scratch
-image and creates a network and a named volume. The Docker program uses the
-guest application's Go storage code with an HTTP entry point. The guest
-keeps its original pinned executable and pipe protocol.
+Each of the four cases gets a disposable checkout, private Docker config
+and new project. The test imports a local scratch image and creates a
+network and a named volume. The Docker program uses the guest application's
+Go storage code with an HTTP entry point. The guest keeps its original
+pinned executable and pipe protocol.
 
 The built CLI starts the Docker service. The test writes one value, restarts
 the container and reads it back. After `down` retains the volume, the test
-allows up to 90 seconds for an exclusive bind on the same service port.
-Before each attempt and after binding, the test checks the current branch,
-manifest, Compose source and prepared snapshot. A changed input aborts
-the launch. The same listener stays reserved through all four boots and
-proxy withdrawal. The test never retries the write. The guest uses a
-separate host proxy URL.
-On `recover`, the test supplies the acknowledged value to the first guest
-write, verifies it after forced shutdown, restores a backup and checks the
-guest's later value on a read-only wake. On `wrong-owner`, the project
-check must refuse the transfer before a VM starts.
+prepares the pinned guest API on the same checkout. It allows up to 90 seconds
+for an exclusive bind on the same service port. Each attempt checks the
+branch, manifest, Compose source and prepared snapshot. The owner checks them
+again after binding. A changed input aborts the launch. No write is retried.
 
-Both cases prepare Docker again on the same checkout. A new container must
-serve the original value on the original URL from the retained Docker
-volume. The test removes its own containers, volume, network and image.
-The test harness controls the guest and the return to Docker. The CLI
-still uses Docker. It never mounts the Docker volume in the guest or
-copies guest changes back.
+- `recover` uses the test harness and a host proxy. One listener stays
+  reserved through four boots and proxy withdrawal. After a forced shutdown
+  the first guest value must match Docker's. The test restores a backup
+  and checks the guest's later value on a read-only wake.
+- `wrong-owner` checks that the harness refuses a foreign project.
+- `foreground` runs the separate `stackfork-guest handoff` command. The
+  executable owns the disk, listener and two boots without a host proxy.
+  The test sends the PUT and GET, waits for idle shutdown and uses the
+  fresh wake URL to read the value acknowledged by Docker.
+- `foreground-refusal` sends the wrong project to the same executable.
+  It must refuse the transfer before creating a journal or starting a VM.
+
+In every case the test prepares Docker again on the same checkout. A new
+container must serve the original value on the original URL from the
+retained Docker volume. The test removes its own containers, volume,
+network and image. The test controls the return to Docker. The guest
+never mounts the Docker volume or copies changes back.
 
 ## Check a prepared API without booting a VM
 
@@ -211,6 +216,33 @@ The owner stops after that read. The private disk and journal stay in
 the disposable state directory. Use a new preparation to repeat the
 trial. This command cannot recover a lost supervisor or import a Docker
 volume. It does not change the normal CLI's idle policy.
+
+### Supply one acknowledged sample value
+
+Use the [live handoff test](#live-docker-handoff) for the full Docker
+round trip. For a disposable transfer without Docker, use the same build
+and request sequence as `cycle` above. Replace the command at the start
+of the pipeline with the following two lines. Set `project` and `port`
+to the recorded project and published port of that exact preparation.
+Use only synthetic data. The response bodies include the sample value.
+
+```bash
+printf '%s api %s 18080 %s\n' "$project" "$port" "$value" |
+  "$bundle/stackfork-guest" handoff -boot-inputs "$inputs" "$root" "$state" |
+```
+
+Supply one line and EOF within five seconds. The command requires exactly
+32 lowercase hex characters for `value` and accepts at most 256 bytes in
+total. It checks the project and port against the prepared API before
+reserving anything. The caller is responsible for the origin of the value.
+Stop the previous service first. A live listener is a conflict. If old
+TCP connections delay an exclusive bind, the command allows up to 90
+seconds to reclaim that exact port. The whole command has a 140-second
+limit, including input, both boots and the wait for the wake request.
+
+The PUT URL still has a fresh token. The application saves the supplied
+value instead of the token and the wake reply must end with that value.
+The command has no Docker client and never performs the return itself.
 
 ## Prepared checkouts
 

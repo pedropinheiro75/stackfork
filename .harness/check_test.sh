@@ -67,7 +67,7 @@ case "$*" in
     [ "$OMIT" = TestDormantView ] || echo '--- PASS: TestDormantView (0s)'
     [ "$OMIT" = TestPairDiskAdmission ] || echo '--- PASS: TestPairDiskAdmission (0s)'
     echo '--- PASS: TestPreparedCheckouts (0s)'
-    for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
+    for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed cycle/handoff topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
       [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
     done ;;
   *' -tags enginevm '*)
@@ -111,7 +111,7 @@ for name in TestDormantView TestPairDiskAdmission; do
   fi
   grep -q "Missing passing test $name" out
 done
-for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
+for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed cycle/handoff topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
   if OMIT="$sub" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
     echo "Accepted missing $sub" >&2
     exit 1

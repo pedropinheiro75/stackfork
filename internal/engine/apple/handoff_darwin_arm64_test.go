@@ -36,7 +36,7 @@ func TestTrustedHandoff(t *testing.T) {
 	// Verify the pinned guest program before creating any Docker resources.
 	packApplication(t, t.TempDir())
 	program := dockerProgram(t)
-	for _, name := range []string{"recover", "wrong-owner"} {
+	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCheckout(t)
 			project, err := identity.ProjectName(f.root, "main")
@@ -44,7 +44,7 @@ func TestTrustedHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := liveCheckout{checkoutFixture: f, endpoint: "unix://" + socket, project: project}
-			c.handoff(t, program, name == "wrong-owner")
+			c.handoff(t, program, name)
 		})
 	}
 }
@@ -70,7 +70,8 @@ volumes:
       io.stackfork.handoff: "%s"
 `
 
-func (c liveCheckout) handoff(t *testing.T, program []byte, refuse bool) {
+func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
+	refuse := mode == "wrong-owner" || mode == "foreground-refusal"
 	owner := rand.Text()
 	path := "/" + rand.Text()
 	image := "local.invalid/" + c.project + ":handoff"
@@ -177,6 +178,14 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, refuse bool) {
 	}
 	// Finish all guest cleanups before attempting the explicit Docker return.
 	t.Run("guest", func(t *testing.T) {
+		if mode == "foreground" || mode == "foreground-refusal" {
+			trial := "handoff"
+			if refuse {
+				trial = "foreground-refusal"
+			}
+			runForegroundCycle(t, c.checkoutFixture, buildCycleBundle(t), trial, &transfer)
+			return
+		}
 		err := checkStable(t, c.root, base, c.stableCommand, &transfer)
 		if refuse {
 			if !errors.Is(err, composeplan.ErrIdentity) {

@@ -26,7 +26,7 @@ var blankPin string
 // CyclePrepared provisions a new trial once. A missing record in an
 // existing directory never grants permission to create another volume.
 func CyclePrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
-	return runPrepared(ctx, root, base, bundle, kernel, out, true)
+	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{})
 }
 
 type cycleDisk struct {

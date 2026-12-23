@@ -32,6 +32,7 @@ type probeReads struct {
 	current   func() error
 	addr      string
 	write     bool
+	initial   string
 	previous  string
 	demand    chan recovery.Record
 	tokens    [2]string
@@ -62,7 +63,11 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 			if token == "" || req.Method != method || req.RequestURI != "/"+token || !r.used[i].CompareAndSwap(false, true) {
 				continue
 			}
-			want := "api:" + token
+			payload := token
+			if r.write && i == 0 && r.initial != "" {
+				payload = r.initial
+			}
+			want := "api:" + payload
 			if r.demand != nil {
 				start, first, err := g.Join(ctx)
 				if err != nil || !first {
@@ -78,7 +83,7 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 				if err := r.current(); err != nil {
 					return err
 				}
-				body, err := link.Call(call, byte(i+1), []byte(token))
+				body, err := link.Call(call, byte(i+1), []byte(payload))
 				if err != nil || string(body) != want {
 					return relay.ErrProtocol
 				}
@@ -137,16 +142,24 @@ func (r *probeReads) receive(ctx context.Context, g *wake.Gate) error {
 // Its two URLs are valid only for this invocation. The journal belongs to
 // this disposable preparation, separate from Docker intent and storage.
 func ProbePrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
-	return runPrepared(ctx, root, base, bundle, kernel, out, false)
+	return runPrepared(ctx, root, base, bundle, kernel, out, nil)
 }
 
-func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, cycle bool) (result error) {
+func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, request *cycleRequest) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	p, err := readPrepared(root, base)
 	if err != nil {
 		return err
+	}
+	cycle := request != nil
+	var initial string
+	if cycle && request.handoff != "" {
+		initial, err = p.handoffValue(request.handoff)
+		if err != nil {
+			return err
+		}
 	}
 	if err := CheckBundle(bundle, kernel); err != nil {
 		return err
@@ -164,7 +177,21 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 		return err
 	}
 	service := forward.Service{Project: [32]byte{1}, Slot: 1}
-	port, err := forward.Reserve(service, p.manifest.Ports[0].Host)
+	journal := filepath.Join(base, p.manifest.Project, journalName)
+	var port *forward.Port
+	host := p.manifest.Ports[0].Host
+	if initial != "" {
+		// Refuse an existing trial before waiting on old TCP connections.
+		// Mkdir below remains the exclusive creation check.
+		if _, err := os.Lstat(journal); !os.IsNotExist(err) {
+			return recovery.ErrInvalid
+		}
+		wait, cancel := context.WithTimeout(ctx, 90*time.Second)
+		port, err = forward.Reclaim(wait, service, host, func() error { return p.current(root, base) })
+		cancel()
+	} else {
+		port, err = forward.Reserve(service, host)
+	}
 	if err != nil {
 		return err
 	}
@@ -175,7 +202,6 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 
 	// The pinned init has one local service and volume. Scope that fixed
 	// identity to the checked project. Never recreate a missing record.
-	journal := filepath.Join(base, p.manifest.Project, journalName)
 	err = os.Mkdir(journal, 0700)
 	fresh := err == nil
 	if !fresh && (cycle || !os.IsExist(err)) {
@@ -206,6 +232,7 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 		current: func() error { return p.current(root, base) },
 	}
 	reads := owner.requests()
+	reads.initial = initial
 	g, start, err := wake.PrepareStart(store, stopped, port, 12*time.Second, reads.serve)
 	if err != nil {
 		return err
@@ -218,7 +245,10 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 		}
 		return err
 	}
-	return owner.resume(ctx, start, reads.tokens[0])
+	if initial == "" {
+		initial = reads.tokens[0]
+	}
+	return owner.resume(ctx, start, initial)
 }
 
 type probeOwner struct {

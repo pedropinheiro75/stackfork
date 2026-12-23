@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,17 +29,20 @@ func main() {
 		kernel = dir
 		return nil
 	})
-	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle")
+	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle" || os.Args[1] == "handoff")
 	if probe {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
-			fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle -boot-inputs DIR ROOT STATE_DIR")
+			fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|handoff -boot-inputs DIR ROOT STATE_DIR")
 			os.Exit(2)
 		}
 		exe, err := os.Executable()
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 		run, limit := apple.ProbePrepared, 20*time.Second
-		if os.Args[1] == "cycle" {
+		switch os.Args[1] {
+		case "cycle":
 			run, limit = apple.CyclePrepared, 45*time.Second
+		case "handoff":
+			run, limit = handoff, 140*time.Second
 		}
 		ctx, cancel := context.WithTimeout(ctx, limit)
 		if err == nil {
@@ -46,6 +50,10 @@ func main() {
 		}
 		cancel()
 		stop()
+		if errors.Is(err, apple.ErrHandoff) {
+			fmt.Fprintln(os.Stderr, "guest handoff refused")
+			os.Exit(1)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "guest probe failed")
 			os.Exit(1)
@@ -71,4 +79,26 @@ func main() {
 		fmt.Println("verified guest boot files")
 	}
 	fmt.Printf("prepared api on 127.0.0.1:%d\n", port)
+}
+
+// Read exactly one small record and EOF. A blocked stdin must not prevent
+// exit on a signal or keep the command alive without a prepared service.
+func handoff(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+	input := make(chan string, 1)
+	go func() {
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, 257))
+		if err != nil || len(data) > 256 {
+			input <- ""
+			return
+		}
+		input <- string(data)
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(5 * time.Second):
+		return apple.ErrHandoff
+	case entry := <-input:
+		return apple.HandoffPrepared(ctx, root, base, bundle, kernel, out, entry)
+	}
 }
