@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,13 +24,18 @@ type liveLoopFx struct {
 	state, legacy string
 	execs         atomic.Int32
 	entered       chan struct{}
-	release       chan struct{}
+	release       func()
 }
 
 func newLiveLoopFx(t *testing.T) *liveLoopFx {
 	t.Helper()
 	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
-	f := &liveLoopFx{state: t.TempDir(), legacy: t.TempDir(), entered: make(chan struct{}, 4), release: make(chan struct{})}
+	release := make(chan struct{})
+	f := &liveLoopFx{
+		state: t.TempDir(), legacy: t.TempDir(),
+		entered: make(chan struct{}, 4),
+		release: sync.OnceFunc(func() { close(release) }),
+	}
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	inst := filepath.Join(f.state, "acme-web-feature-login")
 	for p, body := range map[string]string{
@@ -64,7 +70,7 @@ func newLiveLoopFx(t *testing.T) *liveLoopFx {
 		l.Exec = func(context.Context, live.Target, live.Job) (live.RunResult, error) {
 			f.execs.Add(1)
 			f.entered <- struct{}{}
-			<-f.release
+			<-release
 			return live.RunResult{ID: 1, Outcome: runs.Succeeded}, nil
 		}
 	}
@@ -72,29 +78,52 @@ func newLiveLoopFx(t *testing.T) *liveLoopFx {
 	return f
 }
 
-func startDashboard(t *testing.T, f *liveLoopFx) (cancel context.CancelFunc, out *syncBuffer, done chan int) {
+func startDashboard(t *testing.T, f *liveLoopFx) (cancel context.CancelFunc, out *syncBuffer, done <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	out = &syncBuffer{}
-	done = make(chan int, 1)
+	exited := make(chan struct{})
+	port := strconv.Itoa(freePort(t))
 	go func() {
-		code, _ := cmdDashboard(ctx, out, &syncBuffer{}, []string{"--port", strconv.Itoa(freePort(t))}, f.state, f.legacy)
-		done <- code
-	}()
-	for i := 0; !strings.Contains(out.String(), "listening on"); i++ {
-		if i > 300 {
-			cancel()
-			t.Fatal("dashboard never announced its address")
+		defer close(exited)
+		code, err := cmdDashboard(ctx, out, &syncBuffer{}, []string{"--port", port}, f.state, f.legacy)
+		if code != 0 || err != nil {
+			t.Errorf("dashboard exit %d: %v", code, err)
 		}
-		time.Sleep(10 * time.Millisecond)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		f.release()
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			t.Error("dashboard did not exit during cleanup")
+		}
+	})
+	waitForDashboardLine(t, out, exited, "listening on")
+	return cancel, out, exited
+}
+
+func waitForDashboardLine(t *testing.T, out *syncBuffer, done <-chan struct{}, line string) {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !strings.Contains(out.String(), line) {
+		select {
+		case <-done:
+			t.Fatalf("dashboard exited before %q: %q", line, out.String())
+		case <-deadline.C:
+			t.Fatalf("missing %q: %q", line, out.String())
+		case <-tick.C:
+		}
 	}
-	return cancel, out, done
 }
 
 func TestDashboardLoopRunsOnceAndShutdownWaitsForTheLiveRun(t *testing.T) {
 	f := newLiveLoopFx(t)
 	cancelA, outA, doneA := startDashboard(t, f)
-	defer cancelA()
 	select {
 	case <-f.entered:
 	case <-time.After(3 * time.Second):
@@ -108,18 +137,22 @@ func TestDashboardLoopRunsOnceAndShutdownWaitsForTheLiveRun(t *testing.T) {
 		t.Fatalf("a second dashboard reconciled too: %d execs", f.execs.Load())
 	}
 	cancelB()
-	<-doneB
+	select {
+	case <-doneB:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second dashboard did not stop")
+	}
 
 	cancelA()
+	// Shutdown waits for proxy registration before reporting live work.
+	// Start the hold interval only once it has reached that point.
+	waitForDashboardLine(t, outA, doneA, "waiting for 1 running action(s)")
 	select {
 	case <-doneA:
 		t.Fatal("shutdown must wait for the running live run")
 	case <-time.After(300 * time.Millisecond):
 	}
-	if !strings.Contains(outA.String(), "waiting for 1 running action(s)") {
-		t.Fatalf("shutdown must count the live run: %q", outA.String())
-	}
-	close(f.release)
+	f.release()
 	select {
 	case <-doneA:
 	case <-time.After(3 * time.Second):
