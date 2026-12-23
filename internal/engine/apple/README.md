@@ -287,6 +287,54 @@ set -eo pipefail
   }
 ```
 
+### Recover after losing the sleeping owner
+
+Add `-recoverable` to `repeat` on a fresh preparation. It also works
+with `-auto-idle`. Before the fifth URL the command prints one extra
+line, `receipt` followed by a space and 64 lowercase hex characters.
+Read that line before reading the last URL. Keep the code separately
+from the trial files. Use the fifth URL normally if the owner survives.
+
+Recovery applies only if the foreground process died while waiting
+for that last GET. Both VMs must already have exited cleanly. Keep the
+same private, trusted checkout, state directory and bundle. If the old
+process or a disk writer might still be running, stop here. A receipt
+checks identity and accidental changes. It cannot protect against a
+writer that can replace trusted state or roll back the whole directory.
+
+With only the hex code in `$receipt`, run this in Bash.
+
+```bash
+set -eo pipefail
+printf '%s\n' "$receipt" |
+  "$bundle/stackfork-guest" recover -boot-inputs "$inputs" "$root" "$state" |
+  {
+    read -r wake
+    /usr/bin/curl -q --noproxy '*' -fsS "$wake"
+    echo
+    read -r result
+    test "$result" = stopped
+  }
+```
+
+Send the code and EOF within five seconds. The new owner requires the
+saved sleep, the original preparation and the same detached disk. A live
+owner, pending update or manual stop blocks recovery. Reclaiming the
+original port can take up to 90 seconds while TCP connections expire.
+A conflicting listener fails the command. An interruption or timeout
+during port reclaim leaves the receipt available for another attempt.
+
+On a controlled exit the original owner clears its proof even if the
+journal directory refuses a new stop record. If the storage itself
+fails or the volume was remounted, discard the disposable trial.
+
+Recovery consumes the local proof before printing one fresh URL.
+Only a GET on that URL within 12 seconds can boot the final VM. Expect
+the new token and the original saved value. The application write is
+never replayed. A second owner loss after consumption ends the trial.
+The whole command has a 140-second limit. This cannot recover a running
+VM, an interrupted write or a host power failure.
+
 ### Rehearse a lost launcher
 
 Use the same fresh disposable checkout, disk build and three requests as

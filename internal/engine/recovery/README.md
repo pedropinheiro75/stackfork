@@ -35,6 +35,10 @@ the record, stop the new generation and tear down any job that started.
 A crash after reservation follows the normal recovery rules for a
 starting job.
 
+Use `OpenCommitted` for an explicit takeover that requires a clean
+journal. It checks for a pending write under the writer lock and refuses
+to proceed if one exists. Ordinary `Open` discards a valid temporary file.
+
 The store writes and syncs a temporary file, renames it over the
 committed record and syncs the directory. If the last sync fails, the
 commit outcome is uncertain and the writer closes. A checksum detects
