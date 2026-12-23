@@ -20,6 +20,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -441,5 +442,83 @@ func TestIdleGatewayReplacement(t *testing.T) {
 	}
 	if lifecycle.GatewayPort(base) != 0 {
 		t.Fatal("gateway left registered")
+	}
+}
+
+// While registration is down the proxy can serve an app directly.
+// The old listener's last request no longer proves how long it was quiet.
+func TestIdleAfterDirectRoute(t *testing.T) {
+	base := t.TempDir()
+	s, err := New(base, t.TempDir(), "test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	m := state.Manifest{Project: "sf-test", Hostname: "branch.localhost", WantRunning: true}
+	dir, err := state.Dir(base, m.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	if err := (state.Idle{Minutes: 1}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	var probes atomic.Int32
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != m.Hostname || r.Method != "HEAD" || r.Header.Get("X-Stackfork-Probe") != "new" {
+			t.Error("unexpected probe")
+		}
+		probes.Add(1)
+		w.Header().Set("X-Stackfork-Probe", "new")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer router.Close()
+	u, _ := url.Parse(router.URL)
+	port, _ := strconv.Atoi(u.Port())
+	if err := proxy.WritePort(base, port); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	old := now.Add(-2 * time.Minute)
+	for _, tc := range []struct {
+		name          string
+		started, last time.Time
+		wantSleep     bool
+	}{
+		{"replaced", now, old, false},
+		{"recent request", old, now, false},
+		{"quiet again", old, old, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probes.Store(0)
+			requested := make(chan time.Time, 1)
+			g := &idleGateway{s: s, projects: new(sync.Map), started: tc.started, probe: "new"}
+			g.transition = func(_ context.Context, got string, wake bool, last time.Time) error {
+				if got != dir || wake {
+					t.Error("unexpected transition")
+				}
+				requested <- last
+				return nil
+			}
+			tr := g.traffic(m.Project)
+			tr.last = tc.last
+			g.tick()
+			tr.mu.Lock()
+			f := tr.flight
+			tr.mu.Unlock()
+			if f != nil {
+				<-f.done
+			}
+			if !tc.wantSleep {
+				if probes.Load() != 0 || len(requested) != 0 {
+					t.Fatal("considered sleep before a full quiet interval")
+				}
+			} else if probes.Load() != 1 || len(requested) != 1 || <-requested != old {
+				t.Fatal("missed sleep after a full quiet interval")
+			}
+		})
 	}
 }

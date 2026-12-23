@@ -94,6 +94,9 @@ func (s *Server) ensureIdleGateway(g *idleGateway, projects *sync.Map, dockerUp 
 	}
 	select {
 	case <-s.done:
+		if g != nil {
+			g.close()
+		}
 		return nil
 	default:
 	}
@@ -318,6 +321,11 @@ func (g *idleGateway) tick() {
 			continue
 		}
 		t.mu.Lock()
+		// The proxy can serve the app directly while registration is
+		// down. Only count quiet time observed by this listener.
+		if t.last.Before(g.started) {
+			t.last = g.started
+		}
 		due := t.active == 0 && t.flight == nil && time.Since(t.last) >= time.Duration(p.Minutes)*time.Minute
 		t.mu.Unlock()
 		if !due {
