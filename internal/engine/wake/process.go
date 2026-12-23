@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/engine/session"
@@ -26,6 +27,9 @@ type Process struct {
 	starting   recovery.Record
 	connecting atomic.Bool
 	link       *relay.Link
+	client     *control.Client // published with the link when the gate becomes ready
+	force      context.CancelFunc
+	finish     teardown
 
 	done chan struct{}
 	err  error
@@ -81,7 +85,10 @@ func (g *Gate) Launch(ctx context.Context, expected recovery.Record, boot *sessi
 	if err := cmd.Start(); err != nil {
 		return nil, errors.Join(err, g.Stop())
 	}
-	go p.supervise(ctx, g, cmd)
+	lifetime, force := context.WithCancel(ctx)
+	p.force = force
+	p.finish.done = make(chan struct{})
+	go p.supervise(lifetime, g, cmd)
 	return p, nil
 }
 
@@ -105,6 +112,7 @@ func (g *Gate) interruptIfActive(cause error) bool {
 
 func (p *Process) supervise(ctx context.Context, g *Gate, cmd *exec.Cmd) {
 	defer close(p.done)
+	defer p.force()
 	exit := make(chan error, 1)
 	go func() { exit <- cmd.Wait() }()
 	retired := g.Done()

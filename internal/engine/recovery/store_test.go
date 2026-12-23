@@ -216,3 +216,51 @@ func TestRefuseRedirects(t *testing.T) {
 		t.Fatal("accepted redirected pending file", err)
 	}
 }
+
+func TestRecoverLaunch(t *testing.T) {
+	for _, phase := range []Phase{Stopped, Sleeping, Starting, Ready} {
+		s := openStore(t, privateDir(t))
+		r, err := s.Create(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if phase != Stopped {
+			r, err = s.Update(r, Starting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if phase != Starting {
+				r, err = s.Update(r, phase)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		got, err := s.RecoverLaunch(r)
+		if phase == Sleeping || phase == Stopped {
+			if err != ErrInvalid || got != (Record{}) {
+				t.Fatal("restarted inactive project", got, err)
+			}
+			continue
+		}
+		want := r
+		want.Generation++
+		want.Phase = Starting
+		if got != want || err != nil {
+			t.Fatal("wrong recovered launch", got, err)
+		}
+		if _, err := s.RecoverLaunch(r); err != ErrStale {
+			t.Fatal("reused recovery", err)
+		}
+		stopped, err := s.Update(got, Stopped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RecoverLaunch(got); err != ErrStale {
+			t.Fatal("overwrote stop", err)
+		}
+		if saved, err := s.Load(key); saved != stopped || err != nil {
+			t.Fatal(saved, err)
+		}
+	}
+}

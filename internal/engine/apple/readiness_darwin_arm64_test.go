@@ -673,9 +673,10 @@ func runProfile(t *testing.T, mode byte, fault firstBootFault, profile coldProfi
 			prior = g
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		if demand {
+		// Supervised launches drain the route in Process.Finish.
+		if mode == stopPending {
 			err = g.launch.gate.Drain(ctx)
-		} else {
+		} else if !demand {
 			err = port.Retire(ctx, g.route)
 		}
 		if err != nil {

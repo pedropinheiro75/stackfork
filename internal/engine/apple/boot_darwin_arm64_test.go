@@ -256,11 +256,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	}
 	start := time.Now()
 	var process *wake.Process
-	wait := cmd.Wait
 	if supervised {
 		process, err = gate.launch.gate.Launch(ctx, gate.launch.expected, gate.connection.Load().boot, cmd)
 		must(err)
-		wait = process.Wait
 		defer func() {
 			cancel()
 			process.Wait()
@@ -399,6 +397,14 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 			t.Fatal("lost paired jobs before shutdown", s)
 		}
 	}
+	if supervised {
+		mode := wake.Graceful
+		if disconnect {
+			mode = wake.Disconnect
+		}
+		must(process.Finish(ctx, mode))
+		return
+	}
 	if disconnect || phase == "interrupt" {
 		must(client.Close())
 	} else {
@@ -407,7 +413,7 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	if gate != nil && gate.interrupted() && !gate.suspend {
 		gate.awaitInterruption(t, ctx)
 	}
-	must(wait())
+	must(cmd.Wait())
 	if gate != nil && gate.suspend {
 		gate.resume(t, ctx)
 	}
