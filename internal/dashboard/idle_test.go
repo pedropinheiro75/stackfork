@@ -582,3 +582,123 @@ func TestIdleAfterDirectRoute(t *testing.T) {
 		})
 	}
 }
+
+// A direct host route can serve requests before that branch's first
+// idle probe. A sibling still using the gateway keeps its own clock.
+func TestIdleDirectSiblings(t *testing.T) {
+	base := t.TempDir()
+	s, err := New(base, t.TempDir(), "test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var restored atomic.Bool
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !restored.Load() && r.Host != "c.localhost" {
+			if r.Method != "GET" {
+				t.Error("probed a known direct service", r.Host)
+			}
+			w.WriteHeader(200)
+			return
+		}
+		if r.Method != "HEAD" || r.Header.Get("X-Stackfork-Probe") != "new" {
+			t.Error("unexpected gateway request", r.Host)
+		}
+		w.Header().Set("X-Stackfork-Probe", "new")
+		w.WriteHeader(204)
+	}))
+	defer router.Close()
+	u, _ := url.Parse(router.URL)
+	port, _ := strconv.Atoi(u.Port())
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(proxy.WritePort(base, port))
+	dir := proxy.Dir(base)
+	lock, err := state.AcquireLock(filepath.Join(dir, "host.lock"))
+	check(err)
+	defer lock.Release()
+
+	old := time.Now().Add(-2 * time.Minute)
+	g := &idleGateway{s: s, projects: new(sync.Map), started: old, probe: "new"}
+	var routes []proxy.Route
+	for _, name := range []string{"a", "b", "c"} {
+		m := state.Manifest{Project: "sf-" + name, Hostname: name + ".localhost", WantRunning: true}
+		instance, err := state.Dir(base, m.Project)
+		check(err)
+		check(state.WritePrivate(filepath.Join(instance, "manifest.json"), m))
+		check((state.Idle{Minutes: 1}).Save(instance))
+		routes = append(routes, proxy.Route{Hostname: m.Hostname, Target: "127.0.0.1:21111", IdleProject: m.Project})
+	}
+	publish := func(generation string, table []proxy.Route) {
+		check(state.WritePrivate(filepath.Join(dir, "host.json"), map[string]any{
+			"Port": port, "Generation": generation, "Routes": table,
+		}))
+		check(state.WritePrivate(filepath.Join(dir, "host-ready"), generation))
+	}
+	direct := append([]proxy.Route(nil), routes...)
+	for i := range 2 {
+		direct[i].IdleProject = ""
+		direct[i].Target = "127.0.0.1:" + strconv.Itoa(22001+i)
+	}
+	publish("direct", direct)
+	stops := make(chan string, 3)
+	g.transition = func(_ context.Context, dir string, wake bool, _ time.Time) error {
+		if wake {
+			t.Error("unexpected wake")
+		}
+		stops <- filepath.Base(dir)
+		return (state.Idle{Minutes: 1, Containers: []string{"web"}}).Save(dir)
+	}
+	tick := func() {
+		g.tick()
+		for _, route := range routes {
+			tr := g.traffic(route.IdleProject)
+			tr.mu.Lock()
+			f := tr.flight
+			tr.mu.Unlock()
+			if f != nil {
+				<-f.done
+				check(f.err)
+			}
+		}
+	}
+	a, b := g.traffic("sf-a"), g.traffic("sf-b")
+	b.last = time.Now()
+	tick()
+	if len(stops) != 1 || <-stops != "sf-c" {
+		t.Fatal("healthy route did not sleep independently")
+	}
+	for _, route := range direct[:2] {
+		req, err := http.NewRequest("GET", router.URL, nil)
+		check(err)
+		req.Host = route.Hostname
+		resp, err := router.Client().Do(req)
+		check(err)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatal("direct request failed", route.Hostname)
+		}
+	}
+
+	restored.Store(true)
+	publish("restored", routes)
+	start := time.Now()
+	tick()
+	if len(stops) != 0 || a.last.Before(start) || b.last.Before(start) {
+		t.Fatal("both branches need a new quiet interval on route return")
+	}
+	tick()
+	if len(stops) != 0 {
+		t.Fatal("slept before a full interval")
+	}
+	a.last = a.last.Add(-time.Minute)
+	b.last = b.last.Add(-time.Minute)
+	tick()
+	if len(stops) != 2 || <-stops == <-stops {
+		t.Fatal("both branches should sleep after the interval")
+	}
+}
