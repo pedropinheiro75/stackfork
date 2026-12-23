@@ -13,17 +13,6 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
 
-var diskModules = map[string]string{
-	"crc16.ko":          "7197cd29b5f82ccc3d318a945d1cfb9943fa11b766fedfef683a28d71238472d",
-	"mbcache.ko":        "c71accfa8faf6a56dc8123f0ca29ae20165dcf6589de30bd86a20caa3c1a0599",
-	"jbd2.ko":           "e7a3b140c33f7e4d7b662a22f6734443d51a0a7517268fe6174a9a9553399946",
-	"crc32c_generic.ko": "2415214bead87252188fc0b352bf3f5bdd6c41b7dade1d7ce4a8ff00fd21824e",
-	"quota_tree.ko":     "bb514de26c1e83953a04d862992c7215ffd87d8aa3d90a9a49f5c7ea08afbecf",
-	"quota_v2.ko":       "61221524cc7dfc83c8c9d1cfad22de0877beaa5b2eb2689ffde133945fd7b2f0",
-	"ext4.ko":           "8b133b63ab70b2f68063634fff4d5916dd2bba874eb5845a32642878276d1381",
-	"virtio_blk.ko":     "186ff9b51253bb4987e92155c2700122ce88e211424dc7aab75d7beb32e30907",
-}
-
 // TestGuestVolumeRecovery only ever formats a newly created regular file.
 // Each boot has a fresh initrd, key, VM and launcher. Only the disk persists.
 func TestGuestVolumeRecovery(t *testing.T) {

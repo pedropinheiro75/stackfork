@@ -46,9 +46,11 @@ func checkAdmission(t *testing.T, root, base string, p preparedAPI) {
 	}
 	port := p.manifest.Ports[0].Host
 	run(0, fmt.Sprintf("prepared api on 127.0.0.1:%d\n", port), "check", root, base)
-	const usage = "usage: stackfork-guest check ROOT STATE_DIR\n"
+	const usage = "usage: stackfork-guest check [-boot-inputs DIR] ROOT STATE_DIR\n"
 	run(2, usage, "start", root, base)
 	run(2, usage, "check", "--unknown", root, base)
+	run(2, usage, "check", "-boot-inputs=", root, base)
+	run(1, bundleRefusal, "check", "-boot-inputs", os.Getenv("STACKFORK_VM_INPUTS"), root, base)
 	const refusal = "checkout does not match the prepared API trial\n"
 	run(1, refusal, "check", ".", base)
 	run(1, refusal, "check", root, filepath.Join(work, "absent"))
@@ -148,4 +150,5 @@ func checkAdmission(t *testing.T, root, base string, p preparedAPI) {
 	if err := p.current(root, base); err != nil {
 		t.Fatal("changed original checkout", err)
 	}
+	checkBuiltBundle(t, root, base, port)
 }

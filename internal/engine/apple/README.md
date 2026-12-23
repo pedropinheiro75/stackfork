@@ -97,6 +97,33 @@ invalidate the check. The check describes one point in time. Keep other
 writers out of the trial. The stable test repeats the check before and
 after reserving the port and refuses a changed allocation.
 
+### Verify the local boot files too
+
+Run the following from a trusted Stackfork source tree with Go 1.26.10
+on an absolute PATH entry. Choose a new directory outside the application
+checkout for `$bundle`. Use its absolute physical path for both commands,
+without symlinks. On macOS, use `/private/tmp` in place of `/tmp`.
+Set `$inputs` to the resolved directory containing the pinned
+kernel and all 13 modules, including the disk modules.
+
+```sh
+scripts/build-guest-trial.sh "$bundle"
+"$bundle/stackfork-guest" check -boot-inputs "$inputs" "$root" "$state"
+```
+
+The script builds the Linux init and API and signs the Swift launcher
+locally. It verifies the signature and the single virtualization entitlement
+before recording the launcher and init digests in the trial command.
+Trust the local toolchain, Stackfork source and resulting command. Keep
+the build directory private. A failed build can leave partial files there.
+
+Expect `verified guest boot files` followed by the recorded address.
+The command checks the three files next to itself and the kernel and
+modules in the supplied directory. The API must match the guest's own
+binary pin. An ordinary build without the embedded digests refuses
+`-boot-inputs`. The check never executes these files. It cannot guarantee
+they stay unchanged or that this Mac will boot the VM.
+
 ## Prepared checkouts
 
 Use an Apple silicon Mac with the [disk test inputs](#volume-recovery),

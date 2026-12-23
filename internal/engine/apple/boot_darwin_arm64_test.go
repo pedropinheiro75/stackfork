@@ -7,8 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
-	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -25,15 +23,6 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
-
-var inputs = map[string]string{
-	"overlay.ko":                           "8dd1af6df589f24026cad0e7729ce50cc397b9a3301bf442af425194c2f48a9e",
-	"Image":                                "0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65",
-	"virtio-rng.ko":                        "d87d08cc52d2220cff1f53e53555e3229e3cffa0f53956e7b0c6fd85ff56a06b",
-	"vsock.ko":                             "42743fb94d43f668e7993a27752b3d62eb8dcd82746f89961e8b42d6f7561e2c",
-	"vmw_vsock_virtio_transport_common.ko": "91648c448705a165aea72d4f1a3bd22bb3cb492eb196c7df26069993b1453607",
-	"vmw_vsock_virtio_transport.ko":        "a3560764075f301d5edf577223ff9c0c00b9d14ab4b30f7e3f6d7e2d6caa14b9",
-}
 
 func TestGuestControl(t *testing.T) { boot(t, false, "", "") }
 
@@ -122,9 +111,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		entries = append(entries, "relay")
 	}
 	entries = append(entries, sampleImage(t, private)...)
-	required := maps.Clone(inputs)
+	source, err := filepath.EvalSymlinks(source)
+	must(err)
 	if disk != "" {
-		maps.Copy(required, diskModules)
 		if gate != nil {
 			wantMode := probe.Normal
 			if phase == "checkout-shared" || phase == "checkout-fail" || phase == probe.RetryPhase {
@@ -149,17 +138,10 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		must(os.WriteFile(filepath.Join(private, "phase"), []byte(phase), 0600))
 		entries = append(entries, "phase")
 	}
-	for name, digest := range required {
-		path := filepath.Join(source, name)
-		info, err := os.Lstat(path)
-		must(err)
-		if !info.Mode().IsRegular() || info.Size() > 64<<20 {
+	for name, pin := range kernelFiles(disk != "") {
+		b, err := pinnedFile(source, name, pin)
+		if err != nil {
 			t.Fatalf("invalid boot input %s", name)
-		}
-		b, err := os.ReadFile(path)
-		must(err)
-		if fmt.Sprintf("%x", sha256.Sum256(b)) != digest {
-			t.Fatalf("digest mismatch for %s", name)
 		}
 		must(os.WriteFile(filepath.Join(private, name), b, 0600))
 		if name != "Image" {

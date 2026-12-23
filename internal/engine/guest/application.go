@@ -23,7 +23,8 @@ type Application struct {
 	program, label []byte
 }
 
-const executableSHA256 = "5e44ad1905886b181e037d23fec798873a76a03571d99c94acaf50d10b464010"
+// ApplicationSHA256 pins the API binary inside the approved image.
+const ApplicationSHA256 = "5e44ad1905886b181e037d23fec798873a76a03571d99c94acaf50d10b464010"
 
 // LoadApplication accepts only the built-in test image. Supply a private
 // scratch parent outside the source blobs.
@@ -56,7 +57,7 @@ func LoadApplication(ctx context.Context, blobs fs.FS, parent string) (Applicati
 			if err != nil {
 				return err
 			}
-			if string(app.label) != "api" || fmt.Sprintf("%x", sha256.Sum256(app.program)) != executableSHA256 {
+			if string(app.label) != "api" || fmt.Sprintf("%x", sha256.Sum256(app.program)) != ApplicationSHA256 {
 				return errors.New("unexpected API contents")
 			}
 			return nil
