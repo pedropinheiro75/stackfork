@@ -217,6 +217,26 @@ the disposable state directory. Use a new preparation to repeat the
 trial. This command cannot recover a lost supervisor or import a Docker
 volume. It does not change the normal CLI's idle policy.
 
+### Rehearse a lost launcher
+
+Use the same fresh disposable checkout, disk build and three requests as
+`cycle`. Replace the command name `cycle` with `rehearse-loss`. This
+explicitly kills the first VM launcher that the command starts. It
+takes no PID and refuses an existing trial directory.
+
+After completing both initial replies, the owner sends SIGKILL to its
+launcher and checks how it exited. It drains the route and retires the
+boot before reserving one replacement on the same port. The replacement
+checks the prior disk generation and serves only reads. Its one-use GET
+URL appears after authenticated readiness. Use it within the eight-second
+request window. Expect the fresh token and the original PUT value in the
+reply, followed by `stopped`. The application write is never repeated.
+
+This exercises an explicit replacement after a confirmed write. The
+foreground owner stays alive throughout. The ordinary cycle still uses
+idle shutdown and demand wake. Neither command automatically restarts
+after an unplanned crash.
+
 ### Supply one acknowledged sample value
 
 Use the [live handoff test](#live-docker-handoff) for the full Docker

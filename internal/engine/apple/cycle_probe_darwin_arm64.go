@@ -96,14 +96,7 @@ func (o *probeOwner) resume(ctx context.Context, first recovery.Record, previous
 			result = errors.Join(result, err)
 		}
 	}()
-	// Finish has reaped the first launcher and removed its boot directory.
-	d := o.disk
-	saved, err := recovery.InspectDisk(ctx, d.path)
-	if err != nil || saved.Size != d.expected.Size || saved == d.expected {
-		return recovery.ErrInvalid
-	}
-	d.phase, d.expected = probe.CycleRead, saved
-	if err := o.current(); err != nil {
+	if err := o.prepareRead(ctx); err != nil {
 		return err
 	}
 	g, err := wake.Open(o.store, first.Key, 12*time.Second)
@@ -122,4 +115,15 @@ func (o *probeOwner) resume(ctx context.Context, first recovery.Record, previous
 	}
 	armed = true
 	return o.run(ctx, g, start, reads)
+}
+
+// Finish has reaped the first launcher and removed its boot directory.
+func (o *probeOwner) prepareRead(ctx context.Context) error {
+	d := o.disk
+	saved, err := recovery.InspectDisk(ctx, d.path)
+	if err != nil || saved.Size != d.expected.Size || saved == d.expected {
+		return recovery.ErrInvalid
+	}
+	d.phase, d.expected = probe.CycleRead, saved
+	return o.current()
 }
