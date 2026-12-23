@@ -22,6 +22,12 @@ The test exchanges authenticated status messages,
 requests shutdown and waits for the guest to power off. It never starts a
 container or uses the active Docker context.
 
+On a dedicated cold or prepared launch the test checks that the gate
+refuses the retired URL while the listener is still active. The launch
+owner then drains the route, shuts down or disconnects the guest, waits
+for the launcher and retires the session. The next generation uses the
+same reserved port. Shared guests keep their separate shutdown path.
+
 The throwaway initramfs contains random keys used only for this run.
 The test removes the initramfs as soon as the first status reply arrives.
 A forced termination of the test process can leave its private temporary

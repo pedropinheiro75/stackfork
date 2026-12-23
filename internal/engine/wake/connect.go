@@ -19,7 +19,7 @@ var (
 
 // Connect authenticates the dedicated API guest and publishes its
 // reservation once. Supply fresh keys from the launch after file delivery.
-// The caller owns the returned client. Closing it also closes the link.
+// Use the client for observations. Finish owns shutdown and closes the link.
 func (p *Process) Connect(key control.Key, service relay.Key, series bool) (*control.Client, error) {
 	if !p.connecting.CompareAndSwap(false, true) {
 		return nil, recovery.ErrStale
@@ -58,6 +58,7 @@ func (p *Process) Connect(key control.Key, service relay.Key, series bool) (*con
 		err = p.live()
 	}
 	if err == nil {
+		p.client = client
 		err = g.publish(p.starting, p)
 	}
 	if err != nil {

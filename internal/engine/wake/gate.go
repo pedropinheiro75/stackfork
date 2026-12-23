@@ -28,6 +28,7 @@ type Gate struct {
 	timer       *time.Timer
 	failure     error
 	interrupted bool
+	saveFailed  bool // a failed sleep or stop needs separate reconciliation
 	active      int
 	last        time.Time
 }
@@ -281,6 +282,7 @@ func (g *Gate) finish(phase recovery.Phase, cause error) error {
 	if err == nil {
 		g.record = r
 	} else {
+		g.saveFailed = true
 		cause = errors.Join(cause, err)
 	}
 	g.retire(cause)

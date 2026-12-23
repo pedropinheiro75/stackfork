@@ -184,6 +184,17 @@ func (s *Store) update(prev Record, next Phase, reason intent) (Record, error) {
 	return s.save(current)
 }
 
+// RecoverLaunch reserves a replacement for one exact interrupted launch.
+// The caller must have reaped the previous process and drained its routes.
+func (s *Store) RecoverLaunch(prev Record) (Record, error) {
+	if prev.Phase != Starting && prev.Phase != Ready {
+		return Record{}, ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.update(prev, Starting, boot)
+}
+
 // Recover runs once per volume on a fresh boot, before any jobs exist.
 // Only a returned Starting record authorizes launch. A previous Ready
 // record describes the old VM and cannot establish current readiness.

@@ -63,9 +63,8 @@ application request on the check.
 
 Call `DispatchService` for requests waiting on that launch. It supplies
 the same authenticated link to each handler after the journal commits.
-Keep the returned control client for observations and shutdown. If the
-connection fails, drain the gate, wait for the launcher and retire the
-boot. The relay and the boot share one close of the transport.
+Use the returned control client for observations. Leave shutdown to
+`Process.Finish`. The relay and the boot share one close of the transport.
 
 A valid status outside the expected profile saves a stop. If startup
 loses the connection without a verdict, the gate preserves the saved
@@ -74,19 +73,36 @@ first or the child exits first, `Wait` reports `ErrStartupLost`. Reconcile
 the interrupted record before trying again. Never retry the handshake
 on the same transport.
 
-A failed spawn attempts to save a stop. A stop during startup aborts
-the child. After readiness, send the normal shutdown request over the
-control connection. Keep the launch context alive until `Process.Wait`
-returns. After readiness, retirement alone leaves time for shutdown,
-even on an interrupt or journal failure. Cancel the context if the
-control link fails. Cancellation or expiry kills a remaining child and
-leaves the last saved intent for recovery. Drain the route and wait for
-the process before reusing the disk or listener.
+### Shutdown and recovery
 
-If the supervisor observes an exit while admission is still open,
-`Wait` reports `ErrUnexpectedExit` even for status zero. The gate retires
-and leaves the saved intent for recovery. Reconcile before restarting.
-Check the last saved value before attempting another write.
+A failed spawn attempts to save a stop. A stop during startup aborts
+the child. After a successful spawn, close admission with sleep, stop
+or interruption, then call `Process.Finish` with a deadline. Keep the
+launch context alive through shutdown. An unexpected exit also closes
+admission. In that case `Wait` reports `ErrUnexpectedExit` even for
+status zero.
+
+`Graceful` drains the current route, requests authenticated shutdown
+of a ready guest, waits for the child and retires the boot. Use
+`Disconnect` to close the connection without a shutdown request in
+an interruption trial. The listener stays reserved. The first deadline
+bounds graceful shutdown. Expiry forces the child to exit. A caller
+whose wait times out can call `Finish` again with the same mode and a
+new deadline. This joins the same cleanup and preserves the failure.
+A handler that ignores cancellation can keep cleanup pending.
+
+Only after the child exits and both the route and the boot drain can
+the supervisor explicitly call `Process.Recover` for an interrupted
+launch. It compares the exact saved record and reserves one replacement.
+It never starts a child. Use the returned `Starting` record for an
+explicit start. Publish it with `PublishStart` only after verifying the
+replacement. Do not arm a sleeping route with it. To stop instead,
+after teardown save `Stopped` against the interrupted record with
+`Store.Update`. The interrupted gate can no longer write a stop.
+
+A failed stop or sleep write requires separate
+reconciliation. A failed transport close blocks reuse. Check the last
+saved value before attempting another write.
 
 ## Automatic sleep
 
