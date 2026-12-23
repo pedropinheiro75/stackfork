@@ -33,7 +33,7 @@ func checkForegroundCycle(t *testing.T) {
 	t.Run("receipt", checkReceipt)
 	bundle := buildCycleBundle(t)
 	for _, mode := range []string{
-		"resume", "stop", "changed", "handoff", "loss", "loss-stop",
+		"resume", "stop", "changed", "handoff", "handoff-recover", "loss", "loss-stop",
 		"repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed",
 		"repeat-idle", "repeat-active", "repeat-idle-stop", "repeat-recover", "repeat-manual", "repeat-failed-stop",
 	} {
@@ -57,7 +57,13 @@ func buildCycleBundle(t *testing.T) string {
 }
 
 func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	handoffRecovery := mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
+	limit := 3 * time.Minute
+	if handoffRecovery {
+		// Both the handoff and recovery may wait for the original port.
+		limit = 6 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
 	if out, err := f.stableCommand(ctx, "prepare", "--hostname", stableHost, "-f", "compose.yaml").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
@@ -76,7 +82,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		t.Fatal(err)
 	}
 	invocation := "cycle"
-	repeat := strings.HasPrefix(mode, "repeat")
+	repeat := handoffRecovery || strings.HasPrefix(mode, "repeat")
 	if repeat {
 		invocation = "repeat"
 	}
@@ -88,7 +94,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if strings.HasPrefix(mode, "foreground") && transfer == nil {
 		t.Fatal("missing Docker transfer")
 	}
-	if mode == "handoff" || transfer != nil {
+	if mode == "handoff" || mode == "handoff-recover" || transfer != nil {
 		invocation = "handoff"
 		if transfer == nil {
 			transfer = &valueTransfer{project: p.manifest.Project, port: p.manifest.Ports[0], value: strings.Repeat("ab", 16)}
@@ -96,14 +102,14 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		record = fmt.Sprintf("%s %s %d %d %s\n", transfer.project, transfer.port.Service, transfer.port.Host, transfer.port.Target, transfer.value)
 	}
 	failedStop := mode == "repeat-failed-stop"
-	recoverable := mode == "repeat-recover" || mode == "repeat-manual" || failedStop
+	recoverable := handoffRecovery || mode == "repeat-recover" || mode == "repeat-manual" || failedStop
 	skipWarm := recoverable || mode == "repeat-idle" || mode == "repeat-idle-stop"
 	command := func() *exec.Cmd {
 		args := []string{invocation}
 		if recoverable {
 			args = append(args, "-recoverable")
 		}
-		if skipWarm || mode == "repeat-active" {
+		if invocation == "repeat" && (skipWarm || mode == "repeat-active") {
 			args = append(args, "-auto-idle")
 		}
 		args = append(args, "-boot-inputs", inputs, f.root, base)
@@ -230,6 +236,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if b, err := hex.DecodeString(token); !ok || err != nil || len(b) != 16 {
 			t.Fatal("wrong cycle URL")
 		}
+		if transfer != nil && token == transfer.value {
+			t.Fatal("transferred data used as URL")
+		}
 		return token
 	}
 	transport := &http.Transport{DisableKeepAlives: true}
@@ -286,9 +295,6 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	value := write
 	if transfer != nil {
 		value = transfer.value
-		if value == write || value == read {
-			t.Fatal("transferred data used as URL")
-		}
 		t.Logf("prepared foreground handoff on port %d after %s", port, time.Since(started))
 	}
 	request("PUT", write, 200, "api:"+value)
@@ -421,7 +427,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Fatal("wrong saved value verifier", err)
 				}
 				refuse(receipt) // The first owner still holds the journal.
-				if mode == "repeat-manual" || failedStop {
+				if mode == "repeat-manual" || mode == "foreground-manual" || failedStop {
 					gen, phase := uint64(4), recovery.Stopped
 					if failedStop {
 						// Refuse creation of pending in this disposable journal only.
@@ -451,6 +457,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					if ports.Listening(port) || ports.Bound(port) || inspect() != saved {
 						t.Fatal("changed after manual stop")
 					}
+					t.Log("refused recovery after manual stop and released the original port")
 					return
 				}
 				loseSleepingOwner(t, cmd, disk, port, saved, receipt, refuse)
