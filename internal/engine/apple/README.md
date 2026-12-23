@@ -46,7 +46,7 @@ STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
   -v -run '^TestTrustedHandoff$' ./internal/engine/apple
 ```
 
-Each of the four cases gets a disposable checkout, private Docker config
+Each of the five cases gets a disposable checkout, private Docker config
 and new project. The test imports a local scratch image and creates a
 network and a named volume. The Docker program uses the guest application's
 Go storage code with an HTTP entry point. The guest keeps its original
@@ -70,6 +70,10 @@ again after binding. A changed input aborts the launch. No write is retried.
   fresh wake URL to read the value acknowledged by Docker.
 - `foreground-refusal` sends the wrong project to the same executable.
   It must refuse the transfer before creating a journal or starting a VM.
+- `foreground-changed` waits for the guest to save the value and shut
+  down on idle. The test changes one byte on the detached guest disk.
+  The next GET must fail. The command must leave the journal stopped
+  and release the port before the test starts Docker again.
 
 In every case the test prepares Docker again on the same checkout. A new
 container must serve the original value on the original URL from the

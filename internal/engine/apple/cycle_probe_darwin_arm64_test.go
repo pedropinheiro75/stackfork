@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,7 +72,10 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		invocation = "rehearse-loss"
 	}
 	var record string
-	if mode == "handoff" || mode == "foreground-refusal" {
+	if strings.HasPrefix(mode, "foreground") && transfer == nil {
+		t.Fatal("missing Docker transfer")
+	}
+	if mode == "handoff" || transfer != nil {
 		invocation = "handoff"
 		if transfer == nil {
 			transfer = &valueTransfer{project: p.manifest.Project, port: p.manifest.Ports[0], value: strings.Repeat("ab", 16)}
@@ -307,8 +311,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Fatal("rejected traffic changed the disk")
 		}
 	}
-	if mode == "stop" || mode == "loss-stop" || mode == "changed" {
-		if mode != "changed" {
+	changedDisk := mode == "changed" || mode == "foreground-changed"
+	if mode == "stop" || mode == "loss-stop" || changedDisk {
+		if !changedDisk {
 			if err := cmd.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
 			}
@@ -342,6 +347,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			if res, err := transport.RoundTrip(req); err == nil {
 				res.Body.Close()
 				t.Fatal("received response after disk changed")
+			} else if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatal("expected the wake connection to close without a response", err)
 			}
 		}
 		if scanner.Scan() || scanner.Err() != nil {
@@ -355,6 +362,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Fatal("listener retained or disk modified after abort")
 		}
 		checkRecord(3, recovery.Stopped)
+		if changedDisk {
+			t.Log("wake refused after guest disk change, owner stopped and port released")
+		}
 		return
 	}
 	request("GET", next, 200, "api:"+next+":"+value)
