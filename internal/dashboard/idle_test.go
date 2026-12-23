@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -29,7 +30,7 @@ func TestIdleSharedWake(t *testing.T) {
 	}
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
-	g := &idleGateway{transition: func(ctx context.Context, d string, wake bool, last time.Time) error {
+	g := &idleGateway{projects: new(sync.Map), transition: func(ctx context.Context, d string, wake bool, last time.Time) error {
 		if !wake || d != dir {
 			t.Error("wrong transition")
 		}
@@ -69,7 +70,7 @@ func TestIdleWakeFailureAndRetry(t *testing.T) {
 	if err := (state.Idle{Minutes: 1, Containers: []string{"a"}}).Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	g := &idleGateway{transition: func(context.Context, string, bool, time.Time) error { return errors.New("unavailable") }}
+	g := &idleGateway{projects: new(sync.Map), transition: func(context.Context, string, bool, time.Time) error { return errors.New("unavailable") }}
 	tr := g.traffic("sf-test")
 	if g.ready(t.Context(), tr, dir, true) {
 		t.Fatal("forwarded a failed wake")
@@ -104,7 +105,7 @@ func TestIdleActivityAndRequestFidelity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	g := &idleGateway{s: srv}
+	g := &idleGateway{projects: new(sync.Map), s: srv}
 	const project = "sf-test"
 	dir, err := state.Dir(base, project)
 	if err != nil {
@@ -203,7 +204,7 @@ func TestIdleTransitionWarnings(t *testing.T) {
 	instances[0].Warnings = original[:1]
 	dir := t.TempDir()
 	instances[0].Project = filepath.Base(dir)
-	g := &idleGateway{s: s}
+	g := &idleGateway{projects: new(sync.Map), s: s}
 	tr := g.traffic(instances[0].Project)
 	attempt := func(wake bool, failure error, want string) {
 		t.Helper()
@@ -258,7 +259,7 @@ func TestIdleTransitionWarnings(t *testing.T) {
 func TestIdleGatewayBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, delay := range []time.Duration{59 * time.Second, 76 * time.Second} {
-			g := &idleGateway{transition: func(ctx context.Context, _ string, _ bool, _ time.Time) error {
+			g := &idleGateway{projects: new(sync.Map), transition: func(ctx context.Context, _ string, _ bool, _ time.Time) error {
 				select {
 				case <-time.After(delay):
 					return nil
@@ -302,7 +303,7 @@ func TestIdleGatewayTakeover(t *testing.T) {
 	if err := os.Mkdir(blocked, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if g := s.startIdleGateway(); g != nil {
+	if g := s.startIdleGateway(new(sync.Map)); g != nil {
 		g.close()
 		t.Fatal("unexpected registration")
 	}
@@ -312,7 +313,7 @@ func TestIdleGatewayTakeover(t *testing.T) {
 	if err := os.Remove(blocked); err != nil {
 		t.Fatal(err)
 	}
-	g := s.startIdleGateway()
+	g := s.startIdleGateway(new(sync.Map))
 	if g == nil {
 		t.Fatal("gateway did not recover")
 	}
@@ -322,5 +323,123 @@ func TestIdleGatewayTakeover(t *testing.T) {
 	g.close()
 	if lifecycle.GatewayPort(base) != 0 || state.Held(blocked) {
 		t.Fatal("closed gateway still registered")
+	}
+}
+
+// Lose the HTTP server without closing the watcher. A failed replacement
+// must not forget an active request or start a second wake for that branch.
+func TestIdleGatewayReplacement(t *testing.T) {
+	base := t.TempDir()
+	s, err := New(base, t.TempDir(), "test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	lock, err := state.AcquireLock(filepath.Join(base, "watch.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	var projects sync.Map
+	poll := func(g *idleGateway) *idleGateway { return s.ensureIdleGateway(g, &projects, false) }
+	first := poll(nil)
+	if first == nil {
+		t.Fatal("missing first gateway")
+	}
+	defer first.close()
+	if other := poll(first); other != first {
+		if other != nil {
+			other.close()
+		}
+		t.Fatal("replaced a running listener")
+	}
+	dir, err := state.Dir(base, "sf-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleeping := state.Idle{Minutes: 30, Containers: []string{"web"}}
+	if err := sleeping.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	tr := first.traffic("sf-test")
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	first.transition = func(context.Context, string, bool, time.Time) error {
+		close(entered)
+		<-release
+		return sleeping.Awake(dir)
+	}
+	tr.mu.Lock()
+	tr.active++
+	flight := first.begin(tr, dir, true)
+	tr.mu.Unlock()
+	<-entered
+	defer func() { unblock(); <-flight.done }()
+	first.server.Close()
+	select {
+	case <-first.exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("registration still held")
+	}
+	if lifecycle.GatewayPort(base) != 0 {
+		t.Fatal("dead gateway advertised")
+	}
+	blocked := filepath.Join(base, "idle-gateway.lock")
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	failed := poll(first)
+	if failed != nil {
+		failed.close()
+		t.Fatal("failed registration still active")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	next := poll(failed)
+	if next == nil {
+		t.Fatal("watcher did not retry")
+	}
+	defer next.close()
+	if next.probe == first.probe || lifecycle.GatewayPort(base) == 0 {
+		t.Fatal("no fresh registration")
+	}
+	if next.traffic("sf-test") != tr {
+		t.Fatal("lost project traffic")
+	}
+	tr.mu.Lock()
+	same := tr.active == 1 && tr.flight == flight
+	tr.active--
+	tr.mu.Unlock()
+	if !same {
+		t.Fatal("lost activity or transition")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if next.ready(ctx, tr, dir, true) {
+		t.Fatal("joined a pending wake after cancellation")
+	}
+	unblock()
+	<-flight.done
+	if flight.err != nil || !next.ready(t.Context(), tr, dir, true) {
+		t.Fatal("lost completed wake")
+	}
+	s.Close()
+	next.close()
+	select {
+	case <-next.exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway did not exit")
+	}
+	if late := poll(next); late != nil {
+		late.close()
+		t.Fatal("restarted after shutdown")
+	}
+	if lifecycle.GatewayPort(base) != 0 {
+		t.Fatal("gateway left registered")
 	}
 }

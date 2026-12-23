@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/config"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
-	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
@@ -241,6 +241,7 @@ func (s *Server) Watch() {
 		}
 	}()
 	var gateway *idleGateway
+	var projects sync.Map
 	defer func() {
 		if gateway != nil {
 			gateway.close()
@@ -255,11 +256,8 @@ func (s *Server) Watch() {
 			os.MkdirAll(s.NewStateBase, 0o700) //nolint:errcheck // TryLock reports it
 			lock, _ = state.TryLock(filepath.Join(s.NewStateBase, "watch.lock"))
 		}
-		if lock != nil && gateway == nil {
-			gateway = s.startIdleGateway()
-			if gateway != nil && proxy.UsesHost(s.NewStateBase) {
-				gateway.refresh()
-			}
+		if lock != nil {
+			gateway = s.ensureIdleGateway(gateway, &projects, polls.up)
 		}
 		wasUp := polls.up
 		if lock != nil && s.watchTick(&polls, cw, time.Since(lastCascade) >= lifecycle.CascadeEvery) {
