@@ -14,7 +14,23 @@ import (
 const (
 	CycleCreate = "cycle-create"
 	CycleRead   = "cycle-read"
+	CycleWarm   = "cycle-warm"
+	CycleAgain  = "cycle-again"
 )
+
+// ReadWake closes the write pipe before publishing any application slot.
+func ReadWake(phase string) bool {
+	switch phase {
+	case CycleRead, CycleWarm, CycleAgain, "checkout-wake", "checkout-retry":
+		return true
+	}
+	return false
+}
+
+// SerialReads selects the same API and relay profile on both sides of init.
+func SerialReads(phase string) bool {
+	return phase == CycleWarm || phase == "checkout-restore" || phase == "checkout-wake" || phase == "checkout-retry"
+}
 
 // Launch describes the diskless relay fixture in the trusted boot image.
 // Budget applies to each job. Only the primary job may receive a file.

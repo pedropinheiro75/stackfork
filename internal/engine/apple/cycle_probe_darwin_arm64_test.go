@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/ports"
 )
@@ -26,8 +27,9 @@ import (
 // Only the built owner can write the journal or attach the disk.
 func checkForegroundCycle(t *testing.T) {
 	t.Run("before-arm", checkInterruptedSleep)
+	t.Run("phases", checkCyclePhases)
 	bundle := buildCycleBundle(t)
-	for _, mode := range []string{"resume", "stop", "changed", "handoff", "loss", "loss-stop"} {
+	for _, mode := range []string{"resume", "stop", "changed", "handoff", "loss", "loss-stop", "repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed"} {
 		t.Run(mode, func(t *testing.T) { runForegroundCycle(t, newCheckout(t), bundle, mode, nil) })
 	}
 }
@@ -67,6 +69,10 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		t.Fatal(err)
 	}
 	invocation := "cycle"
+	repeat := strings.HasPrefix(mode, "repeat")
+	if repeat {
+		invocation = "repeat"
+	}
 	loss := mode == "loss" || mode == "loss-stop"
 	if loss {
 		invocation = "rehearse-loss"
@@ -279,6 +285,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		lock.Close()
 		t.Fatal("lost foreground journal lock")
 	}
+	var original os.FileInfo
 	inspect := func() recovery.Disk {
 		t.Helper()
 		got, err := recovery.InspectDisk(ctx, disk)
@@ -288,6 +295,11 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		st, err := os.Lstat(disk)
 		if err != nil || st.Sys().(*syscall.Stat_t).Nlink != 1 {
 			t.Fatal("disk still linked to a boot", err)
+		}
+		if original == nil {
+			original = st
+		} else if !os.SameFile(original, st) {
+			t.Fatal("replaced trial disk")
 		}
 		return got
 	}
@@ -311,8 +323,52 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Fatal("rejected traffic changed the disk")
 		}
 	}
-	changedDisk := mode == "changed" || mode == "foreground-changed"
-	if mode == "stop" || mode == "loss-stop" || changedDisk {
+	generation := uint64(3)
+	warmStop := mode == "repeat-warm-stop"
+	var cold, warm time.Duration
+	if repeat {
+		start := time.Now()
+		request("GET", next, 200, "api:"+next+":"+value)
+		cold = time.Since(start)
+		active := token()
+		if active == next || active == write || active == read {
+			t.Fatal("repeated warm token")
+		}
+		checkRecord(3, recovery.Ready)
+		request("GET", next, 404, "")
+		request("PUT", active, 404, "")
+		if !warmStop {
+			start = time.Now()
+			request("GET", active, 200, "api:"+active+":"+value)
+			warm = time.Since(start)
+			checkRecord(3, recovery.Ready)
+			again := token()
+			if time.Since(start) < time.Second || again == active || again == next || again == write || again == read {
+				t.Fatal("premature or stale second wake URL")
+			}
+			checkRecord(3, recovery.Sleeping)
+			if lock, err := recovery.Open(journal); err == nil {
+				lock.Close()
+				t.Fatal("lost journal between wakes")
+			}
+			before := saved
+			saved = inspect()
+			if saved == before {
+				t.Fatal("first wake did not advance the disk")
+			}
+			for _, stale := range []string{write, read, next, active} {
+				request("GET", stale, 404, "")
+			}
+			request("PUT", again, 404, "")
+			checkRecord(3, recovery.Sleeping)
+			if inspect() != saved {
+				t.Fatal("rejected request changed the sleeping disk")
+			}
+			generation, next = 4, again
+		}
+	}
+	changedDisk := mode == "changed" || mode == "foreground-changed" || mode == "repeat-changed"
+	if mode == "stop" || mode == "loss-stop" || warmStop || mode == "repeat-stop" || changedDisk {
 		if !changedDisk {
 			if err := cmd.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
@@ -358,16 +414,18 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Fatal("expected cycle failure", err, stderr.String())
 		}
 		after := inspect()
-		if ports.Listening(port) || ports.Bound(port) || (!loss && after != saved) {
+		if ports.Listening(port) || ports.Bound(port) || (!loss && !warmStop && after != saved) {
 			t.Fatal("listener retained or disk modified after abort")
 		}
-		checkRecord(3, recovery.Stopped)
+		checkRecord(generation, recovery.Stopped)
 		if changedDisk {
 			t.Log("wake refused after guest disk change, owner stopped and port released")
 		}
 		return
 	}
+	finalRead := time.Now()
 	request("GET", next, 200, "api:"+next+":"+value)
+	wakeAgain := time.Since(finalRead)
 	if !scanner.Scan() || scanner.Text() != "stopped" || scanner.Scan() || scanner.Err() != nil {
 		t.Fatal("missing clean stop", scanner.Err())
 	}
@@ -377,7 +435,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if ports.Listening(port) || ports.Bound(port) || p.current(f.root, base) != nil {
 		t.Fatal("listener or preparation after exit")
 	}
-	checkRecord(3, recovery.Stopped)
+	checkRecord(generation, recovery.Stopped)
 	final := inspect()
 	if !loss && final == saved {
 		t.Fatal("disk generation did not advance")
@@ -394,11 +452,13 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		t.Fatal(err)
 	}
 	defer store.Close()
-	want := recovery.Record{Key: recovery.Key{Project: [32]byte{1}, Volume: 1}, Generation: 3, Phase: recovery.Stopped}
+	want := recovery.Record{Key: recovery.Key{Project: [32]byte{1}, Volume: 1}, Generation: generation, Phase: recovery.Stopped}
 	if got, err := store.Load(want.Key); err != nil || got != want {
 		t.Fatal("cycle journal", got, err)
 	}
-	if loss {
+	if repeat {
+		t.Logf("client GET first wake %s, warm %s, second wake %s", cold, warm, wakeAgain)
+	} else if loss {
 		t.Log("confirmed saved API value after explicit launcher loss, replacement and final stop")
 	} else {
 		t.Log("confirmed saved API value after idle, demand wake and final stop")
@@ -460,5 +520,49 @@ func checkInterruptedSleep(t *testing.T) {
 	want.Phase = recovery.Stopped
 	if got, err := store.Load(first.Key); err != nil || got != want {
 		t.Fatal("abandoned sleep", got, err)
+	}
+}
+
+// Use a real linkable file so a missing admission check would succeed.
+func checkCyclePhases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "disk")
+	if err := os.WriteFile(path, []byte("sample"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := recovery.InspectDisk(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		phase      string
+		repeat     bool
+		generation uint64
+	}{
+		{probe.CycleCreate, false, 2}, {probe.CycleCreate, true, 2},
+		{probe.CycleRead, false, 3}, {probe.CycleRead, true, 0},
+		{probe.CycleWarm, false, 0}, {probe.CycleWarm, true, 3},
+		{probe.CycleAgain, false, 0}, {probe.CycleAgain, true, 4},
+	} {
+		d := cycleDisk{path: path, file: file, expected: pin, phase: tc.phase, repeat: tc.repeat}
+		for n := uint64(1); n <= 5; n++ {
+			dir := t.TempDir()
+			start := recovery.Record{Key: recovery.Key{Project: [32]byte{1}, Volume: 1}, Generation: n, Phase: recovery.Starting}
+			err := d.attach(t.Context(), dir, start)
+			link := filepath.Join(dir, "volume.img")
+			if n == tc.generation {
+				if err != nil {
+					t.Fatal(tc, n, err)
+				}
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, statErr := os.Lstat(link); !errors.Is(err, recovery.ErrInvalid) || !os.IsNotExist(statErr) {
+				t.Fatal("expected refusal before linking", tc, n, err, statErr)
+			}
+		}
 	}
 }

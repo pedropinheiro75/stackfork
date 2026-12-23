@@ -221,6 +221,40 @@ the disposable state directory. Use a new preparation to repeat the
 trial. This command cannot recover a lost supervisor or import a Docker
 volume. It does not change the normal CLI's idle policy.
 
+### Read across two idle shutdowns
+
+Use the same new checkout and disk build as `cycle`. Run `repeat` to
+keep one foreground owner and one loopback port through three VM boots.
+The command prints five one-use URLs in order. Send the first request
+as a PUT and the other four as GETs.
+
+```bash
+set -eo pipefail
+"$bundle/stackfork-guest" repeat -boot-inputs "$inputs" "$root" "$state" |
+  {
+    for method in PUT GET GET GET GET; do
+      read -r url
+      /usr/bin/curl -q --noproxy '*' -fsS -X "$method" "$url"
+      echo
+    done
+    read -r result
+    test "$result" = stopped
+  }
+```
+
+The first two requests work as in `cycle`. The third request wakes the
+API. After that reply the owner prints the fourth URL for a warm read
+from the same running API. Fetch it within the eight-second read window.
+After both reads and another second of inactivity the VM shuts down.
+The fifth URL wakes the API once more. Use each wake URL within 12
+seconds. All three reads after the initial shutdown return their own
+token and the original saved value. Neither wake can write the value.
+
+The whole trial has a 70-second limit. The owner stops after the last
+read. Interrupting the command while it waits for a read also saves a
+stop and exits with an error. This bounded trial uses a new disposable
+disk. It cannot reopen a previous trial or run an arbitrary service.
+
 ### Rehearse a lost launcher
 
 Use the same fresh disposable checkout, disk build and three requests as

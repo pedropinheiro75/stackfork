@@ -150,7 +150,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	checkout := job != nil && phase != ""
 	interrupt := phase == "checkout-fail" || phase == probe.RetryPhase
 	sharedDisk := phase == "checkout-shared" || interrupt
-	readWake := phase == probe.CycleRead || phase == "checkout-wake" || phase == "checkout-retry"
+	readWake := probe.ReadWake(phase)
 	if job != nil {
 		second = "api"
 	}
@@ -159,7 +159,7 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 			panic("unexpected API disk")
 		}
 		fresh := phase == probe.CycleCreate || phase == "checkout-interrupt" || sharedDisk
-		restored := phase == "checkout-restore" || (readWake && phase != probe.CycleRead)
+		restored := probe.SerialReads(phase)
 		startProbe = func(b guest.Budget, w *os.File) (*guest.Child, *[3]*guest.Probe, error) {
 			if restored {
 				return s.StartRestoredProbe(b, w)
