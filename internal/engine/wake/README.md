@@ -40,6 +40,33 @@ timer. The saved record can still say `Starting`. Drain the route and
 reconcile the journal before another launch. Do not assume that the
 timeout or a later `Stop` on this gate will change the saved record.
 
+## Supervising a launcher
+
+For a dedicated VM, use `Launch` in place of a separate `Claim`. Supply
+the expected starting record and a context with a deadline that covers
+shutdown. The trusted supervisor must verify the launcher, prepare a
+private directory and set an explicit environment. Use an absolute path
+with `exec.Command`. The first argument must match that path exactly.
+Leave the standard streams unset and pass the control socket in
+`ExtraFiles`. Do not use a command from project data.
+The launcher must stay in the foreground and start no descendants.
+
+A failed spawn attempts to save a stop. A stop during startup aborts
+the child. After readiness, send the normal shutdown request over the
+control connection. Keep the launch context alive until `Process.Wait`
+returns. After readiness, retirement alone leaves time for shutdown,
+even on an interrupt or journal failure. Cancel the context if the
+control link fails. Cancellation or expiry kills a remaining child and
+leaves the last saved intent for recovery. Drain the route and wait for
+the process before reusing the disk or listener.
+
+If the supervisor observes an exit while admission is still open,
+`Wait` reports `ErrUnexpectedExit` even for status zero. The gate retires
+and leaves the saved intent for recovery. Reconcile before restarting.
+Check the last saved value before attempting another write.
+
+## Automatic sleep
+
 For automatic sleep, call `SleepIfIdle` on a supervisor tick with a
 positive interval. The clock starts at readiness. Each dispatch blocks
 sleep while waiting or running. An admitted callback resets the clock
@@ -65,5 +92,4 @@ readiness from a previous boot. The gate cannot roll back a request
 already sent to a service.
 
 Run `go test -race ./internal/engine/wake` on macOS or Linux. This
-package does not manage processes, authenticate HTTP clients or select
-a container engine.
+package does not authenticate HTTP clients or select a container engine.

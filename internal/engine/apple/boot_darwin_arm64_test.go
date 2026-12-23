@@ -212,7 +212,13 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, launcher)
+	supervised := gate != nil && gate.launch != nil && gate.pair == nil
+	var cmd *exec.Cmd
+	if supervised {
+		cmd = exec.Command(launcher)
+	} else {
+		cmd = exec.CommandContext(ctx, launcher)
+	}
 	if disconnect {
 		cmd.Args = append(cmd.Args, "disconnect")
 	}
@@ -229,10 +235,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		conn = bound
 		gate.request(t, ctx)
 		if gate.launch != nil {
-			if gate.pair == nil {
-				gate.claimLaunch(t, ctx)
-			}
 			gate.checkStarting(t)
+		}
+		if gate.launch != nil && !supervised {
 			// If the reservation expires before readiness, abort the
 			// launcher. After publication, use the normal shutdown path.
 			go func() {
@@ -249,14 +254,25 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		}
 	}
 	start := time.Now()
-	must(cmd.Start())
+	wait := cmd.Wait
+	if supervised {
+		process, err := gate.launch.gate.Launch(ctx, gate.launch.expected, cmd)
+		must(err)
+		wait = process.Wait
+		defer func() {
+			cancel()
+			process.Wait()
+		}()
+	} else {
+		must(cmd.Start())
+		defer func() {
+			if cmd.ProcessState == nil {
+				cmd.Process.Kill()
+				cmd.Wait()
+			}
+		}()
+	}
 	peer.Close()
-	defer func() {
-		if cmd.ProcessState == nil {
-			cmd.Process.Kill()
-			cmd.Wait()
-		}
-	}()
 	if deliver {
 		must(gate.offerFile(ctx, conn, &keys))
 	}
@@ -384,7 +400,7 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	if gate != nil && gate.interrupted() && !gate.suspend {
 		gate.awaitInterruption(t, ctx)
 	}
-	must(cmd.Wait())
+	must(wait())
 	if gate != nil && gate.suspend {
 		gate.resume(t, ctx)
 	}
