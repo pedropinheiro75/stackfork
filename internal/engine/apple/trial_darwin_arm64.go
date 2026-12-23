@@ -174,7 +174,7 @@ func (b *trialBoot) connect(ctx context.Context, wire *powerConn, s *recovery.St
 	if err != nil {
 		return err
 	}
-	if _, err := p.Connect(b.control, b.service, false); err != nil {
+	if _, err := p.Connect(b.control, b.service, b.disk != nil && b.disk.phase == probe.CycleWarm); err != nil {
 		return err
 	}
 	return os.Remove(filepath.Join(b.dir, "initrd"))

@@ -93,8 +93,8 @@ func main() {
 	var launch probe.Launch
 	var relayKey [32]byte
 	var projects *projectStore
-	readWake := string(phase) == probe.CycleRead || string(phase) == "checkout-wake" || string(phase) == "checkout-retry"
-	serial := string(phase) == "checkout-restore" || (readWake && string(phase) != probe.CycleRead)
+	readWake := probe.ReadWake(string(phase))
+	serial := probe.SerialReads(string(phase))
 	retry := string(phase) == probe.RetryPhase
 	interruptWake := string(phase) == "checkout-fail" || retry
 	sharedDisk := string(phase) == "checkout-shared" || interruptWake
@@ -153,6 +153,7 @@ func main() {
 		app = exerciseDiscovery(err == nil, launch, serial)
 		if readWake || sharedDisk {
 			app.readWake = true
+			app.warm = string(phase) == probe.CycleWarm
 		}
 	}
 	var application guest.Application

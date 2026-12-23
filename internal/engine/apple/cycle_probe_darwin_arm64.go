@@ -29,7 +29,13 @@ func CyclePrepared(ctx context.Context, root, base, bundle, kernel string, out i
 	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{})
 }
 
+// RepeatPrepared adds a warm read and a second idle shutdown to a fresh trial.
+func RepeatPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{repeat: true})
+}
+
 type cycleDisk struct {
+	repeat   bool
 	phase    string
 	owner    [32]byte
 	path     string
@@ -65,8 +71,14 @@ func (d *cycleDisk) create(ctx context.Context, bundle, journal string) error {
 // Only link the original private inode into this boot. Check the bytes
 // at the name the launcher uses while the image is still detached.
 func (d *cycleDisk) attach(ctx context.Context, dir string, start recovery.Record) error {
-	if start.Phase != recovery.Starting || start.Project != ([32]byte{1}) || start.Volume != 1 ||
-		!((d.phase == probe.CycleCreate && start.Generation == 2) || (d.phase == probe.CycleRead && start.Generation == 3)) {
+	if start.Phase != recovery.Starting || start.Project != ([32]byte{1}) || start.Volume != 1 {
+		return recovery.ErrInvalid
+	}
+	valid := d.phase == probe.CycleCreate && start.Generation == 2 ||
+		!d.repeat && d.phase == probe.CycleRead && start.Generation == 3 ||
+		d.repeat && d.phase == probe.CycleWarm && start.Generation == 3 ||
+		d.repeat && d.phase == probe.CycleAgain && start.Generation == 4
+	if !valid {
 		return recovery.ErrInvalid
 	}
 	path := filepath.Join(dir, "volume.img")
@@ -114,16 +126,35 @@ func (o *probeOwner) resume(ctx context.Context, first recovery.Record, previous
 		return err
 	}
 	armed = true
-	return o.run(ctx, g, start, reads)
+	if err := o.run(ctx, g, start, reads); err != nil {
+		// Teardown can fail after the idle decision was saved.
+		return errors.Join(err, g.Stop())
+	}
+	if reads.warm {
+		// Only generation 3 offers a warm read. Its successor stops
+		// after the single demand read.
+		return o.resume(ctx, start, previous)
+	}
+	return nil
 }
 
-// Finish has reaped the first launcher and removed its boot directory.
+// Finish has reaped the previous launcher and removed its boot directory.
 func (o *probeOwner) prepareRead(ctx context.Context) error {
 	d := o.disk
 	saved, err := recovery.InspectDisk(ctx, d.path)
 	if err != nil || saved.Size != d.expected.Size || saved == d.expected {
 		return recovery.ErrInvalid
 	}
-	d.phase, d.expected = probe.CycleRead, saved
+	switch {
+	case d.phase == probe.CycleCreate && !d.repeat:
+		d.phase = probe.CycleRead
+	case d.phase == probe.CycleCreate && d.repeat:
+		d.phase = probe.CycleWarm
+	case d.phase == probe.CycleWarm && d.repeat:
+		d.phase = probe.CycleAgain
+	default:
+		return recovery.ErrInvalid
+	}
+	d.expected = saved
 	return o.current()
 }

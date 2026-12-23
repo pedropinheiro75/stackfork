@@ -29,10 +29,10 @@ func main() {
 		kernel = dir
 		return nil
 	})
-	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle" || os.Args[1] == "handoff" || os.Args[1] == "rehearse-loss")
+	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle" || os.Args[1] == "repeat" || os.Args[1] == "handoff" || os.Args[1] == "rehearse-loss")
 	if probe {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
-			fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|handoff|rehearse-loss -boot-inputs DIR ROOT STATE_DIR")
+			fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|repeat|handoff|rehearse-loss -boot-inputs DIR ROOT STATE_DIR")
 			os.Exit(2)
 		}
 		exe, err := os.Executable()
@@ -41,6 +41,8 @@ func main() {
 		switch os.Args[1] {
 		case "cycle":
 			run, limit = apple.CyclePrepared, 45*time.Second
+		case "repeat":
+			run, limit = apple.RepeatPrepared, 70*time.Second
 		case "rehearse-loss":
 			run, limit = apple.RehearseLoss, 45*time.Second
 		case "handoff":

@@ -33,6 +33,7 @@ type service struct {
 	peer          chan *guest.Probe
 	restored      bool
 	readWake      bool
+	warm          bool
 	destination   probe.Destination
 	first         *service
 	mode          byte
@@ -261,19 +262,37 @@ func (s *service) fetchRequest(ctx context.Context, c net.Conn, reader *bufio.Re
 func (s *service) readSeries(ctx context.Context, link *relay.Link, route relay.Route, fd int) (err error) {
 	client := s.newSeriesClient(route, fd)
 	defer func() { err = errors.Join(err, client.close()) }()
-	for i := range relay.SeriesLimit {
+	turns := relay.SeriesLimit
+	if s.warm {
+		// Only the demand GET and one warm GET on this launch.
+		turns = 2
+	}
+	for i := range turns {
+		started := false
 		err := link.Respond(ctx, 2, func(ctx context.Context, token []byte) ([]byte, error) {
+			started = true
 			if len(token) != 32 {
 				return nil, relay.ErrProtocol
 			}
 			if _, err := hex.DecodeString(string(token)); err != nil {
 				return nil, relay.ErrProtocol
 			}
-			return client.get(ctx, "/job/2/"+string(token), i == relay.SeriesLimit-1)
+			return client.get(ctx, "/job/2/"+string(token), i == turns-1)
 		})
 		if err != nil {
+			// Shutdown closes the control link before cancelling ctx.
+			// A manual stop may leave the second read unused. Never
+			// ignore a handler error or a peer cancelling a live turn.
+			if s.warm && i == 1 && !started && (errors.Is(err, io.ErrClosedPipe) ||
+				(ctx.Err() != nil && errors.Is(err, context.Canceled))) {
+				return nil
+			}
 			return err
 		}
+	}
+	if s.warm {
+		// The client can wait long enough to require a fresh socket.
+		return nil
 	}
 	want := seriesSpares
 	if !s.readWake {

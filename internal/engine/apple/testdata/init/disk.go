@@ -156,12 +156,12 @@ func checkoutDisk(phase string, generation uint64) func() {
 		check(guest.VolumeA.Create())
 		check(os.Mkdir(dir, 0700))
 		syncDir("/volumes")
-	case probe.CycleRead:
+	case probe.CycleRead, probe.CycleWarm:
 		if generation != 3 {
 			panic("wrong cycle wake generation")
 		}
 		expect(dir+"/value", record(2))
-	case "checkout-recover":
+	case probe.CycleAgain, "checkout-recover":
 		if generation != 4 {
 			panic("wrong recovery generation")
 		}

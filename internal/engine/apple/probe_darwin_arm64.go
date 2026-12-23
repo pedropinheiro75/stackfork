@@ -26,13 +26,15 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/wake"
 )
 
-// Each URL belongs to exactly one service slot. Only the first boot of
-// the disk trial permits PUT. Its wake exposes just the second slot.
+// Each URL is single-use. Only the first boot of the disk trial permits
+// PUT. The two reads on a warm boot share the second slot in order.
 type probeReads struct {
 	current   func() error
 	addr      string
 	write     bool
 	rehearse  bool
+	warm      bool
+	warmReady atomic.Bool
 	initial   string
 	previous  string
 	demand    chan recovery.Record
@@ -61,6 +63,9 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 			if r.write && i == 0 {
 				method = http.MethodPut
 			}
+			if r.warm && i == 1 && !r.warmReady.Load() {
+				continue
+			}
 			if token == "" || req.Method != method || req.RequestURI != "/"+token || !r.used[i].CompareAndSwap(false, true) {
 				continue
 			}
@@ -69,7 +74,7 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 				payload = r.initial
 			}
 			want := "api:" + payload
-			if r.demand != nil {
+			if r.demand != nil && (!r.warm || i == 0) {
 				start, first, err := g.Join(ctx)
 				if err != nil || !first {
 					return
@@ -86,7 +91,11 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 				if err := r.current(); err != nil {
 					return err
 				}
-				body, err := link.Call(call, byte(i+1), []byte(payload))
+				slot := byte(i + 1)
+				if r.warm {
+					slot = 2
+				}
+				body, err := link.Call(call, slot, []byte(payload))
 				if err != nil || string(body) != want {
 					return relay.ErrProtocol
 				}
@@ -101,7 +110,7 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 
 func (r *probeReads) publish(out io.Writer) error {
 	for i := range r.tokens {
-		if r.previous != "" && i == 0 {
+		if r.previous != "" && !r.warm && i == 0 {
 			continue
 		}
 		var token [16]byte
@@ -109,8 +118,8 @@ func (r *probeReads) publish(out io.Writer) error {
 		r.tokens[i] = hex.EncodeToString(token[:])
 	}
 	r.published.Store(true)
-	for _, token := range r.tokens {
-		if token == "" {
+	for i, token := range r.tokens {
+		if token == "" || r.warm && i == 1 {
 			continue
 		}
 		if _, err := fmt.Fprintf(out, "http://%s/%s\n", r.addr, token); err != nil {
@@ -120,10 +129,10 @@ func (r *probeReads) publish(out io.Writer) error {
 	return nil
 }
 
-func (r *probeReads) receive(ctx context.Context, g *wake.Gate) error {
+func (r *probeReads) receive(ctx context.Context, g *wake.Gate, out io.Writer) error {
 	window, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	for _, token := range r.tokens {
+	for i, token := range r.tokens {
 		if token == "" {
 			continue
 		}
@@ -134,6 +143,13 @@ func (r *probeReads) receive(ctx context.Context, g *wake.Gate) error {
 			return context.Canceled
 		case err := <-r.results:
 			if err != nil {
+				return err
+			}
+		}
+		if r.warm && i == 0 {
+			// Dispatch has returned and released the first relay turn.
+			r.warmReady.Store(true)
+			if _, err := fmt.Fprintf(out, "http://%s/%s\n", r.addr, r.tokens[1]); err != nil {
 				return err
 			}
 		}
@@ -226,6 +242,7 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 		return err
 	}
 	if cycle {
+		disk.repeat = request.repeat
 		if err := disk.create(ctx, bundle, journal); err != nil {
 			return err
 		}
@@ -275,6 +292,7 @@ func (o *probeOwner) requests() *probeReads {
 	return &probeReads{
 		current: o.current, addr: o.port.Address(),
 		write:   o.disk != nil && o.disk.phase == probe.CycleCreate,
+		warm:    o.disk != nil && o.disk.phase == probe.CycleWarm,
 		results: make(chan error, 2),
 	}
 }
@@ -395,10 +413,10 @@ func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Recor
 			return err
 		}
 	}
-	if err := reads.receive(readsCtx, g); err != nil {
+	if err := reads.receive(readsCtx, g, o.out); err != nil {
 		return err
 	}
-	if !reads.write {
+	if !reads.write && !reads.warm {
 		return nil
 	}
 	if reads.rehearse {
