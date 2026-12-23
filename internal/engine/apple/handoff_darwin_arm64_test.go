@@ -36,7 +36,7 @@ func TestTrustedHandoff(t *testing.T) {
 	// Verify the pinned guest program before creating any Docker resources.
 	packApplication(t, t.TempDir())
 	program := dockerProgram(t)
-	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal"} {
+	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCheckout(t)
 			project, err := identity.ProjectName(f.root, "main")
@@ -178,13 +178,14 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	}
 	// Finish all guest cleanups before attempting the explicit Docker return.
 	t.Run("guest", func(t *testing.T) {
-		if mode == "foreground" || mode == "foreground-refusal" {
-			trial := "handoff"
-			if refuse {
-				trial = "foreground-refusal"
-			}
-			runForegroundCycle(t, c.checkoutFixture, buildCycleBundle(t), trial, &transfer)
+		switch mode {
+		case "foreground", "foreground-refusal", "foreground-changed":
+			runForegroundCycle(t, c.checkoutFixture, buildCycleBundle(t), mode, &transfer)
 			return
+		case "recover", "wrong-owner":
+			// These two cases use the test harness and host proxy.
+		default:
+			t.Fatal("unknown handoff trial", mode)
 		}
 		err := checkStable(t, c.root, base, c.stableCommand, &transfer)
 		if refuse {
