@@ -19,6 +19,12 @@ Jobs must never receive that directory or its file descriptor.
    as errors. After a failed commit, check the saved record
    before retrying. Reopen the store if it closed.
 
+If a listener already accepts requests for the next generation but no
+request has woken the project, use `StopArmed` for a manual stop. It saves
+`Stopped` at the listener's generation in one update. This keeps recovery
+inactive and lets the next explicit start use a newer route. An ordinary
+stop without an armed route keeps the current generation.
+
 For a URL request, call `Wake` with the sleeping record observed by the
 request. Only one caller can reserve that generation. A stopped or active
 record returns `ErrNotSleeping`. Any superseded record returns `ErrStale`.

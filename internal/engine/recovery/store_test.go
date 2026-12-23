@@ -264,3 +264,54 @@ func TestRecoverLaunch(t *testing.T) {
 		}
 	}
 }
+
+func TestStopArmed(t *testing.T) {
+	dir := privateDir(t)
+	s := openStore(t, dir)
+	initial, err := s.Create(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StopArmed(initial); err != ErrInvalid {
+		t.Fatal("accepted stop without sleep", err)
+	}
+	start, err := s.Update(initial, Starting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleep, err := s.Update(start, Sleeping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := sleep
+	stale.Generation--
+	if _, err := s.StopArmed(stale); err != ErrStale {
+		t.Fatal("stale stop", err)
+	}
+	want := sleep
+	want.Phase = Stopped
+	want.Generation++
+	if got, err := s.StopArmed(sleep); err != nil || got != want {
+		t.Fatal("wrong stopped record", got, err)
+	}
+	if _, err := s.StopArmed(sleep); err != ErrStale {
+		t.Fatal("repeated stop", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openStore(t, dir)
+	if got, err := s.Recover(key); err != nil || got != want {
+		t.Fatal("stop did not survive reopen", got, err)
+	}
+	exhausted := Record{key, ^uint64(0), Sleeping}
+	if err := os.WriteFile(s.path(key), encode(exhausted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StopArmed(exhausted); err != ErrInvalid {
+		t.Fatal("generation wrapped", err)
+	}
+	if got, err := s.Load(key); err != nil || got != exhausted {
+		t.Fatal("changed exhausted record", got, err)
+	}
+}

@@ -115,6 +115,24 @@ func (p *Process) Recover() (recovery.Record, error) {
 	return g.store.RecoverLaunch(g.record)
 }
 
+// PrepareStart reserves an explicit start on a dedicated listener.
+// Only the supervisor acting on a start request may call it. Never use it
+// for incoming traffic. A handler can run immediately and must wait for
+// authenticated readiness through the supplied gate's DispatchService.
+func PrepareStart(store *recovery.Store, stopped recovery.Record, port *forward.Port, timeout time.Duration, serve func(context.Context, *Gate, forward.Route, net.Conn)) (*Gate, recovery.Record, error) {
+	if store == nil || stopped.Phase != recovery.Stopped || port == nil || timeout <= 0 || serve == nil {
+		return nil, recovery.Record{}, recovery.ErrInvalid
+	}
+	if owner := port.Service(); owner.Project != stopped.Project || owner.Slot == 0 {
+		return nil, recovery.Record{}, forward.ErrRoute
+	}
+	r, err := store.Update(stopped, recovery.Starting)
+	if err != nil {
+		return nil, recovery.Record{}, err
+	}
+	return activateStart(store, r, port, timeout, serve)
+}
+
 // PrepareReplacement reserves one explicit restart instead of calling Recover
 // separately. It keeps the old listener and service. The handler can run before
 // this method returns. Use the supplied gate to wait for authenticated service
@@ -127,14 +145,17 @@ func (p *Process) PrepareReplacement(timeout time.Duration, serve func(context.C
 	if err != nil {
 		return nil, recovery.Record{}, err
 	}
-	old := p.gate.demand
-	route := forward.Route{Service: old.route.Service, Generation: r.Generation}
-	g := newGate(p.gate.store, r)
+	return activateStart(p.gate.store, r, p.gate.demand.port, timeout, serve)
+}
+
+func activateStart(store *recovery.Store, r recovery.Record, port *forward.Port, timeout time.Duration, serve func(context.Context, *Gate, forward.Route, net.Conn)) (*Gate, recovery.Record, error) {
+	route := forward.Route{Service: port.Service(), Generation: r.Generation}
+	g := newGate(store, r)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.timeout = timeout
-	g.demand = &demand{port: old.port, route: route}
-	err = old.port.Activate(route, func(ctx context.Context, route forward.Route, c net.Conn) {
+	g.demand = &demand{port: port, route: route}
+	err := port.Activate(route, func(ctx context.Context, route forward.Route, c net.Conn) {
 		serve(ctx, g, route, c)
 	})
 	if err != nil {
