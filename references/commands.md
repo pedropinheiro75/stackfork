@@ -343,9 +343,11 @@ all containers have exited. It confirms wake when all are running, their
 health checks pass and the entry port still matches. A confirmed wake
 starts a fresh idle interval.
 
-Compose can still be working after the dashboard quits. If the containers
-show the opposite of the requested state, or an older record lacks the
-requested state, the dashboard waits at least 75 seconds from the last
+A stop can continue after the dashboard quits or Compose reports an
+error. Stackfork keeps the wake reservation even if every service still
+looks healthy just after the stop command returns. If the containers show
+the opposite of the requested state, or an older record lacks the requested
+state, the dashboard waits at least 75 seconds from the last
 record update before accepting that result. If a stop may still be in
 progress, Stackfork also allows time for the selected services to stop
 one after another. It adds their Compose `stop_grace_period` values
@@ -370,8 +372,8 @@ background checks slow to once a minute. A stalled operation can outlast
 the window. Check the services and start the branch manually if the
 result is uncertain or the containers have changed.
 
-If the dashboard quits during an automatic stop, **Start**, `stackfork up`,
-`start` and `restart` can ask you to try again. Wait for all the saved
+If an automatic stop is still pending, **Start**, `stackfork up`, `start`
+and `restart` can ask you to try again. Wait for all the saved
 containers to exit or for the stop window to end. If Stackfork cannot
 verify the original stop window, it allows 15 minutes from the last
 record update before a manual start. You can still use Stop or `down`.
