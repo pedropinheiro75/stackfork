@@ -953,6 +953,64 @@ func TestWakeURLMatchesReload(t *testing.T) {
 		check(t, state.WritePrivate(path, &stopped))
 		verify(waiting, "")
 	})
+	t.Run("entry target", func(t *testing.T) {
+		configure(proxy.DefaultPort, "target", route)
+		check(t, state.WritePrivate(ackPath, "target"))
+		info := *m
+		info.Ports = append([]state.PortAlloc{{Service: "web", Target: 80, Host: 21112}, {Service: "web", Target: 443, Host: 21113}}, m.Ports...)
+		writeInstance(t, base, project, root, "main", []string{"web", "db"}, info.Ports, map[string][]int{"web": {80, 8080, 443, 8081}})
+		check(t, state.WritePrivate(path, &info))
+		t.Setenv("DOCKER_FAKE_PS", psLine(t, project, "web", "exited", "Exited (0)", "")+"\n"+psLine(t, project, "db", "running", "Up", "")+"\n")
+		file := filepath.Join(root, ".stackfork", "knowledge.json")
+		for _, tc := range []struct {
+			name  string
+			entry *knowledge.Entry
+			wake  bool
+		}{
+			{"none", &knowledge.Entry{None: true}, false},
+			{"unknown service", &knowledge.Entry{Service: "old", Port: 8080}, false},
+			{"missing mapping", &knowledge.Entry{Service: "web", Port: 8081}, false},
+			{"https", &knowledge.Entry{Service: "web", Port: 443}, false},
+			{"unreadable", nil, false},
+			{"no file", nil, true},
+			{"no entry", nil, true},
+			{"restored", &knowledge.Entry{Service: "web", Port: 8080}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				switch tc.name {
+				case "unreadable":
+					check(t, os.MkdirAll(filepath.Dir(file), 0700))
+					check(t, os.WriteFile(file, []byte("{"), 0600))
+				case "no file":
+					if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+				default:
+					check(t, (&knowledge.Knowledge{Entry: tc.entry}).Save(file))
+				}
+				for _, pending := range []bool{false, true} {
+					p := state.Idle{Minutes: 1, Pending: pending, Containers: []string{"app-id", "db-id"}}
+					check(t, p.Save(dir))
+					inv, err := Collect(opts)
+					check(t, err)
+					if len(inv.Instances) != 1 || inv.Docker.Deferred == pending {
+						t.Fatal("unexpected poll or missing branch")
+					}
+					item := inv.Instances[0]
+					want := ""
+					if tc.wake {
+						want = knowledge.ProxyURL(m.Hostname, false, proxy.DefaultPort)
+					}
+					if pending && item.State != StatePartial || !pending && item.State != StateStopped {
+						t.Fatal("unexpected recovery state", item.State)
+					}
+					if item.IdlePending != pending || item.Sleeping == pending || item.WakeURL != want {
+						t.Errorf("pending %v got wake %q, want %q", pending, item.WakeURL, want)
+					}
+				}
+			})
+		}
+	})
 	t.Run("entry path", func(t *testing.T) {
 		// The host has acknowledged the route. A GET to the recorded
 		// path must also be capable of waking the branch.

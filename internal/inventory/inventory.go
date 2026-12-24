@@ -520,15 +520,19 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 	needsWake := inst.State == StateStopped || (inst.State == StatePartial && idle.Pending)
 	if needsWake && proxyStatus.Running && idleErr == nil && idle.Reserved() &&
 		lifecycle.IdleHostname(filepath.Dir(manifestPath), info, idle) != "" && canWake(hostname, info.Project) {
+		_, entryPath, err := lifecycle.IdleEntry(filepath.Dir(manifestPath), info)
+		if err != nil {
+			return inst
+		}
 		wake := knowledge.ProxyURL(hostname, false, proxyStatus.Port)
-		if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {
+		if strings.HasPrefix(entryPath, "/") {
 			// Check the decoded path the gateway sees, including browser
 			// normalization of dot segments. Keep the original link intact.
-			entry, err := url.Parse(k.Entry.Path)
+			entry, err := url.Parse(entryPath)
 			if err != nil || lifecycle.IdleProbePath(path.Clean(entry.Path)) {
 				return inst
 			}
-			wake += k.Entry.Path
+			wake += entryPath
 		}
 		inst.WakeURL = wake
 	}

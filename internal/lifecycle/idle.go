@@ -97,32 +97,42 @@ func IdleProbePath(path string) bool {
 // IdlePort allows only an existing stable Compose mapping. Host processes
 // cannot be restarted by an HTTP request.
 func IdlePort(dir string, m *state.Manifest) (int, error) {
+	port, _, err := IdleEntry(dir, m)
+	return port, err
+}
+
+// IdleEntry resolves the gateway port and the optional recorded path together.
+// A guessed entry has no recorded path.
+func IdleEntry(dir string, m *state.Manifest) (port int, entryPath string, err error) {
 	unsupported := errors.New("auto sleep needs a Compose HTTP entry with stable ports and no host apps")
 	if len(m.Routes)+len(m.HostProcs) > 0 || len(m.Ports) == 0 {
-		return 0, unsupported
+		return 0, "", unsupported
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "compose.json"))
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	model, err := compose.DecodeJSON(data)
 	if err != nil {
-		return 0, unsupported
+		return 0, "", unsupported
 	}
 	k, err := knowledge.LoadForCheckout(m.Root)
 	if err != nil {
-		return 0, unsupported
+		return 0, "", unsupported
 	}
 	entry := knowledge.ResolveEntryFor(k, model, m)
 	if !entry.OK || entry.HTTPS || entry.Service == "" {
-		return 0, unsupported
+		return 0, "", unsupported
 	}
 	for _, a := range m.Ports {
 		if a.Service == entry.Service && a.Target == entry.Port && a.Host > 0 && a.Host <= 65535 {
-			return a.Host, nil
+			if k != nil && k.Entry != nil {
+				entryPath = k.Entry.Path
+			}
+			return a.Host, entryPath, nil
 		}
 	}
-	return 0, unsupported
+	return 0, "", unsupported
 }
 
 // IdleAction separates a watcher check from requests to change Docker state.
