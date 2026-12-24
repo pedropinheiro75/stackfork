@@ -327,9 +327,11 @@ Naming a service explicitly enables its profiles only if the current
 selection does not already include it.
 
 The dashboard that manages sleep shows a warning on the branch card after a
-failed sleep or wake. Check its log for details. A successful retry clears
-the warning. Restarting the dashboard clears these notices and keeps the
-saved sleep records.
+failed sleep or wake. Check its log for details. If a stop reports an error,
+the warning can clear once the dashboard confirms that the services stopped
+or stayed up. A failed wake still shows a warning while the branch sleeps.
+A successful wake clears it. Restarting the dashboard clears these notices
+and keeps the saved sleep records.
 
 After upgrading, start a branch manually once if its previous start used
 profiles or a subset of services. Older records lack that selection.
@@ -372,11 +374,13 @@ background checks slow to once a minute. A stalled operation can outlast
 the window. Check the services and start the branch manually if the
 result is uncertain or the containers have changed.
 
-If an automatic stop is still pending, **Start**, `stackfork up`, `start`
-and `restart` can ask you to try again. Wait for all the saved
-containers to exit or for the stop window to end. If Stackfork cannot
-verify the original stop window, it allows 15 minutes from the last
-record update before a manual start. You can still use Stop or `down`.
+While an automatic stop is pending, `exec`, `run` and changes to the idle
+policy can be unavailable even when every service still looks healthy.
+**Start**, `stackfork up`, `start` and `restart` can ask you to try again.
+Wait for all the saved containers to exit or for the stop window to end.
+If Stackfork cannot verify the original stop window, it allows 15 minutes
+from the last record update before a manual start. You can still use Stop
+or `down`.
 
 If wake fails or takes too long, the proxy returns 503. Retry after five seconds.
 If the checkout, inputs or containers changed, check the branch and use **Start manually**.
