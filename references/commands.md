@@ -223,7 +223,10 @@ To try the Go proxy, stop the current proxy and run `stackfork proxy up --host -
 It runs as a separate local process, binds only to 127.0.0.1 and remembers the
 selected backend and port. Use `proxy status` to check the listener, `proxy reload`
 to refresh routes and `proxy down` before changing ports. After a host restart,
-run `proxy up` again. To return to Caddy, run `proxy down` and `proxy up --caddy`.
+run `proxy up` again. If the proxy crashes while clients are connected,
+the OS may keep the port busy briefly. Check that no other app is listening,
+then retry `stackfork proxy up` to restore the same URLs. Sleeping branches
+stay asleep until a visit. To return to Caddy, run `proxy down` and `proxy up --caddy`.
 
 After changing the entry service or port with `stackfork learn record entry`,
 run `stackfork proxy reload`. The dashboard refreshes the app port on the

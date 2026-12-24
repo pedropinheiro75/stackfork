@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -556,6 +557,51 @@ func TestIdleGatewayReplacement(t *testing.T) {
 	}
 	if lifecycle.GatewayPort(base) != 0 {
 		t.Fatal("gateway left registered")
+	}
+}
+
+func TestIdleProbeClosesConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply string
+		want  bool
+	}{
+		{"current", "current", true},
+		{"stale", "old", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			closed := make(chan struct{}, 1)
+			router := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "HEAD" || r.Host != "app.localhost" || r.Header.Get("X-Stackfork-Probe") != "current" {
+					t.Error("unexpected route probe")
+				}
+				if r.Close {
+					t.Error("probe asked the proxy to close first")
+				}
+				w.Header().Set("X-Stackfork-Probe", tc.reply)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			router.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					closed <- struct{}{}
+				}
+			}
+			router.Start()
+			defer router.Close()
+			if err := proxy.WritePort(base, router.Listener.Addr().(*net.TCPAddr).Port); err != nil {
+				t.Fatal(err)
+			}
+			g := idleGateway{s: &Server{NewStateBase: base}, probe: "current"}
+			if g.routed("app.localhost") != tc.want {
+				t.Fatal("wrong route result")
+			}
+			select {
+			case <-closed:
+			case <-time.After(2 * time.Second):
+				t.Fatal("dashboard kept the route probe open")
+			}
+		})
 	}
 }
 
