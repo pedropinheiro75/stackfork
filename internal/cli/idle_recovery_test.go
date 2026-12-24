@@ -293,3 +293,80 @@ func TestIdlePendingPrune(t *testing.T) {
 		}
 	}
 }
+
+// Killing the watcher releases its locks before the Compose stop has to
+// finish. Even a successful up can still be followed by the old stop.
+func TestManualStartDuringIdleStop(t *testing.T) {
+	main, _, project, flags, log := worktreeFixture(t)
+	dir := filepath.Join(flags[1], project)
+	m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(dir, "idle.json")
+	args := append(append([]string{}, flags...), "--root", main, "--instance", project)
+	up := `{"ID":"a","Service":"web","State":"running"}` + "\n" + `{"ID":"b","Service":"db","State":"running"}`
+	down := strings.ReplaceAll(up, "running", "exited")
+	for _, tc := range []struct {
+		name, command, target, rows string
+		age                         time.Duration
+		legacy, allow               bool
+	}{
+		{"both running", "up", "exited", up, 0, false, false},
+		{"partial", "start web", "exited", strings.Replace(up, "running", "exited", 1), 0, false, false},
+		{"still running", "restart db", "exited", up, 0, false, false},
+		{"unknown target", "up", "", up, 0, false, false},
+		{"missing status", "up", "exited", "", 0, false, false},
+		{"different pair", "up", "exited", strings.Replace(down, `"b"`, `"c"`, 1), 0, false, false},
+		{"already exited", "up", "exited", down, 0, false, true},
+		{"old stop", "start web", "exited", up, 2 * time.Minute, false, true},
+		{"legacy stop", "up", "", up, 2 * time.Minute, true, false},
+		{"legacy exit", "up", "", down, 0, true, true},
+		{"legacy timeout", "up", "", up, 16 * time.Minute, true, true},
+		{"interrupted wake", "restart db", "running", up, 0, false, true},
+		{"manual stop", "stop web", "exited", up, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := state.Idle{Minutes: 1, Pending: true, PendingTarget: tc.target, Containers: []string{"a", "b"}, Services: map[string]string{"web": "a", "db": "b"}, Snapshot: m.ConfigSHA256}
+			if tc.legacy {
+				p.Services = nil
+			}
+			if err := p.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			if tc.age > 0 {
+				past := time.Now().Add(-tc.age)
+				if err := os.Chtimes(record, past, past); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := os.Stat(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(log, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DOCKER_FAKE_STATUS", tc.rows)
+			_, stderr, code := runCLI(t, append(args, strings.Fields(tc.command)...)...)
+			called := strings.Contains(readLog(t, log), " "+tc.command+" ")
+			got, err := state.ReadIdle(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.allow {
+				if code != 0 || !called || got.Reserved() {
+					t.Fatalf("manual recovery failed: %d %v %+v %s", code, called, got, stderr)
+				}
+				return
+			}
+			after, err := os.Stat(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code == 0 || called || !strings.Contains(stderr, "stopping") || !got.Pending || got.PendingTarget != tc.target || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+				t.Fatalf("lost stop protection: %d %v %+v %s", code, called, got, stderr)
+			}
+		})
+	}
+}
