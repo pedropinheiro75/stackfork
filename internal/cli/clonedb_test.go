@@ -356,15 +356,15 @@ func TestCloneDBRunningTarget(t *testing.T) {
 		{"unknown state", gcPSLine(target, "unknown"), overrides, busy, "ps"},
 		{"missing state", gcPSLine(target, ""), overrides, busy, "ps"},
 		{"invalid row", gcPSLine(target, "exited") + "\n{", overrides, "docker ps", "ps"},
-		{"created", gcPSLine(target, "created"), "--replace", "", "ps check copy"},
+		{"created", gcPSLine(target, "created"), "--replace", "", "ps inspect check copy"},
 		{"restarting source", gcPSLine(source, "restarting"), "--replace", "source instance must be stopped", "ps"},
-		{"allowed paused source", gcPSLine(source, "paused"), overrides, "", "ps check copy"},
+		{"allowed paused source", gcPSLine(source, "paused"), overrides, "", "ps inspect check copy"},
 		{"source", src, "--replace", "source instance must be stopped", "ps"},
-		{"allowed source", src, overrides, "", "ps check copy"},
+		{"allowed source", src, overrides, "", "ps inspect check copy"},
 		{"inventory failure", "error", overrides, "docker ps", "ps"},
-		{"nonempty", "", "--allow-running", "not empty", "ps check"},
-		{"stopped", gcPSLine(target, "exited"), "--replace", "", "ps check copy"},
-		{"unrelated", running("sf-other-1"), "--replace", "", "ps check copy"},
+		{"nonempty", "", "--allow-running", "not empty", "ps inspect check"},
+		{"stopped", gcPSLine(target, "exited"), "--replace", "", "ps inspect check copy"},
+		{"unrelated", running("sf-other-1"), "--replace", "", "ps inspect check copy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, bin := t.TempDir(), t.TempDir()
@@ -380,6 +380,7 @@ case "$*" in
   ps*) echo ps >> "$CALLS"
        test "${ROWS-}" != error || exit 1
        echo "${ROWS-}" ;;
+  "volume inspect -- sf-source-1-data") echo inspect >> "$CALLS" ;;
   *:/v:ro*) echo check >> "$CALLS"; echo PG_VERSION ;;
   *:/from:ro*) echo copy >> "$CALLS" ;;
   *) exit 2 ;;
@@ -409,6 +410,116 @@ esac
 				if state.Held(filepath.Join(base, name, ".lock")) {
 					t.Errorf("lock still held for %s", name)
 				}
+			}
+		})
+	}
+}
+
+// TestCloneDBSourceRead runs the copy script against shell functions.
+// No volume is mounted. The marker stands in for the target contents.
+func TestCloneDBSourceRead(t *testing.T) {
+	const source, target = "sf-source-1", "sf-target-1"
+	for _, tc := range []struct {
+		name, wantErr, calls string
+	}{
+		{"missing", "source volume", "inspect"},
+		{"same", "same volume", ""},
+		{"empty", "empty", "inspect check list"},
+		{"unreadable", "copying", "inspect check list"},
+		{"archive", "copying", "inspect check list archive"},
+		{"whitespace", "not empty", "inspect check"},
+		{"populated", "", "inspect check list archive clear extract"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, bin := t.TempDir(), t.TempDir()
+			for _, name := range []string{source, target} {
+				volume := name + "-data"
+				if tc.name == "same" {
+					volume = target + "-data"
+				}
+				model := strings.Replace(cloneDBFixtureCompose, "pgdata-vol", volume, 1)
+				writeCloneDBFixture(t, base, name, filepath.Join(base, name+"-checkout"), "main", model)
+			}
+			testsupport.FakeExe(t, filepath.Join(bin, "docker"), `#!/bin/sh
+set -eu
+cd "$FIXTURE"
+case "$*" in
+  ps*) exit 0 ;;
+  "volume inspect -- sf-source-1-data")
+    echo inspect >> calls
+    test "$MODE" != missing ;;
+  *sf-target-1-data:/v:ro*)
+    echo check >> calls
+    if test "$MODE" = whitespace; then echo " "; else echo old; fi ;;
+  *:/from:ro*sf-target-1-data:/to*)
+    # Restrict external commands to the fixture directory. Simulate the
+    # helper tools and log the exact order, including partial read errors.
+    PATH="$FIXTURE"
+    ls() {
+      echo list >> calls
+      test "$*" = "-A /from" || exit 21
+      if test "$MODE" != empty; then echo .data; fi
+      test "$MODE" != unreadable
+    }
+    tar() {
+      case "$*" in
+        "-cf /tmp/source.tar -C /from .")
+          echo archive >> calls
+          test "$MODE" != archive ;;
+        "-xf /tmp/source.tar -C /to")
+          echo extract >> calls
+          echo new > marker ;;
+        *) exit 22 ;;
+      esac
+    }
+    rm() { echo clear >> calls; echo cleared > marker; }
+    printf '%s\n' "${10}" > helper
+    set +eu
+    . ./helper ;;
+  *) exit 23 ;;
+esac
+`)
+			t.Setenv("FIXTURE", filepath.ToSlash(bin))
+			t.Setenv("MODE", tc.name)
+			t.Setenv("PATH", bin)
+			read := func(path string) string {
+				t.Helper()
+				b, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(b)
+			}
+			for name, value := range map[string]string{"marker": "old\n", "calls": ""} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(value), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dst := filepath.Join(base, target)
+			manifest := filepath.Join(dst, "manifest.json")
+			before := read(manifest)
+			args := []string{"--from", source, "--volume", "pgdata", "--allow-running"}
+			if tc.name != "whitespace" {
+				args = append(args, "--replace")
+			}
+			var out bytes.Buffer
+			_, err := cmdCloneDB(&out, args, base, target, dst, base, base)
+			if got := strings.Join(strings.Fields(read(filepath.Join(bin, "calls"))), " "); got != tc.calls {
+				t.Errorf("want %q, got %q", tc.calls, got)
+			}
+			marker := read(filepath.Join(bin, "marker"))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Len() != 0 {
+					t.Errorf("expected %q, got %v, %q", tc.wantErr, err, out.String())
+				}
+				if marker != "old\n" || read(manifest) != before {
+					t.Error("changed target or seed state on refusal")
+				}
+				return
+			}
+			m, readErr := state.ReadManifest(manifest)
+			if err != nil || marker != "new\n" || readErr != nil || m == nil || m.Seeded == nil || !*m.Seeded {
+				t.Fatalf("copy failed: %v, marker %q, manifest error %v", err, marker, readErr)
 			}
 		})
 	}
