@@ -29,6 +29,8 @@ import (
 // Each turn has a fresh challenge. Only the first boot of the disk trial permits
 // PUT. All reads on a warm boot share the second slot in order.
 type probeReads struct {
+	generation   uint64 // nonzero only on renewable shared reads without a receipt
+	renew        atomic.Bool
 	current      func() error
 	addr         string
 	readPath     string
@@ -74,7 +76,11 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		fmt.Fprintf(c, "HTTP/1.1 %d %s\r\n%sCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status, http.StatusText(status), header)
 		return
 	}
-	if turn == "first" && preferSession(req) {
+	if choice := continuationChoice(req, turn); i == 0 && r.generation >= 3 && choice != "" {
+		r.renew.Store(choice == continuationPreference)
+		r.session.Store(true)
+		header += "Preference-Applied: " + choice + "\r\n"
+	} else if turn == "first" && preferSession(req) {
 		r.session.Store(true)
 		header += "Preference-Applied: " + readPreference + "\r\n"
 	}
@@ -144,6 +150,9 @@ func (r *probeReads) turn(i int) string {
 		return "final"
 	}
 	if i == 0 {
+		if r.generation > 3 {
+			return fmt.Sprintf("next-%d", r.generation)
+		}
 		return "first"
 	}
 	return "warm"
@@ -168,6 +177,9 @@ func (r *probeReads) admit(req *http.Request) (slot, status int, turn string) {
 			}
 		} else {
 			want := req.Header.Values("Stackfork-Read")
+			if r.generation > 3 && r.warm && continuationChoice(req, turn) == "" {
+				return -1, http.StatusConflict, ""
+			}
 			required := !r.warm && r.session.Load()
 			if (required || len(want) != 0) && (len(want) != 1 || want[0] != turn) {
 				return -1, http.StatusConflict, ""
@@ -217,7 +229,7 @@ func (r *probeReads) publish(out io.Writer) error {
 	}
 	r.published.Store(true)
 	if r.readPath != "" {
-		if r.warm {
+		if r.warm && r.generation <= 3 {
 			_, err := fmt.Fprintf(out, "http://%s/%s\n", r.addr, r.readPath)
 			return err
 		}
@@ -277,6 +289,9 @@ func (r *probeReads) receive(ctx context.Context, g *wake.Gate, out io.Writer, a
 			return idle, err
 		}
 		if r.warm && i == 0 {
+			if r.terminal() {
+				return false, nil
+			}
 			// Dispatch has returned and released the first relay turn.
 			if r.session.Load() {
 				return true, r.sessionReads(window, g.Done(), out)
@@ -444,19 +459,23 @@ func (o *probeOwner) requests() *probeReads {
 	r := &probeReads{
 		current: o.current, addr: o.port.Address(), readPath: o.readPath,
 		write:   o.disk != nil && o.disk.phase == probe.CycleCreate,
-		warm:    o.disk != nil && o.disk.phase == probe.CycleWarm,
+		warm:    o.disk != nil && (o.disk.phase == probe.CycleWarm || o.disk.phase == probe.CycleContinue),
 		results: make(chan error, 2),
 	}
 	r.session.Store(o.session)
 	return r
 }
 
+const (
+	demandLimit   = 12 * time.Second
+	probeLifetime = 20*time.Second + demandLimit
+)
+
 func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Record, reads *probeReads) (result error) {
 	// Stop admission and persist intent before aborting the child. Giving
 	// Launch the signal context can otherwise leave Ready on a manual stop.
 	// Include the bounded wait for a wake request in the owner lifetime.
-	const demandLimit = 12 * time.Second
-	lifetime, release := context.WithTimeout(context.Background(), 20*time.Second+demandLimit)
+	lifetime, release := context.WithTimeout(context.Background(), probeLifetime)
 	defer release()
 	stopOnCancel := context.AfterFunc(ctx, func() { _ = g.Stop() })
 	defer stopOnCancel()
@@ -573,7 +592,7 @@ func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Recor
 	if err != nil {
 		return err
 	}
-	if !reads.write && !reads.warm {
+	if !reads.write && (!reads.warm || reads.terminal()) {
 		return nil
 	}
 	if reads.rehearse {

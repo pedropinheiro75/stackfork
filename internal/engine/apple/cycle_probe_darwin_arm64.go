@@ -41,6 +41,7 @@ func RepeatIdlePrepared(ctx context.Context, root, base, bundle, kernel string, 
 }
 
 type cycleDisk struct {
+	next     uint64 // expected generation only after an explicit renewal
 	repeat   bool
 	phase    string
 	owner    [32]byte
@@ -83,7 +84,8 @@ func (d *cycleDisk) attach(ctx context.Context, dir string, start recovery.Recor
 	valid := d.phase == probe.CycleCreate && start.Generation == 2 ||
 		!d.repeat && d.phase == probe.CycleRead && start.Generation == 3 ||
 		d.repeat && d.phase == probe.CycleWarm && start.Generation == 3 ||
-		d.repeat && d.phase == probe.CycleAgain && start.Generation == 4
+		d.repeat && d.phase == probe.CycleAgain && start.Generation == 4 ||
+		d.repeat && d.phase == probe.CycleContinue && d.next >= 4 && start.Generation == d.next
 	if !valid {
 		return recovery.ErrInvalid
 	}
@@ -114,7 +116,34 @@ func (o *probeOwner) resume(ctx context.Context, first recovery.Record, previous
 	return o.armRead(ctx, sleeping, previous, "")
 }
 
-func (o *probeOwner) armRead(ctx context.Context, sleeping recovery.Record, previous, previousHash string) (result error) {
+func (o *probeOwner) armRead(ctx context.Context, sleeping recovery.Record, previous, previousHash string) error {
+	for {
+		next, err := o.readBoot(ctx, sleeping, previous, previousHash)
+		if err != nil || next.Generation == 0 {
+			return err
+		}
+		sleeping = next
+		if err := o.prepareRead(ctx); err != nil {
+			_, stop := o.store.Update(sleeping, recovery.Stopped)
+			return errors.Join(err, stop)
+		}
+		// Do not advertise a renewal if the owner cannot allow the
+		// full demand window and another bounded launch.
+		if o.disk.phase == probe.CycleContinue && !canRenew(ctx) {
+			_, err := o.store.Update(sleeping, recovery.Stopped)
+			return errors.Join(ctx.Err(), err)
+		}
+	}
+}
+
+func canRenew(ctx context.Context) bool {
+	end, ok := ctx.Deadline()
+	return ok && ctx.Err() == nil && time.Until(end) >= probeLifetime
+}
+
+// Return the exact sleeping record only after the process has exited
+// and the route and disk are detached. A zero record ends the trial.
+func (o *probeOwner) readBoot(ctx context.Context, sleeping recovery.Record, previous, previousHash string) (next recovery.Record, result error) {
 	armed := false
 	defer func() {
 		if !armed {
@@ -125,36 +154,41 @@ func (o *probeOwner) armRead(ctx context.Context, sleeping recovery.Record, prev
 	if o.receiptManifest != "" && o.disk.phase == probe.CycleAgain {
 		revoke, err := o.issueReceipt(filepath.Dir(o.disk.path), o.receiptManifest, sleeping, previous)
 		if err != nil {
-			return err
+			return next, err
 		}
 		defer func() { result = errors.Join(result, revoke()) }()
 	}
 	g, err := wake.Open(o.store, sleeping.Key, 12*time.Second)
 	if err != nil {
-		return err
+		return next, err
 	}
 	start := sleeping
 	start.Phase = recovery.Starting
 	start.Generation++
 	reads := o.requests()
+	if reads.warm && o.readPath != "" && o.receiptManifest == "" {
+		reads.generation = start.Generation
+	}
 	reads.demand = make(chan recovery.Record, 1)
 	reads.previous = previous
 	reads.previousHash = previousHash
 	route := forward.Route{Service: o.port.Service(), Generation: start.Generation}
 	if err := g.Arm(sleeping, o.port, route, func(ctx context.Context, r forward.Route, c net.Conn) { reads.serve(ctx, g, r, c) }); err != nil {
-		return err
+		return next, err
 	}
 	armed = true
 	if err := o.run(ctx, g, start, reads); err != nil {
 		// Teardown can fail after the idle decision was saved.
-		return errors.Join(err, g.Stop())
+		return next, errors.Join(err, g.Stop())
 	}
-	if reads.warm {
-		// Only generation 3 offers a warm read. Its successor stops
-		// after the single demand read.
-		return o.resume(ctx, start, previous)
+	if reads.warm && !reads.terminal() {
+		if reads.renew.Load() {
+			o.disk.next = start.Generation + 1
+		}
+		start.Phase = recovery.Sleeping
+		return start, nil
 	}
-	return nil
+	return next, nil
 }
 
 // Finish has reaped the previous launcher and removed its boot directory.
@@ -169,6 +203,8 @@ func (o *probeOwner) prepareRead(ctx context.Context) error {
 		d.phase = probe.CycleRead
 	case d.phase == probe.CycleCreate && d.repeat:
 		d.phase = probe.CycleWarm
+	case d.repeat && d.next >= 4 && (d.phase == probe.CycleWarm || d.phase == probe.CycleContinue):
+		d.phase = probe.CycleContinue
 	case d.phase == probe.CycleWarm && d.repeat:
 		d.phase = probe.CycleAgain
 	default:

@@ -14,11 +14,35 @@ import (
 )
 
 const (
-	readPreference = "stackfork-reads-v1"
-	readTimeout    = 3 * time.Second
+	readPreference         = "stackfork-reads-v1"
+	readTimeout            = 3 * time.Second
+	continuationPreference = "stackfork-reads-v2"
+	finishPreference       = "stackfork-finish-v2"
 )
 
-// Only the winner of the first shared GET can negotiate a session.
+// The first turn can opt in. Each later cold turn must explicitly
+// renew or finish. A missing header never ends a running sequence.
+func continuationChoice(req *http.Request, turn string) string {
+	prefer := req.Header.Values("Prefer")
+	label := req.Header.Values("Stackfork-Read")
+	if len(prefer) == 1 && len(label) == 1 && label[0] == turn {
+		switch prefer[0] {
+		case continuationPreference:
+			return continuationPreference
+		case finishPreference:
+			if turn != "first" {
+				return finishPreference
+			}
+		}
+	}
+	return ""
+}
+
+func (r *probeReads) terminal() bool {
+	return r.generation > 3 && r.warm && !r.renew.Load()
+}
+
+// Only the winner of the first shared GET can negotiate a v1 session.
 // Older clients can still omit the turn and read twice on this boot.
 func preferSession(req *http.Request) bool {
 	prefer := req.Header.Values("Prefer")
@@ -62,6 +86,9 @@ func (r *probeReads) sessionReads(ctx context.Context, done <-chan struct{}, out
 		a := &readOffer{label: "warm", until: quiet}
 		if n > 1 {
 			a.label = fmt.Sprintf("warm-%d", n)
+		}
+		if r.renew.Load() {
+			a.label = fmt.Sprintf("warm-%d-%d", r.generation, n)
 		}
 		if cutoff.Before(quiet) {
 			a.until = cutoff

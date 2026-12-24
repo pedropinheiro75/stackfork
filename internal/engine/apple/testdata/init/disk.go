@@ -161,6 +161,11 @@ func checkoutDisk(phase string, generation uint64) func() {
 			panic("wrong cycle wake generation")
 		}
 		expect(dir+"/value", record(2))
+	case probe.CycleContinue:
+		if generation < 4 {
+			panic("wrong continuation generation")
+		}
+		expect(dir+"/value", record(generation-1))
 	case probe.CycleAgain, "checkout-recover":
 		if generation != 4 {
 			panic("wrong recovery generation")
