@@ -83,6 +83,7 @@ func checkReadAdmission(t *testing.T) {
 
 type trialReader struct {
 	url, value string
+	preference string
 	session    bool
 	transport  *http.Transport
 	seen       map[string]bool
@@ -118,7 +119,9 @@ func (r *trialReader) request(ctx context.Context, t *testing.T, method, kind st
 	for _, turn := range turns {
 		req.Header.Add("Stackfork-Read", turn)
 	}
-	if r.session && method == "GET" && len(turns) == 1 && turns[0] == "first" {
+	if r.preference != "" && method == "GET" {
+		req.Header.Set("Prefer", r.preference)
+	} else if r.session && method == "GET" && len(turns) == 1 && turns[0] == "first" {
 		req.Header.Set("Prefer", "stackfork-reads-v1")
 	}
 	switch kind {
@@ -210,8 +213,12 @@ func (r *trialReader) read(ctx context.Context, t *testing.T, want string) {
 		t.Fatal("wrong turn, expected", want)
 	}
 	applied := res.Header.Values("Preference-Applied")
+	pref := r.preference
 	if r.session && want == "first" {
-		if len(applied) != 1 || applied[0] != "stackfork-reads-v1" {
+		pref = "stackfork-reads-v1"
+	}
+	if pref != "" {
+		if len(applied) != 1 || applied[0] != pref {
 			t.Fatal("session not acknowledged")
 		}
 	} else if len(applied) != 0 {

@@ -46,7 +46,7 @@ STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
   -v -run '^TestTrustedHandoff$' ./internal/engine/apple
 ```
 
-Each of the nine cases gets a disposable checkout, private Docker config
+Each of the ten cases gets a disposable checkout, private Docker config
 and new project. The test imports a local scratch image and creates a
 network and a named volume. The Docker program uses the guest application's
 Go storage code with an HTTP entry point. The guest keeps its original
@@ -71,6 +71,9 @@ again after binding. A changed input aborts the launch. No write is retried.
 - `foreground-reads` uses the same GET address on both wakes and
   between them. Each reply must include a different challenge and
   the original Docker value.
+- `foreground-renew` opens three successive read sessions with one
+  foreground owner. After the explicit last read, it requires a clean
+  stop before returning to Docker.
 - `foreground-session` requests extra reads. It checks nine distinct
   replies on the first wake and the same sample on the next wake.
 - `foreground-recover` uses `handoff -recoverable`. After the second
@@ -514,6 +517,33 @@ After shutdown, only `final` can wake the next VM on this URL.
 The terminal prints `warm` once if it offers extra reads, then
 `sleeping` when the next wake is available. Recovery with a receipt
 still gives a new owner a separate single-use URL.
+
+### Renew a session after shutdown
+
+For `handoff -read-url` without `-recoverable`, the original client can
+ask for another session on the same private URL. Start with
+`Stackfork-Read: first` and `Prefer: stackfork-reads-v2`. Require a
+200 response with `Preference-Applied: stackfork-reads-v2` before using
+this sequence. A receipt still uses the earlier protocol.
+
+1. Check HEAD for each offer. Within the first session, the extra reads
+   are labelled `warm-3-1`, `warm-3-2` and so on. Send one GET with the
+   exact `Stackfork-Read` label. Each boot has the same time and read
+   limits as above. The owner can report `busy` even during regular use.
+2. After shutdown, HEAD can offer `next-4`. To start another session,
+   send the label and `Prefer: stackfork-reads-v2` together. Check the
+   acknowledgement again. That session offers `warm-4-1` and later
+   turns. The number advances after each shutdown.
+3. To read once and exit, use the next cold offer with
+   `Prefer: stackfork-finish-v2`. Expect a 200 reply with the matching
+   `Preference-Applied` value, then `stopped` on the terminal.
+
+A missing choice on a `next-` offer or an old label returns 409 while
+the offer is available. Never replay a GET. The owner keeps the existing
+165-second command limit, including time to reclaim the port. It stops
+offering new boots when it lacks 32 seconds for demand and launch. An
+unused cold offer still expires after 12 seconds and ends the trial with
+an error. Only the running owner can renew a session.
 
 ## Prepared checkouts
 

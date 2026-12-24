@@ -34,7 +34,8 @@ func checkForegroundCycle(t *testing.T) {
 	t.Run("read-admission", checkReadAdmission)
 	bundle := buildCycleBundle(t)
 	for _, mode := range []string{
-		"resume", "stop", "changed", "handoff", "handoff-recover", "handoff-reads", "handoff-reads-session", "handoff-reads-session-recover", "handoff-reads-stop", "handoff-reads-recover", "loss", "loss-stop",
+		"resume", "stop", "changed", "handoff", "handoff-recover", "handoff-reads", "handoff-reads-session", "handoff-reads-session-recover", "handoff-reads-stop", "handoff-reads-recover",
+		"handoff-reads-renew", "handoff-reads-renew-stop", "handoff-reads-renew-changed", "loss", "loss-stop",
 		"repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed",
 		"repeat-idle", "repeat-active", "repeat-idle-stop", "repeat-recover", "repeat-manual", "repeat-failed-stop",
 	} {
@@ -59,7 +60,8 @@ func buildCycleBundle(t *testing.T) string {
 
 func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
 	session := mode == "handoff-reads-session" || mode == "handoff-reads-session-recover" || mode == "foreground-session"
-	readURL := session || mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
+	renew := strings.HasPrefix(mode, "handoff-reads-renew") || mode == "foreground-renew"
+	readURL := renew || session || mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
 	handoffRecovery := mode == "handoff-reads-session-recover" || mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
 	limit := 3 * time.Minute
 	if handoffRecovery || readURL {
@@ -415,7 +417,14 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	}
 	var receipt string
 	var cold, warm time.Duration
-	if repeat {
+	if renew {
+		counts := []int{3, 1, 5}
+		if mode == "handoff-reads-renew-stop" || mode == "handoff-reads-renew-changed" {
+			counts = counts[:2]
+		}
+		saved = reads.renewSessions(ctx, t, counts, scanner, checkRecord, inspect, saved)
+		generation += uint64(len(counts))
+	} else if repeat {
 		start := time.Now()
 		get(next, "first")
 		cold = time.Since(start)
@@ -586,8 +595,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			}
 		}
 	}
-	changedDisk := mode == "changed" || mode == "foreground-changed" || mode == "repeat-changed"
-	if mode == "stop" || mode == "loss-stop" || warmStop || mode == "repeat-idle-stop" || mode == "repeat-stop" || changedDisk {
+	changedDisk := mode == "handoff-reads-renew-changed" || mode == "changed" || mode == "foreground-changed" || mode == "repeat-changed"
+	if mode == "handoff-reads-renew-stop" || mode == "stop" || mode == "loss-stop" || warmStop || mode == "repeat-idle-stop" || mode == "repeat-stop" || changedDisk {
 		if !changedDisk {
 			if err := cmd.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
@@ -606,6 +615,10 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			req, err := http.NewRequestWithContext(call, "GET", prefix+next, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if renew {
+				req.Header.Set("Stackfork-Read", fmt.Sprintf("next-%d", generation))
+				req.Header.Set("Prefer", "stackfork-reads-v2")
 			}
 			if res, err := transport.RoundTrip(req); err == nil {
 				res.Body.Close()
@@ -634,9 +647,17 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		return
 	}
 	finalRead := time.Now()
-	get(next, "final")
+	if renew {
+		reads.preference = "stackfork-finish-v2"
+		reads.read(ctx, t, fmt.Sprintf("next-%d", generation))
+		if len(reads.seen) != 10 {
+			t.Fatal("missing renewal replies")
+		}
+	} else {
+		get(next, "final")
+	}
 	wakeAgain := time.Since(finalRead)
-	if reads != nil {
+	if reads != nil && !renew {
 		if !scanner.Scan() || scanner.Text() != "warm" || !scanner.Scan() || scanner.Text() != "sleeping" {
 			t.Fatal("missing read events after final GET")
 		}
@@ -675,7 +696,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if got, err := store.Load(want.Key); err != nil || got != want {
 		t.Fatal("cycle journal", got, err)
 	}
-	if reads != nil {
+	if renew {
+		t.Log("three sessions and an explicit final read on the same URL")
+	} else if reads != nil {
 		t.Logf("one read URL, client GET first wake %s, warm %s, second wake %s", cold, warm, wakeAgain)
 	} else if recoverable {
 		t.Log("reclaimed the original port and read the saved value after owner loss")
@@ -771,9 +794,13 @@ func checkCyclePhases(t *testing.T) {
 		{probe.CycleRead, false, 3}, {probe.CycleRead, true, 0},
 		{probe.CycleWarm, false, 0}, {probe.CycleWarm, true, 3},
 		{probe.CycleAgain, false, 0}, {probe.CycleAgain, true, 4},
+		{probe.CycleContinue, false, 0}, {probe.CycleContinue, true, 5},
 	} {
 		d := cycleDisk{path: path, file: file, expected: pin, phase: tc.phase, repeat: tc.repeat}
-		for n := uint64(1); n <= 5; n++ {
+		if d.phase == probe.CycleContinue {
+			d.next = 5
+		}
+		for n := uint64(1); n <= 6; n++ {
 			dir := t.TempDir()
 			start := recovery.Record{Key: recovery.Key{Project: [32]byte{1}, Volume: 1}, Generation: n, Phase: recovery.Starting}
 			err := d.attach(t.Context(), dir, start)

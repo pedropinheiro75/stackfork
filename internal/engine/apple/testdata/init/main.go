@@ -158,8 +158,9 @@ func main() {
 		app = exerciseDiscovery(err == nil, launch, serial)
 		if readWake || sharedDisk {
 			app.readWake = true
-			app.warm = string(phase) == probe.CycleWarm
-			app.session = session
+			continued := string(phase) == probe.CycleContinue
+			app.warm = string(phase) == probe.CycleWarm || continued
+			app.session = session || continued
 		}
 	}
 	var application guest.Application

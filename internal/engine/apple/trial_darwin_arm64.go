@@ -87,7 +87,7 @@ func (b *trialBoot) pack(ctx context.Context, bundle, kernel string, start recov
 			return err
 		}
 		phase := b.disk.phase
-		if b.session {
+		if b.session && phase != probe.CycleContinue {
 			if phase != probe.CycleWarm {
 				return recovery.ErrInvalid
 			}
@@ -182,7 +182,7 @@ func (b *trialBoot) connect(ctx context.Context, wire *powerConn, s *recovery.St
 	if err != nil {
 		return err
 	}
-	if _, err := p.Connect(b.control, b.service, b.disk != nil && b.disk.phase == probe.CycleWarm); err != nil {
+	if _, err := p.Connect(b.control, b.service, b.disk != nil && (b.disk.phase == probe.CycleWarm || b.disk.phase == probe.CycleContinue)); err != nil {
 		return err
 	}
 	return os.Remove(filepath.Join(b.dir, "initrd"))

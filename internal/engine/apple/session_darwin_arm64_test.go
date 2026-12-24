@@ -145,3 +145,61 @@ func testOffers(t *testing.T, mode string) {
 		finish(2*time.Second, nil)
 	}
 }
+
+func TestReadRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), probeLifetime)
+		defer cancel()
+		if !canRenew(ctx) {
+			t.Fatal("lost the last full window")
+		}
+		time.Sleep(time.Nanosecond)
+		if canRenew(ctx) || canRenew(context.Background()) {
+			t.Fatal("unbounded or short renewal")
+		}
+	})
+	req := func(label string, prefs ...string) *http.Request {
+		h := http.Header{}
+		if label != "" {
+			h.Set("Stackfork-Read", label)
+		}
+		for _, pref := range prefs {
+			h.Add("Prefer", pref)
+		}
+		return &http.Request{Host: "host", RequestURI: "/path", Body: http.NoBody, Method: "GET", Header: h}
+	}
+	if continuationChoice(req("next-4", continuationPreference), "next-5") != "" ||
+		continuationChoice(req("first", finishPreference), "first") != "" ||
+		continuationChoice(req("first", continuationPreference), "first") != continuationPreference {
+		t.Fatal("unexpected first choice")
+	}
+	r := probeReads{generation: 5, addr: "host", readPath: "path", warm: true, tokens: [2]string{"one", "two"}}
+	r.session.Store(true)
+	for _, q := range []*http.Request{
+		req("next-5"), req("next-5", ""), req("next-5", readPreference), req("next-4", finishPreference),
+		req("next-5", continuationPreference, finishPreference), req("next-5", continuationPreference+", "+finishPreference),
+		req("warm-4-1", continuationPreference), req("", continuationPreference),
+	} {
+		if i, status, _ := r.admit(q); i != -1 || status != 409 || r.used[0].Load() {
+			t.Fatal("invalid renewal", q.Header)
+		}
+	}
+	q := req("next-5", finishPreference)
+	q.Header.Add("Stackfork-Read", "next-5")
+	if _, code, _ := r.admit(q); code != 409 {
+		t.Fatal("repeated label")
+	}
+	q = req("next-5", finishPreference)
+	q.Method = "HEAD"
+	if _, code, label := r.admit(q); code != 204 || label != "next-5" || r.used[0].Load() {
+		t.Fatal("HEAD spent the turn")
+	}
+	results := make(chan int, 2)
+	for _, pref := range []string{finishPreference, continuationPreference} {
+		go func() { _, code, _ := r.admit(req("next-5", pref)); results <- code }()
+	}
+	a, b := <-results, <-results
+	if !(a == 200 && b == 503 || a == 503 && b == 200) {
+		t.Fatal("two decisions", a, b)
+	}
+}
