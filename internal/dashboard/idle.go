@@ -227,7 +227,14 @@ func (g *idleGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	port := t.port
 	t.mu.Unlock()
-	if err != nil || port == 0 || !g.ready(r.Context(), t, dir, active) {
+	if err == nil && port != 0 {
+		err = g.ready(r.Context(), t, dir, active)
+	}
+	if errors.Is(err, lifecycle.ErrIdleChanged) {
+		http.Error(w, "Environment changed. Check the branch and run stackfork up to start it manually.", http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil || port == 0 {
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "Environment unavailable. Check Stackfork and try again.", http.StatusServiceUnavailable)
 		return
@@ -239,9 +246,11 @@ func (g *idleGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, r) // includes upgraded connections and streaming responses
 }
 
+var errIdleUnavailable = errors.New("environment unavailable")
+
 // A cancelled client stops waiting without cancelling another client's wake.
 // Never retry an application request: its body goes upstream exactly once.
-func (g *idleGateway) ready(ctx context.Context, t *traffic, dir string, active bool) bool {
+func (g *idleGateway) ready(ctx context.Context, t *traffic, dir string, active bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	for {
@@ -251,32 +260,32 @@ func (g *idleGateway) ready(ctx context.Context, t *traffic, dir string, active 
 			p, err := state.ReadIdle(dir)
 			if err != nil || p.Minutes == 0 {
 				t.mu.Unlock()
-				return false
+				return errIdleUnavailable
 			}
 			if !p.Reserved() {
 				t.mu.Unlock()
-				return true
+				return nil
 			}
 			if active {
 				// A long stop and the visit's deadline can finish together.
 				// Do not start a wake for a visit that already timed out.
 				if ctx.Err() != nil {
 					t.mu.Unlock()
-					return false
+					return ctx.Err()
 				}
 				f = g.begin(t, dir, lifecycle.IdleWake)
 			}
 		}
 		t.mu.Unlock()
 		if !active {
-			return false
+			return errIdleUnavailable
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return ctx.Err()
 		case <-f.done:
 			if f.waking {
-				return f.err == nil
+				return f.err
 			}
 		}
 	}

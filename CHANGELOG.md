@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- If the saved containers for a sleeping branch have changed, the wake URL now suggests checking the branch and running `stackfork up`.
+
 - `clone-db --from-dump` now refuses a second restore on the same instance while the first is in progress, even with `--replace`.
 
 - `clone-db --from-dump` now requires a regular file and detects gzip even without a `.gz` suffix. Empty files, blank SQL and gzip read errors stop the operation before `--replace` can clear the database.

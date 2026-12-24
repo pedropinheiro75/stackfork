@@ -44,17 +44,17 @@ func TestIdleSharedWake(t *testing.T) {
 		return (state.Idle{Minutes: 30}).Save(dir)
 	}}
 	tr := g.traffic("sf-test")
-	if g.ready(t.Context(), tr, dir, false) {
+	if g.ready(t.Context(), tr, dir, false) == nil {
 		t.Fatal("health probe woke a sleeper")
 	}
 	results := make(chan bool, 12)
 	for range 12 {
-		go func() { results <- g.ready(t.Context(), tr, dir, true) }()
+		go func() { results <- g.ready(t.Context(), tr, dir, true) == nil }()
 	}
 	<-started
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if g.ready(ctx, tr, dir, true) {
+	if g.ready(ctx, tr, dir, true) == nil {
 		t.Fatal("cancelled waiter succeeded")
 	}
 	close(release)
@@ -75,7 +75,7 @@ func TestIdleWakeFailureAndRetry(t *testing.T) {
 	}
 	g := &idleGateway{projects: new(sync.Map), transition: func(context.Context, string, lifecycle.IdleAction, time.Time) error { return errors.New("unavailable") }}
 	tr := g.traffic("sf-test")
-	if g.ready(t.Context(), tr, dir, true) {
+	if g.ready(t.Context(), tr, dir, true) == nil {
 		t.Fatal("forwarded a failed wake")
 	}
 	p, err := state.ReadIdle(dir)
@@ -83,7 +83,7 @@ func TestIdleWakeFailureAndRetry(t *testing.T) {
 		t.Fatalf("lost sleep intent %v", err)
 	}
 	g.transition = func(context.Context, string, lifecycle.IdleAction, time.Time) error { return p.Awake(dir) }
-	if !g.ready(t.Context(), tr, dir, true) {
+	if g.ready(t.Context(), tr, dir, true) != nil {
 		t.Fatal("retry failed")
 	}
 }
@@ -118,6 +118,50 @@ func idleHTTPGateway(t *testing.T, handler http.HandlerFunc) (*idleGateway, stri
 		t.Fatal(err)
 	}
 	return g, dir, m
+}
+
+func TestIdleManualStartHint(t *testing.T) {
+	g, dir, m := idleHTTPGateway(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("forwarded a refused request")
+	})
+	if err := (state.Idle{Minutes: 1, Containers: []string{"web"}}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	var wakes atomic.Int32
+	for _, tc := range []struct {
+		method, path string
+		err          error
+		manual       bool
+	}{
+		{"HEAD", "/health", lifecycle.ErrIdleChanged, false},
+		{"GET", "/", errors.Join(lifecycle.ErrIdleChanged, errors.New("private detail")), true},
+		{"POST", "/", lifecycle.ErrIdleChanged, true},
+		{"GET", "/", errors.New(lifecycle.ErrIdleChanged.Error()), false},
+		{"GET", "/", lifecycle.ErrIdleStopping, false},
+	} {
+		g.transition = func(context.Context, string, lifecycle.IdleAction, time.Time) error {
+			wakes.Add(1)
+			return tc.err
+		}
+		r := httptest.NewRequest(tc.method, "http://branch.localhost"+tc.path, nil)
+		r.Header.Set("X-Stackfork-Project", m.Project)
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		body, retry := w.Body.String(), w.Header().Get("Retry-After")
+		if w.Code != http.StatusServiceUnavailable || strings.Contains(body, "private detail") {
+			t.Fatalf("unsafe refusal: %d %q", w.Code, body)
+		}
+		if tc.manual {
+			if retry != "" || !strings.Contains(body, "stackfork up") {
+				t.Errorf("expected manual start for %s, got %q retry %q", tc.method, body, retry)
+			}
+		} else if retry != "5" || body != "Environment unavailable. Check Stackfork and try again.\n" {
+			t.Errorf("unexpected retry advice for %s: %q retry %q", tc.method, body, retry)
+		}
+	}
+	if wakes.Load() != 4 {
+		t.Errorf("expected four wake attempts and a passive probe, got %d", wakes.Load())
+	}
 }
 
 func TestIdleActivityAndRequestFidelity(t *testing.T) {
@@ -495,7 +539,7 @@ func TestIdleLongStopDuringVisit(t *testing.T) {
 		tr.mu.Unlock()
 		// The visit has its own deadline. It cannot abort the stop or
 		// trigger a start once it has left.
-		if g.ready(t.Context(), tr, dir, true) || time.Since(start) != 90*time.Second {
+		if g.ready(t.Context(), tr, dir, true) == nil || time.Since(start) != 90*time.Second {
 			t.Fatal("visit did not time out independently", time.Since(start))
 		}
 		<-f.done
@@ -504,14 +548,14 @@ func TestIdleLongStopDuringVisit(t *testing.T) {
 		}
 		expired, cancel := context.WithCancel(t.Context())
 		cancel()
-		if g.ready(expired, tr, dir, true) {
+		if g.ready(expired, tr, dir, true) == nil {
 			t.Fatal("accepted an expired visit")
 		}
 		synctest.Wait()
 		if wakes.Load() != 0 {
 			t.Fatal("expired visit started the branch")
 		}
-		if !g.ready(t.Context(), tr, dir, true) || wakes.Load() != 1 {
+		if g.ready(t.Context(), tr, dir, true) != nil || wakes.Load() != 1 {
 			t.Fatal("new visit failed to wake the branch")
 		}
 	})
@@ -653,12 +697,12 @@ func TestIdleGatewayReplacement(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if next.ready(ctx, tr, dir, true) {
+	if next.ready(ctx, tr, dir, true) == nil {
 		t.Fatal("joined a pending wake after cancellation")
 	}
 	unblock()
 	<-flight.done
-	if flight.err != nil || !next.ready(t.Context(), tr, dir, true) {
+	if flight.err != nil || next.ready(t.Context(), tr, dir, true) != nil {
 		t.Fatal("lost completed wake")
 	}
 	s.Close()
@@ -1072,7 +1116,7 @@ func TestIdlePendingObservation(t *testing.T) {
 
 			// A request arriving during observation must re-read the result.
 			ready := make(chan bool, 1)
-			go func() { ready <- g.ready(t.Context(), tr, dir, true) }()
+			go func() { ready <- g.ready(t.Context(), tr, dir, true) == nil }()
 			synctest.Wait()
 			if len(ready) != 0 || wakes.Load() != 0 {
 				t.Fatal("request did not wait for the observation")
@@ -1128,7 +1172,7 @@ func TestIdleObservationBackoff(t *testing.T) {
 			time.Sleep(time.Nanosecond)
 			check(i + 2)
 		}
-		if !g.ready(t.Context(), g.traffic("sf-pending"), dir, true) {
+		if g.ready(t.Context(), g.traffic("sf-pending"), dir, true) != nil {
 			t.Fatal("backoff blocked a real request")
 		}
 		if err := p.Save(dir); err != nil {

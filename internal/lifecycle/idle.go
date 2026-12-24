@@ -144,6 +144,10 @@ const (
 	IdleObserve IdleAction = "observe"
 )
 
+// ErrIdleChanged means the observed containers or snapshot no longer
+// match the saved reservation. A URL wake cannot recreate them.
+var ErrIdleChanged = errors.New("containers changed, start manually")
+
 // ErrIdleStopping means a previous Compose stop may still be in progress.
 var ErrIdleStopping = errors.New("environment is still stopping")
 
@@ -372,7 +376,7 @@ func IdleTransition(parent context.Context, dir string, action IdleAction, last 
 	}
 	slices.Sort(ids)
 	if p.Reserved() && (m.ConfigSHA256 != p.Snapshot || !slices.Equal(ids, p.Containers) || p.Services != nil && !maps.Equal(byService, p.Services)) {
-		return errors.New("containers changed, start manually")
+		return ErrIdleChanged
 	}
 	if !idleSelection(dir, m, byService) {
 		return errors.New("cannot verify the complete service set, start manually")

@@ -123,6 +123,31 @@ esac
 			}
 		})
 	}
+	t.Run("changed before wake", func(t *testing.T) {
+		events := filepath.Join(t.TempDir(), "events")
+		t.Setenv("EVENTS", events)
+		if err := reserved.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		record := filepath.Join(dir, "idle.json")
+		before, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rows := range []string{strings.Split(down, "\n")[1], strings.Replace(down, `"b"`, `"c"`, 1), ""} {
+			t.Setenv("BEFORE", rows)
+			err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, past)
+			if err == nil || (err == lifecycle.ErrIdleChanged) != (rows != "") {
+				t.Errorf("unexpected wake result for %q: %v", rows, err)
+			}
+			if _, err := os.Stat(events); !os.IsNotExist(err) {
+				t.Fatal("attempted a Compose command")
+			}
+			if after, err := os.ReadFile(record); err != nil || string(before) != string(after) {
+				t.Fatal("changed reservation", err)
+			}
+		}
+	})
 	t.Run("failed stop settles", func(t *testing.T) {
 		events := filepath.Join(t.TempDir(), "events")
 		t.Setenv("EVENTS", events)
