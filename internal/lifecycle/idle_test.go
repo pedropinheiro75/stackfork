@@ -173,3 +173,55 @@ func TestIdleSettleWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestIdleStopGrace(t *testing.T) {
+	dir := t.TempDir()
+	p := state.Idle{Minutes: 1, Pending: true, PendingTarget: "exited",
+		Containers: []string{"a", "b"}, Services: map[string]string{"web": "a", "db": "b"}}
+	if err := p.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		web, db any
+		seconds int
+		settled bool
+	}{
+		{"defaults", nil, nil, 80, true},
+		{"sequential", "50s", "40s", 82, false},
+		{"coordination", "50s", "40s", 97, false},
+		{"expired", "50s", "40s", 110, true},
+		{"implicit grace", "1m30s", nil, 110, false},
+		{"zero", "1m30s", "0s", 110, true},
+		{"malformed", "bad", nil, 120, false},
+		{"negative", "-5s", nil, 120, false},
+		{"overflow", "2000000h", "2000000h", 120, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			services := map[string]map[string]any{"web": {}, "db": {}, "inactive": {"stop_grace_period": "1h"}}
+			if tc.web != nil {
+				services["web"]["stop_grace_period"] = tc.web
+			}
+			if tc.db != nil {
+				services["db"]["stop_grace_period"] = tc.db
+			}
+			if err := state.WritePrivate(filepath.Join(dir, "compose.json"), map[string]any{"services": services}); err != nil {
+				t.Fatal(err)
+			}
+			then := time.Now().Add(-time.Duration(tc.seconds) * time.Second)
+			if err := os.Chtimes(filepath.Join(dir, "idle.json"), then, then); err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []string{"exited", ""} {
+				p.PendingTarget = target
+				if idleSettled(dir, p, "running") != tc.settled || !idleSettled(dir, p, "exited") {
+					t.Fatal("wrong stop window", target)
+				}
+			}
+			p.PendingTarget = "running"
+			if !idleSettled(dir, p, "exited") || !idleSettled(dir, p, "running") {
+				t.Fatal("stop grace delayed a wake")
+			}
+		})
+	}
+}

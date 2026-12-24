@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -203,6 +204,65 @@ esac
 			}
 		})
 	}
+	t.Run("long stop", func(t *testing.T) {
+		// Both containers can still be running when the ordinary 75s
+		// window expires. A visit must not overwrite the pending stop.
+		config := filepath.Join(dir, "compose.json")
+		raw, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var model map[string]any
+		if err := json.Unmarshal(raw, &model); err != nil {
+			t.Fatal(err)
+		}
+		model["services"].(map[string]any)["web"].(map[string]any)["stop_grace_period"] = "1m35s"
+		if err := state.WritePrivate(config, model); err != nil {
+			t.Fatal(err)
+		}
+		m.ConfigSHA256, err = state.SHA256File(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.WritePrivate(manifest, m); err != nil {
+			t.Fatal(err)
+		}
+		p := stopping
+		p.Services = nil // Older records saved only the container IDs.
+		p.Snapshot = m.ConfigSHA256
+		if err := p.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "idle.json")
+		then := time.Now().Add(-82 * time.Second)
+		if err := os.Chtimes(path, then, then); err != nil {
+			t.Fatal(err)
+		}
+		events := filepath.Join(t.TempDir(), "events")
+		t.Setenv("EVENTS", events)
+		t.Setenv("RESULT", "reject")
+		t.Setenv("BEFORE", up)
+		for _, action := range []lifecycle.IdleAction{lifecycle.IdleObserve, lifecycle.IdleWake} {
+			err := lifecycle.IdleTransition(t.Context(), dir, action, past)
+			if action == lifecycle.IdleObserve && err != nil || action == lifecycle.IdleWake && err != lifecycle.ErrIdleStopping {
+				t.Fatalf("long stop %s: %v", action, err)
+			}
+			got, err := state.ReadIdle(dir)
+			if err != nil || !got.Pending || got.PendingTarget != "exited" {
+				t.Fatal("lost long stop", got, err)
+			}
+		}
+		t.Setenv("BEFORE", down)
+		if err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleObserve, past); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := state.ReadIdle(dir); err != nil || !got.Sleeping() {
+			t.Fatal("missed exit", got, err)
+		}
+		if _, err := os.Stat(events); !os.IsNotExist(err) {
+			t.Fatal("changed Docker during long stop")
+		}
+	})
 }
 
 func TestIdlePendingPrune(t *testing.T) {

@@ -330,15 +330,22 @@ starts a fresh idle interval.
 Compose can still be working after the dashboard quits. If the containers
 show the opposite of the requested state, or an older record lacks the
 requested state, the dashboard waits at least 75 seconds from the last
-record update before accepting that result. An unusually long stop can
-outlast this window. Check the services and start the branch manually if
-the result is uncertain. Repeated failed checks slow to once a minute.
+record update before accepting that result. If a stop may still be in
+progress, Stackfork also allows time for the selected services to stop
+one after another. It adds their Compose `stop_grace_period` values
+(10 seconds by default) and 15 seconds for coordination, then uses the
+longer of that total and 75 seconds. Once all saved containers have
+exited, a known stop can be confirmed immediately. This does not change
+how long Compose gives each service to shut down.
 
-A visit checks the services immediately. During that 75-second window, if
-a stop may still be in progress, the proxy returns 503 until all the saved
-containers have exited. Stackfork never replays the request. Visit again
-to wake the branch. An interrupted start can still resume on demand.
-If containers are missing or have changed, start the branch manually.
+A visit checks the services immediately. While a stop may still be in
+progress, the proxy returns 503 until all the saved containers have
+exited or the window ends. Stackfork never replays the request. Visit
+again to wake the branch, including after a partial stop once the window
+ends. An interrupted start can still resume on demand. Repeated failed
+background checks slow to once a minute. A stalled operation can outlast
+the window. Check the services and start the branch manually if the
+result is uncertain or the containers have changed.
 
 If wake fails or takes too long, the proxy returns 503. Retry after five seconds.
 If the checkout, inputs or containers changed, check the branch and use **Start manually**.

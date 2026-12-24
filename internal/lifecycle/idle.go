@@ -134,7 +134,47 @@ func idleSettled(dir string, p state.Idle, observed string) bool {
 		return true
 	}
 	fi, err := os.Stat(filepath.Join(dir, "idle.json"))
-	return err == nil && time.Since(fi.ModTime()) >= 75*time.Second
+	if err != nil {
+		return false
+	}
+	age := time.Since(fi.ModTime())
+	if age < 75*time.Second {
+		return false
+	}
+	if observed == "exited" {
+		return true
+	}
+	return stopGraceElapsed(dir, p.Services, age)
+}
+
+// A stop can outlive the watcher and its command timeout. Compose may
+// stop dependents before their dependencies. Allow each selected service
+// its grace period plus 15 seconds total for coordination.
+func stopGraceElapsed(dir string, selected map[string]string, age time.Duration) bool {
+	model, _ := snapshotModel(dir).(map[string]any)
+	services, _ := model["services"].(map[string]any)
+	remaining := age - 15*time.Second
+	for name := range selected {
+		service, ok := services[name].(map[string]any)
+		if !ok {
+			return false
+		}
+		grace := 10 * time.Second
+		if raw, exists := service["stop_grace_period"]; exists {
+			duration, _ := raw.(string)
+			parsed, err := time.ParseDuration(duration)
+			if err != nil || parsed < 0 {
+				return false
+			}
+			grace = parsed
+		}
+		// Subtract only after the comparison so large durations cannot wrap.
+		if grace > remaining {
+			return false
+		}
+		remaining -= grace
+	}
+	return true
 }
 
 // IdleTransition holds both locks through the Compose operation. The same
@@ -313,6 +353,9 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 		}
 		return errors.Join(stopErr, reconcileStop(dir, p, after))
 	}
+	// Older reservations kept only container IDs. Use the service names
+	// just verified against those IDs and the prepared selection.
+	p.Services = byService
 	if action == IdleObserve {
 		// Either the stop or the wake could have finished before the
 		// watcher exited. Only settle a complete, matching set.
@@ -331,7 +374,7 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 		if !idleSettled(dir, p, "exited") {
 			return nil
 		}
-		p.Services, p.Pending = byService, false
+		p.Pending = false
 		return p.Save(dir)
 	}
 	// A visit must not replace a pending stop with a start while the old
@@ -350,7 +393,7 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 			}
 		}
 	}
-	p.Services, p.Pending = byService, true
+	p.Pending = true
 	p.PendingTarget = "running"
 	if err := p.Save(dir); err != nil {
 		return err
