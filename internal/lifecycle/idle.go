@@ -123,6 +123,9 @@ const (
 	IdleObserve IdleAction = "observe"
 )
 
+// ErrIdleStopping means a previous Compose stop may still be in progress.
+var ErrIdleStopping = errors.New("environment is still stopping")
+
 // An orphaned Compose process can still be changing the containers. Only
 // accept its intended result immediately. Give the old operation its full
 // budget if the result conflicts or an older record has no target.
@@ -330,6 +333,11 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 		}
 		p.Services, p.Pending = byService, false
 		return p.Save(dir)
+	}
+	// A visit must not replace a pending stop with a start while the old
+	// containers can still exit. Even a failed start would change the target.
+	if p.Pending && !sameState(rows, byService, "exited") && !idleSettled(dir, p, "running") {
+		return ErrIdleStopping
 	}
 	for _, label := range []string{identity.LabelRoot, identity.LegacyLabelRoot} {
 		active, err := docker("ps", "--filter", "label="+label+"="+m.Root, "--format", `{{.Label "com.docker.compose.project"}}`)

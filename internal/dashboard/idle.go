@@ -291,7 +291,7 @@ func (g *idleGateway) begin(t *traffic, dir string, action lifecycle.IdleAction)
 		defer cancel()
 		started := time.Now()
 		f.err = g.transition(ctx, dir, action, last)
-		busy := errors.Is(f.err, state.ErrLocked) || errors.Is(f.err, runs.ErrBusy)
+		busy := errors.Is(f.err, state.ErrLocked) || errors.Is(f.err, runs.ErrBusy) || errors.Is(f.err, lifecycle.ErrIdleStopping)
 		if g.s != nil && !busy {
 			g.recordIdleResult(dir, action, started, f.err)
 		}

@@ -333,10 +333,12 @@ requested state, the dashboard waits at least 75 seconds from the last
 record update before accepting that result. An unusually long stop can
 outlast this window. Check the services and start the branch manually if
 the result is uncertain. Repeated failed checks slow to once a minute.
-Visiting the URL does not wait for the next check.
 
-If only some services stopped, visit the URL to retry wake. If containers
-are missing or have changed, start the branch manually.
+A visit checks the services immediately. During that 75-second window, if
+a stop may still be in progress, the proxy returns 503 until all the saved
+containers have exited. Stackfork never replays the request. Visit again
+to wake the branch. An interrupted start can still resume on demand.
+If containers are missing or have changed, start the branch manually.
 
 If wake fails or takes too long, the proxy returns 503. Retry after five seconds.
 If the checkout, inputs or containers changed, check the branch and use **Start manually**.

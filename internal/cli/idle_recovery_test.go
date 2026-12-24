@@ -36,7 +36,7 @@ case "$*" in
   ps*) exit 0 ;;
   inspect*) printf 'no|0|false\nno|0|false\n' ;;
   *" stop "*) echo stop >> "$EVENTS"; test "$RESULT" = success ;;
-  *" start "*) echo start >> "$EVENTS" ;;
+  *" start "*) echo start >> "$EVENTS"; test "$RESULT" != reject ;;
   *" ps "*) if [ -f "$EVENTS" ]; then printf '%s\n' "$AFTER"; else printf '%s\n' "$BEFORE"; fi ;;
   *) exit 2 ;;
 esac
@@ -59,6 +59,8 @@ esac
 	reserved := state.Idle{Minutes: 1, Containers: []string{"a", "b"}, Snapshot: m.ConfigSHA256, Services: map[string]string{"web": "a", "db": "b"}}
 	pending := reserved
 	pending.Pending = true
+	stopping := pending
+	stopping.PendingTarget = "exited"
 	fresh := state.Idle{Minutes: 1}
 	for _, tc := range []struct {
 		name                          string
@@ -83,6 +85,7 @@ esac
 		{"replaced service", pending, strings.Replace(down, `"b"`, `"c"`, 1), "", "", "", lifecycle.IdleObserve, false, true, false},
 		{"missing after wake", reserved, down, web, "", "start", lifecycle.IdleWake, false, true, false},
 		{"replaced after wake", reserved, down, strings.Replace(up, `"b"`, `"c"`, 1), "", "start", lifecycle.IdleWake, false, true, false},
+		{"old partial stop", stopping, partial, partial, "reject", "start", lifecycle.IdleWake, false, true, false},
 		{"failed health after wake", pending, partial, strings.Replace(up, `"db"`, `"db","Health":"unhealthy"`, 1), "", "start", lifecycle.IdleWake, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -114,6 +117,55 @@ esac
 			}
 			if inventory.AllSleeping(inventory.Options{NewStateBase: flags[1], LegacyStateBase: flags[3]}) != tc.asleep {
 				t.Fatal("incorrect Docker deferral")
+			}
+		})
+	}
+	t.Run("visit during stop", func(t *testing.T) {
+		events := filepath.Join(t.TempDir(), "events")
+		t.Setenv("EVENTS", events)
+		t.Setenv("RESULT", "reject")
+		t.Setenv("BEFORE", up)
+		t.Setenv("AFTER", up)
+		if err := stopping.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, past)
+		if _, statErr := os.Stat(events); !os.IsNotExist(statErr) || err != lifecycle.ErrIdleStopping {
+			t.Fatalf("premature start during stop, got %v", err)
+		}
+		for _, rows := range []string{up, down} {
+			t.Setenv("BEFORE", rows)
+			if err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleObserve, past); err != nil {
+				t.Fatal(err)
+			}
+			got, err := state.ReadIdle(dir)
+			if err != nil || !got.Reserved() || got.Sleeping() != (rows == down) || (rows == up && got.PendingTarget != "exited") {
+				t.Fatal(got, err)
+			}
+		}
+	})
+	for _, tc := range []struct {
+		name, target, rows, events string
+	}{
+		{"visit during partial stop", "exited", partial, ""},
+		{"visit during unknown operation", "", up, ""},
+		{"visit during partial wake", "running", partial, "start"},
+		{"visit after exit", "exited", down, "start"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := filepath.Join(t.TempDir(), "events")
+			t.Setenv("EVENTS", events)
+			t.Setenv("RESULT", "reject") // Record admission without opening a port.
+			t.Setenv("BEFORE", tc.rows)
+			p := pending
+			p.PendingTarget = tc.target
+			if err := p.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, past)
+			log, _ := os.ReadFile(events)
+			if err == nil || (err == lifecycle.ErrIdleStopping) != (tc.events == "") || strings.TrimSpace(string(log)) != tc.events {
+				t.Fatalf("commands %q, transition error %v", log, err)
 			}
 		})
 	}

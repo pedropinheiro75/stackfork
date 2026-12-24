@@ -252,6 +252,7 @@ func TestIdleTransitionWarnings(t *testing.T) {
 	}
 	attempt(lifecycle.IdleObserve, nil, "")
 	instances[0].IdlePending = true
+	attempt(lifecycle.IdleWake, lifecycle.ErrIdleStopping, "")
 	attempt(lifecycle.IdleObserve, failure, "confirm the service state")
 	attempt(lifecycle.IdleObserve, nil, "")
 	attempt(lifecycle.IdleWake, failure, "wake failed")
