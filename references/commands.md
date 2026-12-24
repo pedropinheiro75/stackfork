@@ -287,6 +287,8 @@ run `stackfork idle off`. The same controls are in the branch menu.
 Open requests, streams and WebSockets through the proxy protect the environment until they close.
 Dashboard polls do not count. GET and HEAD probes for `/health`, `/healthz`, `/ready`, `/readyz`,
 `/livez`, `/metrics` and `/favicon.ico`, and Kubernetes probes, neither wake a sleeper nor reset its timer.
+If the recorded entry uses a probe path, Stackfork omits the wake link.
+Choose **Start** in the dashboard or run `stackfork up` before opening that entry.
 Other polling through the app URL can keep a branch awake.
 
 **Direct traffic bypasses the proxy.** Database clients, direct ports, workers and an idle browser tab

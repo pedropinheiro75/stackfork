@@ -180,11 +180,7 @@ func meaningful(r *http.Request) bool {
 	if r.Method != "GET" && r.Method != "HEAD" {
 		return true
 	}
-	switch strings.TrimSuffix(strings.ToLower(r.URL.Path), "/") {
-	case "/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics", "/favicon.ico":
-		return false
-	}
-	return !strings.HasPrefix(r.UserAgent(), "kube-probe/")
+	return !lifecycle.IdleProbePath(r.URL.Path) && !strings.HasPrefix(r.UserAgent(), "kube-probe/")
 }
 
 func (g *idleGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {

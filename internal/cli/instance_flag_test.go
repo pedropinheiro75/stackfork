@@ -181,7 +181,7 @@ func TestOpenPendingPartial(t *testing.T) {
 	t.Setenv("DOCKER_FAKE_PS", `{"Labels":"`+labels+`web","State":"running","Ports":"127.0.0.1:54321->8080/tcp"}`+"\n"+
 		`{"Labels":"`+labels+`db","State":"exited"}`+"\n")
 	base := append(append([]string{}, flags...), "--root", main, "--instance", instance, "open")
-	if out, stderr, code := runCLI(t, append(base, "--print")...); code == 0 || out != "" || !strings.Contains(stderr, "wake URL") {
+	if out, stderr, code := runCLI(t, append(base, "--print")...); code == 0 || out != "" || !strings.Contains(stderr, "wake URL") || !strings.Contains(stderr, "stackfork up") {
 		t.Fatalf("open without a gateway: code=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 	named, stderr, code := runCLI(t, append(base, "web", "--print")...)

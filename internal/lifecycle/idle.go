@@ -84,6 +84,16 @@ func checkIdlePolicy(dir string, m *state.Manifest) error {
 	return checkIdleServices(model, m, nil)
 }
 
+// IdleProbePath reports whether a GET or HEAD to this decoded URL path
+// is a probe. These requests cannot wake a branch or extend its idle timer.
+func IdleProbePath(path string) bool {
+	switch strings.TrimSuffix(strings.ToLower(path), "/") {
+	case "/health", "/healthz", "/ready", "/readyz", "/livez", "/metrics", "/favicon.ico":
+		return true
+	}
+	return false
+}
+
 // IdlePort allows only an existing stable Compose mapping. Host processes
 // cannot be restarted by an HTTP request.
 func IdlePort(dir string, m *state.Manifest) (int, error) {
