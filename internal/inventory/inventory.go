@@ -906,6 +906,26 @@ func RunningProjects() (map[string]bool, error) {
 	return running, nil
 }
 
+// VolumeCopyBlockers lists projects with a container that could still
+// use its volume. A paused or restarting database can resume without a
+// new start through Stackfork. An unknown state cannot confirm a stop.
+func VolumeCopyBlockers() (map[string]bool, error) {
+	rows, err := readContainerRows(true)
+	if err != nil {
+		return nil, err
+	}
+	blocked := map[string]bool{}
+	for _, r := range rows {
+		switch strings.ToLower(r.State) {
+		case "created", "exited":
+			continue
+		default:
+			blocked[r.Project] = true
+		}
+	}
+	return blocked, nil
+}
+
 // --- docker ps -----------------------------------------------------------
 
 // containerRow is one container from the single `docker ps --all` call,
@@ -934,6 +954,17 @@ var healthPattern = regexp.MustCompile(`\((healthy|unhealthy|health: starting)\)
 // parsed Labels instead of at the docker ps invocation - one call either
 // way.
 func listContainers() ([]containerRow, error) {
+	rows, err := readContainerRows(false)
+	if err != nil {
+		return nil, err
+	}
+	fillHealthDetails(rows)
+	return rows, nil
+}
+
+// Ordinary inventory can display partial results. A volume copy must
+// not mistake an unreadable row for the absence of a container.
+func readContainerRows(strict bool) ([]containerRow, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // a wedged daemon must not hang the dashboard
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", "ps", "--all", "--format", "json")
@@ -956,21 +987,27 @@ func listContainers() ([]containerRow, error) {
 			continue
 		}
 		var raw struct {
-			Labels string `json:"Labels"`
-			State  string `json:"State"`
-			Status string `json:"Status"`
-			Ports  string `json:"Ports"`
-			ID     string `json:"ID"`
-			Names  string `json:"Names"`
+			Labels *string `json:"Labels"`
+			State  string  `json:"State"`
+			Status string  `json:"Status"`
+			Ports  string  `json:"Ports"`
+			ID     string  `json:"ID"`
+			Names  string  `json:"Names"`
 		}
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		if err := json.Unmarshal([]byte(line), &raw); err != nil || raw.Labels == nil {
+			if strict {
+				return nil, fmt.Errorf("docker ps: cannot read container inventory for volume copy")
+			}
 			continue
 		}
-		labels := parseLabels(raw.Labels)
+		labels := parseLabels(*raw.Labels)
 		_, hasRoot := labels[identity.LabelRoot]
 		_, hasLegacyRoot := labels[identity.LegacyLabelRoot]
 		if !hasRoot && !hasLegacyRoot {
 			continue
+		}
+		if strict && labels["com.docker.compose.project"] == "" {
+			return nil, fmt.Errorf("docker ps: missing project on a Stackfork container")
 		}
 		row := containerRow{
 			Project: labels["com.docker.compose.project"],
@@ -989,7 +1026,6 @@ func listContainers() ([]containerRow, error) {
 		row.Publishers = parsePorts(raw.Ports)
 		rows = append(rows, row)
 	}
-	fillHealthDetails(rows)
 	return rows, nil
 }
 

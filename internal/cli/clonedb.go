@@ -86,15 +86,15 @@ func cmdCloneDB(stdout io.Writer, subArgs []string, root, project, instanceDir, 
 
 	// The copy clears the destination before extraction. Neither replacing
 	// existing data nor allowing a live source permits a live destination.
-	running, err := inventory.RunningProjects()
+	blocked, err := inventory.VolumeCopyBlockers()
 	if err != nil {
 		return 0, err
 	}
-	if running[project] {
-		return 0, errors.New("target instance is running. Stop all services in the target before copying data into it")
+	if blocked[project] {
+		return 0, errors.New("target instance must be stopped. Stop all services in the target before copying data into it")
 	}
-	if running[*from] && !*allowRunning {
-		return 0, errors.New("source instance is running; a copy of a running database is not consistent - pass --allow-running to override, or stop it first")
+	if blocked[*from] && !*allowRunning {
+		return 0, errors.New("source instance must be stopped. Using --allow-running can produce an inconsistent copy")
 	}
 
 	targetModel, err := readComposeModel(instanceDir)

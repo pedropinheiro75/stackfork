@@ -65,7 +65,7 @@ func TestCloneDBRefusesRunningSourceWithoutAllowRunning(t *testing.T) {
 
 	var out bytes.Buffer
 	code, err := cmdCloneDB(&out, []string{"--from", "sf-source-1"}, targetRoot, "sf-target-1", filepath.Join(base, "sf-target-1"), base, t.TempDir())
-	if code != 0 || err == nil || !strings.Contains(err.Error(), "running") {
+	if code != 0 || err == nil || !strings.Contains(err.Error(), "source instance must be stopped") {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 }
@@ -337,7 +337,8 @@ func TestCloneDBRunningTarget(t *testing.T) {
 	}
 	src, dst := running(source), running(target)
 	both := src + "\n" + dst
-	const busy = "target instance is running"
+	const busy = "target instance must be stopped"
+	legacy := strings.Replace(gcPSLine(target, "paused"), "io.stackfork.root", "io.isolated-dev.root", 1)
 	const overrides = "--replace --allow-running"
 	for _, tc := range []struct {
 		name, rows, flags, wantErr, calls string
@@ -348,7 +349,17 @@ func TestCloneDBRunningTarget(t *testing.T) {
 		{"both flags", dst, overrides, busy, "ps"},
 		{"other target service", gcPSLine(target, "running"), "--replace", busy, "ps"},
 		{"both running", both, overrides, busy, "ps"},
-		{"source", src, "--replace", "source instance is running", "ps"},
+		{"paused", gcPSLine(target, "paused"), overrides, busy, "ps"},
+		{"restarting", gcPSLine(target, "restarting"), "--replace", busy, "ps"},
+		{"mixed", gcPSLine(target, "paused") + "\n" + gcPSLine(target, "exited"), overrides, busy, "ps"},
+		{"legacy", legacy, overrides, busy, "ps"},
+		{"unknown state", gcPSLine(target, "unknown"), overrides, busy, "ps"},
+		{"missing state", gcPSLine(target, ""), overrides, busy, "ps"},
+		{"invalid row", gcPSLine(target, "exited") + "\n{", overrides, "docker ps", "ps"},
+		{"created", gcPSLine(target, "created"), "--replace", "", "ps check copy"},
+		{"restarting source", gcPSLine(source, "restarting"), "--replace", "source instance must be stopped", "ps"},
+		{"allowed paused source", gcPSLine(source, "paused"), overrides, "", "ps check copy"},
+		{"source", src, "--replace", "source instance must be stopped", "ps"},
 		{"allowed source", src, overrides, "", "ps check copy"},
 		{"inventory failure", "error", overrides, "docker ps", "ps"},
 		{"nonempty", "", "--allow-running", "not empty", "ps check"},
@@ -367,8 +378,8 @@ func TestCloneDBRunningTarget(t *testing.T) {
 set -eu
 case "$*" in
   ps*) echo ps >> "$CALLS"
-       test "$ROWS" != error || exit 1
-       echo "$ROWS" ;;
+       test "${ROWS-}" != error || exit 1
+       echo "${ROWS-}" ;;
   *:/v:ro*) echo check >> "$CALLS"; echo PG_VERSION ;;
   *:/from:ro*) echo copy >> "$CALLS" ;;
   *) exit 2 ;;

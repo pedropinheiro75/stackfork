@@ -134,6 +134,36 @@ func psLine(t *testing.T, project, service, state, status, ports string) string 
 	return string(b)
 }
 
+func TestVolumeCopyBlockers(t *testing.T) {
+	installFakeDocker(t)
+	rows := strings.Join([]string{
+		psLine(t, "a", "db", "paused", "", ""),
+		psLine(t, "a", "app", "exited", "", ""),
+		psLine(t, "b", "db", "restarting", "", ""),
+		psLine(t, "c", "db", "running", "", ""),
+		psLine(t, "d", "db", "created", "", ""),
+		psLine(t, "e", "db", "exited", "", ""),
+		`{"Labels":"","State":"running"}`,
+	}, "\n")
+	t.Setenv("DOCKER_FAKE_PS", rows)
+	blocked, err := VolumeCopyBlockers()
+	if err != nil || len(blocked) != 3 || !blocked["a"] || !blocked["b"] || !blocked["c"] {
+		t.Fatalf("volume copy blockers: %v, %v", blocked, err)
+	}
+	for _, extra := range []string{"{", "null", `{"State":"running"}`, `{"Labels":"io.stackfork.root=/x"}`} {
+		t.Setenv("DOCKER_FAKE_PS", rows+"\n"+extra)
+		if _, err := VolumeCopyBlockers(); err == nil {
+			t.Errorf("accepted incomplete inventory: %s", extra)
+		}
+		// A dump restore still needs a running service. Partial inventory
+		// remains useful for that check and the dashboard.
+		running, err := RunningProjects()
+		if err != nil || len(running) != 1 || !running["c"] {
+			t.Fatalf("running projects: %v, %v", running, err)
+		}
+	}
+}
+
 func TestCollectStates(t *testing.T) {
 	installFakeDocker(t)
 	newBase := t.TempDir()
