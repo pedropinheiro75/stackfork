@@ -154,6 +154,25 @@ func HostTarget(mode string, port int) string {
 	return fmt.Sprintf("host.docker.internal:%d", port)
 }
 
+// RouteRevision invalidates cached app targets after a proxy reload.
+// The host child acknowledges each new table. Stackfork rewrites the
+// bind-mounted Caddyfile in place even when the gateway stays the same.
+// Neither marker authorizes a request or supplies a port.
+func RouteRevision(base string) string {
+	if UsesHost(base) {
+		data, err := os.ReadFile(hostAck(base))
+		if err != nil || len(data) == 0 {
+			return ""
+		}
+		return "host:" + string(data)
+	}
+	fi, err := os.Stat(CaddyfilePath(base))
+	if err != nil {
+		return ""
+	}
+	return "caddy:" + strconv.FormatInt(fi.ModTime().UnixNano(), 10)
+}
+
 // GenerateCaddyfile renders the config from every routed instance (task
 // 9.2): `auto_https off` in the global block, since Caddy must never try to
 // get a TLS cert for a .localhost name, and one site per route, sorted by

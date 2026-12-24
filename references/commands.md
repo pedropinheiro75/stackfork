@@ -225,6 +225,10 @@ selected backend and port. Use `proxy status` to check the listener, `proxy relo
 to refresh routes and `proxy down` before changing ports. After a host restart,
 run `proxy up` again. To return to Caddy, run `proxy down` and `proxy up --caddy`.
 
+After changing the entry service or port with `stackfork learn record entry`,
+run `stackfork proxy reload`. The dashboard refreshes the app port on the
+next visit, even if the Compose file is unchanged.
+
 Keep the dashboard running for automatic wake. Restart it after upgrading
 so it can register its wake listener. After a crash, `list` and `open`
 withhold wake URLs until the replacement dashboard registers a listener.

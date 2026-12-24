@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/state"
@@ -112,7 +113,11 @@ func TestIdleActivityAndRequestFidelity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := state.Manifest{Project: project, Hostname: "branch.localhost", WantRunning: true}
+	m := state.Manifest{Root: t.TempDir(), Project: project, Hostname: "branch.localhost", WantRunning: true,
+		Ports: []state.PortAlloc{{Service: "web", Target: 3000, Host: port}}}
+	if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(`{"services":{"web":{"ports":[{"target":3000}]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), m); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +125,6 @@ func TestIdleActivityAndRequestFidelity(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := g.traffic(project)
-	tr.port = port
 	send := func(host string) int {
 		r := httptest.NewRequest("POST", "http://"+host+"/job?id=7", strings.NewReader("body"))
 		r.Header.Set("X-Stackfork-Project", project)
@@ -924,4 +928,116 @@ func TestIdleObservationBackoff(t *testing.T) {
 		}
 		check(7)
 	})
+}
+
+// Recording a different entry does not change the prepared Compose
+// digest. A reload must also refresh the gateway's own choice of port.
+func TestIdleEntryReload(t *testing.T) {
+	for _, backend := range []string{"host", "caddy"} {
+		t.Run(backend, func(t *testing.T) {
+			base := t.TempDir()
+			srv, err := New(base, t.TempDir(), "test", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Close()
+			g := &idleGateway{s: srv, projects: new(sync.Map)}
+			const project = "sf-reload"
+			dir, err := state.Dir(base, project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := state.Manifest{Root: t.TempDir(), Project: project, Hostname: "branch.localhost", WantRunning: true, ConfigSHA256: "unchanged"}
+			var calls [2]atomic.Int32
+			for i, name := range []string{"web", "api"} {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls[i].Add(1)
+					io.WriteString(w, name)
+				}))
+				defer server.Close()
+				u, _ := url.Parse(server.URL)
+				port, _ := strconv.Atoi(u.Port())
+				m.Ports = append(m.Ports, state.PortAlloc{Service: name, Target: 3000, Host: port})
+			}
+			if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), m); err != nil {
+				t.Fatal(err)
+			}
+			model := `{"services":{"web":{"ports":[{"target":3000}]},"api":{"ports":[{"target":3000}]}}}`
+			if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(model), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			selectEntry := func(name string) {
+				t.Helper()
+				k := knowledge.Knowledge{Entry: &knowledge.Entry{Service: name, Port: 3000}}
+				if err := k.Save(filepath.Join(m.Root, ".stackfork", "knowledge.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reload := func(version string) {
+				t.Helper()
+				if backend == "host" {
+					if err := state.WritePrivate(filepath.Join(proxy.Dir(base), "host.json"), map[string]string{"Generation": version}); err != nil {
+						t.Fatal(err)
+					}
+					if err := state.WritePrivate(filepath.Join(proxy.Dir(base), "host-ready"), version); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := proxy.WriteCaddyfile(base, nil, "bridge", 8080); err != nil {
+						t.Fatal(err)
+					}
+					stamp := time.Unix(1000+int64(version[0]), 0)
+					if err := os.Chtimes(proxy.CaddyfilePath(base), stamp, stamp); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			visit := func(status int, want string) {
+				t.Helper()
+				r := httptest.NewRequest("GET", "http://"+m.Hostname+"/app", nil)
+				r.Header.Set("X-Stackfork-Project", project)
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, r)
+				if w.Code != status || (status == 200 && w.Body.String() != want) {
+					t.Fatalf("entry %s reached %q (status %d)", want, w.Body.String(), w.Code)
+				}
+			}
+			if err := os.MkdirAll(proxy.Dir(base), 0700); err != nil {
+				t.Fatal(err)
+			}
+			selectEntry("web")
+			reload("one")
+			visit(200, "web")
+			selectEntry("api")
+			// The existing table still serves web. Resolve the new entry
+			// once the next revision arrives, not on each request.
+			visit(200, "web")
+			reload("two")
+			visit(200, "api")
+			visit(200, "api")
+			selectEntry("missing")
+			reload("unavailable")
+			visit(503, "")
+			selectEntry("web")
+			reload("back")
+			visit(200, "web")
+			marker := proxy.CaddyfilePath(base)
+			if backend == "host" {
+				marker = filepath.Join(proxy.Dir(base), "host-ready")
+			}
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+			selectEntry("api")
+			visit(200, "api")
+			selectEntry("web")
+			visit(200, "web")
+			if calls[0].Load() != 4 || calls[1].Load() != 3 {
+				t.Fatal("unexpected backend visits")
+			}
+		})
+	}
 }
