@@ -96,9 +96,11 @@ func (s *Server) handleProjectResources(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	sm := s.sampler()
-	sm.Touch()
+	sm.Touch(!inv.Docker.Deferred)
+	res := sm.Snapshot(targets, rng)
+	res.DiskDeferred = inv.Docker.Deferred
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(sm.Snapshot(targets, rng)) //nolint:errcheck // client gone
+	json.NewEncoder(w).Encode(res) //nolint:errcheck // client gone
 }
 
 func resourcesError(w http.ResponseWriter, code int, msg string) {

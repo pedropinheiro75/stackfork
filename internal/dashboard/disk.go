@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/dockerdisk"
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
 )
 
 // diskTTL: each measurement starts a throwaway container, so the header
@@ -34,12 +35,13 @@ type diskState struct {
 	measuring bool
 }
 
-// get returns the last reading (nil before the first one) and starts a
-// background refresh when it is older than diskTTL.
-func (d *diskState) get() *dockerdisk.Usage {
+// diskUsage keeps the last reading during sleep. A refresh would start
+// a container just to measure the disk.
+func (s *Server) diskUsage() *dockerdisk.Usage {
+	d := &s.disk
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !d.measuring && time.Since(d.at) > d.ttl() {
+	if !d.measuring && time.Since(d.at) > d.ttl() && !inventory.AllSleeping(s.inventoryOptions()) {
 		d.measuring = true
 		go d.refresh()
 	}
@@ -59,7 +61,7 @@ func (d *diskState) refresh() {
 // handleDisk is the header's disk banner: {} until the first reading.
 func (s *Server) handleDisk(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{}
-	if u := s.disk.get(); u != nil {
+	if u := s.diskUsage(); u != nil {
 		body = map[string]any{"percent": u.Percent, "text": "Docker disk: " + u.String(), "full": u.Full()}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -75,7 +77,7 @@ func (s *Server) freeSpace() actionResponse {
 	if err != nil {
 		return actionResponse{Message: strings.TrimPrefix(msg+"; ", "; ") + err.Error()}
 	}
-	if u := s.disk.get(); u != nil {
+	if u := s.diskUsage(); u != nil {
 		msg += "; now " + u.String()
 	}
 	return actionResponse{OK: true, Message: msg}

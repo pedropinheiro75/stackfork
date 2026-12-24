@@ -140,11 +140,12 @@ func (s *Sampler) ring(project, service string) *ring {
 }
 
 // Touch records that a client wants resources now (10 s ticks for 30 s).
-// It also refreshes the volume and image sizes in the background when stale.
-func (s *Sampler) Touch() {
+// Only refresh stale volume and image sizes when the caller allows Docker
+// checks. A deferred request leaves the next refresh eligible.
+func (s *Sampler) Touch(refreshDisk bool) {
 	s.mu.Lock()
 	s.touched = s.now()
-	stale := !s.dfBusy && s.now().Sub(s.df.at) > dfCacheFor && s.now().Sub(s.dfTry) > dfRetry
+	stale := refreshDisk && !s.dfBusy && s.now().Sub(s.df.at) > dfCacheFor && s.now().Sub(s.dfTry) > dfRetry
 	if stale {
 		s.dfBusy, s.dfTry = true, s.now()
 	}

@@ -120,7 +120,7 @@ func TestSamplerIntervalSwitch(t *testing.T) {
 	if s.Interval() != 60*time.Second {
 		t.Error("idle should be 60s")
 	}
-	s.Touch()
+	s.Touch(false)
 	if s.Interval() != 10*time.Second {
 		t.Error("touched should be 10s")
 	}
@@ -218,15 +218,15 @@ func TestFailedDFBacksOff(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	s.Touch()
+	s.Touch(true)
 	wait()
-	s.Touch()
+	s.Touch(true)
 	wait()
 	if calls != 1 {
 		t.Fatalf("df called %d times, want 1 (back off after a failure)", calls)
 	}
 	*now = now.Add(61 * time.Second)
-	s.Touch()
+	s.Touch(true)
 	wait()
 	if calls != 2 {
 		t.Errorf("df called %d times after 61 s, want 2", calls)
@@ -245,7 +245,7 @@ func TestTouchWakesRun(t *testing.T) {
 	defer func() { close(stop); <-done }()
 	<-ticks // the first tick
 	time.Sleep(1100 * time.Millisecond)
-	s.Touch()
+	s.Touch(true)
 	select {
 	case <-ticks:
 	case <-time.After(2 * time.Second):

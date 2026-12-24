@@ -99,7 +99,7 @@ func (s *Server) resume(out io.Writer, retry bool) (int, error) {
 			return 0, nil
 		}
 	}
-	inv, err := s.cache.get(inventory.Options{NewStateBase: s.NewStateBase, LegacyStateBase: s.LegacyStateBase, Version: s.Version})
+	inv, err := s.cache.get(s.inventoryOptions())
 	if err != nil {
 		return 0, err
 	}
@@ -287,9 +287,8 @@ func (s *Server) Watch() {
 func (s *Server) watchTick(polls *watchPolls, cw cascadeTicker, cascadeDue bool) bool {
 	// During sleep the watcher needs no branch checks. Recheck the state
 	// on disk every poll so a pending wake returns to normal polling.
-	opts := inventory.Options{NewStateBase: s.NewStateBase, LegacyStateBase: s.LegacyStateBase}
 	reachable := false
-	if !polls.deferred || !inventory.AllSleeping(opts) {
+	if !polls.deferred || !inventory.AllSleeping(s.inventoryOptions()) {
 		inv, err := s.collect()
 		polls.deferred = err == nil && inv.Docker.Deferred
 		reachable = err == nil && inv.Docker.Reachable

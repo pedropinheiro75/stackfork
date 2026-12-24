@@ -3,7 +3,9 @@ package dashboard
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
@@ -111,6 +113,56 @@ func TestProjectResourcesShape(t *testing.T) {
 	if web := res.Services[3]; web.PID != 4242 || web.MemBytes != 300<<20 {
 		t.Errorf("web = %+v", web)
 	}
+}
+
+// A resource request must not wake Docker for disk sizes when inventory
+// can serve the entire dashboard from local state.
+func TestProjectResourcesDeferredDisk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := resourcesServer(t)
+		s.cache.last.Instances = s.cache.last.Instances[:1]
+		in := &s.cache.last.Instances[0]
+		in.Sleeping, in.State = true, inventory.StateStopped
+		for i := range in.Services {
+			in.Services[i].State = inventory.StateStopped
+		}
+		s.cache.last.Docker.Deferred = true
+		now := s.sm.Now().Add(6 * time.Minute) // disk sizes are stale, history is still available
+		s.sm.Now = func() time.Time { return now }
+		docker := s.sm.Docker
+		var calls []string
+		s.sm.Docker = func(args ...string) (string, error) {
+			calls = append(calls, strings.Join(args, " "))
+			return docker(args...)
+		}
+		read := func() {
+			t.Helper()
+			rec := getResources(s, "name=acme&range=1h")
+			synctest.Wait()
+			var res metrics.Resources
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &res) != nil {
+				t.Fatalf("resources: %d %s", rec.Code, rec.Body)
+			}
+			if res.DiskDeferred != s.cache.last.Docker.Deferred {
+				t.Fatalf("wrong disk deferral flag: %t", res.DiskDeferred)
+			}
+			if res.IntervalS != 10 || len(res.Series) != 2 || len(res.Series[0].Points) != 2 || res.Totals.DiskBytes != 1800e6 {
+				t.Fatalf("lost active sampling, history or cached sizes: %+v", res)
+			}
+		}
+		read()
+		if len(calls) != 0 {
+			t.Fatalf("deferred resource read called Docker: %v", calls)
+		}
+
+		// This project is still stopped, but Docker checks have resumed.
+		s.cache.last.Docker = inventory.DockerStatus{Reachable: true}
+		read()
+		read()
+		if len(calls) != 1 || !strings.HasPrefix(calls[0], "system df ") {
+			t.Fatalf("expected one disk refresh after deferral, got %v", calls)
+		}
+	})
 }
 
 func TestProjectResourcesErrors(t *testing.T) {

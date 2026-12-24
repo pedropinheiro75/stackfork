@@ -304,8 +304,12 @@ When at least one branch sleeps and
 the rest are asleep or confirmed stopped, the host proxy keeps the sleeping
 branches' URLs available without a proxy container. A manual stop never
 enables URL wake. An unknown or busy branch keeps Docker checks active.
-The dashboard reads saved state and displays **Docker idle**. Changes made
-outside Stackfork may stay invisible until the next wake. A request can wake
+The dashboard reads saved state and displays **Docker idle**. While checks
+are deferred, the disk banner and Project page keep their last disk readings.
+Without a previous reading, the banner stays hidden and the Project page
+shows a dash for disk usage. The next eligible request can refresh those
+readings. Changes made outside Stackfork may stay invisible until the next
+wake. A request can wake
 a sleeping VM only if the local Docker endpoint starts it on demand. If the
 engine is completely shut down, start it and retry. Direct service ports bypass
 the proxy.
