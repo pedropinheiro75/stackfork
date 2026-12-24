@@ -27,12 +27,21 @@ var ErrLocked = errors.New("lock is held")
 // TryLock takes the exclusive lock without waiting (LOCKFILE_FAIL_IMMEDIATELY).
 // It returns ErrLocked when someone else holds it.
 func TryLock(path string) (*Lock, error) {
+	return tryLock(path, lockfileExclusiveLock)
+}
+
+// TrySharedLock permits other shared holders and never waits for an exclusive one.
+func TrySharedLock(path string) (*Lock, error) {
+	return tryLock(path, 0)
+}
+
+func tryLock(path string, flags uintptr) (*Lock, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	var ol syscall.Overlapped
-	r, _, e := procLockFileEx.Call(f.Fd(), lockfileExclusiveLock|lockfileFailImmediately, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
+	r, _, e := procLockFileEx.Call(f.Fd(), flags|lockfileFailImmediately, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
 	if r == 0 {
 		f.Close()
 		if errors.Is(e, errLockViolation) {

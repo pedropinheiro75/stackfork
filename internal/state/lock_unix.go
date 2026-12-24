@@ -14,11 +14,20 @@ var ErrLocked = errors.New("lock is held")
 // TryLock takes the exclusive lock without waiting (LOCK_EX|LOCK_NB). It
 // returns ErrLocked when someone else holds it.
 func TryLock(path string) (*Lock, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	return tryLock(path, os.O_WRONLY|os.O_APPEND, syscall.LOCK_EX)
+}
+
+// TrySharedLock permits other shared holders and never waits for an exclusive one.
+func TrySharedLock(path string) (*Lock, error) {
+	return tryLock(path, os.O_RDWR, syscall.LOCK_SH)
+}
+
+func tryLock(path string, mode, how int) (*Lock, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|mode, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, ErrLocked
@@ -44,7 +53,7 @@ func Held(path string) bool {
 	return false
 }
 
-// Lock is a held exclusive flock on a state directory's .lock file.
+// Lock holds a shared or exclusive flock.
 type Lock struct {
 	file *os.File
 }

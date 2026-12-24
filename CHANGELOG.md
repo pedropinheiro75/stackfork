@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `clone-db --from` can no longer overlap with `run`, `exec` or a dump restore on either instance. Retry the second command when the first finishes.
+
 - `clone-db --from` now reads the source into a temporary archive before clearing the destination. A missing or empty source stops the copy.
 
 - `clone-db --from` refuses to copy a volume into a running, paused or restarting instance, even with `--replace` or `--allow-running`.

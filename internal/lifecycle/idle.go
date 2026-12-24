@@ -518,10 +518,33 @@ func IdleTransition(parent context.Context, dir string, action IdleAction, last 
 // The kernel drops a dead process's lock, so a crash cannot pin a stack.
 func HoldWork(dir string) (func(), error) { return holdWork(dir, false) }
 
-// HoldCloneSource also allows a sleeping volume. Block wake while copying it.
-func HoldCloneSource(dir string) (func(), error) { return holdWork(dir, true) }
+// HoldVolumeCopy excludes one-off work on either side of a named copy.
+// A confirmed sleeper can participate without waking.
+func HoldVolumeCopy(dir string) (func(), error) { return holdWork(dir, true) }
 
-func holdWork(dir string, allowSleeping bool) (func(), error) {
+func holdWork(dir string, copying bool) (func(), error) {
+	// Keep this lock for the full command. The idle gate protects only
+	// registration and the per-command lease lets ordinary work overlap.
+	acquire := state.TrySharedLock
+	if copying {
+		acquire = state.TryLock
+	}
+	lock, err := acquire(filepath.Join(dir, ".clone.lock"))
+	if errors.Is(err, state.ErrLocked) {
+		return nil, fmt.Errorf("instance %q is busy with a volume copy or one-off command: %w", filepath.Base(dir), err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	release, err := holdIdleWork(dir, copying)
+	if err != nil {
+		lock.Release()
+		return nil, err
+	}
+	return func() { release(); lock.Release() }, nil
+}
+
+func holdIdleWork(dir string, allowSleeping bool) (func(), error) {
 	gate, err := state.AcquireLock(filepath.Join(dir, ".idle.lock"))
 	if err != nil {
 		return nil, err
