@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -126,6 +127,8 @@ const (
 // ErrIdleStopping means a previous Compose stop may still be in progress.
 var ErrIdleStopping = errors.New("environment is still stopping")
 
+const idleTimeout = 75 * time.Second
+
 // An orphaned Compose process can still be changing the containers. Only
 // accept its intended result immediately. Give the old operation its full
 // budget if the result conflicts or an older record has no target.
@@ -138,48 +141,58 @@ func idleSettled(dir string, p state.Idle, observed string) bool {
 		return false
 	}
 	age := time.Since(fi.ModTime())
-	if age < 75*time.Second {
+	if age < idleTimeout {
 		return false
 	}
 	if observed == "exited" {
 		return true
 	}
-	return stopGraceElapsed(dir, p.Services, age)
+	window := idleStopWindow(dir, p.Services)
+	return window > 0 && age >= window
 }
 
-// A stop can outlive the watcher and its command timeout. Compose may
-// stop dependents before their dependencies. Allow each selected service
-// its grace period plus 15 seconds total for coordination.
-func stopGraceElapsed(dir string, selected map[string]string, age time.Duration) bool {
+// Use the same window for the command and for recovery. Compose may
+// stop dependents before their dependencies. Zero means the selection
+// or its total grace period could not be verified.
+func idleStopWindow(dir string, selected map[string]string) time.Duration {
+	if len(selected) == 0 {
+		return 0
+	}
 	model, _ := snapshotModel(dir).(map[string]any)
 	services, _ := model["services"].(map[string]any)
-	remaining := age - 15*time.Second
+	window := 15 * time.Second // Coordination overhead for the whole stack.
 	for name := range selected {
 		service, ok := services[name].(map[string]any)
 		if !ok {
-			return false
+			return 0
 		}
 		grace := 10 * time.Second
 		if raw, exists := service["stop_grace_period"]; exists {
 			duration, _ := raw.(string)
 			parsed, err := time.ParseDuration(duration)
 			if err != nil || parsed < 0 {
-				return false
+				return 0
 			}
 			grace = parsed
 		}
-		// Subtract only after the comparison so large durations cannot wrap.
-		if grace > remaining {
-			return false
+		if grace > math.MaxInt64-window {
+			return 0
 		}
-		remaining -= grace
+		window += grace
 	}
-	return true
+	return max(idleTimeout, window)
 }
 
 // IdleTransition holds both locks through the Compose operation. The same
 // validation applies on both sides, including after a dashboard restart.
-func IdleTransition(ctx context.Context, dir string, action IdleAction, last time.Time) error {
+func IdleTransition(parent context.Context, dir string, action IdleAction, last time.Time) error {
+	ctx := parent
+	if action == IdleSleep {
+		// Keep the normal deadline through validation and inspection.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, idleTimeout)
+		defer cancel()
+	}
 	hold, err := runs.Hold(dir)
 	if err != nil {
 		return err
@@ -269,7 +282,7 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 	if err = localDocker(ctx); err != nil {
 		return err
 	}
-	docker := func(args ...string) (string, error) {
+	docker := func(ctx context.Context, args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, "docker", args...)
 		cmd.Env = compose.DockerEnv(nil)
 		out, err := cmd.Output()
@@ -279,8 +292,10 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 		return strings.TrimSpace(string(out)), nil
 	}
 	base := []string{"compose", "-p", m.Project, "--project-directory", m.Root, "--env-file", os.DevNull, "-f", filepath.Join(dir, "compose.json"), "--profile", "*"}
-	run := func(args ...string) (string, error) { return docker(append(base, args...)...) }
-	raw, err := run("ps", "--all", "--format", "json")
+	run := func(ctx context.Context, args ...string) (string, error) {
+		return docker(ctx, append(base, args...)...)
+	}
+	raw, err := run(ctx, "ps", "--all", "--format", "json")
 	if err != nil {
 		return err
 	}
@@ -320,7 +335,7 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 			return errors.New("entry port changed")
 		}
 		// Docker restarts 'always' containers on daemon start, even after stop.
-		info, err := docker(append([]string{"inspect", "--format", `{{.HostConfig.RestartPolicy.Name}}|{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}|{{index .Config.Labels "com.docker.compose.oneoff"}}`}, ids...)...)
+		info, err := docker(ctx, append([]string{"inspect", "--format", `{{.HostConfig.RestartPolicy.Name}}|{{if .ExecIDs}}{{len .ExecIDs}}{{else}}0{{end}}|{{index .Config.Labels "com.docker.compose.oneoff"}}`}, ids...)...)
 		if err != nil {
 			return err
 		}
@@ -336,14 +351,29 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 				return nil // an exec (possibly a health probe) is active, retry next tick
 			}
 		}
+		window := idleStopWindow(dir, byService)
+		if window == 0 {
+			return errors.New("cannot verify stop grace periods, stop the branch manually")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Only a long stop gets more time. Its final status check shares
+		// that deadline, and the caller can still cancel both commands.
+		stopCtx := ctx
+		if window > idleTimeout {
+			var cancel context.CancelFunc
+			stopCtx, cancel = context.WithTimeout(parent, window)
+			defer cancel()
+		}
 		p.Snapshot = m.ConfigSHA256
 		p.Containers, p.Services, p.Pending = ids, byService, true
 		p.PendingTarget = "exited"
 		if err = p.Save(dir); err != nil {
 			return err
 		}
-		_, stopErr := run(append([]string{"stop"}, services...)...)
-		raw, err := run("ps", "--all", "--format", "json")
+		_, stopErr := run(stopCtx, append([]string{"stop"}, services...)...)
+		raw, err := run(stopCtx, "ps", "--all", "--format", "json")
 		if err != nil {
 			return errors.Join(stopErr, err)
 		}
@@ -383,7 +413,7 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 		return ErrIdleStopping
 	}
 	for _, label := range []string{identity.LabelRoot, identity.LegacyLabelRoot} {
-		active, err := docker("ps", "--filter", "label="+label+"="+m.Root, "--format", `{{.Label "com.docker.compose.project"}}`)
+		active, err := docker(ctx, "ps", "--filter", "label="+label+"="+m.Root, "--format", `{{.Label "com.docker.compose.project"}}`)
 		if err != nil {
 			return err
 		}
@@ -398,10 +428,10 @@ func IdleTransition(ctx context.Context, dir string, action IdleAction, last tim
 	if err := p.Save(dir); err != nil {
 		return err
 	}
-	if _, err = run(append([]string{"start", "--wait", "--wait-timeout", "60"}, services...)...); err != nil {
+	if _, err = run(ctx, append([]string{"start", "--wait", "--wait-timeout", "60"}, services...)...); err != nil {
 		return err
 	}
-	raw, err = run("ps", "--all", "--format", "json")
+	raw, err = run(ctx, "ps", "--all", "--format", "json")
 	if err != nil {
 		return err
 	}

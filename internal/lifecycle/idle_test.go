@@ -159,7 +159,10 @@ func TestGatewayRegistrationLifetime(t *testing.T) {
 
 func TestIdleSettleWindow(t *testing.T) {
 	dir := t.TempDir()
-	p := state.Idle{Minutes: 1, Pending: true, PendingTarget: "exited", Containers: []string{"web"}}
+	p := state.Idle{Minutes: 1, Pending: true, PendingTarget: "exited", Containers: []string{"web"}, Services: map[string]string{"web": "web"}}
+	if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(`{"services":{"web":{}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := p.Save(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -223,5 +226,27 @@ func TestIdleStopGrace(t *testing.T) {
 				t.Fatal("stop grace delayed a wake")
 			}
 		})
+	}
+}
+
+func TestIdleStopWindow(t *testing.T) {
+	dir := t.TempDir()
+	const model = `{"services":{"web":{"stop_grace_period":"1m35s"},"db":{},"bad":{"stop_grace_period":42},"debug":{"stop_grace_period":"1h"}}}`
+	if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(model), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		selected map[string]string
+		want     time.Duration
+	}{
+		{map[string]string{"db": "b"}, 75 * time.Second},
+		{map[string]string{"web": "a", "db": "b"}, 120 * time.Second},
+		{map[string]string{"web": "a", "bad": "c"}, 0},
+		{map[string]string{"missing": "d"}, 0},
+		{nil, 0},
+	} {
+		if got := idleStopWindow(dir, tc.selected); got != tc.want {
+			t.Fatalf("stop window for %v = %v, want %v", tc.selected, got, tc.want)
+		}
 	}
 }

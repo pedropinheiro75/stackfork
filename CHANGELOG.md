@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Auto sleep gives Compose time to stop services with long grace periods. Previously the dashboard could interrupt shutdown after 75 seconds and leave dependencies running. A visit that times out during shutdown leaves the stop in progress.
+
 - After a dashboard restart, auto sleep now allows for each selected service's `stop_grace_period` before treating a branch as awake. This keeps a long shutdown from leaving the branch stopped without a working wake URL.
 
 - After an interrupted sleep or wake, the dashboard checks the saved containers without waiting for the idle timer. Once it confirms the branch is running, you can use `stackfork exec` again. If you visit while Compose is still stopping the branch, the proxy can return 503. A new visit after the stop can wake the same containers.

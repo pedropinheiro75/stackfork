@@ -338,6 +338,13 @@ longer of that total and 75 seconds. Once all saved containers have
 exited, a known stop can be confirmed immediately. This does not change
 how long Compose gives each service to shut down.
 
+The dashboard also uses this calculation when it runs the stop. If the
+total exceeds 75 seconds, the stop and its final status check share the
+longer window. The entire operation, including the initial checks, has
+a 15-minute limit. The gateway waits up to 90 seconds for a visit. If
+the visit times out during shutdown, it gets 503 and the stop continues.
+A new visit can wake the branch after shutdown.
+
 A visit checks the services immediately. While a stop may still be in
 progress, the proxy returns 503 until all the saved containers have
 exited or the window ends. Stackfork never replays the request. Visit
