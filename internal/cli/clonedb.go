@@ -122,6 +122,13 @@ func cmdCloneDB(stdout io.Writer, subArgs []string, root, project, instanceDir, 
 	if !ok {
 		return 0, fmt.Errorf("this instance has no volume named %q", logicalName)
 	}
+	if srcVolume == dstVolume {
+		return 0, errors.New("source and target refer to the same volume")
+	}
+	// A read-only mount can still create a missing Docker volume.
+	if err := exec.Command("docker", "volume", "inspect", "--", srcVolume).Run(); err != nil {
+		return 0, fmt.Errorf("cannot inspect source volume %q: %w", srcVolume, err)
+	}
 
 	empty, err := volumeIsEmpty(dstVolume)
 	if err != nil {
@@ -288,11 +295,22 @@ func volumeIsEmpty(volume string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("checking volume %q: %w", volume, err)
 	}
-	return len(strings.TrimSpace(string(out))) == 0, nil
+	// Whitespace alone is a valid file name.
+	return len(out) == 0, nil
 }
 
 func copyVolume(src, dst string) error {
-	script := "rm -rf /to/* /to/.[!.]* /to/..?* 2>/dev/null; cd /from && tar cf - . | (cd /to && tar xf -)"
+	// Finish reading the source into the disposable container before
+	// clearing the target. A pipeline can hide a failed archive writer.
+	const script = `set -eu
+entries=$(ls -A /from)
+if [ -z "$entries" ]; then
+    echo "source volume is empty" >&2
+    exit 1
+fi
+tar -cf /tmp/source.tar -C /from .
+rm -rf /to/* /to/.[!.]* /to/..?*
+tar -xf /tmp/source.tar -C /to`
 	cmd := exec.Command("docker", "run", "--rm",
 		"-v", src+":/from:ro", "-v", dst+":/to", "alpine", "sh", "-c", script)
 	var out bytes.Buffer

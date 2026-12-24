@@ -181,10 +181,18 @@ containers Docker reports as created or exited, or a fresh instance with
 no containers. If Stackfork cannot read the container list, the copy
 stops before it opens either volume.
 
-The source can be asleep. `--replace` permits overwriting a nonempty
-volume on a stopped destination. `--allow-running` applies only to the
-source and can produce an inconsistent copy. For `--from-dump`, keep
-the destination running because the database process restores the dump.
+The same rule applies to the source, which can be asleep. Only
+`--allow-running` relaxes the source check. A live source can produce
+an inconsistent copy.
+
+Stackfork refuses a missing or empty source volume. It reads the source
+into a temporary archive in the helper container before clearing the
+destination. Allow enough free space in Docker for an uncompressed copy.
+Use `--replace` only after backing up a nonempty destination. If extraction
+fails, the destination can be incomplete.
+
+For `--from-dump`, keep the destination running because the database
+process restores the dump.
 
 During a volume copy, Stackfork locks both instances so a manual start
 cannot interrupt the copy.
