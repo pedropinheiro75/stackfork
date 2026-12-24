@@ -466,7 +466,16 @@ func (g *idleGateway) routed(host string) bool {
 	req, _ := http.NewRequest("HEAD", fmt.Sprintf("http://127.0.0.1:%d/", port), nil)
 	req.Host = host
 	req.Header.Set("X-Stackfork-Probe", g.probe)
-	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// Close the probe from the dashboard side. If the proxy closes first,
+	// TIME_WAIT can delay an exclusive bind after a crash. Keep other
+	// clients' idle connections out of this cleanup.
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := http.Client{
+		Transport:     transport,
+		Timeout:       2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return false
