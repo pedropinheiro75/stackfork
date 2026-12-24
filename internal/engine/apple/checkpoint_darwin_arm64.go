@@ -66,5 +66,23 @@ func (o *probeOwner) saveCheckpoint(ctx context.Context, sleep recovery.Record, 
 // ResumePrepared consumes a detached checkpoint before arming one last
 // read. Only the fresh GET can start the new guest.
 func ResumePrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string) error {
-	return reopenPrepared(ctx, root, base, bundle, kernel, out, entry, true)
+	return reopenPrepared(ctx, root, base, bundle, kernel, out, entry, resumeCheckpoint)
+}
+
+// CancelCheckpoint retires an unused receipt without claiming the service
+// port or booting the guest. The detached disk stays in place.
+func CancelCheckpoint(ctx context.Context, root, base, bundle, kernel, entry string) error {
+	return reopenPrepared(ctx, root, base, bundle, kernel, io.Discard, entry, cancelCheckpoint)
+}
+
+// Commit the stop first. If unlink fails, even a complete verifier can
+// no longer authorize a resume. A failed save must leave the proof alone.
+func stopCheckpoint(ctx context.Context, store *recovery.Store, sleep recovery.Record, proof string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := store.Update(sleep, recovery.Stopped); err != nil {
+		return err
+	}
+	return os.Remove(proof)
 }

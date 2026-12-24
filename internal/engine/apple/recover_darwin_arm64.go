@@ -95,10 +95,19 @@ func (o *probeOwner) issueReceipt(journal, manifestHash string, sleep recovery.R
 // RecoverPrepared never provisions or repairs a volume. A trusted
 // preparation, the original receipt and exclusive access are all required.
 func RecoverPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string) (result error) {
-	return reopenPrepared(ctx, root, base, bundle, kernel, out, entry, false)
+	return reopenPrepared(ctx, root, base, bundle, kernel, out, entry, recoverSleep)
 }
 
-func reopenPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, checkpoint bool) (result error) {
+type reopenAction uint8
+
+const (
+	recoverSleep reopenAction = iota
+	resumeCheckpoint
+	cancelCheckpoint
+)
+
+func reopenPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, action reopenAction) (result error) {
+	checkpoint := action == resumeCheckpoint || action == cancelCheckpoint
 	if len(entry) != 65 || entry[64] != '\n' {
 		return recovery.ErrInvalid
 	}
@@ -170,6 +179,12 @@ func reopenPrepared(ctx context.Context, root, base, bundle, kernel string, out 
 		}
 		hash = string(data)
 		return nil
+	}
+	if action == cancelCheckpoint {
+		if err := validate(); err != nil {
+			return err
+		}
+		return stopCheckpoint(ctx, store, sleep, proof)
 	}
 	wait, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()

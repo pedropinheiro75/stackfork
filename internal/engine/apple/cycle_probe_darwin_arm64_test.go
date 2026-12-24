@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -61,7 +62,8 @@ func buildCycleBundle(t *testing.T) string {
 
 func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
 	session := mode == "handoff-reads-session" || mode == "handoff-reads-session-recover" || mode == "foreground-session"
-	checkpoint := mode == "handoff-reads-checkpoint" || mode == "foreground-checkpoint"
+	cancelInstead := mode == "foreground-cancel"
+	checkpoint := cancelInstead || mode == "handoff-reads-checkpoint" || mode == "foreground-checkpoint"
 	renew := checkpoint || strings.HasPrefix(mode, "handoff-reads-renew") || mode == "foreground-renew"
 	readURL := renew || session || mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
 	handoffRecovery := mode == "handoff-reads-session-recover" || mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
@@ -498,8 +500,14 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			}
 			saved = after
 			refuse(receipt) // A checkpoint is not a lost-owner receipt.
-			reopen = "resume"
-			refuse(strings.Repeat("0", 64))
+			refuseBoth := func(code string) {
+				t.Helper()
+				reopen = "cancel-checkpoint"
+				refuse(code)
+				reopen = "resume"
+				refuse(code)
+			}
+			refuseBoth(strings.Repeat("0", 64))
 			// An active writer blocks even the correct receipt with an intact proof.
 			func() {
 				lock, err := recovery.OpenCommitted(journal)
@@ -507,13 +515,35 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Fatal(err)
 				}
 				defer lock.Close()
-				refuse(receipt)
+				refuseBoth(receipt)
 			}()
 			flipByte(t, disk)
-			refuse(receipt)
+			refuseBoth(receipt)
 			flipByte(t, disk)
 			if inspect() != saved {
 				t.Fatal("refusal changed checkpoint")
+			}
+			if cancelInstead {
+				// Cancellation should work even if another listener owns the port.
+				ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+				if err != nil {
+					t.Fatal(err)
+				}
+				reopen = "cancel-checkpoint"
+				out, runErr := recoverCmd(receipt).CombinedOutput()
+				if err := ln.Close(); err != nil || runErr != nil || string(out) != "stopped\n" {
+					t.Fatal("checkpoint cancellation", runErr, err)
+				}
+				checkRecord(generation-1, recovery.Stopped)
+				if _, err := os.Lstat(filepath.Join(journal, "checkpoint-proof")); !os.IsNotExist(err) {
+					t.Fatal("cancelled proof remains")
+				}
+				refuseBoth(receipt)
+				if inspect() != saved || p.current(f.root, base) != nil || ports.Listening(port) {
+					t.Fatal("cancellation changed checkpoint disk, preparation or listener")
+				}
+				t.Log("checkpoint cancelled with port occupied, disk unchanged, repeat and resume refused")
+				return
 			}
 			next = freshOwner(receipt, generation-1, "checkpoint-proof", write, read, next)
 		}
@@ -655,6 +685,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					return
 				}
 				loseSleepingOwner(t, cmd, disk, port, saved, receipt, refuse)
+				reopen = "cancel-checkpoint"
+				refuse(receipt) // A recovery receipt cannot cancel a checkpoint.
+				reopen = "recover"
 				checkRecord(3, recovery.Sleeping)
 				if inspect() != saved {
 					t.Fatal("changed after refusal")
