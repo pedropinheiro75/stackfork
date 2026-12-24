@@ -7,7 +7,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - After an interrupted sleep or wake, the dashboard checks the saved containers without waiting for the idle timer. Once it confirms the branch is running, you can use `stackfork exec` again. If you visit while Compose is still stopping the branch, the proxy can return 503. A new visit after the stop can wake the same containers.
 
-- If the dashboard loses its local wake listener, it now tries to restore branch URLs on the next watcher poll. Running branches get a full idle interval after the listener returns. If a route check fails, the interval restarts when the dashboard confirms the proxy is sending requests through it again. With the host proxy, this also covers branches the dashboard sees routed directly to the app before their first check.
+- If the dashboard loses its local wake listener, it now tries to restore branch URLs on the next watcher poll. Running branches get a full idle interval after the listener returns. If a route check fails, the interval restarts when the dashboard confirms the proxy is sending requests through it again. With the host proxy, this also covers branches the dashboard sees routed directly to the app before their first check or during a temporary `stackfork idle active` reservation.
 
 - After a crash, `list`, `open` and the dashboard hide wake links until the replacement dashboard registers its listener and the host proxy confirms the route. Restart the dashboard after upgrading to restore wake links.
 

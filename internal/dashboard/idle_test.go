@@ -595,14 +595,22 @@ func TestIdleAfterDirectRoute(t *testing.T) {
 // A direct host route can serve requests before that branch's first
 // idle probe. A sibling still using the gateway keeps its own clock.
 func TestIdleDirectSiblings(t *testing.T) {
+	t.Run("before threshold", func(t *testing.T) { checkDirectSiblings(t, false) })
+	t.Run("during lease", func(t *testing.T) { checkDirectSiblings(t, true) })
+}
+
+func checkDirectSiblings(t *testing.T, leased bool) {
 	base := t.TempDir()
 	s, err := New(base, t.TempDir(), "test", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	var restored atomic.Bool
+	var restored, protected atomic.Bool
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if protected.Load() && r.Host == "b.localhost" && r.Method == "HEAD" {
+			t.Error("probed a branch during its lease")
+		}
 		if !restored.Load() && r.Host != "c.localhost" {
 			if r.Method != "GET" {
 				t.Error("probed a known direct service", r.Host)
@@ -676,7 +684,17 @@ func TestIdleDirectSiblings(t *testing.T) {
 		}
 	}
 	a, b := g.traffic("sf-a"), g.traffic("sf-b")
-	b.last = time.Now()
+	lease := func(until time.Time) {
+		instance, err := state.Dir(base, "sf-b")
+		check(err)
+		check((state.Idle{Minutes: 1, Until: until.Unix()}).Save(instance))
+	}
+	if leased {
+		protected.Store(true)
+		lease(time.Now().Add(time.Hour))
+	} else {
+		b.last = time.Now()
+	}
 	tick()
 	if len(stops) != 1 || <-stops != "sf-c" {
 		t.Fatal("healthy route did not sleep independently")
@@ -694,10 +712,22 @@ func TestIdleDirectSiblings(t *testing.T) {
 	}
 
 	restored.Store(true)
-	publish("restored", routes)
+	// Another direct host must not trigger probes on a protected branch.
+	other := proxy.Route{Hostname: "other.localhost", Target: "127.0.0.1:22111"}
+	publish("restored", append(routes, other))
+	restoredAt := time.Now()
+	if leased {
+		tick()
+		if len(stops) != 0 {
+			t.Fatal("stopped a branch during its lease")
+		}
+		protected.Store(false)
+		// Simulate expiry without a request through the restored gateway.
+		lease(time.Now().Add(-time.Second))
+	}
 	start := time.Now()
 	tick()
-	if len(stops) != 0 || a.last.Before(start) || b.last.Before(start) {
+	if len(stops) != 0 || a.last.Before(restoredAt) || b.last.Before(start) {
 		t.Fatal("both branches need a new quiet interval on route return")
 	}
 	tick()
