@@ -44,10 +44,6 @@ func cmdCloneDBFromDump(stdout io.Writer, dumpArg, serviceFlag, databaseFlag str
 	} else if !fi.Mode().IsRegular() {
 		return 0, fmt.Errorf("--from-dump %q must be a regular file", dumpArg)
 	}
-	dumpPath, err := identity.ResolvePath(path)
-	if err != nil {
-		return 0, err
-	}
 
 	if err := requirePrepared(instanceDir); err != nil {
 		return 0, err
@@ -81,7 +77,7 @@ func cmdCloneDBFromDump(stdout io.Writer, dumpArg, serviceFlag, databaseFlag str
 	}
 	user := defaultDBUser(kind, svcRaw)
 
-	content, isCustom, cleanup, err := openDumpContent(dumpPath)
+	content, isCustom, cleanup, err := openDumpContent(path)
 	if err != nil {
 		return 0, err
 	}
@@ -228,14 +224,14 @@ func defaultDBUser(kind string, svcRaw map[string]interface{}) string {
 	return "root"
 }
 
-// openDumpContent opens the dump for streaming, transparently
-// decompressing .gz, and reports whether it's a Postgres custom-format
-// dump (pg_dump -Fc) by sniffing the magic header - not the file
-// extension, so a misnamed file is still handled correctly. The returned
-// reader is never written to a temp file; cleanup closes whatever was
-// opened.
+// openDumpContent checks for gzip before identifying the inner dump
+// format. It streams both passes without a temporary copy.
 func openDumpContent(path string) (content io.Reader, isCustom bool, cleanup func(), err error) {
-	f, err := os.Open(path)
+	resolved, err := identity.ResolvePath(path)
+	if err != nil {
+		return nil, false, func() {}, err
+	}
+	f, err := os.Open(resolved)
 	if err != nil {
 		return nil, false, func() {}, err
 	}
@@ -251,8 +247,14 @@ func openDumpContent(path string) (content io.Reader, isCustom bool, cleanup fun
 			cleanup()
 		}
 	}()
+	// Either name can require gzip even when the header is damaged.
+	// ReadAt leaves the stream at the start, including for short SQL.
+	var header [2]byte
+	if _, err := f.ReadAt(header[:], 0); err != nil && err != io.EOF {
+		return nil, false, cleanup, fmt.Errorf("reading dump header %q: %w", path, err)
+	}
 	var raw io.Reader = f
-	if strings.HasSuffix(strings.ToLower(path), ".gz") {
+	if header == [2]byte{0x1f, 0x8b} || strings.EqualFold(filepath.Ext(path), ".gz") || strings.EqualFold(filepath.Ext(resolved), ".gz") {
 		gz, err = gzip.NewReader(f)
 		if err != nil {
 			return nil, false, cleanup, fmt.Errorf("%s: not a valid gzip file: %w", path, err)

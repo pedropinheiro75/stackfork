@@ -39,12 +39,16 @@ func TestCloneDBDumpBeforeReset(t *testing.T) {
 		replace                  bool
 		wantErr, calls, restored string
 	}{
-		{"empty", ".sql", nil, "1", true, "dump", "", ""},
-		{"blank", ".sql", []byte(" \n\t\r"), "1", true, "dump", "", ""},
-		{"empty gzip", ".gz", compress(""), "1", true, "dump", "", ""},
-		{"checksum", ".gz", bad, "1", true, "dump", "", ""},
-		{"truncated", ".gz", bad[:len(bad)-8], "1", true, "dump", "", ""},
-		{"empty target", ".gz", bad, "0", false, "dump", "", ""},
+		{"empty", ".sql", nil, "1", true, "reading dump", "", ""},
+		{"blank", ".sql", []byte(" \n\t\r"), "1", true, "reading dump", "", ""},
+		{"empty gzip", ".gz", compress(""), "1", true, "reading dump", "", ""},
+		{"checksum", ".gz", bad, "1", true, "reading dump", "", ""},
+		{"truncated", ".gz", bad[:len(bad)-8], "1", true, "reading dump", "", ""},
+		{"unnamed checksum", "", bad, "1", true, "reading dump", "", ""},
+		{"unnamed empty", "", compress(""), "1", true, "reading dump", "", ""},
+		{"unnamed gzip", ".sql", compress(sql), "1", true, "", "reset psql", sql},
+		{"unnamed custom", "", compress(custom), "1", true, "", "reset pg_restore", custom},
+		{"empty target", ".gz", bad, "0", false, "reading dump", "", ""},
 		{"protected", ".sql", []byte(sql), "1", false, "not empty", "", ""},
 		{"plain", ".sql", []byte(sql), "1", true, "", "reset psql", sql},
 		{"short", ".sql", []byte("\\dt\n"), "0", false, "", "psql", "\\dt\n"},
@@ -159,6 +163,29 @@ func TestCloneDBFromDumpMissingFileRefuses(t *testing.T) {
 		"--from-dump", filepath.Join(t.TempDir(), "does-not-exist.sql"))
 	if code == 0 || stderr == "" {
 		t.Fatalf("expected a refusal for a missing dump file, got code=%d stderr=%s", code, stderr)
+	}
+}
+
+func TestOpenDumpContentGzipLink(t *testing.T) {
+	for _, names := range [][2]string{{"backup.sql.gz", "snapshot"}, {"backup", "snapshot.gz"}} {
+		t.Run(names[0], func(t *testing.T) {
+			dir := t.TempDir()
+			link, target := filepath.Join(dir, names[0]), filepath.Join(dir, names[1])
+			if err := os.WriteFile(target, []byte("damaged header"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			_, _, cleanup, err := openDumpContent(link)
+			if err == nil {
+				cleanup()
+				t.Fatal("accepted raw bytes under a gzip name")
+			}
+			if !strings.Contains(err.Error(), "gzip") {
+				t.Fatalf("unexpected refusal: %v", err)
+			}
+		})
 	}
 }
 
