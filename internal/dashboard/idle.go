@@ -258,6 +258,12 @@ func (g *idleGateway) ready(ctx context.Context, t *traffic, dir string, active 
 				return true
 			}
 			if active {
+				// A long stop and the visit's deadline can finish together.
+				// Do not start a wake for a visit that already timed out.
+				if ctx.Err() != nil {
+					t.mu.Unlock()
+					return false
+				}
 				f = g.begin(t, dir, lifecycle.IdleWake)
 			}
 		}
@@ -283,7 +289,12 @@ func (g *idleGateway) begin(t *traffic, dir string, action lifecycle.IdleAction)
 	last := t.last
 	go func() {
 		budget := 75 * time.Second
-		if action == lifecycle.IdleObserve {
+		switch action {
+		case lifecycle.IdleSleep:
+			// Bound the whole operation. The lifecycle applies a shorter
+			// deadline based on the exact services it is about to stop.
+			budget = 15 * time.Minute
+		case lifecycle.IdleObserve:
 			// Leave time for a waiting request to wake a partial stack.
 			budget = 10 * time.Second
 		}

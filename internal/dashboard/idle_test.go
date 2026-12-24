@@ -294,6 +294,60 @@ func TestIdleGatewayBudget(t *testing.T) {
 	})
 }
 
+func TestIdleLongStopDuringVisit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		p := state.Idle{Minutes: 1, Containers: []string{"web"}, Pending: true, PendingTarget: "exited"}
+		if err := p.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		var wakes atomic.Int32
+		g := &idleGateway{projects: new(sync.Map)}
+		g.transition = func(ctx context.Context, _ string, action lifecycle.IdleAction, _ time.Time) error {
+			if action == lifecycle.IdleWake {
+				wakes.Add(1)
+				return p.Awake(dir)
+			}
+			if limit, ok := ctx.Deadline(); !ok || time.Until(limit) != 15*time.Minute {
+				t.Error("missing outer sleep limit")
+			}
+			select {
+			case <-time.After(95 * time.Second):
+				p.Pending = false
+				return p.Save(dir)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		tr := g.traffic("sf-test")
+		start := time.Now()
+		tr.mu.Lock()
+		f := g.begin(tr, dir, lifecycle.IdleSleep)
+		tr.mu.Unlock()
+		// The visit has its own deadline. It cannot abort the stop or
+		// trigger a start once it has left.
+		if g.ready(t.Context(), tr, dir, true) || time.Since(start) != 90*time.Second {
+			t.Fatal("visit did not time out independently", time.Since(start))
+		}
+		<-f.done
+		if f.err != nil || time.Since(start) != 95*time.Second || wakes.Load() != 0 {
+			t.Fatal("stop interrupted or stale visit started a wake", f.err, wakes.Load())
+		}
+		expired, cancel := context.WithCancel(t.Context())
+		cancel()
+		if g.ready(expired, tr, dir, true) {
+			t.Fatal("accepted an expired visit")
+		}
+		synctest.Wait()
+		if wakes.Load() != 0 {
+			t.Fatal("expired visit started the branch")
+		}
+		if !g.ready(t.Context(), tr, dir, true) || wakes.Load() != 1 {
+			t.Fatal("new visit failed to wake the branch")
+		}
+	})
+}
+
 func TestIdleGatewayTakeover(t *testing.T) {
 	base := t.TempDir()
 	s := &Server{NewStateBase: base, LegacyStateBase: t.TempDir()}
