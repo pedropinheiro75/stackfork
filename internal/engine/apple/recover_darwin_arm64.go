@@ -41,6 +41,10 @@ func finalSleep() recovery.Record {
 // Only the two fixed identities and the verifier enter the receipt, never
 // a user-supplied path or any request token.
 func receipt(journal, manifestHash string, d *cycleDisk, valueHash string) (string, error) {
+	return boundReceipt(journal, manifestHash, d, valueHash, 3)
+}
+
+func boundReceipt(journal, manifestHash string, d *cycleDisk, valueHash string, generation uint64) (string, error) {
 	dir, err := os.Lstat(journal)
 	if err != nil || !dir.IsDir() {
 		return "", recovery.ErrInvalid
@@ -50,7 +54,11 @@ func receipt(journal, manifestHash string, d *cycleDisk, valueHash string) (stri
 		return "", recovery.ErrInvalid
 	}
 	j, f := dir.Sys().(*syscall.Stat_t), info.Sys().(*syscall.Stat_t)
-	binding := fmt.Sprintf("repeat-v1 sleep:3 volume:1 %s %d:%d %d:%d %d:%x %s",
+	protocol := "repeat-v1"
+	if generation != 3 {
+		protocol = "checkpoint-v1"
+	}
+	binding := fmt.Sprintf("%s sleep:%d volume:1 %s %d:%d %d:%d %d:%x %s", protocol, generation,
 		manifestHash, j.Dev, j.Ino, f.Dev, f.Ino, d.expected.Size, d.expected.SHA256, valueHash)
 	return digest([]byte(binding)), nil
 }
@@ -87,6 +95,10 @@ func (o *probeOwner) issueReceipt(journal, manifestHash string, sleep recovery.R
 // RecoverPrepared never provisions or repairs a volume. A trusted
 // preparation, the original receipt and exclusive access are all required.
 func RecoverPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string) (result error) {
+	return reopenPrepared(ctx, root, base, bundle, kernel, out, entry, false)
+}
+
+func reopenPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, checkpoint bool) (result error) {
 	if len(entry) != 65 || entry[64] != '\n' {
 		return recovery.ErrInvalid
 	}
@@ -101,6 +113,13 @@ func RecoverPrepared(ctx context.Context, root, base, bundle, kernel string, out
 	}
 	defer func() { result = errors.Join(result, store.Close()) }()
 	sleep := finalSleep()
+	if checkpoint {
+		saved, err := store.Load(sleep.Key)
+		if err != nil || !checkpointSleep(saved) {
+			return recovery.ErrStale
+		}
+		sleep = saved
+	}
 	current := func() error {
 		got, err := store.Load(sleep.Key)
 		if err != nil || got != sleep {
@@ -118,6 +137,11 @@ func RecoverPrepared(ctx context.Context, root, base, bundle, kernel string, out
 	d := &cycleDisk{
 		phase: probe.CycleAgain, repeat: true,
 		owner: sha256.Sum256([]byte(p.manifest.Project)), path: filepath.Join(journal, "volume.img"),
+	}
+	if checkpoint {
+		proof = filepath.Join(journal, "checkpoint-proof")
+		d.phase = probe.CycleContinue
+		d.next = sleep.Generation + 1
 	}
 	d.file, err = os.Lstat(d.path)
 	if err != nil || !d.file.Mode().IsRegular() || d.file.Size() != 32<<20 || d.file.Sys().(*syscall.Stat_t).Nlink != 1 {
@@ -140,7 +164,7 @@ func RecoverPrepared(ctx context.Context, root, base, bundle, kernel string, out
 		if err != nil || len(data) != 64 {
 			return recovery.ErrInvalid
 		}
-		code, err := receipt(journal, p.manifestHash, d, string(data))
+		code, err := boundReceipt(journal, p.manifestHash, d, string(data), sleep.Generation)
 		if err != nil || code != entry[:64] {
 			return recovery.ErrInvalid
 		}

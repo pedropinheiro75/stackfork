@@ -1,0 +1,70 @@
+//go:build enginevm
+
+package apple
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+)
+
+// The local operator selects a session count before provisioning. A read
+// request can finish early but cannot create or move this boundary.
+type trialCheckpoint struct {
+	generation uint64
+	manifest   string
+	code       string
+}
+
+func checkpointSleep(r recovery.Record) bool {
+	return r.Key == finalSleep().Key && r.Phase == recovery.Sleeping &&
+		r.Generation >= 4 && r.Generation <= uint64(^uint32(0))+2
+}
+
+// prepareRead has already inspected the detached disk and the checkout.
+// Keep the receipt private until the writer and listener have closed.
+func (o *probeOwner) saveCheckpoint(ctx context.Context, sleep recovery.Record, previous string) error {
+	c := o.checkpoint
+	if !checkpointSleep(sleep) || c.generation != sleep.Generation || len(previous) != 32 {
+		return recovery.ErrInvalid
+	}
+	got, err := o.store.Load(sleep.Key)
+	if err != nil || got != sleep {
+		return recovery.ErrStale
+	}
+	journal := filepath.Dir(o.disk.path)
+	hash := digest([]byte(previous))
+	code, err := boundReceipt(journal, c.manifest, o.disk, hash, sleep.Generation)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path := filepath.Join(journal, "checkpoint-proof")
+	proof, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = proof.WriteString(hash)
+	// A full verifier may already exist on error. Invalidate it through
+	// the open file even if the directory no longer allows removal.
+	if err = errors.Join(err, proof.Sync(), ctx.Err()); err != nil {
+		return errors.Join(err, proof.Truncate(0), proof.Sync(), proof.Close(), os.Remove(path))
+	}
+	if err := errors.Join(proof.Close(), ctx.Err()); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	c.code = code
+	return nil
+}
+
+// ResumePrepared consumes a detached checkpoint before arming one last
+// read. Only the fresh GET can start the new guest.
+func ResumePrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string) error {
+	return reopenPrepared(ctx, root, base, bundle, kernel, out, entry, true)
+}

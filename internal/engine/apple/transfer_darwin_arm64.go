@@ -16,6 +16,7 @@ var ErrHandoff = errors.New("invalid guest handoff")
 
 type cycleRequest struct {
 	handoff     string
+	checkpoint  *trialCheckpoint
 	rehearse    bool
 	repeat      bool
 	autoIdle    bool
@@ -24,27 +25,40 @@ type cycleRequest struct {
 }
 
 // HandoffOptions selects the optional second idle shutdown and the
-// lifetime of the read address. Neither option changes write admission.
+// lifetime of the read address. These choices leave write admission unchanged.
 type HandoffOptions struct {
-	Recoverable bool
-	ReadURL     bool
+	Recoverable     bool
+	ReadURL         bool
+	CheckpointAfter uint32
 }
 
 // HandoffPrepared consumes one synthetic application value from an
 // explicit caller. It never contacts Docker or mounts its volume.
 // A recoverable transfer offers a receipt after a second idle shutdown.
-func HandoffPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, opts HandoffOptions) error {
+func HandoffPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, opts HandoffOptions) (string, error) {
 	if entry == "" || len(entry) > 256 {
-		return ErrHandoff
+		return "", ErrHandoff
 	}
 	repeat := opts.Recoverable || opts.ReadURL
-	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{
+	var checkpoint trialCheckpoint
+	if n := opts.CheckpointAfter; n != 0 {
+		if n < 2 || !opts.ReadURL || opts.Recoverable {
+			return "", ErrHandoff
+		}
+		checkpoint.generation = uint64(n) + 2
+	}
+	err := runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{
+		checkpoint:  &checkpoint,
 		handoff:     entry,
 		repeat:      repeat,
 		autoIdle:    repeat,
 		recoverable: opts.Recoverable,
 		readURL:     opts.ReadURL,
 	})
+	if err != nil {
+		return "", err
+	}
+	return checkpoint.code, nil
 }
 
 // Match the canonical prefix from the checked preparation. No input

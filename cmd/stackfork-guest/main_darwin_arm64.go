@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -29,25 +30,35 @@ func main() {
 		kernel = dir
 		return nil
 	})
-	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle" || os.Args[1] == "repeat" || os.Args[1] == "handoff" || os.Args[1] == "rehearse-loss" || os.Args[1] == "recover")
+	probe := len(os.Args) > 1 && (os.Args[1] == "probe" || os.Args[1] == "cycle" || os.Args[1] == "repeat" || os.Args[1] == "handoff" || os.Args[1] == "rehearse-loss" || os.Args[1] == "recover" || os.Args[1] == "resume")
 	if probe {
 		var autoIdle, recoverable, readURL bool
+		var after uint32
+		var checkpoint string
 		if os.Args[1] == "repeat" || os.Args[1] == "handoff" {
 			check.BoolVar(&recoverable, "recoverable", false, "print a recovery receipt at the second sleep")
 		}
 		if os.Args[1] == "handoff" {
+			check.Func("checkpoint-after", "detach after this many renewed sessions", func(value string) error {
+				n, err := strconv.ParseUint(value, 10, 32)
+				if err != nil || n < 2 || after != 0 {
+					return flag.ErrHelp
+				}
+				after = uint32(n)
+				return nil
+			})
 			check.BoolVar(&readURL, "read-url", false, "keep one read URL across idle shutdowns")
 		}
 		if os.Args[1] == "repeat" {
 			check.BoolVar(&autoIdle, "auto-idle", false, "expire an unused warm read after a second")
 		}
-		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
+		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 || (after != 0 && (!readURL || recoverable)) {
 			if os.Args[1] == "repeat" {
 				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle] [-recoverable] -boot-inputs DIR ROOT STATE_DIR")
 			} else if os.Args[1] == "handoff" {
-				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] [-read-url] -boot-inputs DIR ROOT STATE_DIR")
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] [-read-url [-checkpoint-after N]] -boot-inputs DIR ROOT STATE_DIR")
 			} else {
-				fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|rehearse-loss|recover -boot-inputs DIR ROOT STATE_DIR")
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|rehearse-loss|recover|resume -boot-inputs DIR ROOT STATE_DIR")
 			}
 			os.Exit(2)
 		}
@@ -68,7 +79,7 @@ func main() {
 			}
 		case "rehearse-loss":
 			run, limit = apple.RehearseLoss, 45*time.Second
-		case "handoff", "recover":
+		case "handoff", "recover", "resume":
 			limit = 140 * time.Second
 			if recoverable || readURL {
 				// Allow for stdin, port reclaim and the full repeat cycle.
@@ -82,7 +93,11 @@ func main() {
 				if os.Args[1] == "recover" {
 					return apple.RecoverPrepared(ctx, root, base, bundle, kernel, out, entry)
 				}
-				return apple.HandoffPrepared(ctx, root, base, bundle, kernel, out, entry, apple.HandoffOptions{Recoverable: recoverable, ReadURL: readURL})
+				if os.Args[1] == "resume" {
+					return apple.ResumePrepared(ctx, root, base, bundle, kernel, out, entry)
+				}
+				checkpoint, err = apple.HandoffPrepared(ctx, root, base, bundle, kernel, out, entry, apple.HandoffOptions{Recoverable: recoverable, ReadURL: readURL, CheckpointAfter: after})
+				return err
 			}
 		}
 		ctx, cancel := context.WithTimeout(ctx, limit)
@@ -98,6 +113,12 @@ func main() {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "guest probe failed")
 			os.Exit(1)
+		}
+		if checkpoint != "" {
+			if _, err := fmt.Println("checkpoint", checkpoint); err != nil {
+				os.Exit(1)
+			}
+			return
 		}
 		fmt.Println("stopped")
 		return
@@ -138,7 +159,7 @@ func readEntry(ctx context.Context) (string, error) {
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-time.After(5 * time.Second):
-		// Both consumers reject an empty record before touching state.
+		// All consumers reject an empty record before touching state.
 		return "", nil
 	case entry := <-input:
 		return entry, nil

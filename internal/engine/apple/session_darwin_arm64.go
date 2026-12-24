@@ -39,7 +39,8 @@ func continuationChoice(req *http.Request, turn string) string {
 }
 
 func (r *probeReads) terminal() bool {
-	return r.generation > 3 && r.warm && !r.renew.Load()
+	// A resumed continuation has just the verifier and one fresh URL.
+	return r.warm && (r.previousHash != "" || r.generation > 3 && !r.renew.Load())
 }
 
 // Only the winner of the first shared GET can negotiate a v1 session.
