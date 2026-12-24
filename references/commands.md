@@ -227,7 +227,10 @@ run `proxy up` again. To return to Caddy, run `proxy down` and `proxy up --caddy
 
 After changing the entry service or port with `stackfork learn record entry`,
 run `stackfork proxy reload`. The dashboard refreshes the app port on the
-next visit, even if the Compose file is unchanged.
+next visit, even if the Compose file is unchanged. If the entry no longer
+resolves to a Compose HTTP service with a stable port, the CLI and
+dashboard hide the wake link. Restore the entry and reload the proxy,
+or use **Start** or `stackfork up` to start the branch manually.
 
 Keep the dashboard running for automatic wake. Restart it after upgrading
 so it can register its wake listener. After a crash, `list` and `open`
