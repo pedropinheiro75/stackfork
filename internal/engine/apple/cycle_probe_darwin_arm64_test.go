@@ -34,7 +34,7 @@ func checkForegroundCycle(t *testing.T) {
 	t.Run("read-admission", checkReadAdmission)
 	bundle := buildCycleBundle(t)
 	for _, mode := range []string{
-		"resume", "stop", "changed", "handoff", "handoff-recover", "handoff-reads", "handoff-reads-stop", "handoff-reads-recover", "loss", "loss-stop",
+		"resume", "stop", "changed", "handoff", "handoff-recover", "handoff-reads", "handoff-reads-session", "handoff-reads-session-recover", "handoff-reads-stop", "handoff-reads-recover", "loss", "loss-stop",
 		"repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed",
 		"repeat-idle", "repeat-active", "repeat-idle-stop", "repeat-recover", "repeat-manual", "repeat-failed-stop",
 	} {
@@ -58,8 +58,9 @@ func buildCycleBundle(t *testing.T) string {
 }
 
 func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
-	readURL := mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
-	handoffRecovery := mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
+	session := mode == "handoff-reads-session" || mode == "handoff-reads-session-recover" || mode == "foreground-session"
+	readURL := session || mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
+	handoffRecovery := mode == "handoff-reads-session-recover" || mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
 	limit := 3 * time.Minute
 	if handoffRecovery || readURL {
 		// Allow for refusal checks, the longer handoff and a possible second bind.
@@ -105,7 +106,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	}
 	failedStop := mode == "repeat-failed-stop"
 	recoverable := handoffRecovery || mode == "repeat-recover" || mode == "repeat-manual" || failedStop
-	skipWarm := recoverable || mode == "repeat-idle" || mode == "repeat-idle-stop"
+	skipWarm := recoverable && !session || mode == "repeat-idle" || mode == "repeat-idle-stop"
 	command := func() *exec.Cmd {
 		args := []string{invocation}
 		if readURL {
@@ -358,7 +359,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	}
 	var reads *trialReader
 	if readURL {
-		reads = &trialReader{url: prefix + next, value: value, transport: transport}
+		reads = &trialReader{session: session, url: prefix + next, value: value, transport: transport}
 		reads.wait(ctx, t, "first")
 		reads.rejectOther(ctx, t)
 		reads.refuse(ctx, t, 409, "", "warm")
@@ -437,7 +438,31 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				start = time.Now()
 				get(active, "warm")
 				warm = time.Since(start)
-				if reads != nil {
+				if session {
+					count := 9
+					if mode == "handoff-reads-session" {
+						count = 32
+					}
+					previous := "warm"
+					for n := 2; n < count; n++ {
+						label := fmt.Sprintf("warm-%d", n)
+						reads.wait(ctx, t, label)
+						reads.refuse(ctx, t, 409, "", previous)
+						reads.refuse(ctx, t, 409, "")
+						reads.read(ctx, t, label)
+						previous = label
+					}
+					if len(reads.seen) != count {
+						t.Fatal("missing session replies")
+					}
+					if count == 32 {
+						reads.wait(ctx, t, "busy")
+						reads.refuse(ctx, t, 503, "busy", previous)
+					} else {
+						reads.wait(ctx, t, "warm-9")
+					}
+					t.Logf("%d distinct replies on generation 3", count)
+				} else if reads != nil {
 					reads.wait(ctx, t, "busy")
 					reads.refuse(ctx, t, 503, "busy", "warm")
 				}
@@ -472,6 +497,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			} else {
 				reads.rejectOther(ctx, t)
 				reads.refuse(ctx, t, 409, "", "warm")
+				if session {
+					reads.refuse(ctx, t, 409, "")
+				}
 				reads.wait(ctx, t, "final")
 				t.Log("late warm GET left the final wake available")
 			}
@@ -612,7 +640,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if !scanner.Scan() || scanner.Text() != "warm" || !scanner.Scan() || scanner.Text() != "sleeping" {
 			t.Fatal("missing read events after final GET")
 		}
-		t.Log("HTTP alone selected all three reads after URL publication")
+		t.Log("HTTP selected all reads after URL publication")
 	}
 	if !scanner.Scan() || scanner.Text() != "stopped" || scanner.Scan() || scanner.Err() != nil {
 		t.Fatal("missing clean stop", scanner.Err())

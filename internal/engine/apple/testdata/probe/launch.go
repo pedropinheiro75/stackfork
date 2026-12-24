@@ -12,10 +12,11 @@ import (
 
 // The standalone owner starts directly from Stopped at generation 1.
 const (
-	CycleCreate = "cycle-create"
-	CycleRead   = "cycle-read"
-	CycleWarm   = "cycle-warm"
-	CycleAgain  = "cycle-again"
+	CycleCreate  = "cycle-create"
+	CycleRead    = "cycle-read"
+	CycleWarm    = "cycle-warm"
+	CycleSession = "cycle-session"
+	CycleAgain   = "cycle-again"
 )
 
 // ReadWake closes the write pipe before publishing any application slot.

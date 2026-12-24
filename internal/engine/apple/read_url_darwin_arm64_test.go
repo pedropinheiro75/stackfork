@@ -83,6 +83,7 @@ func checkReadAdmission(t *testing.T) {
 
 type trialReader struct {
 	url, value string
+	session    bool
 	transport  *http.Transport
 	seen       map[string]bool
 }
@@ -116,6 +117,9 @@ func (r *trialReader) request(ctx context.Context, t *testing.T, method, kind st
 	}
 	for _, turn := range turns {
 		req.Header.Add("Stackfork-Read", turn)
+	}
+	if r.session && method == "GET" && len(turns) == 1 && turns[0] == "first" {
+		req.Header.Set("Prefer", "stackfork-reads-v1")
 	}
 	switch kind {
 	case "host":
@@ -155,10 +159,14 @@ func (r *trialReader) wait(ctx context.Context, t *testing.T, want string) {
 			case want:
 				return
 			case "busy":
+			case "warm-9":
+				if !r.session || want != "final" {
+					t.Fatal("unexpected unused turn")
+				}
 			default:
 				t.Fatal("unexpected read offer while waiting for", want)
 			}
-		} else if want != "final" || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)) {
+		} else if want != "final" || !closedBetweenBoots(err) {
 			t.Fatal("status request failed", want, err)
 		}
 		select {
@@ -167,6 +175,13 @@ func (r *trialReader) wait(ctx context.Context, t *testing.T, want string) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// An EOF before the transport writes its HEAD can surface as an
+// unexported net/http error, even with connection reuse disabled.
+func closedBetweenBoots(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		err.Error() == "http: server closed idle connection"
 }
 
 func (r *trialReader) refuse(ctx context.Context, t *testing.T, code int, label string, turns ...string) {
@@ -193,6 +208,14 @@ func (r *trialReader) read(ctx context.Context, t *testing.T, want string) {
 	data := readTrialBody(t, res)
 	if res.Header.Get("Stackfork-Read") != want || len(res.Header.Values("Stackfork-Read")) != 1 {
 		t.Fatal("wrong turn, expected", want)
+	}
+	applied := res.Header.Values("Preference-Applied")
+	if r.session && want == "first" {
+		if len(applied) != 1 || applied[0] != "stackfork-reads-v1" {
+			t.Fatal("session not acknowledged")
+		}
+	} else if len(applied) != 0 {
+		t.Fatal("unexpected session acknowledgement")
 	}
 	parts := strings.Split(string(data), ":")
 	if res.StatusCode != 200 || len(parts) != 3 || parts[0] != "api" || parts[2] != r.value {

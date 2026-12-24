@@ -28,6 +28,7 @@ import (
 type trialBoot struct {
 	dir     string
 	disk    *cycleDisk
+	session bool
 	launch  probe.Launch
 	control control.Key
 	service relay.Key
@@ -85,7 +86,14 @@ func (b *trialBoot) pack(ctx context.Context, bundle, kernel string, start recov
 		if err := b.disk.attach(ctx, b.dir, start); err != nil {
 			return err
 		}
-		if err := write("phase", []byte(b.disk.phase), 0600); err != nil {
+		phase := b.disk.phase
+		if b.session {
+			if phase != probe.CycleWarm {
+				return recovery.ErrInvalid
+			}
+			phase = probe.CycleSession
+		}
+		if err := write("phase", []byte(phase), 0600); err != nil {
 			return err
 		}
 		if err := write("checkout", b.disk.owner[:], 0600); err != nil {

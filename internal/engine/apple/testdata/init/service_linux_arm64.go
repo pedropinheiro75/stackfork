@@ -34,6 +34,7 @@ type service struct {
 	restored      bool
 	readWake      bool
 	warm          bool
+	session       bool
 	destination   probe.Destination
 	first         *service
 	mode          byte
@@ -263,7 +264,7 @@ func (s *service) readSeries(ctx context.Context, link *relay.Link, route relay.
 	client := s.newSeriesClient(route, fd)
 	defer func() { err = errors.Join(err, client.close()) }()
 	turns := relay.SeriesLimit
-	if s.warm {
+	if s.warm && !s.session {
 		// Only the demand GET and one warm GET on this launch.
 		turns = 2
 	}
@@ -281,9 +282,9 @@ func (s *service) readSeries(ctx context.Context, link *relay.Link, route relay.
 		})
 		if err != nil {
 			// Shutdown closes the control link before cancelling ctx.
-			// A manual stop may leave the second read unused. Never
+			// Idle or stop may leave a warm turn unused. Never
 			// ignore a handler error or a peer cancelling a live turn.
-			if s.warm && i == 1 && !started && (errors.Is(err, io.ErrClosedPipe) ||
+			if s.warm && i >= 1 && !started && (errors.Is(err, io.ErrClosedPipe) ||
 				(ctx.Err() != nil && errors.Is(err, context.Canceled))) {
 				return nil
 			}
