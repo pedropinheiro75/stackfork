@@ -35,7 +35,7 @@ func main() {
 		command = os.Args[1]
 	}
 	switch command {
-	case "probe", "cycle", "repeat", "handoff", "rehearse-loss", "recover", "resume", "cancel-checkpoint":
+	case "probe", "cycle", "repeat", "handoff", "rehearse-loss", "recover", "resume", "verify-checkpoint", "cancel-checkpoint":
 		var autoIdle, recoverable, readURL bool
 		var after uint32
 		var checkpoint string
@@ -62,7 +62,7 @@ func main() {
 			} else if command == "handoff" {
 				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] [-read-url [-checkpoint-after N]] -boot-inputs DIR ROOT STATE_DIR")
 			} else {
-				fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|rehearse-loss|recover|resume|cancel-checkpoint -boot-inputs DIR ROOT STATE_DIR")
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest probe|cycle|rehearse-loss|recover|resume|verify-checkpoint|cancel-checkpoint -boot-inputs DIR ROOT STATE_DIR")
 			}
 			os.Exit(2)
 		}
@@ -83,7 +83,7 @@ func main() {
 			}
 		case "rehearse-loss":
 			run, limit = apple.RehearseLoss, 45*time.Second
-		case "handoff", "recover", "resume", "cancel-checkpoint":
+		case "handoff", "recover", "resume", "verify-checkpoint", "cancel-checkpoint":
 			limit = 140 * time.Second
 			if recoverable || readURL {
 				// Allow for stdin, port reclaim and the full repeat cycle.
@@ -96,6 +96,9 @@ func main() {
 				}
 				if command == "recover" {
 					return apple.RecoverPrepared(ctx, root, base, bundle, kernel, out, entry)
+				}
+				if command == "verify-checkpoint" {
+					return apple.VerifyCheckpoint(ctx, root, base, bundle, kernel, entry)
 				}
 				if command == "cancel-checkpoint" {
 					return apple.CancelCheckpoint(ctx, root, base, bundle, kernel, entry)
@@ -120,6 +123,12 @@ func main() {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "guest probe failed")
 			os.Exit(1)
+		}
+		if command == "verify-checkpoint" {
+			if _, err := fmt.Println("checkpoint verified"); err != nil {
+				os.Exit(1)
+			}
+			return
 		}
 		if checkpoint != "" {
 			if _, err := fmt.Println("checkpoint", checkpoint); err != nil {

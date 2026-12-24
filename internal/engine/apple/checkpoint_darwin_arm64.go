@@ -69,6 +69,12 @@ func ResumePrepared(ctx context.Context, root, base, bundle, kernel string, out 
 	return reopenPrepared(ctx, root, base, bundle, kernel, out, entry, resumeCheckpoint)
 }
 
+// VerifyCheckpoint checks the receipt under the journal lock. It leaves
+// the checkpoint intact and makes no claim about the service port.
+func VerifyCheckpoint(ctx context.Context, root, base, bundle, kernel, entry string) error {
+	return reopenPrepared(ctx, root, base, bundle, kernel, io.Discard, entry, verifyCheckpoint)
+}
+
 // CancelCheckpoint retires an unused receipt without claiming the service
 // port or booting the guest. The detached disk stays in place.
 func CancelCheckpoint(ctx context.Context, root, base, bundle, kernel, entry string) error {

@@ -500,14 +500,32 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			}
 			saved = after
 			refuse(receipt) // A checkpoint is not a lost-owner receipt.
-			refuseBoth := func(code string) {
+			verify := func() {
 				t.Helper()
+				reopen = "verify-checkpoint"
+				c := recoverCmd(receipt)
+				var diagnostic bytes.Buffer
+				c.Stderr = &diagnostic
+				out, err := c.Output()
+				if err != nil || diagnostic.Len() != 0 || string(out) != "checkpoint verified\n" {
+					t.Fatal("verify retained checkpoint", err)
+				}
+				checkRecord(generation-1, recovery.Sleeping)
+				if inspect() != saved || p.current(f.root, base) != nil {
+					t.Fatal("verification changed disk or preparation")
+				}
+			}
+			verify()
+			refuseCheckpoint := func(code string) {
+				t.Helper()
+				reopen = "verify-checkpoint"
+				refuse(code)
 				reopen = "cancel-checkpoint"
 				refuse(code)
 				reopen = "resume"
 				refuse(code)
 			}
-			refuseBoth(strings.Repeat("0", 64))
+			refuseCheckpoint(strings.Repeat("0", 64))
 			// An active writer blocks even the correct receipt with an intact proof.
 			func() {
 				lock, err := recovery.OpenCommitted(journal)
@@ -515,20 +533,49 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Fatal(err)
 				}
 				defer lock.Close()
-				refuseBoth(receipt)
+				refuseCheckpoint(receipt)
 			}()
 			flipByte(t, disk)
-			refuseBoth(receipt)
+			refuseCheckpoint(receipt)
 			flipByte(t, disk)
 			if inspect() != saved {
 				t.Fatal("refusal changed checkpoint")
 			}
+			source := filepath.Join(f.root, "compose.yaml")
+			flipByte(t, source)
+			reopen = "verify-checkpoint"
+			refuse(receipt)
+			flipByte(t, source)
+
+			// A listener blocks resume. Verification must still work and
+			// must not even connect to the listener to check the port.
+			ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			reopen = "resume"
+			refuse(receipt)
+			if err := ln.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := ln.Accept()
+			if err != nil {
+				t.Fatal("expected resume to check the port", err)
+			}
+			conn.Close()
+			verify()
+			if err := ln.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			if conn, err := ln.Accept(); err == nil {
+				conn.Close()
+				t.Fatal("verification contacted the listener")
+			} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal(err)
+			}
+			t.Log("verified retained checkpoint after refused resume without contacting the listener")
 			if cancelInstead {
-				// Cancellation should work even if another listener owns the port.
-				ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
-				if err != nil {
-					t.Fatal(err)
-				}
 				reopen = "cancel-checkpoint"
 				out, runErr := recoverCmd(receipt).CombinedOutput()
 				if err := ln.Close(); err != nil || runErr != nil || string(out) != "stopped\n" {
@@ -538,13 +585,17 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				if _, err := os.Lstat(filepath.Join(journal, "checkpoint-proof")); !os.IsNotExist(err) {
 					t.Fatal("cancelled proof remains")
 				}
-				refuseBoth(receipt)
+				refuseCheckpoint(receipt)
 				if inspect() != saved || p.current(f.root, base) != nil || ports.Listening(port) {
 					t.Fatal("cancellation changed checkpoint disk, preparation or listener")
 				}
 				t.Log("checkpoint cancelled with port occupied, disk unchanged, repeat and resume refused")
 				return
 			}
+			if err := ln.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopen = "resume"
 			next = freshOwner(receipt, generation-1, "checkpoint-proof", write, read, next)
 		}
 	} else if repeat {
@@ -775,6 +826,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	}
 	checkRecord(generation, recovery.Stopped)
 	if recoverable || checkpoint {
+		refuse(receipt)
+		reopen = "verify-checkpoint"
 		refuse(receipt)
 	}
 	final := inspect()
