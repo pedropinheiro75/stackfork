@@ -363,6 +363,12 @@ background checks slow to once a minute. A stalled operation can outlast
 the window. Check the services and start the branch manually if the
 result is uncertain or the containers have changed.
 
+If the dashboard quits during an automatic stop, **Start**, `stackfork up`,
+`start` and `restart` can ask you to try again. Wait for all the saved
+containers to exit or for the stop window to end. If Stackfork cannot
+verify the original stop window, it allows 15 minutes from the last
+record update before a manual start. You can still use Stop or `down`.
+
 If wake fails or takes too long, the proxy returns 503. Retry after five seconds.
 If the checkout, inputs or containers changed, check the branch and use **Start manually**.
 Wake never builds, seeds, runs host steps or prompts for credentials.

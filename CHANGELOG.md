@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- After a dashboard interruption, Start now checks whether an earlier automatic stop can still shut down the branch. If so, it asks you to retry after shutdown. Previously Start could report success just before the services exited.
+
 - If the app entry is a probe such as `/health` or `/metrics`, the dashboard and CLI no longer offer it as a wake link. Use **Start** or `stackfork up` to start the branch manually.
 
 - During a partial sleep or wake, the dashboard card offers Wake or Start even if the web service is already running. The project page uses the wake URL for Open App and shows Logs if the URL is unavailable.

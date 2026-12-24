@@ -162,6 +162,12 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 		return 0, err
 	}
 
+	if action == "up" || action == "start" || action == "restart" {
+		if err := checkManualStart(instanceDir, info); err != nil {
+			return 0, err
+		}
+	}
+
 	var secretEnv map[string]string // for the one docker compose child (design D9)
 	var resolved SecretValues       // what this call resolved itself, for redacting run output
 	if action == "up" || action == "apply" || action == "run" || action == "start" {

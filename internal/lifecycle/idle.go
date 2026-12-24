@@ -193,6 +193,43 @@ func idleStopWindow(dir string, selected map[string]string) time.Duration {
 	return max(idleTimeout, window)
 }
 
+// A successful manual start clears the reservation. An orphaned Compose
+// stop can still undo that start, even with every service healthy now.
+func checkManualStart(dir string, m *state.Manifest) error {
+	p, err := state.ReadIdle(dir)
+	if err != nil || !p.Pending || p.PendingTarget == "running" {
+		return nil
+	}
+	fi, err := os.Stat(filepath.Join(dir, "idle.json"))
+	if err != nil {
+		return err
+	}
+	window := idleStopWindow(dir, p.Services)
+	if window == 0 || p.Snapshot != m.ConfigSHA256 {
+		// Without the original selection, allow the dashboard's full
+		// operation budget before a manual override.
+		window = 15 * time.Minute
+	}
+	if time.Since(fi.ModTime()) >= window {
+		return nil
+	}
+
+	// Older reservations have only IDs. Compare the complete sorted
+	// set even when Compose reports no running service.
+	rows, _ := instancePsRows(m.Project, m.Root, dir)
+	var exited []string
+	for _, row := range rows {
+		if row.State == "exited" && row.ID != "" {
+			exited = append(exited, row.ID)
+		}
+	}
+	slices.Sort(exited)
+	if len(exited) == len(rows) && slices.Equal(exited, p.Containers) {
+		return nil
+	}
+	return fmt.Errorf("%w after auto sleep. Wait for shutdown to finish, then try again", ErrIdleStopping)
+}
+
 // IdleTransition holds both locks through the Compose operation. The same
 // validation applies on both sides, including after a dashboard restart.
 func IdleTransition(parent context.Context, dir string, action IdleAction, last time.Time) error {
