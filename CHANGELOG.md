@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- After changing the app entry for a branch with automatic sleep, `stackfork proxy reload` now sends new visits to the selected service without a dashboard restart.
+
 - After a dashboard interruption, Start now checks whether an earlier automatic stop can still shut down the branch. If so, it asks you to retry after shutdown. Previously Start could report success just before the services exited.
 
 - If the app entry is a probe such as `/health` or `/metrics`, the dashboard and CLI no longer offer it as a wake link. Use **Start** or `stackfork up` to start the branch manually.

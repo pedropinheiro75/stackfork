@@ -45,6 +45,7 @@ type traffic struct {
 	observeDelay time.Duration
 	flight       *transition
 	hash         string
+	revision     string
 	port         int
 }
 
@@ -217,9 +218,12 @@ func (g *idleGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			t.mu.Unlock()
 		}()
 	}
-	if t.hash != m.ConfigSHA256 || t.port == 0 {
+	// A recorded entry can change without a new Compose snapshot.
+	revision := proxy.RouteRevision(g.s.NewStateBase)
+	if t.hash != m.ConfigSHA256 || t.port == 0 || revision == "" || t.revision != revision {
 		t.port, err = lifecycle.IdlePort(dir, m)
 		t.hash = m.ConfigSHA256
+		t.revision = revision
 	}
 	port := t.port
 	t.mu.Unlock()
