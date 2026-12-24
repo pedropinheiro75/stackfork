@@ -77,6 +77,9 @@ again after binding. A changed input aborts the launch. No write is retried.
 - `foreground-checkpoint` lets the owner exit after three sessions.
   A new owner must read the original value on a fresh URL before
   the test returns to Docker.
+- `foreground-cancel` cancels the checkpoint while a test listener
+  holds the service port. It checks the stopped record, unchanged
+  disk and refusal of both commands on replay before returning to Docker.
 - `foreground-session` requests extra reads. It checks nine distinct
   replies on the first wake and the same sample on the next wake.
 - `foreground-recover` uses `handoff -recoverable`. After the second
@@ -588,6 +591,32 @@ checkout or disk, an active owner or an old receipt prevents resume.
 Use this only with private, trusted state on the same Mac. This does
 not cover power loss or a remount. Returning to Docker is a separate
 manual operation on the original Docker volume.
+
+### Cancel a checkpoint before returning to Docker
+
+If you want to return to Docker without the last guest read, cancel the
+unused checkpoint **before** changing the preparation. Preparing Docker
+blocks resume while that configuration is current. Restoring the exact
+guest preparation can make an unused receipt work again.
+
+With the original trial build and the same private variables, run this
+instead of `resume` in step 3.
+
+```bash
+printf '%s\n' "$checkpoint" |
+  "$bundle/stackfork-guest" cancel-checkpoint -boot-inputs "$inputs" "$root" "$state"
+```
+
+Require exit status zero and only `stopped` on stdout. The command
+requires the same receipt, checkout, boot files and detached disk as
+`resume`. It saves a stop for that generation and removes the verifier.
+It leaves the disk intact and never binds the port, starts a VM or
+calls Docker. Both commands now refuse the receipt. Return to Docker
+manually using its original volume.
+
+If the command fails, the stop may already be saved even if the verifier
+remains. Do not assume the checkpoint is still usable. Discard the
+disposable trial after a storage failure.
 
 ## Prepared checkouts
 

@@ -128,4 +128,71 @@ func checkCheckpoint(t *testing.T) {
 	if !reads.terminal() {
 		t.Fatal("resumed read can renew")
 	}
+
+	requireIntact := func() {
+		t.Helper()
+		if got, err := store.Load(sleep.Key); err != nil || got != sleep {
+			t.Fatal("changed sleeping record", got, err)
+		}
+		if b, err := os.ReadFile(proof); err != nil || string(b) != hash {
+			t.Fatal("lost proof before commit", err)
+		}
+	}
+	if err := stopCheckpoint(stopped, store, sleep, proof); !errors.Is(err, context.Canceled) {
+		t.Fatal("ignored cancelled stop", err)
+	}
+	requireIntact()
+	if err := stopCheckpoint(t.Context(), store, future, proof); !errors.Is(err, recovery.ErrStale) {
+		t.Fatal("accepted stale stop", err)
+	}
+	requireIntact()
+	pending := filepath.Join(dir, "pending")
+	if err := os.Mkdir(pending, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopCheckpoint(t.Context(), store, sleep, proof); !errors.Is(err, os.ErrExist) {
+		t.Fatal("lost save error", err)
+	}
+	requireIntact()
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate losing the proof path after validation. The durable
+	// stop must still win even if the verifier reappears.
+	if err := stopCheckpoint(t.Context(), store, sleep, proof+".missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("lost removal error", err)
+	}
+	want := sleep
+	want.Phase = recovery.Stopped
+	if got, err := store.Load(sleep.Key); err != nil || got != want || checkpointSleep(got) {
+		t.Fatal("removal failure lost stop", got, err)
+	}
+
+	// A later checkpoint must lose its verifier on a successful stop.
+	if err := os.Remove(proof); err != nil {
+		t.Fatal(err)
+	}
+	starting, err := store.Update(want, recovery.Starting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleep, err = store.Update(starting, recovery.Sleeping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.generation = sleep.Generation
+	if err := o.saveCheckpoint(t.Context(), sleep, value); err != nil {
+		t.Fatal(err)
+	}
+	requireIntact()
+	if err := stopCheckpoint(t.Context(), store, sleep, proof); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(proof); !os.IsNotExist(err) {
+		t.Fatal("cancelled proof still exists", err)
+	}
+	want.Generation = sleep.Generation
+	if got, err := store.Load(sleep.Key); err != nil || got != want {
+		t.Fatal("unexpected stop record", got, err)
+	}
 }
