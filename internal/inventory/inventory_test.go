@@ -921,4 +921,36 @@ func TestWakeURLMatchesReload(t *testing.T) {
 			assert(t, info, pending, false)
 		})
 	}
+	t.Run("partial recovery", func(t *testing.T) {
+		writeInstance(t, base, project, root, "main", []string{"web", "db"}, m.Ports, map[string][]int{"web": {8080}})
+		check(t, state.WritePrivate(path, m))
+		t.Setenv("DOCKER_FAKE_PS", psLine(t, project, "web", "exited", "Exited (0)", "")+"\n"+
+			psLine(t, project, "db", "running", "Up", "")+"\n")
+		waiting := state.Idle{Minutes: 1, Pending: true, Containers: []string{"app-id", "db-id"}}
+		verify := func(p state.Idle, want string) {
+			t.Helper()
+			check(t, p.Save(dir))
+			inv, err := Collect(opts)
+			check(t, err)
+			if len(inv.Instances) != 1 || !inv.Docker.Reachable || inv.Docker.Deferred {
+				t.Fatal("partial recovery needs a live inventory")
+			}
+			item := inv.Instances[0]
+			if item.State != StatePartial || item.IdlePending != p.Pending || item.Sleeping || item.WakeURL != want {
+				t.Fatalf("partial recovery: state %q pending %t sleeping %t URL %q, want %q", item.State, item.IdlePending, item.Sleeping, item.WakeURL, want)
+			}
+		}
+		verify(state.Idle{Minutes: 1}, "")
+		configure(proxy.DefaultPort, "partial", route)
+		verify(waiting, "") // No acknowledgement for the new generation yet.
+		check(t, state.WritePrivate(ackPath, "partial"))
+		for _, target := range []string{"running", "exited", ""} {
+			waiting.PendingTarget = target
+			verify(waiting, knowledge.ProxyURL(m.Hostname, false, proxy.DefaultPort))
+		}
+		stopped := *m
+		stopped.Stopped = true
+		check(t, state.WritePrivate(path, &stopped))
+		verify(waiting, "")
+	})
 }

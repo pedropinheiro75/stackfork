@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
 
@@ -156,5 +157,41 @@ func TestOpenRefusesStoppedInstance(t *testing.T) {
 	_, stderr, code := runCLI(t, append(append([]string{}, flags...), "--root", main, "--instance", instance, "open", "--print")...)
 	if code == 0 || !strings.Contains(stderr, "not running") {
 		t.Fatalf("expected a not-running refusal, got code=%d %q", code, stderr)
+	}
+}
+
+func TestOpenPendingPartial(t *testing.T) {
+	main, _, instance, flags, _ := worktreeFixture(t)
+	dir := filepath.Join(flags[1], instance)
+	manifest := filepath.Join(dir, "manifest.json")
+	m, err := state.ReadManifest(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.WantRunning = true
+	if err := state.WritePrivate(manifest, m); err != nil {
+		t.Fatal(err)
+	}
+	p := state.Idle{Minutes: 1, Pending: true, Containers: []string{"web-id", "db-id"}}
+	if err := p.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	// Even a live web port bypasses recovery of the missing dependency.
+	labels := "io.stackfork.root=/whatever,com.docker.compose.project=" + instance + ",com.docker.compose.service="
+	t.Setenv("DOCKER_FAKE_PS", `{"Labels":"`+labels+`web","State":"running","Ports":"127.0.0.1:54321->8080/tcp"}`+"\n"+
+		`{"Labels":"`+labels+`db","State":"exited"}`+"\n")
+	base := append(append([]string{}, flags...), "--root", main, "--instance", instance, "open")
+	if out, stderr, code := runCLI(t, append(base, "--print")...); code == 0 || out != "" || !strings.Contains(stderr, "wake URL") {
+		t.Fatalf("open without a gateway: code=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	named, stderr, code := runCLI(t, append(base, "web", "--print")...)
+	if code != 0 || !strings.Contains(named, ":54321") {
+		t.Fatalf("explicit service lost its URL: %d %q %s", code, named, stderr)
+	}
+	if err := p.Awake(dir); err != nil {
+		t.Fatal(err)
+	}
+	if out, stderr, code := runCLI(t, append(base, "--print")...); code != 0 || out != named {
+		t.Fatalf("ordinary partial branch: %d %q %s", code, out, stderr)
 	}
 }
