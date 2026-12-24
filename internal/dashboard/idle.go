@@ -34,22 +34,23 @@ type idleGateway struct {
 	exited     chan struct{}
 	started    time.Time
 	probe      string
-	transition func(context.Context, string, bool, time.Time) error
+	transition func(context.Context, string, lifecycle.IdleAction, time.Time) error
 }
 
 type traffic struct {
-	mu        sync.Mutex
-	active    int
-	last      time.Time
-	routeLost bool
-	flight    *transition
-	hash      string
-	port      int
+	mu           sync.Mutex
+	active       int
+	last         time.Time
+	routeLost    bool
+	observeDelay time.Duration
+	flight       *transition
+	hash         string
+	port         int
 }
 
 type idleFailure struct {
-	at   time.Time
-	wake bool
+	at     time.Time
+	action lifecycle.IdleAction
 }
 
 // Keep Docker output out of the card. A manual change to the manifest
@@ -63,7 +64,13 @@ func (s *Server) idleWarning(in *inventory.Instance) string {
 	if in.Used.After(failure.at) {
 		return ""
 	}
-	if failure.wake {
+	if failure.action == lifecycle.IdleObserve {
+		if !in.IdlePending {
+			return ""
+		}
+		return "Could not confirm the service state. Check the services or start the branch manually."
+	}
+	if failure.action == lifecycle.IdleWake {
 		if !in.Sleeping && !in.IdlePending {
 			return ""
 		}
@@ -209,6 +216,7 @@ func (g *idleGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			t.mu.Lock()
 			t.active--
+			t.observeDelay = 0
 			t.last = time.Now()
 			t.mu.Unlock()
 		}()
@@ -250,7 +258,7 @@ func (g *idleGateway) ready(ctx context.Context, t *traffic, dir string, active 
 				return true
 			}
 			if active {
-				f = g.begin(t, dir, true)
+				f = g.begin(t, dir, lifecycle.IdleWake)
 			}
 		}
 		t.mu.Unlock()
@@ -269,42 +277,70 @@ func (g *idleGateway) ready(ctx context.Context, t *traffic, dir string, active 
 }
 
 // begin runs with t.mu held. Neither Docker nor a slow client holds the mutex.
-func (g *idleGateway) begin(t *traffic, dir string, wake bool) *transition {
-	f := &transition{done: make(chan struct{}), waking: wake}
+func (g *idleGateway) begin(t *traffic, dir string, action lifecycle.IdleAction) *transition {
+	f := &transition{done: make(chan struct{}), waking: action == lifecycle.IdleWake}
 	t.flight = f
 	last := t.last
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+		budget := 75 * time.Second
+		if action == lifecycle.IdleObserve {
+			// Leave time for a waiting request to wake a partial stack.
+			budget = 10 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
 		defer cancel()
 		started := time.Now()
-		f.err = g.transition(ctx, dir, wake, last)
-		if g.s != nil && !errors.Is(f.err, state.ErrLocked) && !errors.Is(f.err, runs.ErrBusy) {
-			project := filepath.Base(dir)
-			switch {
-			case f.err != nil:
-				g.s.idleFailures.Store(project, idleFailure{at: started, wake: wake})
-			case wake:
-				g.s.idleFailures.Delete(project)
-			default:
-				// A skipped sleep also returns nil. Clear the warning
-				// only after the stop was confirmed.
-				if p, err := state.ReadIdle(dir); err == nil && p.Sleeping() {
-					g.s.idleFailures.Delete(project)
-				}
-			}
+		f.err = g.transition(ctx, dir, action, last)
+		busy := errors.Is(f.err, state.ErrLocked) || errors.Is(f.err, runs.ErrBusy)
+		if g.s != nil && !busy {
+			g.recordIdleResult(dir, action, started, f.err)
 		}
-		if f.err != nil {
-			log.Printf("idle %s (wake=%t): %v", filepath.Base(dir), wake, f.err)
+		if f.err != nil && !busy {
+			log.Printf("idle %s (%s): %v", filepath.Base(dir), action, f.err)
 		}
 		t.mu.Lock()
 		t.flight = nil
-		if f.err != nil || wake {
+		if action == lifecycle.IdleObserve && f.err != nil && !busy {
+			t.observeDelay = min(time.Minute, max(10*time.Second, 2*t.observeDelay))
+		} else {
+			t.observeDelay = 0
+		}
+		if f.err != nil || action != lifecycle.IdleSleep {
 			t.last = time.Now()
 		}
 		close(f.done)
 		t.mu.Unlock()
 	}()
 	return f
+}
+
+func (g *idleGateway) recordIdleResult(dir string, action lifecycle.IdleAction, started time.Time, result error) {
+	project := filepath.Base(dir)
+	failures := &g.s.idleFailures
+	if action == lifecycle.IdleObserve {
+		p, err := state.ReadIdle(dir)
+		if err != nil {
+			return
+		}
+		// Confirming sleep after a failed wake does not repair the wake.
+		if old, ok := failures.Load(project); ok && old.(idleFailure).action == lifecycle.IdleWake && p.Reserved() {
+			return
+		}
+		if result == nil && p.Pending {
+			return
+		}
+	}
+	if result != nil {
+		failures.Store(project, idleFailure{at: started, action: action})
+		return
+	}
+	if action == lifecycle.IdleSleep {
+		// A skipped sleep also returns nil.
+		if p, err := state.ReadIdle(dir); err != nil || !p.Sleeping() {
+			return
+		}
+	}
+	failures.Delete(project)
 }
 
 // The host proxy can serve several apps directly during the same outage.
@@ -340,6 +376,16 @@ func (g *idleGateway) tick() {
 			continue
 		}
 		t.mu.Lock()
+		if p.Pending {
+			// Check a previous operation without waiting for a quiet
+			// interval or sending a request through the app route.
+			if t.active == 0 && t.flight == nil && time.Since(t.last) >= t.observeDelay {
+				g.begin(t, dir, lifecycle.IdleObserve)
+			}
+			t.mu.Unlock()
+			continue
+		}
+		t.observeDelay = 0
 		// The proxy can serve the app directly while registration is
 		// down. Only count quiet time observed by this listener.
 		if t.last.Before(g.started) {
@@ -376,7 +422,7 @@ func (g *idleGateway) tick() {
 			t.routeLost = false
 			t.last = time.Now()
 		case t.active == 0 && t.flight == nil && time.Since(t.last) >= quiet:
-			g.begin(t, dir, false)
+			g.begin(t, dir, lifecycle.IdleSleep)
 		}
 		t.mu.Unlock()
 	}

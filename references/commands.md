@@ -321,7 +321,20 @@ Stackfork protects pending branches from `prune --stopped`, including
 sleep records from older versions that still need confirmation.
 
 A pending sleep or wake keeps Docker checks active. After an interruption,
-Stackfork rechecks the saved containers before marking the branch asleep.
+the dashboard checks the saved containers on its next poll once the branch
+is free. This check never starts or stops a service. It confirms sleep when
+all containers have exited. It confirms wake when all are running, their
+health checks pass and the entry port still matches. A confirmed wake
+starts a fresh idle interval.
+
+Compose can still be working after the dashboard quits. If the containers
+show the opposite of the requested state, or an older record lacks the
+requested state, the dashboard waits at least 75 seconds from the last
+record update before accepting that result. An unusually long stop can
+outlast this window. Check the services and start the branch manually if
+the result is uncertain. Repeated failed checks slow to once a minute.
+Visiting the URL does not wait for the next check.
+
 If only some services stopped, visit the URL to retry wake. If containers
 are missing or have changed, start the branch manually.
 

@@ -59,7 +59,7 @@ func TestIdleWakeChecksContainerAndIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DOCKER_FAKE_STATUS", `{"ID":"different","Service":"web","State":"exited"}`)
-	if err := lifecycle.IdleTransition(t.Context(), dir, true, time.Time{}); err == nil || !strings.Contains(err.Error(), "containers changed") {
+	if err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, time.Time{}); err == nil || !strings.Contains(err.Error(), "containers changed") {
 		t.Fatalf("replacement: %v", err)
 	}
 	if _, stderr, code := runCLI(t, append(flags, "--instance", project, "down")...); code != 0 {
@@ -69,7 +69,7 @@ func TestIdleWakeChecksContainerAndIntent(t *testing.T) {
 	if err != nil || after.Sleeping() || after.Minutes != 30 {
 		t.Fatalf("stop discarded policy or kept sleep intent: %+v, %v", after, err)
 	}
-	if err := lifecycle.IdleTransition(t.Context(), dir, true, time.Time{}); err == nil {
+	if err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, time.Time{}); err == nil {
 		t.Fatal("woke a stopped environment")
 	}
 	if strings.Contains(readLog(t, log), " start --wait") {
@@ -135,9 +135,10 @@ func testIdleRefusal(t *testing.T, reason string, change func(map[string]any)) {
 	if err := os.Truncate(log, 0); err != nil {
 		t.Fatal(err)
 	}
-	for _, wake := range []bool{false, true} {
+	for _, action := range []lifecycle.IdleAction{lifecycle.IdleSleep, lifecycle.IdleWake, lifecycle.IdleObserve} {
 		p := state.Idle{Minutes: 1}
-		if wake {
+		if action != lifecycle.IdleSleep {
+			p.Pending = action == lifecycle.IdleObserve
 			p.Snapshot = m.ConfigSHA256
 			p.Containers = []string{"original"}
 		}
@@ -150,8 +151,8 @@ func testIdleRefusal(t *testing.T, reason string, change func(map[string]any)) {
 				t.Fatal(err)
 			}
 		}
-		if err := lifecycle.IdleTransition(t.Context(), dir, wake, old); err == nil || !strings.Contains(err.Error(), reason) {
-			t.Fatalf("wake=%v: %v", wake, err)
+		if err := lifecycle.IdleTransition(t.Context(), dir, action, old); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("action=%v: %v", action, err)
 		}
 		if got, err := state.ReadIdle(dir); err != nil || !reflect.DeepEqual(p, got) {
 			t.Fatal("changed idle intent", err)

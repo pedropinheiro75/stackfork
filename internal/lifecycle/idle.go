@@ -114,9 +114,29 @@ func IdlePort(dir string, m *state.Manifest) (int, error) {
 	return 0, unsupported
 }
 
+// IdleAction separates a watcher check from requests to change Docker state.
+type IdleAction string
+
+const (
+	IdleSleep   IdleAction = "sleep"
+	IdleWake    IdleAction = "wake"
+	IdleObserve IdleAction = "observe"
+)
+
+// An orphaned Compose process can still be changing the containers. Only
+// accept its intended result immediately. Give the old operation its full
+// budget if the result conflicts or an older record has no target.
+func idleSettled(dir string, p state.Idle, observed string) bool {
+	if p.PendingTarget == observed {
+		return true
+	}
+	fi, err := os.Stat(filepath.Join(dir, "idle.json"))
+	return err == nil && time.Since(fi.ModTime()) >= 75*time.Second
+}
+
 // IdleTransition holds both locks through the Compose operation. The same
 // validation applies on both sides, including after a dashboard restart.
-func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) error {
+func IdleTransition(ctx context.Context, dir string, action IdleAction, last time.Time) error {
 	hold, err := runs.Hold(dir)
 	if err != nil {
 		return err
@@ -136,20 +156,35 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 	if err != nil {
 		return err
 	}
-	if wake != p.Reserved() && !p.Pending {
-		return errors.New("sleep state changed")
+	// The watcher may have seen a pending record before a manual action
+	// cleared it. An observation must never turn into a new stop.
+	switch action {
+	case IdleObserve:
+		if !p.Pending {
+			return nil
+		}
+	case IdleSleep:
+		if p.Reserved() {
+			return errors.New("sleep state changed")
+		}
+	case IdleWake:
+		if !p.Reserved() {
+			return errors.New("sleep state changed")
+		}
+	default:
+		return errors.New("unknown idle action")
 	}
 	busy, err := IdleWorkActive(dir)
 	if err != nil {
 		return err
 	}
 	if busy {
-		if wake {
+		if action == IdleWake {
 			return errors.New("background work is using the sleeping environment")
 		}
 		return nil
 	}
-	if !wake && !p.Pending {
+	if action == IdleSleep {
 		if !p.Eligible(time.Now()) {
 			return nil
 		}
@@ -213,7 +248,7 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 	var ids, services []string
 	byService := make(map[string]string)
 	for _, row := range rows {
-		if row.ID == "" || row.Service == "" || strings.HasPrefix(row.Service, "-") || byService[row.Service] != "" || slices.Contains(ids, row.ID) || (!wake && !p.Pending && (row.State != "running" || row.Health != "" && row.Health != "healthy")) {
+		if row.ID == "" || row.Service == "" || strings.HasPrefix(row.Service, "-") || byService[row.Service] != "" || slices.Contains(ids, row.ID) || (action == IdleSleep && (row.State != "running" || row.Health != "" && row.Health != "healthy")) {
 			return errors.New("requires healthy, unscaled services")
 		}
 		byService[row.Service] = row.ID
@@ -237,7 +272,7 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		}
 		return found
 	}
-	if !wake && !p.Pending {
+	if action == IdleSleep {
 		if !mapped(rows) {
 			return errors.New("entry port changed")
 		}
@@ -260,6 +295,7 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		}
 		p.Snapshot = m.ConfigSHA256
 		p.Containers, p.Services, p.Pending = ids, byService, true
+		p.PendingTarget = "exited"
 		if err = p.Save(dir); err != nil {
 			return err
 		}
@@ -274,10 +310,26 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		}
 		return errors.Join(stopErr, reconcileStop(dir, p, after))
 	}
-	if !wake {
-		// After an interruption, observe only. Never repeat the stop.
-		p.Services = byService
-		return reconcileStop(dir, p, rows)
+	if action == IdleObserve {
+		// Either the stop or the wake could have finished before the
+		// watcher exited. Only settle a complete, matching set.
+		if sameState(rows, byService, "running") {
+			if !mapped(rows) {
+				return errors.New("entry port changed")
+			}
+			if !idleSettled(dir, p, "running") {
+				return nil
+			}
+			return p.Awake(dir)
+		}
+		if !sameState(rows, byService, "exited") {
+			return errors.New("idle transition incomplete, check the services")
+		}
+		if !idleSettled(dir, p, "exited") {
+			return nil
+		}
+		p.Services, p.Pending = byService, false
+		return p.Save(dir)
 	}
 	for _, label := range []string{identity.LabelRoot, identity.LegacyLabelRoot} {
 		active, err := docker("ps", "--filter", "label="+label+"="+m.Root, "--format", `{{.Label "com.docker.compose.project"}}`)
@@ -291,6 +343,7 @@ func IdleTransition(ctx context.Context, dir string, wake bool, last time.Time) 
 		}
 	}
 	p.Services, p.Pending = byService, true
+	p.PendingTarget = "running"
 	if err := p.Save(dir); err != nil {
 		return err
 	}

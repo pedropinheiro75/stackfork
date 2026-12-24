@@ -31,8 +31,8 @@ func TestIdleSharedWake(t *testing.T) {
 	}
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
-	g := &idleGateway{projects: new(sync.Map), transition: func(ctx context.Context, d string, wake bool, last time.Time) error {
-		if !wake || d != dir {
+	g := &idleGateway{projects: new(sync.Map), transition: func(ctx context.Context, d string, action lifecycle.IdleAction, last time.Time) error {
+		if action != lifecycle.IdleWake || d != dir {
 			t.Error("wrong transition")
 		}
 		if calls.Add(1) == 1 {
@@ -71,7 +71,7 @@ func TestIdleWakeFailureAndRetry(t *testing.T) {
 	if err := (state.Idle{Minutes: 1, Containers: []string{"a"}}).Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	g := &idleGateway{projects: new(sync.Map), transition: func(context.Context, string, bool, time.Time) error { return errors.New("unavailable") }}
+	g := &idleGateway{projects: new(sync.Map), transition: func(context.Context, string, lifecycle.IdleAction, time.Time) error { return errors.New("unavailable") }}
 	tr := g.traffic("sf-test")
 	if g.ready(t.Context(), tr, dir, true) {
 		t.Fatal("forwarded a failed wake")
@@ -80,7 +80,7 @@ func TestIdleWakeFailureAndRetry(t *testing.T) {
 	if err != nil || !p.Sleeping() {
 		t.Fatalf("lost sleep intent %v", err)
 	}
-	g.transition = func(context.Context, string, bool, time.Time) error { return p.Awake(dir) }
+	g.transition = func(context.Context, string, lifecycle.IdleAction, time.Time) error { return p.Awake(dir) }
 	if !g.ready(t.Context(), tr, dir, true) {
 		t.Fatal("retry failed")
 	}
@@ -207,11 +207,11 @@ func TestIdleTransitionWarnings(t *testing.T) {
 	instances[0].Project = filepath.Base(dir)
 	g := &idleGateway{projects: new(sync.Map), s: s}
 	tr := g.traffic(instances[0].Project)
-	attempt := func(wake bool, failure error, want string) {
+	attempt := func(action lifecycle.IdleAction, failure error, want string) {
 		t.Helper()
-		g.transition = func(context.Context, string, bool, time.Time) error { return failure }
+		g.transition = func(context.Context, string, lifecycle.IdleAction, time.Time) error { return failure }
 		tr.mu.Lock()
-		f := g.begin(tr, dir, wake)
+		f := g.begin(tr, dir, action)
 		tr.mu.Unlock()
 		<-f.done
 		inv, err := s.cardInventory()
@@ -231,36 +231,44 @@ func TestIdleTransitionWarnings(t *testing.T) {
 		}
 	}
 	failure := errors.New("private docker output")
-	attempt(false, state.ErrLocked, "")
-	attempt(false, failure, "sleep failed")
-	attempt(false, nil, "sleep failed") // skipped while busy
+	attempt(lifecycle.IdleSleep, state.ErrLocked, "")
+	attempt(lifecycle.IdleSleep, failure, "sleep failed")
+	attempt(lifecycle.IdleSleep, nil, "sleep failed") // skipped while busy
 	if err := (state.Idle{Minutes: 30, Containers: []string{"web"}}).Save(dir); err != nil {
 		t.Fatal(err)
 	}
 	instances[0].Sleeping = true
-	attempt(false, nil, "")
-	attempt(true, failure, "wake failed")
+	attempt(lifecycle.IdleSleep, nil, "")
+	attempt(lifecycle.IdleWake, failure, "wake failed")
+	attempt(lifecycle.IdleObserve, nil, "wake failed")
+	attempt(lifecycle.IdleObserve, failure, "wake failed")
 	instances[0].Sleeping = false
 	// Manual up can clear the reservation without rewriting the manifest.
 	if s.idleWarning(&instances[0]) != "" {
 		t.Fatal("stale warning after manual up")
 	}
+	if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	attempt(lifecycle.IdleObserve, nil, "")
 	instances[0].IdlePending = true
-	attempt(true, failure, "wake failed")
+	attempt(lifecycle.IdleObserve, failure, "confirm the service state")
+	attempt(lifecycle.IdleObserve, nil, "")
+	attempt(lifecycle.IdleWake, failure, "wake failed")
 	instances[0].Used = time.Now().Add(time.Minute)
 	if s.idleWarning(&instances[0]) != "" {
 		t.Fatal("stale warning after a manual change")
 	}
 	instances[0].Used = time.Time{}
-	attempt(true, nil, "")
+	attempt(lifecycle.IdleWake, nil, "")
 	instances[0].IdleMinutes = 0
-	attempt(false, failure, "")
+	attempt(lifecycle.IdleSleep, failure, "")
 }
 
 func TestIdleGatewayBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, delay := range []time.Duration{59 * time.Second, 76 * time.Second} {
-			g := &idleGateway{projects: new(sync.Map), transition: func(ctx context.Context, _ string, _ bool, _ time.Time) error {
+			g := &idleGateway{projects: new(sync.Map), transition: func(ctx context.Context, _ string, _ lifecycle.IdleAction, _ time.Time) error {
 				select {
 				case <-time.After(delay):
 					return nil
@@ -271,7 +279,7 @@ func TestIdleGatewayBudget(t *testing.T) {
 			tr := g.traffic("sf-test")
 			start := time.Now()
 			tr.mu.Lock()
-			f := g.begin(tr, "sf-test", true)
+			f := g.begin(tr, "sf-test", lifecycle.IdleWake)
 			tr.mu.Unlock()
 			<-f.done
 			if delay < 75*time.Second {
@@ -366,14 +374,14 @@ func TestIdleGatewayReplacement(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
-	first.transition = func(context.Context, string, bool, time.Time) error {
+	first.transition = func(context.Context, string, lifecycle.IdleAction, time.Time) error {
 		close(entered)
 		<-release
 		return sleeping.Awake(dir)
 	}
 	tr.mu.Lock()
 	tr.active++
-	flight := first.begin(tr, dir, true)
+	flight := first.begin(tr, dir, lifecycle.IdleWake)
 	tr.mu.Unlock()
 	<-entered
 	defer func() { unblock(); <-flight.done }()
@@ -506,8 +514,8 @@ func TestIdleAfterDirectRoute(t *testing.T) {
 		defer direct.Store(false)
 		g := &idleGateway{s: s, projects: new(sync.Map), started: old, probe: "new"}
 		var stops atomic.Int32
-		g.transition = func(_ context.Context, got string, wake bool, last time.Time) error {
-			if got != dir || wake {
+		g.transition = func(_ context.Context, got string, action lifecycle.IdleAction, last time.Time) error {
+			if got != dir || action != lifecycle.IdleSleep {
 				t.Error("unexpected transition")
 			}
 			stops.Add(1)
@@ -562,8 +570,8 @@ func TestIdleAfterDirectRoute(t *testing.T) {
 			probes.Store(0)
 			requested := make(chan time.Time, 1)
 			g := &idleGateway{s: s, projects: new(sync.Map), started: tc.started, probe: "new"}
-			g.transition = func(_ context.Context, got string, wake bool, last time.Time) error {
-				if got != dir || wake {
+			g.transition = func(_ context.Context, got string, action lifecycle.IdleAction, last time.Time) error {
+				if got != dir || action != lifecycle.IdleSleep {
 					t.Error("unexpected transition")
 				}
 				requested <- last
@@ -646,8 +654,8 @@ func TestIdleDirectSiblings(t *testing.T) {
 	}
 	publish("direct", direct)
 	stops := make(chan string, 3)
-	g.transition = func(_ context.Context, dir string, wake bool, _ time.Time) error {
-		if wake {
+	g.transition = func(_ context.Context, dir string, action lifecycle.IdleAction, _ time.Time) error {
+		if action != lifecycle.IdleSleep {
 			t.Error("unexpected wake")
 		}
 		stops <- filepath.Base(dir)
@@ -701,4 +709,132 @@ func TestIdleDirectSiblings(t *testing.T) {
 	if len(stops) != 2 || <-stops == <-stops {
 		t.Fatal("both branches should sleep after the interval")
 	}
+}
+
+func TestIdlePendingObservation(t *testing.T) {
+	for _, mixed := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			s := &Server{NewStateBase: t.TempDir(), LegacyStateBase: t.TempDir()}
+			dir, err := state.Dir(s.NewStateBase, "sf-pending")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), state.Manifest{Project: "sf-pending", WantRunning: true}); err != nil {
+				t.Fatal(err)
+			}
+			p := state.Idle{Minutes: 30, Pending: true, Containers: []string{"web", "db"}}
+			if err := p.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			g := &idleGateway{s: s, projects: new(sync.Map), started: time.Now()}
+			tr := g.traffic("sf-pending")
+			release := make(chan struct{})
+			var checks, wakes atomic.Int32
+			g.transition = func(ctx context.Context, got string, action lifecycle.IdleAction, _ time.Time) error {
+				if got != dir {
+					t.Error("checked another branch")
+				}
+				switch action {
+				case lifecycle.IdleObserve:
+					checks.Add(1)
+					if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != 10*time.Second {
+						t.Error("observation could consume the wake budget")
+					}
+					select {
+					case <-release:
+					case <-ctx.Done():
+						t.Error("unexpected timeout")
+						return ctx.Err()
+					}
+					if mixed {
+						return errors.New("partial start")
+					}
+				case lifecycle.IdleWake:
+					wakes.Add(1)
+				default:
+					t.Error("attempted another stop")
+				}
+				return p.Awake(dir)
+			}
+			tr.active++
+			g.tick()
+			synctest.Wait()
+			if checks.Load() != 0 {
+				t.Fatal("checked during active work")
+			}
+			tr.active--
+			g.tick()
+			synctest.Wait()
+			g.tick()
+			synctest.Wait()
+			if checks.Load() != 1 || wakes.Load() != 0 {
+				t.Fatal("expected one immediate observation without a wake")
+			}
+
+			// A request arriving during observation must re-read the result.
+			ready := make(chan bool, 1)
+			go func() { ready <- g.ready(t.Context(), tr, dir, true) }()
+			synctest.Wait()
+			if len(ready) != 0 || wakes.Load() != 0 {
+				t.Fatal("request did not wait for the observation")
+			}
+			time.Sleep(time.Second)
+			close(release)
+			synctest.Wait()
+			if !<-ready || tr.last != time.Now() {
+				t.Fatal("lost request or did not restart the quiet interval")
+			}
+			if mixed && wakes.Load() != 1 || !mixed && wakes.Load() != 0 {
+				t.Fatal("only a partial start needs a wake", wakes.Load())
+			}
+		})
+	}
+}
+
+func TestIdleObservationBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Server{NewStateBase: t.TempDir(), LegacyStateBase: t.TempDir()}
+		dir, err := state.Dir(s.NewStateBase, "sf-pending")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), state.Manifest{Project: "sf-pending", WantRunning: true}); err != nil {
+			t.Fatal(err)
+		}
+		p := state.Idle{Minutes: 30, Pending: true, Containers: []string{"web"}}
+		if err := p.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		g := &idleGateway{s: s, projects: new(sync.Map), started: time.Now()}
+		var calls int
+		g.transition = func(_ context.Context, _ string, action lifecycle.IdleAction, _ time.Time) error {
+			if action == lifecycle.IdleWake {
+				return p.Awake(dir)
+			}
+			calls++
+			return errors.New("still mixed")
+		}
+		check := func(want int) {
+			t.Helper()
+			g.tick()
+			synctest.Wait()
+			if calls != want {
+				t.Fatalf("observed %d times, want %d", calls, want)
+			}
+		}
+		check(1)
+		for i, delay := range []time.Duration{10, 20, 40, 60, 60} {
+			time.Sleep(delay*time.Second - time.Nanosecond)
+			check(i + 1)
+			time.Sleep(time.Nanosecond)
+			check(i + 2)
+		}
+		if !g.ready(t.Context(), g.traffic("sf-pending"), dir, true) {
+			t.Fatal("backoff blocked a real request")
+		}
+		if err := p.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		check(7)
+	})
 }

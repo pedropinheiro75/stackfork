@@ -70,7 +70,7 @@ func TestIdleLocksAndWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hold.Release()
-	if err := IdleTransition(t.Context(), dir, false, time.Time{}); err == nil {
+	if err := IdleTransition(t.Context(), dir, IdleSleep, time.Time{}); err == nil {
 		t.Fatal("ignored running plan")
 	}
 }
@@ -124,7 +124,7 @@ func TestIdleCloneSourceBlocksWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	if err := IdleTransition(t.Context(), dir, true, time.Time{}); err == nil || err.Error() != "background work is using the sleeping environment" {
+	if err := IdleTransition(t.Context(), dir, IdleWake, time.Time{}); err == nil || err.Error() != "background work is using the sleeping environment" {
 		t.Fatalf("wake guard: %v", err)
 	}
 }
@@ -154,5 +154,22 @@ func TestGatewayRegistrationLifetime(t *testing.T) {
 	defer current()
 	if err := old(); err != nil || GatewayPort(base) != 51113 {
 		t.Fatal("late withdrawal removed a new gateway", err)
+	}
+}
+
+func TestIdleSettleWindow(t *testing.T) {
+	dir := t.TempDir()
+	p := state.Idle{Minutes: 1, Pending: true, PendingTarget: "exited", Containers: []string{"web"}}
+	if err := p.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, age := range []time.Duration{time.Minute, 80 * time.Second} {
+		then := time.Now().Add(-age)
+		if err := os.Chtimes(filepath.Join(dir, "idle.json"), then, then); err != nil {
+			t.Fatal(err)
+		}
+		if !idleSettled(dir, p, "exited") || idleSettled(dir, p, "running") != (age > 75*time.Second) {
+			t.Fatal("wrong grace period for opposite result", age)
+		}
 	}
 }
