@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `clone-db --from-dump` now requires a regular file and detects gzip even without a `.gz` suffix. Empty files, blank SQL and gzip read errors stop the operation before `--replace` can clear the database.
+
 - `clone-db --from` now checks for work registered by older clients on both instances. A pending sleep or wake blocks the copy until recovery.
 
 - `clone-db --from` can no longer overlap with `run`, `exec` or a dump restore on either instance. Retry the second command when the first finishes.

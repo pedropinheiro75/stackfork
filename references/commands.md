@@ -195,7 +195,17 @@ files. For a fresh destination, allow roughly twice the uncompressed
 source size plus overhead. Sparse files can require more space.
 
 For `--from-dump`, keep the destination running because the database
-process restores the dump.
+process restores the dump. Use a regular local file and leave it unchanged
+until the command finishes. Stackfork reads the whole dump before it
+clears any tables. It rejects empty or whitespace-only input. It detects
+gzip by its header and requires valid gzip data if either the supplied
+name or the symlink target ends in `.gz`. It then rewinds the same file
+and streams the restore without saving a temporary copy. A compressed
+dump is decompressed twice.
+
+Back up the destination before using `--replace`. The first read cannot
+check SQL statements or the contents of a PostgreSQL archive. A failure
+during the restore can still leave the database empty or incomplete.
 
 During a volume copy, Stackfork locks both instances so a manual start
 cannot interrupt the copy. A copy also conflicts with `run`, `exec` and

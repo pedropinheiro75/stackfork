@@ -33,14 +33,16 @@ import (
 const pgCustomFormatMagic = "PGDMP"
 
 func cmdCloneDBFromDump(stdout io.Writer, dumpArg, serviceFlag, databaseFlag string, replace bool, root, project, instanceDir string) (int, error) {
-	dumpPath, err := identity.ResolvePath(dumpArg)
+	// ResolvePath opens the path on macOS. Refuse a pipe before that
+	// open can block waiting for a writer.
+	path, err := filepath.Abs(dumpArg)
 	if err != nil {
 		return 0, err
 	}
-	if fi, err := os.Stat(dumpPath); err != nil {
+	if fi, err := os.Stat(path); err != nil {
 		return 0, fmt.Errorf("--from-dump %q: %w", dumpArg, err)
-	} else if fi.IsDir() {
-		return 0, fmt.Errorf("--from-dump %q is a directory, not a file", dumpArg)
+	} else if !fi.Mode().IsRegular() {
+		return 0, fmt.Errorf("--from-dump %q must be a regular file", dumpArg)
 	}
 
 	if err := requirePrepared(instanceDir); err != nil {
@@ -75,7 +77,7 @@ func cmdCloneDBFromDump(stdout io.Writer, dumpArg, serviceFlag, databaseFlag str
 	}
 	user := defaultDBUser(kind, svcRaw)
 
-	content, isCustom, cleanup, err := openDumpContent(dumpPath)
+	content, isCustom, cleanup, err := openDumpContent(path)
 	if err != nil {
 		return 0, err
 	}
@@ -222,36 +224,82 @@ func defaultDBUser(kind string, svcRaw map[string]interface{}) string {
 	return "root"
 }
 
-// openDumpContent opens the dump for streaming, transparently
-// decompressing .gz, and reports whether it's a Postgres custom-format
-// dump (pg_dump -Fc) by sniffing the magic header - not the file
-// extension, so a misnamed file is still handled correctly. The returned
-// reader is never written to a temp file; cleanup closes whatever was
-// opened.
+// openDumpContent checks for gzip before identifying the inner dump
+// format. It streams both passes without a temporary copy.
 func openDumpContent(path string) (content io.Reader, isCustom bool, cleanup func(), err error) {
-	f, err := os.Open(path)
+	resolved, err := identity.ResolvePath(path)
 	if err != nil {
 		return nil, false, func() {}, err
 	}
-	var raw io.Reader = f
-	closers := []io.Closer{f}
-	if strings.HasSuffix(strings.ToLower(path), ".gz") {
-		gz, err := gzip.NewReader(f)
+	f, err := os.Open(resolved)
+	if err != nil {
+		return nil, false, func() {}, err
+	}
+	var gz *gzip.Reader
+	cleanup = func() {
+		if gz != nil {
+			gz.Close()
+		}
+		f.Close()
+	}
+	defer func() {
 		if err != nil {
-			f.Close()
-			return nil, false, func() {}, fmt.Errorf("%s: not a valid gzip file: %w", path, err)
+			cleanup()
+		}
+	}()
+	// Either name can require gzip even when the header is damaged.
+	// ReadAt leaves the stream at the start, including for short SQL.
+	var header [2]byte
+	if _, err := f.ReadAt(header[:], 0); err != nil && err != io.EOF {
+		return nil, false, cleanup, fmt.Errorf("reading dump header %q: %w", path, err)
+	}
+	var raw io.Reader = f
+	if header == [2]byte{0x1f, 0x8b} || strings.EqualFold(filepath.Ext(path), ".gz") || strings.EqualFold(filepath.Ext(resolved), ".gz") {
+		gz, err = gzip.NewReader(f)
+		if err != nil {
+			return nil, false, cleanup, fmt.Errorf("%s: not a valid gzip file: %w", path, err)
 		}
 		raw = gz
-		closers = append(closers, gz)
 	}
-	br := bufio.NewReader(raw)
-	magic, _ := br.Peek(len(pgCustomFormatMagic))
-	cleanup = func() {
-		for i := len(closers) - 1; i >= 0; i-- {
-			closers[i].Close()
+	// A short peek can miss a bad gzip trailer. Finish the read before
+	// --replace can drop tables, then stream from the same open file.
+	if err := checkDump(raw); err != nil {
+		return nil, false, cleanup, fmt.Errorf("reading dump %q: %w", path, err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, false, cleanup, fmt.Errorf("rewinding dump %q: %w", path, err)
+	}
+	if gz != nil {
+		if err := gz.Reset(f); err != nil {
+			return nil, false, cleanup, fmt.Errorf("reopening gzip dump %q: %w", path, err)
 		}
 	}
+	br := bufio.NewReader(raw)
+	magic, err := br.Peek(len(pgCustomFormatMagic))
+	if err != nil && (err != io.EOF || len(magic) == 0) {
+		return nil, false, cleanup, fmt.Errorf("reading dump header %q: %w", path, err)
+	}
 	return br, bytes.Equal(magic, []byte(pgCustomFormatMagic)), cleanup, nil
+}
+
+func checkDump(r io.Reader) error {
+	var buf [32 * 1024]byte
+	blank := true
+	for {
+		n, err := r.Read(buf[:])
+		if blank {
+			blank = len(bytes.Trim(buf[:n], " \t\r\n\v\f")) == 0
+		}
+		if err == io.EOF {
+			if blank {
+				return errors.New("empty dump")
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // composeExec runs a command inside this instance's own running service
