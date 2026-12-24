@@ -46,7 +46,7 @@ STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
   -v -run '^TestTrustedHandoff$' ./internal/engine/apple
 ```
 
-Each of the eight cases gets a disposable checkout, private Docker config
+Each of the nine cases gets a disposable checkout, private Docker config
 and new project. The test imports a local scratch image and creates a
 network and a named volume. The Docker program uses the guest application's
 Go storage code with an HTTP entry point. The guest keeps its original
@@ -71,6 +71,8 @@ again after binding. A changed input aborts the launch. No write is retried.
 - `foreground-reads` uses the same GET address on both wakes and
   between them. Each reply must include a different challenge and
   the original Docker value.
+- `foreground-session` requests extra reads. It checks nine distinct
+  replies on the first wake and the same sample on the next wake.
 - `foreground-recover` uses `handoff -recoverable`. After the second
   idle shutdown the test kills only the sleeping foreground owner.
   It runs `recover` with the receipt and checks that a new GET on the
@@ -411,9 +413,10 @@ to read the sample. A successful read returns `api:<challenge>:<value>`
 with a fresh challenge and the saved sample. Responses disable caching.
 
 After the URL appears, a client can use HEAD to see which GET is
-available. Use the same address and path with no body. HEAD returns
-204 with a `Stackfork-Read` header. It never claims the read, starts the
-VM or extends the one-second idle interval.
+available. Use the same address and path with no body. Until the final
+read is claimed, HEAD returns 204 with a `Stackfork-Read` header. It
+never claims the read, starts the VM or extends the one-second idle
+interval.
 
 | Header | What a GET can do |
 | --- | --- |
@@ -486,6 +489,31 @@ immediately before `sleeping`. Keep the code separately. If the owner
 dies at that point, [recover with the receipt](#recover-after-losing-the-sleeping-owner).
 The new owner prints a fresh single-use URL and refuses the old one.
 A manual stop revokes the offer.
+
+### Request more reads before shutdown
+
+On the first GET to the shared URL, send both `Stackfork-Read: first`
+and `Prefer: stackfork-reads-v1`. Only a 200 reply with
+`Preference-Applied: stackfork-reads-v1` confirms the session. Without
+confirmation, follow the ordinary sequence above. A HEAD request or a
+later GET cannot switch modes.
+
+After confirmation, check HEAD before each GET. Send the exact
+`Stackfork-Read` label on every GET, including `final`. A missing,
+repeated or stale label returns 409 without using a turn. The first
+extra offer is `warm`, followed by `warm-2` through at most `warm-31`.
+Each GET uses a new challenge on the same read pipe. Send it once.
+Another caller can take the turn between HEAD and GET.
+
+The limit is 32 reads including `first`. A one-second quiet interval
+ends the session earlier. The owner also stops offering reads when it
+needs the remaining time for a three-second request, the quiet interval
+and a scheduling margin. Even the first extra offer can be absent.
+While the owner reports `busy`, check HEAD again or stop the trial.
+After shutdown, only `final` can wake the next VM on this URL.
+The terminal prints `warm` once if it offers extra reads, then
+`sleeping` when the next wake is available. Recovery with a receipt
+still gives a new owner a separate single-use URL.
 
 ## Prepared checkouts
 

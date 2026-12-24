@@ -27,7 +27,7 @@ import (
 )
 
 // Each turn has a fresh challenge. Only the first boot of the disk trial permits
-// PUT. The two reads on a warm boot share the second slot in order.
+// PUT. All reads on a warm boot share the second slot in order.
 type probeReads struct {
 	current      func() error
 	addr         string
@@ -36,6 +36,8 @@ type probeReads struct {
 	rehearse     bool
 	warm         bool
 	warmReady    atomic.Bool
+	session      atomic.Bool
+	offer        atomic.Pointer[readOffer]
 	initial      string
 	previous     string
 	previousHash string
@@ -72,7 +74,21 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		fmt.Fprintf(c, "HTTP/1.1 %d %s\r\n%sCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status, http.StatusText(status), header)
 		return
 	}
+	if turn == "first" && preferSession(req) {
+		r.session.Store(true)
+		header += "Preference-Applied: " + readPreference + "\r\n"
+	}
 	payload := r.tokens[i]
+	if r.warm && i == 1 && r.session.Load() {
+		payload = newTrialToken()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, readTimeout)
+		defer cancel()
+		if err := c.SetDeadline(time.Now().Add(readTimeout)); err != nil {
+			r.results <- err
+			return
+		}
+	}
 	if r.write && i == 0 && r.initial != "" {
 		payload = r.initial
 	}
@@ -137,9 +153,13 @@ func (r *probeReads) turn(i int) string {
 // HEAD so a late warm request cannot spend the next wake.
 func (r *probeReads) admit(req *http.Request) (slot, status int, turn string) {
 	if r.readPath != "" {
+		offer := r.offer.Load()
 		i := r.sharedSlot(req)
 		if i < 0 || req.Method != http.MethodHead && req.Method != http.MethodGet {
 			return -1, http.StatusNotFound, ""
+		}
+		if offer != nil {
+			return offer.admit(req)
 		}
 		turn = r.turn(i)
 		if req.Method == http.MethodHead {
@@ -147,7 +167,9 @@ func (r *probeReads) admit(req *http.Request) (slot, status int, turn string) {
 				return -1, http.StatusNoContent, turn
 			}
 		} else {
-			if want := req.Header.Values("Stackfork-Read"); len(want) != 0 && (len(want) != 1 || want[0] != turn) {
+			want := req.Header.Values("Stackfork-Read")
+			required := !r.warm && r.session.Load()
+			if (required || len(want) != 0) && (len(want) != 1 || want[0] != turn) {
 				return -1, http.StatusConflict, ""
 			}
 			if r.used[i].CompareAndSwap(false, true) {
@@ -222,6 +244,10 @@ func (r *probeReads) awaitReply(ctx context.Context, done <-chan struct{}, optio
 	if optional {
 		expiry = time.After(trialQuiet)
 	}
+	return r.waitForRead(ctx, done, &r.used[1], expiry)
+}
+
+func (r *probeReads) waitForRead(ctx context.Context, done <-chan struct{}, used *atomic.Bool, expiry <-chan time.Time) (bool, error) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -231,7 +257,7 @@ func (r *probeReads) awaitReply(ctx context.Context, done <-chan struct{}, optio
 		case err := <-r.results:
 			return false, err
 		case <-expiry:
-			if r.used[1].CompareAndSwap(false, true) {
+			if used.CompareAndSwap(false, true) {
 				return true, nil
 			}
 			expiry = nil
@@ -252,6 +278,9 @@ func (r *probeReads) receive(ctx context.Context, g *wake.Gate, out io.Writer, a
 		}
 		if r.warm && i == 0 {
 			// Dispatch has returned and released the first relay turn.
+			if r.session.Load() {
+				return true, r.sessionReads(window, g.Done(), out)
+			}
 			r.warmReady.Store(true)
 			if r.readPath != "" {
 				if _, err := fmt.Fprintln(out, "warm"); err != nil {
@@ -399,6 +428,7 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 
 type probeOwner struct {
 	readPath        string
+	session         bool
 	receiptManifest string
 	autoIdle        bool
 	bundle, kernel  string
@@ -411,12 +441,14 @@ type probeOwner struct {
 }
 
 func (o *probeOwner) requests() *probeReads {
-	return &probeReads{
+	r := &probeReads{
 		current: o.current, addr: o.port.Address(), readPath: o.readPath,
 		write:   o.disk != nil && o.disk.phase == probe.CycleCreate,
 		warm:    o.disk != nil && o.disk.phase == probe.CycleWarm,
 		results: make(chan error, 2),
 	}
+	r.session.Store(o.session)
+	return r
 }
 
 func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Record, reads *probeReads) (result error) {
@@ -490,7 +522,9 @@ func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Recor
 	if err != nil {
 		return err
 	}
-	b := trialBoot{dir: dir, disk: o.disk}
+	// The first handler selected the mode before sending the demand.
+	o.session = reads.session.Load()
+	b := trialBoot{dir: dir, disk: o.disk, session: reads.warm && o.session}
 	defer func() {
 		clear(b.files[:])
 		clear(b.service[:])
@@ -556,12 +590,8 @@ func (o *probeOwner) run(ctx context.Context, g *wake.Gate, start recovery.Recor
 	// The last admitted callback has returned. The gate also checks its
 	// own clock and refuses sleep if any work is still in flight.
 	if !idle {
-		select {
-		case <-readsCtx.Done():
-			return readsCtx.Err()
-		case <-g.Done():
-			return context.Canceled
-		case <-time.After(trialQuiet):
+		if err := waitQuiet(readsCtx, g.Done(), time.Now().Add(trialQuiet)); err != nil {
+			return err
 		}
 	}
 	if err := readsCtx.Err(); err != nil {

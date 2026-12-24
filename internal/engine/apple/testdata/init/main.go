@@ -64,6 +64,11 @@ func main() {
 	}()
 	modules := []string{"overlay", "virtio-rng", "vsock", "vmw_vsock_virtio_transport_common", "vmw_vsock_virtio_transport"}
 	phase, err := os.ReadFile("/phase")
+	// The extended responder uses the same disk and shutdown checks.
+	session := string(phase) == probe.CycleSession
+	if session {
+		phase = []byte(probe.CycleWarm)
+	}
 	if err == nil {
 		modules = append(modules, "crc16", "mbcache", "jbd2", "crc32c_generic", "quota_tree", "quota_v2", "ext4", "virtio_blk")
 	} else if !os.IsNotExist(err) {
@@ -154,6 +159,7 @@ func main() {
 		if readWake || sharedDisk {
 			app.readWake = true
 			app.warm = string(phase) == probe.CycleWarm
+			app.session = session
 		}
 	}
 	var application guest.Application
