@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- If the app entry is a probe such as `/health` or `/metrics`, the dashboard and CLI no longer offer it as a wake link. Use **Start** or `stackfork up` to start the branch manually.
+
 - During a partial sleep or wake, the dashboard card offers Wake or Start even if the web service is already running. The project page uses the wake URL for Open App and shows Logs if the URL is unavailable.
 
 - After an interrupted sleep or wake, `stackfork open` now uses the wake URL even if some services are still running. If the URL is unavailable, the command explains what to check. Previously it could send you to a port where the app was down.

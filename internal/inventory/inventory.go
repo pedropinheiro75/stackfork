@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -518,10 +520,17 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 	needsWake := inst.State == StateStopped || (inst.State == StatePartial && idle.Pending)
 	if needsWake && proxyStatus.Running && idleErr == nil && idle.Reserved() &&
 		lifecycle.IdleHostname(filepath.Dir(manifestPath), info, idle) != "" && canWake(hostname, info.Project) {
-		inst.WakeURL = knowledge.ProxyURL(hostname, false, proxyStatus.Port)
+		wake := knowledge.ProxyURL(hostname, false, proxyStatus.Port)
 		if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {
-			inst.WakeURL += k.Entry.Path
+			// Check the decoded path the gateway sees, including browser
+			// normalization of dot segments. Keep the original link intact.
+			entry, err := url.Parse(k.Entry.Path)
+			if err != nil || lifecycle.IdleProbePath(path.Clean(entry.Path)) {
+				return inst
+			}
+			wake += k.Entry.Path
 		}
+		inst.WakeURL = wake
 	}
 	return inst
 }

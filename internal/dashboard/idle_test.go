@@ -154,9 +154,11 @@ func TestIdleActivityAndRequestFidelity(t *testing.T) {
 	if send(m.Hostname) != 404 {
 		t.Fatal("manual stop ignored")
 	}
-	for _, path := range []string{"/health", "/readyz/", "/metrics", "/favicon.ico"} {
-		if meaningful(httptest.NewRequest("GET", path, nil)) {
-			t.Errorf("probe counted: %s", path)
+	for _, path := range []string{"/health", "/HEALTHZ/?full=1", "/ready", "/%72eadyz/", "/livez", "/metrics", "/favicon.ico"} {
+		for _, method := range []string{"GET", "HEAD", "POST"} {
+			if meaningful(httptest.NewRequest(method, path, nil)) != (method == "POST") {
+				t.Errorf("unexpected activity for %s %s", method, path)
+			}
 		}
 	}
 }

@@ -953,4 +953,44 @@ func TestWakeURLMatchesReload(t *testing.T) {
 		check(t, state.WritePrivate(path, &stopped))
 		verify(waiting, "")
 	})
+	t.Run("entry path", func(t *testing.T) {
+		// The host has acknowledged the route. A GET to the recorded
+		// path must also be capable of waking the branch.
+		configure(proxy.DefaultPort, "entry", route)
+		check(t, state.WritePrivate(ackPath, "entry"))
+		writeInstance(t, base, project, root, "main", []string{"web", "db"}, m.Ports, map[string][]int{"web": {8080}})
+		check(t, state.WritePrivate(path, m))
+		t.Setenv("DOCKER_FAKE_PS", psLine(t, project, "web", "exited", "Exited (0)", "")+"\n"+psLine(t, project, "db", "running", "Up", "")+"\n")
+		for _, entry := range []struct {
+			path string
+			wake bool
+		}{
+			{"/metrics", false}, {"/HEALTH/?check=1#top", false}, {"/%72eadyz", false},
+			{"/./healthz", false}, {"/favicon.ico", false},
+			{"/app?next=/health#top", true}, {"/health/check", true},
+		} {
+			k := &knowledge.Knowledge{Entry: &knowledge.Entry{Service: "web", Port: 8080, Path: entry.path}}
+			check(t, k.Save(filepath.Join(root, ".stackfork", "knowledge.json")))
+			for _, partial := range []bool{false, true} {
+				p := state.Idle{Minutes: 1, Pending: partial, Containers: []string{"app-id", "db-id"}}
+				check(t, p.Save(dir))
+				inv, err := Collect(opts)
+				check(t, err)
+				if len(inv.Instances) != 1 || inv.Docker.Deferred == partial {
+					t.Fatal("unexpected Docker poll", partial)
+				}
+				item := inv.Instances[0]
+				if partial && (item.State != StatePartial || !item.IdlePending) || !partial && (item.State != StateStopped || !item.Sleeping) {
+					t.Fatal("lost recovery state", partial, item.State)
+				}
+				want := ""
+				if entry.wake {
+					want = knowledge.ProxyURL(m.Hostname, false, proxy.DefaultPort) + entry.path
+				}
+				if item.WakeURL != want {
+					t.Errorf("%s entry %q: wake URL %q, want %q", item.State, entry.path, item.WakeURL, want)
+				}
+			}
+		}
+	})
 }
