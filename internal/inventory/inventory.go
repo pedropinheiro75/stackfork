@@ -513,7 +513,10 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 		}
 	}
 
-	if inst.State == StateStopped && proxyStatus.Running && idleErr == nil && idle.Reserved() &&
+	// An interrupted stop or wake can leave only a dependency running.
+	// Keep the partial state visible while the gateway recovers the branch.
+	needsWake := inst.State == StateStopped || (inst.State == StatePartial && idle.Pending)
+	if needsWake && proxyStatus.Running && idleErr == nil && idle.Reserved() &&
 		lifecycle.IdleHostname(filepath.Dir(manifestPath), info, idle) != "" && canWake(hostname, info.Project) {
 		inst.WakeURL = knowledge.ProxyURL(hostname, false, proxyStatus.Port)
 		if k, _ := knowledge.LoadForCheckout(inst.Root); k != nil && k.Entry != nil && strings.HasPrefix(k.Entry.Path, "/") {

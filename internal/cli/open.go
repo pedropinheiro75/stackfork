@@ -49,6 +49,10 @@ func cmdOpen(stdout io.Writer, subArgs []string, project, newStateBase, legacySt
 		}
 		return nil
 	}
+	if service == "" && inst.State == inventory.StatePartial && inst.IdlePending {
+		// A direct port bypasses the gateway that can finish recovery.
+		return errors.New("sleep or wake is pending and the wake URL is unavailable. Check the dashboard and proxy, then try again.")
+	}
 	if inst.State != inventory.StateRunning && inst.State != inventory.StatePartial {
 		return fmt.Errorf("instance is %s, not running; run `stackfork up` first", inst.State)
 	}

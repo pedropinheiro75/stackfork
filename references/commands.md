@@ -231,6 +231,13 @@ withhold wake URLs until the replacement dashboard registers a listener.
 The host proxy must also confirm the route to that listener. During a
 reload the link can briefly disappear.
 
+If only some services are running during a pending sleep or wake,
+`stackfork list --json` still reports the branch as `partial`.
+`stackfork open` uses the wake URL so the gateway can recover the
+other services. If that URL is unavailable, the command asks you to
+check the dashboard and proxy. You can still request a specific link
+or service by name.
+
 When at least one branch sleeps and
 the rest are asleep or confirmed stopped, the host proxy keeps the sleeping
 branches' URLs available without a proxy container. A manual stop never
