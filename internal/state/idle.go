@@ -9,15 +9,17 @@ import (
 )
 
 // Idle is separate from the manifest so a prepare cannot discard sleep intent.
-// Only a completed explicit start or stop, or a successful wake, clears it.
+// PendingTarget is the expected Docker state for an operation in progress.
+// Older reservations have no target.
 type Idle struct {
-	Minutes    int               `json:"minutes"`
-	Pinned     bool              `json:"pinned,omitempty"`
-	Until      int64             `json:"active_until,omitempty"`
-	Containers []string          `json:"containers,omitempty"`
-	Snapshot   string            `json:"snapshot,omitempty"`
-	Services   map[string]string `json:"services,omitempty"`
-	Pending    bool              `json:"pending,omitempty"`
+	Minutes       int               `json:"minutes"`
+	Pinned        bool              `json:"pinned,omitempty"`
+	Until         int64             `json:"active_until,omitempty"`
+	Containers    []string          `json:"containers,omitempty"`
+	Snapshot      string            `json:"snapshot,omitempty"`
+	Services      map[string]string `json:"services,omitempty"`
+	Pending       bool              `json:"pending,omitempty"`
+	PendingTarget string            `json:"pending_target,omitempty"`
 }
 
 // Reserved also covers a partial stop or wake. Only a confirmed stop
@@ -56,6 +58,9 @@ type idleRecord struct {
 }
 
 func (p Idle) Save(dir string) error {
+	if !p.Pending {
+		p.PendingTarget = ""
+	}
 	return WritePrivate(filepath.Join(dir, "idle.json"), idleRecord{p, p.Sleeping()})
 }
 

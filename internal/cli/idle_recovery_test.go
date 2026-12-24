@@ -36,7 +36,7 @@ case "$*" in
   ps*) exit 0 ;;
   inspect*) printf 'no|0|false\nno|0|false\n' ;;
   *" stop "*) echo stop >> "$EVENTS"; test "$RESULT" = success ;;
-  *" start "*) echo start >> "$EVENTS" ;;
+  *" start "*) echo start >> "$EVENTS"; test "$RESULT" != reject ;;
   *" ps "*) if [ -f "$EVENTS" ]; then printf '%s\n' "$AFTER"; else printf '%s\n' "$BEFORE"; fi ;;
   *) exit 2 ;;
 esac
@@ -59,25 +59,34 @@ esac
 	reserved := state.Idle{Minutes: 1, Containers: []string{"a", "b"}, Snapshot: m.ConfigSHA256, Services: map[string]string{"web": "a", "db": "b"}}
 	pending := reserved
 	pending.Pending = true
+	stopping := pending
+	stopping.PendingTarget = "exited"
 	fresh := state.Idle{Minutes: 1}
 	for _, tc := range []struct {
-		name                           string
-		start                          state.Idle
-		before, after, result, events  string
-		wake, success, pending, asleep bool
+		name                          string
+		start                         state.Idle
+		before, after, result, events string
+		action                        lifecycle.IdleAction
+		success, pending, asleep      bool
 	}{
-		{"missing service", fresh, web, "", "", "", false, false, false, false},
-		{"failed stop", fresh, up, up, "fail", "stop", false, false, false, false},
-		{"partial stop", fresh, up, partial, "fail", "stop", false, false, true, false},
-		{"unverified stop", fresh, up, "", "success", "stop", false, false, true, false},
-		{"confirmed stop", fresh, up, down, "success", "stop", false, true, false, true},
-		{"interrupted before stop", pending, up, "", "", "", false, false, false, false},
-		{"interrupted after stop", pending, down, "", "", "", false, true, false, true},
-		{"interrupted midway", pending, partial, "", "", "", false, false, true, false},
-		{"replaced service", pending, strings.Replace(down, `"b"`, `"c"`, 1), "", "", "", false, false, true, false},
-		{"missing after wake", reserved, down, web, "", "start", true, false, true, false},
-		{"replaced after wake", reserved, down, strings.Replace(up, `"b"`, `"c"`, 1), "", "start", true, false, true, false},
-		{"failed health after wake", pending, partial, strings.Replace(up, `"db"`, `"db","Health":"unhealthy"`, 1), "", "start", true, false, true, false},
+		{"missing service", fresh, web, "", "", "", lifecycle.IdleSleep, false, false, false},
+		{"failed stop", fresh, up, up, "fail", "stop", lifecycle.IdleSleep, false, false, false},
+		{"partial stop", fresh, up, partial, "fail", "stop", lifecycle.IdleSleep, false, true, false},
+		{"unverified stop", fresh, up, "", "success", "stop", lifecycle.IdleSleep, false, true, false},
+		{"confirmed stop", fresh, up, down, "success", "stop", lifecycle.IdleSleep, true, false, true},
+		{"no longer pending", fresh, up, down, "success", "", lifecycle.IdleObserve, true, false, false},
+		{"already confirmed", reserved, up, "", "", "", lifecycle.IdleObserve, true, false, true},
+		{"pending before fresh stop", pending, up, down, "success", "", lifecycle.IdleSleep, false, true, false},
+		{"changed mapping", pending, strings.Replace(up, "8080", "8081", 1), "", "", "", lifecycle.IdleObserve, false, true, false},
+		{"unhealthy pair", pending, strings.Replace(up, `"db"`, `"db","Health":"unhealthy"`, 1), "", "", "", lifecycle.IdleObserve, false, true, false},
+		{"interrupted before stop", pending, up, "", "", "", lifecycle.IdleObserve, true, false, false},
+		{"interrupted after stop", pending, down, "", "", "", lifecycle.IdleObserve, true, false, true},
+		{"interrupted midway", pending, partial, "", "", "", lifecycle.IdleObserve, false, true, false},
+		{"replaced service", pending, strings.Replace(down, `"b"`, `"c"`, 1), "", "", "", lifecycle.IdleObserve, false, true, false},
+		{"missing after wake", reserved, down, web, "", "start", lifecycle.IdleWake, false, true, false},
+		{"replaced after wake", reserved, down, strings.Replace(up, `"b"`, `"c"`, 1), "", "start", lifecycle.IdleWake, false, true, false},
+		{"old partial stop", stopping, partial, partial, "reject", "start", lifecycle.IdleWake, false, true, false},
+		{"failed health after wake", pending, partial, strings.Replace(up, `"db"`, `"db","Health":"unhealthy"`, 1), "", "start", lifecycle.IdleWake, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := filepath.Join(t.TempDir(), "events")
@@ -91,7 +100,7 @@ esac
 			if err := os.Chtimes(filepath.Join(dir, "idle.json"), past, past); err != nil {
 				t.Fatal(err)
 			}
-			err := lifecycle.IdleTransition(t.Context(), dir, tc.wake, past)
+			err := lifecycle.IdleTransition(t.Context(), dir, tc.action, past)
 			log, _ := os.ReadFile(events)
 			if (err == nil) != tc.success || strings.TrimSpace(string(log)) != tc.events {
 				t.Fatalf("commands %q, transition error %v", log, err)
@@ -100,8 +109,97 @@ esac
 			if err != nil || p.Sleeping() != tc.asleep || p.Pending != tc.pending || p.Reserved() != (tc.pending || tc.asleep) {
 				t.Fatalf("idle %+v, %v", p, err)
 			}
+			if p.Pending && tc.events == "stop" && p.PendingTarget != "exited" {
+				t.Fatal("missing stop target")
+			}
+			if p.Pending && tc.events == "start" && p.PendingTarget != "running" {
+				t.Fatal("missing wake target")
+			}
 			if inventory.AllSleeping(inventory.Options{NewStateBase: flags[1], LegacyStateBase: flags[3]}) != tc.asleep {
 				t.Fatal("incorrect Docker deferral")
+			}
+		})
+	}
+	t.Run("visit during stop", func(t *testing.T) {
+		events := filepath.Join(t.TempDir(), "events")
+		t.Setenv("EVENTS", events)
+		t.Setenv("RESULT", "reject")
+		t.Setenv("BEFORE", up)
+		t.Setenv("AFTER", up)
+		if err := stopping.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, past)
+		if _, statErr := os.Stat(events); !os.IsNotExist(statErr) || err != lifecycle.ErrIdleStopping {
+			t.Fatalf("premature start during stop, got %v", err)
+		}
+		for _, rows := range []string{up, down} {
+			t.Setenv("BEFORE", rows)
+			if err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleObserve, past); err != nil {
+				t.Fatal(err)
+			}
+			got, err := state.ReadIdle(dir)
+			if err != nil || !got.Reserved() || got.Sleeping() != (rows == down) || (rows == up && got.PendingTarget != "exited") {
+				t.Fatal(got, err)
+			}
+		}
+	})
+	for _, tc := range []struct {
+		name, target, rows, events string
+	}{
+		{"visit during partial stop", "exited", partial, ""},
+		{"visit during unknown operation", "", up, ""},
+		{"visit during partial wake", "running", partial, "start"},
+		{"visit after exit", "exited", down, "start"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := filepath.Join(t.TempDir(), "events")
+			t.Setenv("EVENTS", events)
+			t.Setenv("RESULT", "reject") // Record admission without opening a port.
+			t.Setenv("BEFORE", tc.rows)
+			p := pending
+			p.PendingTarget = tc.target
+			if err := p.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, past)
+			log, _ := os.ReadFile(events)
+			if err == nil || (err == lifecycle.ErrIdleStopping) != (tc.events == "") || strings.TrimSpace(string(log)) != tc.events {
+				t.Fatalf("commands %q, transition error %v", log, err)
+			}
+		})
+	}
+	// The watcher can die while Compose is still changing the stack.
+	// A fresh record cannot settle on the previous state.
+	for _, tc := range []struct {
+		name, target, rows string
+		pending, asleep    bool
+	}{
+		{"stop still running", "exited", up, true, false},
+		{"start still pending", "running", down, true, false},
+		{"wake finished", "running", up, false, false},
+		{"stop finished", "exited", down, false, true},
+		{"legacy running", "", up, true, false},
+		{"legacy exited", "", down, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := filepath.Join(t.TempDir(), "events")
+			t.Setenv("EVENTS", events)
+			t.Setenv("BEFORE", tc.rows)
+			p := pending
+			p.PendingTarget = tc.target
+			if err := p.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleObserve, past); err != nil {
+				t.Fatal(err)
+			}
+			got, err := state.ReadIdle(dir)
+			if err != nil || got.Pending != tc.pending || got.Sleeping() != tc.asleep || (!got.Pending && got.PendingTarget != "") {
+				t.Fatal(got, err)
+			}
+			if _, err := os.Stat(events); !os.IsNotExist(err) {
+				t.Fatal("observation changed Docker state")
 			}
 		})
 	}
