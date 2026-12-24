@@ -18,10 +18,9 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
-// cmdCloneDB is design.md D8's clone-db: copies a named Docker volume from
-// another prepared instance into this one, with a throwaway alpine
-// container (`tar` pipe) - for starting a new branch's instance from an
-// existing one's data instead of an empty database.
+// cmdCloneDB seeds a prepared instance from a dump or another instance's
+// named volume. The volume helper stages a tar archive in a disposable
+// Alpine container before it replaces any data.
 func cmdCloneDB(stdout io.Writer, subArgs []string, root, project, instanceDir, newStateBase, legacyStateBase string) (int, error) {
 	fs := newFlagSet(stdout, "clone-db")
 	from := fs.String("from", "", "")
@@ -69,11 +68,13 @@ func cmdCloneDB(stdout io.Writer, subArgs []string, root, project, instanceDir, 
 	}
 	defer srcLock.Release()
 
-	release, err := lifecycle.HoldCloneSource(srcDir)
-	if err != nil {
-		return 0, err
+	for _, dir := range []string{instanceDir, srcDir} {
+		release, err := lifecycle.HoldVolumeCopy(dir)
+		if err != nil {
+			return 0, err
+		}
+		defer release()
 	}
-	defer release()
 	// Same project, by repo-relative file paths (design.md D8): the two
 	// instances can be different checkouts/branches of the same repo (that
 	// is the whole point - cloning data into a new branch's instance), so

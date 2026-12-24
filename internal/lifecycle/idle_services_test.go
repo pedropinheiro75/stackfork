@@ -60,7 +60,7 @@ func TestIdleLegacyReservationNeedsConfirmation(t *testing.T) {
 	if err != nil || !p.Reserved() || !p.Pending || p.Sleeping() {
 		t.Fatal(p, err)
 	}
-	if release, err := HoldCloneSource(dir); err == nil {
+	if release, err := HoldVolumeCopy(dir); err == nil {
 		release()
 		t.Fatal("allowed work during recovery")
 	}

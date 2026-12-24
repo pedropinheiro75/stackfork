@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -119,7 +120,7 @@ func TestIdleCloneSourceBlocksWake(t *testing.T) {
 	if err := (state.Idle{Minutes: 30, Containers: []string{"web"}}).Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	release, err := HoldCloneSource(dir)
+	release, err := HoldVolumeCopy(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,4 +250,54 @@ func TestIdleStopWindow(t *testing.T) {
 			t.Fatalf("stop window for %v = %v, want %v", tc.selected, got, tc.want)
 		}
 	}
+}
+
+func TestIdleCloneWork(t *testing.T) {
+	dir := t.TempDir()
+	work, err := HoldWork(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, err := HoldVolumeCopy(dir); !errors.Is(err, state.ErrLocked) {
+		if release != nil {
+			release()
+		}
+		t.Errorf("copy during work: %v", err)
+	}
+	work()
+
+	copyDone, err := HoldVolumeCopy(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, try := range []func(string) (func(), error){HoldWork, HoldVolumeCopy} {
+		if release, err := try(dir); !errors.Is(err, state.ErrLocked) {
+			if release != nil {
+				release()
+			}
+			t.Errorf("expected busy during copy, got %v", err)
+		}
+	}
+	copyDone()
+
+	// A refusal after taking either lock must release it.
+	if err := (state.Idle{Minutes: 1, Containers: []string{"db"}, Pending: true}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, try := range []func(string) (func(), error){HoldWork, HoldVolumeCopy} {
+		if release, err := try(dir); err == nil || errors.Is(err, state.ErrLocked) {
+			if release != nil {
+				release()
+			}
+			t.Fatalf("expected pending refusal, got %v", err)
+		}
+	}
+	if err := (state.Idle{}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	release, err := HoldVolumeCopy(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
 }

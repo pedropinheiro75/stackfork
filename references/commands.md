@@ -185,20 +185,23 @@ The same rule applies to the source, which can be asleep. Only
 `--allow-running` relaxes the source check. A live source can produce
 an inconsistent copy.
 
-Stackfork refuses a missing or empty source volume. It reads the source
-into a temporary archive in the helper container before clearing the
-destination. Allow enough free space in Docker for an uncompressed copy.
-Use `--replace` only after backing up a nonempty destination. If extraction
-fails, the destination can be incomplete.
+Stackfork refuses an empty or missing source volume and checks that the
+Docker volume names differ. A nonempty destination requires
+`--replace`. Back it up first. A failed extraction can leave it incomplete.
+
+The helper reads the source into a temporary archive before clearing the
+destination. Docker needs space for both the archive and the restored
+files. For a fresh destination, allow roughly twice the uncompressed
+source size plus overhead. Sparse files can require more space.
 
 For `--from-dump`, keep the destination running because the database
 process restores the dump.
 
 During a volume copy, Stackfork locks both instances so a manual start
-cannot interrupt the copy.
-If either instance is busy, wait for that operation to finish and retry.
-Keep the database stopped during the copy. Starting it outside Stackfork
-can leave the copy inconsistent.
+cannot interrupt the copy. A copy also conflicts with `run`, `exec` and
+dump restores on either instance. The second operation reports that the
+instance is busy. Wait for the first to finish and retry. Keep other
+clients and database writers off both volumes during the copy.
 
 Flags: `--from`, `--from-dump`, `--service`, `--database`, `--volume`, `--replace`, `--allow-running`
 ```sh

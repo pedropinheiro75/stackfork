@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
@@ -253,6 +254,11 @@ esac
 			if state.Held(filepath.Join(dir, ".lock")) {
 				t.Errorf("lock still held for %s", dir)
 			}
+			if lock, err := state.TryLock(filepath.Join(dir, ".clone.lock")); err != nil {
+				t.Errorf("copy lock still held for %s: %v", dir, err)
+			} else {
+				lock.Release()
+			}
 		}
 		p, err := state.ReadIdle(src)
 		if err != nil || !p.Sleeping() {
@@ -283,6 +289,30 @@ esac
 			checkReleased(t)
 		})
 	}
+	for _, dir := range []string{src, dst} {
+		t.Run("work first "+filepath.Base(dir), func(t *testing.T) {
+			if err := (state.Idle{}).Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := (state.Idle{Minutes: 1, Containers: []string{"db"}}).Save(src); err != nil {
+					t.Error(err)
+				}
+			}()
+			release, err := lifecycle.HoldWork(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			if err := clone(); !errors.Is(err, state.ErrLocked) {
+				t.Errorf("copy admitted during one-off work on %s: %v", dir, err)
+			}
+			if _, err := os.Stat(filepath.Join(bin, "calls")); !os.IsNotExist(err) {
+				t.Error("contacted Docker during one-off work")
+			}
+		})
+		checkReleased(t)
+	}
 	for _, exit := range []string{"1", "0"} {
 		t.Run("copy exit "+exit, func(t *testing.T) {
 			t.Setenv("COPY_EXIT", exit)
@@ -307,6 +337,12 @@ esac
 			for _, dir := range []string{src, dst} {
 				if !state.Held(filepath.Join(dir, ".lock")) {
 					t.Errorf("unlocked during copy: %s", filepath.Base(dir))
+				}
+				if releaseWork, err := lifecycle.HoldWork(dir); err == nil {
+					releaseWork()
+					t.Errorf("one-off work admitted during copy: %s", filepath.Base(dir))
+				} else if !errors.Is(err, state.ErrLocked) {
+					t.Errorf("expected copy lock on %s, got %v", filepath.Base(dir), err)
 				}
 			}
 			if err := os.WriteFile(release, nil, 0600); err != nil {
