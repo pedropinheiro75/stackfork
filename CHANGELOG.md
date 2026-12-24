@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- During a partial sleep or wake, the dashboard card offers Wake or Start even if the web service is already running. The project page uses the wake URL for Open App and shows Logs if the URL is unavailable.
+
 - After an interrupted sleep or wake, `stackfork open` now uses the wake URL even if some services are still running. If the URL is unavailable, the command explains what to check. Previously it could send you to a port where the app was down.
 
 - Auto sleep gives Compose time to stop services with long grace periods. Previously the dashboard could interrupt shutdown after 75 seconds and leave dependencies running. A visit that times out during shutdown leaves the stop in progress.

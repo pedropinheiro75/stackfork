@@ -259,7 +259,11 @@ func (s *Server) projectFor(repo repos.Repo, cfg *config.Config, history string)
 			inst, haveInst := byProject[c.Project]
 			if haveInst {
 				c.State = projectState(inst.State)
-				if a := openApp(inst.Apps, inst.EntryNone); a != nil {
+				if inst.State == inventory.StatePartial && inst.IdlePending {
+					// Only the gateway can recover the missing services.
+					// Without a wake URL the checkout row offers Logs.
+					c.OpenURL = inst.WakeURL
+				} else if a := openApp(inst.Apps, inst.EntryNone); a != nil {
 					c.OpenURL = a.URL
 				}
 			}

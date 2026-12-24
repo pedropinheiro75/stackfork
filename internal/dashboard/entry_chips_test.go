@@ -14,12 +14,34 @@ const hostileName = `<img src=x onerror=alert(1)>`
 
 func running(i *inventory.Instance) { i.State = inventory.StateRunning }
 
+// The web process can answer while its database is still down.
+func partialApp(pending bool, wake string) inventory.Instance {
+	return runInst(nil, func(i *inventory.Instance) {
+		i.State, i.IdlePending, i.WakeURL = inventory.StatePartial, pending, wake
+		i.IdleMinutes = 30
+		i.Apps = []inventory.AppLink{
+			{Label: "App", Source: "entry", Running: true, URL: "http://127.0.0.1:21001"},
+			{Label: "Docs", Source: "link", Running: true, URL: "http://127.0.0.1:21002"},
+		}
+	})
+}
+
 var entryChipCases = []struct {
 	name string
 	inst inventory.Instance
 	want []string
 	not  []string
 }{
+	{"pending partial with wake", partialApp(true, "http://branch.localhost"), []string{
+		`href="http://branch.localhost" target="_blank" rel="noopener" data-key="sf-acme-web-2ffa6841c75d/wake"`,
+		`Start manually`, `>Docs →</a>`,
+	}, []string{`>Open App</a>`, `>Start</button>`}},
+	{"pending partial without wake", partialApp(true, ""), []string{
+		`>Start</button>`, `Start manually`, `>Docs →</a>`,
+	}, []string{`>Open App</a>`, `>Wake</a>`}},
+	{"ordinary partial", partialApp(false, ""), []string{
+		`>Start</button>`, `>Open App</a>`, `>Docs →</a>`,
+	}, []string{`>Wake</a>`}},
 	{"running entry and links", runInst(nil, func(i *inventory.Instance) {
 		running(i)
 		i.Apps = []inventory.AppLink{

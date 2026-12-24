@@ -528,8 +528,8 @@
     var collapsed = isCollapsed(inst.project, !live);
     var cmds = commandsOf(inst);
     var down = cmds[0];
-    var openApp = null;
-    openApp = pickOpenApp(inst.apps, inst.entry_none);
+    // While recovery is pending, use Wake or Start instead of the app port.
+    var openApp = inst.state === "partial" && inst.idle_pending ? null : pickOpenApp(inst.apps, inst.entry_none);
 
     var items = "";
     if (inst.state === "partial" && !inst.sleeping && !inst.idle_pending) items += menuItem(inst.project + "/menu/up", "Start stopped services", "", ' data-action="up" data-project="' + p + '"');
