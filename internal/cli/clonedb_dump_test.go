@@ -3,15 +3,120 @@ package cli
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
+
+func TestCloneDBConcurrentDump(t *testing.T) {
+	const project = "sf-target-1"
+	for _, phase := range []string{"count", "restore", "seed"} {
+		t.Run(phase, func(t *testing.T) {
+			base, bin := t.TempDir(), t.TempDir()
+			dir := filepath.Join(base, project)
+			writeCloneDBFixture(t, base, project, base, "main", cloneDBFixtureCompose)
+			dump := filepath.Join(base, "data.sql")
+			if err := os.WriteFile(dump, []byte("SELECT 1;"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testsupport.FakeExe(t, filepath.Join(bin, "docker"), `#!/bin/sh
+set -eu
+cd "$DUMP_TEST"
+case "$*" in
+  ps*) echo "$ROW"; exit 0 ;;
+  *"select count("* ) step=count ;;
+  *" psql "*) step=restore ;;
+  *) exit 2 ;;
+esac
+echo "$step" >> calls
+if [ "$step" = "$HOLD" ] && [ ! -e reached ]; then
+  : > reached
+  i=0
+  until test -e release; do
+    i=$((i+1))
+    test "$i" -lt 500 || exit 2
+    sleep 0.02
+  done
+fi
+if [ "$step" = count ]; then
+  echo 0
+else
+  cat >/dev/null
+  if [ "$HOLD" = fail ]; then echo "restore failed" >&2; exit 7; fi
+fi
+`)
+			t.Setenv("DUMP_TEST", filepath.ToSlash(bin))
+			t.Setenv("ROW", gcPSLine(project, "running"))
+			t.Setenv("HOLD", phase)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			restore := func(flags ...string) error {
+				args := append([]string{"--from-dump", dump}, flags...)
+				_, err := cmdCloneDB(io.Discard, args, base, project, dir, base, base)
+				return err
+			}
+			if phase == "seed" {
+				// A host seed step runs under its parent's instance lock.
+				parent, err := state.TryLock(filepath.Join(dir, ".lock"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer parent.Release()
+				t.Setenv("HOLD", "fail")
+				if err := restore(); err == nil || !strings.Contains(err.Error(), "restore failed") {
+					t.Errorf("expected simulated restore failure under seed lock, got %v", err)
+				}
+				t.Setenv("HOLD", phase)
+				if err := restore(); err != nil {
+					t.Errorf("retry under seed lock: %v", err)
+				}
+				return
+			}
+			first := make(chan error, 1)
+			go func() { first <- restore() }()
+			defer func() {
+				if err := os.WriteFile(filepath.Join(bin, "release"), nil, 0o600); err != nil {
+					t.Error(err)
+				}
+				if err := <-first; err != nil {
+					t.Errorf("first restore: %v", err)
+				}
+				if err := restore(); err != nil {
+					t.Errorf("retry after release: %v", err)
+				}
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, err := os.Stat(filepath.Join(bin, "reached")); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("first restore did not reach " + phase)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			for _, flags := range [][]string{nil, {"--replace"}} {
+				if err := restore(flags...); !errors.Is(err, state.ErrLocked) || !strings.Contains(err.Error(), project) {
+					t.Errorf("expected busy instance for %v, got %v", flags, err)
+				}
+			}
+			want := "count"
+			if phase == "restore" {
+				want += " restore"
+			}
+			calls, err := os.ReadFile(filepath.Join(bin, "calls"))
+			if err != nil || strings.Join(strings.Fields(string(calls)), " ") != want {
+				t.Errorf("unexpected database calls %q (%v)", calls, err)
+			}
+		})
+	}
+}
 
 func TestCloneDBDumpBeforeReset(t *testing.T) {
 	compress := func(data string) []byte {

@@ -203,6 +203,14 @@ name or the symlink target ends in `.gz`. It then rewinds the same file
 and streams the restore without saving a temporary copy. A compressed
 dump is decompressed twice.
 
+Only one dump restore can run per instance, even for different databases.
+A second restore reports that the instance is busy, including with
+`--replace`. Both commands must use the current CLI and the same state
+directory. A host seed step can still run a restore. Avoid manual stops,
+`run`, `exec` and other database writers during the import. If the CLI
+is interrupted, check that the database client has finished and inspect
+the destination before retrying.
+
 Back up the destination before using `--replace`. The first read cannot
 check SQL statements or the contents of a PostgreSQL archive. A failure
 during the restore can still leave the database empty or incomplete.

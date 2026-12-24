@@ -25,6 +25,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 // pgCustomFormatMagic is pg_dump -Fc's fixed 5-byte file signature, used to
@@ -48,6 +49,17 @@ func cmdCloneDBFromDump(stdout io.Writer, dumpArg, serviceFlag, databaseFlag str
 	if err := requirePrepared(instanceDir); err != nil {
 		return 0, err
 	}
+
+	// A host seed step can already hold the instance lock. Serialize
+	// restores separately so only one can check and fill an empty database.
+	lock, err := state.TryLock(filepath.Join(instanceDir, ".restore.lock"))
+	if errors.Is(err, state.ErrLocked) {
+		return 0, fmt.Errorf("instance %q is busy with a dump restore: %w", project, err)
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Release()
 
 	release, err := lifecycle.HoldWork(instanceDir)
 	if err != nil {
