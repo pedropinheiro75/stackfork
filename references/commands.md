@@ -442,8 +442,14 @@ If Stackfork cannot verify the original stop window, it allows 15 minutes
 from the last record update before a manual start. You can still use Stop
 or `down`.
 
-If wake fails or takes too long, the proxy returns 503. Retry after five seconds.
-If the checkout, inputs or containers changed, check the branch and use **Start manually**.
+If wake fails or takes too long, the proxy returns 503. When the service
+list shows that the containers or configuration no longer match the saved
+sleep record, the response asks you to check the branch and run
+`stackfork up`. It omits `Retry-After` because another visit cannot
+recreate a missing service. The dashboard also offers **Start manually**.
+
+For a temporary failure, retry after five seconds. If you changed the
+checkout or inputs, check the branch before starting it manually.
 Wake never builds, seeds, runs host steps or prompts for credentials.
 To exercise the disposable example, run
 `STACKFORK_LIVE=1 go test ./internal/cli -run '^TestLiveIdleWake$' -count=1 -v`.
