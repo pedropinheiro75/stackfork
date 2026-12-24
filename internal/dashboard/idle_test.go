@@ -237,6 +237,28 @@ func TestIdleTransitionWarnings(t *testing.T) {
 		}
 	}
 	failure := errors.New("private docker output")
+	// Compose can report an error before the watcher knows whether the
+	// services stopped. Keep the warning until the outcome is known.
+	for _, asleep := range []bool{true, false} {
+		p := state.Idle{Minutes: 30, Containers: []string{"web"}, Pending: true, PendingTarget: "exited"}
+		if err := p.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		instances[0].Sleeping = false
+		instances[0].IdlePending = true
+		attempt(lifecycle.IdleSleep, failure, "sleep failed")
+		attempt(lifecycle.IdleObserve, nil, "sleep failed")
+		p.Pending = false
+		if !asleep {
+			p.Containers = nil
+		}
+		if err := p.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		instances[0].IdlePending = false
+		instances[0].Sleeping = asleep
+		attempt(lifecycle.IdleObserve, nil, "")
+	}
 	attempt(lifecycle.IdleSleep, state.ErrLocked, "")
 	attempt(lifecycle.IdleSleep, failure, "sleep failed")
 	attempt(lifecycle.IdleSleep, nil, "sleep failed") // skipped while busy
