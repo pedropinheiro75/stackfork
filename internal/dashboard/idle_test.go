@@ -88,18 +88,10 @@ func TestIdleWakeFailureAndRetry(t *testing.T) {
 	}
 }
 
-func TestIdleActivityAndRequestFidelity(t *testing.T) {
-	entered, release := make(chan struct{}), make(chan struct{})
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if r.Host != "branch.localhost" || r.Method != "POST" || r.URL.RequestURI() != "/job?id=7" || string(b) != "body" || r.Header.Get("X-Stackfork-Project") != "" {
-			t.Error("request changed")
-		}
-		close(entered)
-		<-release
-		w.WriteHeader(http.StatusCreated)
-	}))
-	defer backend.Close()
+func idleHTTPGateway(t *testing.T, handler http.HandlerFunc) (*idleGateway, string, state.Manifest) {
+	t.Helper()
+	backend := httptest.NewServer(handler)
+	t.Cleanup(backend.Close)
 	u, _ := url.Parse(backend.URL)
 	port, _ := strconv.Atoi(u.Port())
 	base := t.TempDir()
@@ -107,7 +99,7 @@ func TestIdleActivityAndRequestFidelity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	g := &idleGateway{projects: new(sync.Map), s: srv}
 	const project = "sf-test"
 	dir, err := state.Dir(base, project)
@@ -125,6 +117,21 @@ func TestIdleActivityAndRequestFidelity(t *testing.T) {
 	if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
 		t.Fatal(err)
 	}
+	return g, dir, m
+}
+
+func TestIdleActivityAndRequestFidelity(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	g, dir, m := idleHTTPGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.Host != "branch.localhost" || r.Method != "POST" || r.URL.RequestURI() != "/job?id=7" || string(b) != "body" || r.Header.Get("X-Stackfork-Project") != "" {
+			t.Error("request changed")
+		}
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusCreated)
+	})
+	project := m.Project
 	tr := g.traffic(project)
 	send := func(host string) int {
 		r := httptest.NewRequest("POST", "http://"+host+"/job?id=7", strings.NewReader("body"))
@@ -165,6 +172,116 @@ func TestIdleActivityAndRequestFidelity(t *testing.T) {
 				t.Errorf("unexpected activity for %s %s", method, path)
 			}
 		}
+	}
+}
+
+func TestIdleWriteDuringWake(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+	}{
+		{"created", http.StatusCreated},
+		{"lost reply", http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes, wakes atomic.Int32
+			g, dir, m := idleHTTPGateway(t, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || r.Method != "POST" || r.URL.RequestURI() != "/job?id=7" || string(body) != "survivor" {
+					t.Errorf("unexpected write: %s %s %q (%v)", r.Method, r.URL, body, err)
+				}
+				writes.Add(1)
+				if tc.want == http.StatusBadGateway {
+					panic(http.ErrAbortHandler) // The app saved the write but sent no reply.
+				}
+				w.WriteHeader(http.StatusCreated)
+			})
+			p := state.Idle{Minutes: 30, Containers: []string{"web"}}
+			if err := p.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			started, release := make(chan struct{}), make(chan struct{})
+			g.transition = func(wake context.Context, target string, action lifecycle.IdleAction, _ time.Time) error {
+				if wakes.Add(1) != 1 || action != lifecycle.IdleWake || target != dir {
+					return errors.New("unexpected transition")
+				}
+				close(started)
+				select {
+				case <-release:
+					if err := wake.Err(); err != nil {
+						t.Errorf("wake cancelled before dispatch: %v", err)
+						return err
+					}
+					return p.Awake(dir)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			tr := g.traffic(m.Project)
+			var wg sync.WaitGroup
+			defer func() {
+				stop()
+				wg.Wait()
+				tr.mu.Lock()
+				f := tr.flight
+				tr.mu.Unlock()
+				if f != nil {
+					<-f.done
+				}
+			}()
+			post := func(client context.Context, body string) <-chan int {
+				r := httptest.NewRequestWithContext(client, "POST", "http://"+m.Hostname+"/job?id=7", strings.NewReader(body))
+				r.Header.Set("X-Stackfork-Project", m.Project)
+				done := make(chan int, 1)
+				wg.Go(func() {
+					w := httptest.NewRecorder()
+					g.ServeHTTP(w, r)
+					done <- w.Code
+				})
+				return done
+			}
+			first, cancel := context.WithCancel(ctx)
+			defer cancel()
+			left := post(first, "cancelled")
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("first POST did not start a wake")
+			}
+			last := post(ctx, "survivor")
+			for {
+				tr.mu.Lock()
+				active := tr.active
+				tr.mu.Unlock()
+				if active == 2 {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("second POST did not join the wake")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			// Cancel only after both handlers are active. A disconnected
+			// socket need not cancel its handler this early.
+			cancel()
+			select {
+			case code := <-left:
+				if code != http.StatusServiceUnavailable {
+					t.Fatalf("cancelled handler returned %d", code)
+				}
+			case <-ctx.Done():
+				t.Fatal("cancelled request waited for wake")
+			}
+			if writes.Load() != 0 {
+				t.Fatal("forwarded a write before readiness")
+			}
+			close(release)
+			if got := <-last; got != tc.want || writes.Load() != 1 || wakes.Load() != 1 {
+				t.Fatalf("status %d, writes %d, wakes %d", got, writes.Load(), wakes.Load())
+			}
+		})
 	}
 }
 
