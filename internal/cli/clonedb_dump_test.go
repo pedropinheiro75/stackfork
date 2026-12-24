@@ -8,7 +8,103 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pedropinheiro75/stackfork/internal/state"
+	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
+
+func TestCloneDBDumpBeforeReset(t *testing.T) {
+	compress := func(data string) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		if _, err := io.WriteString(w, data); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	const sql = "SELECT 1;\n"
+	const custom = "PGDMP\x00data"
+	large := strings.Repeat(sql, 10000)
+	padded := strings.Repeat(" ", 65536) + sql
+	bad := compress(large)
+	bad[len(bad)-8] ^= 1 // Invalid CRC after several buffers of valid SQL.
+	for _, tc := range []struct {
+		name, suffix             string
+		data                     []byte
+		tables                   string
+		replace                  bool
+		wantErr, calls, restored string
+	}{
+		{"empty", ".sql", nil, "1", true, "dump", "", ""},
+		{"blank", ".sql", []byte(" \n\t\r"), "1", true, "dump", "", ""},
+		{"empty gzip", ".gz", compress(""), "1", true, "dump", "", ""},
+		{"checksum", ".gz", bad, "1", true, "dump", "", ""},
+		{"truncated", ".gz", bad[:len(bad)-8], "1", true, "dump", "", ""},
+		{"empty target", ".gz", bad, "0", false, "dump", "", ""},
+		{"protected", ".sql", []byte(sql), "1", false, "not empty", "", ""},
+		{"plain", ".sql", []byte(sql), "1", true, "", "reset psql", sql},
+		{"short", ".sql", []byte("\\dt\n"), "0", false, "", "psql", "\\dt\n"},
+		{"padded", ".sql", []byte(padded), "0", false, "", "psql", padded},
+		{"gzip", ".GZ", compress(large), "0", false, "", "psql", large},
+		{"custom", ".gz", compress(custom), "1", true, "", "reset pg_restore", custom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const project = "sf-target-1"
+			base, bin := t.TempDir(), t.TempDir()
+			writeCloneDBFixture(t, base, project, base, "main", cloneDBFixtureCompose)
+			dir := filepath.Join(base, project)
+			dump := filepath.Join(base, "input"+tc.suffix)
+			if err := os.WriteFile(dump, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testsupport.FakeExe(t, filepath.Join(bin, "docker"), `#!/bin/sh
+set -eu
+case "$*" in
+  ps*) echo "$ROW" ;;
+  *"select count("* ) echo "$TABLES" ;;
+  *"DROP SCHEMA"*) echo reset >> "$CALLS" ;;
+  *" pg_restore "*) echo pg_restore >> "$CALLS"; /bin/cat > "$RESTORED" ;;
+  *" psql "*) echo psql >> "$CALLS"; /bin/cat > "$RESTORED" ;;
+  *) exit 2 ;;
+esac
+`)
+			t.Setenv("PATH", bin)
+			t.Setenv("ROW", gcPSLine(project, "running"))
+			t.Setenv("TABLES", tc.tables)
+			t.Setenv("CALLS", filepath.ToSlash(filepath.Join(bin, "calls")))
+			t.Setenv("RESTORED", filepath.ToSlash(filepath.Join(bin, "restored")))
+			args := []string{"--from-dump", dump}
+			if tc.replace {
+				args = append(args, "--replace")
+			}
+			var out bytes.Buffer
+			_, err := cmdCloneDB(&out, args, base, project, dir, base, base)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(filepath.Join(bin, "restored"))
+				if err != nil || string(got) != tc.restored {
+					t.Errorf("wrong restore stream (%d bytes, %v)", len(got), err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || out.Len() != 0 {
+				t.Errorf("expected %q, got error %v, stdout %q", tc.wantErr, err, out.String())
+			}
+			calls, err := os.ReadFile(filepath.Join(bin, "calls"))
+			if err != nil && !os.IsNotExist(err) || strings.Join(strings.Fields(string(calls)), " ") != tc.calls {
+				t.Errorf("expected calls %q, got %q (%v)", tc.calls, calls, err)
+			}
+			m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+			if err != nil || m == nil || (m.Seeded != nil && *m.Seeded) != (tc.wantErr == "") {
+				t.Errorf("unexpected seed marker: %v", err)
+			}
+		})
+	}
+}
 
 func TestCloneDBFromDumpAndFromMutuallyExclusive(t *testing.T) {
 	installFakeDocker(t)
