@@ -329,3 +329,76 @@ esac
 		})
 	}
 }
+
+func TestCloneDBRunningTarget(t *testing.T) {
+	const source, target = "sf-source-1", "sf-target-1"
+	running := func(project string) string {
+		return strings.Replace(gcPSLine(project, "running"), "service=web", "service=db", 1)
+	}
+	src, dst := running(source), running(target)
+	both := src + "\n" + dst
+	const busy = "target instance is running"
+	const overrides = "--replace --allow-running"
+	for _, tc := range []struct {
+		name, rows, flags, wantErr, calls string
+	}{
+		{"target", dst, "", busy, "ps"},
+		{"replace", dst, "--replace", busy, "ps"},
+		{"source override", dst, "--allow-running", busy, "ps"},
+		{"both flags", dst, overrides, busy, "ps"},
+		{"other target service", gcPSLine(target, "running"), "--replace", busy, "ps"},
+		{"both running", both, overrides, busy, "ps"},
+		{"source", src, "--replace", "source instance is running", "ps"},
+		{"allowed source", src, overrides, "", "ps check copy"},
+		{"inventory failure", "error", overrides, "docker ps", "ps"},
+		{"nonempty", "", "--allow-running", "not empty", "ps check"},
+		{"stopped", gcPSLine(target, "exited"), "--replace", "", "ps check copy"},
+		{"unrelated", running("sf-other-1"), "--replace", "", "ps check copy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, bin := t.TempDir(), t.TempDir()
+			for _, name := range []string{source, target} {
+				model := strings.Replace(cloneDBFixtureCompose, "pgdata-vol", name+"-data", 1)
+				writeCloneDBFixture(t, base, name, filepath.Join(base, name+"-checkout"), "main", model)
+			}
+			// Report a nonempty volume. The fake records a copy without
+			// executing any part of the helper's shell command.
+			testsupport.FakeExe(t, filepath.Join(bin, "docker"), `#!/bin/sh
+set -eu
+case "$*" in
+  ps*) echo ps >> "$CALLS"
+       test "$ROWS" != error || exit 1
+       echo "$ROWS" ;;
+  *:/v:ro*) echo check >> "$CALLS"; echo PG_VERSION ;;
+  *:/from:ro*) echo copy >> "$CALLS" ;;
+  *) exit 2 ;;
+esac
+`)
+			log := filepath.Join(bin, "calls")
+			t.Setenv("CALLS", filepath.ToSlash(log))
+			t.Setenv("ROWS", tc.rows)
+			t.Setenv("PATH", bin)
+			args := append([]string{"--from", source, "--volume", "pgdata"}, strings.Fields(tc.flags)...)
+			var out bytes.Buffer
+			dir := filepath.Join(base, target)
+			code, err := cmdCloneDB(&out, args, base, target, dir, base, base)
+			if code != 0 || (tc.wantErr == "" && err != nil) ||
+				(tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr))) {
+				t.Errorf("want %q, got code %d, error %v", tc.wantErr, code, err)
+			}
+			got, err := os.ReadFile(log)
+			if err != nil || strings.Join(strings.Fields(string(got)), " ") != tc.calls {
+				t.Errorf("want Docker calls %q, got %q (%v)", tc.calls, got, err)
+			}
+			m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+			if err != nil || m == nil || (m.Seeded != nil && *m.Seeded) != (tc.wantErr == "") {
+				t.Errorf("unexpected target seed marker: %v", err)
+			}
+			for _, name := range []string{source, target} {
+				if state.Held(filepath.Join(base, name, ".lock")) {
+					t.Errorf("lock still held for %s", name)
+				}
+			}
+		})
+	}
+}
