@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The dashboard watcher skips repeated Git checks while the host proxy can serve sleeping branches from saved state.
+
 - If the saved containers for a sleeping branch have changed, the wake URL now suggests checking the branch and running `stackfork up`.
 
 - `clone-db --from-dump` now refuses a second restore on the same instance while the first is in progress, even with `--replace`.
