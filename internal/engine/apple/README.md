@@ -423,10 +423,22 @@ VM or extends the one-second idle interval.
 | `final` | Wake the VM again and read once. The command then stops. |
 
 A successful GET identifies the actual read in the same header.
-A HEAD response reserves nothing. Another client or the idle timer can
-take the turn first. During shutdown a request can get a 404 or a closed
-connection. Only check again while the original owner is alive. Never
-replay a failed GET automatically.
+To take only the turn you saw, send its name back on the GET, for
+example `Stackfork-Read: warm`. Without the header a late GET can wake
+the next VM. HEAD never reserves a read.
+
+- A stale, unknown or repeated turn header returns 409 without using a
+  read. A late request for `warm` cannot start the final VM.
+- If another caller or the idle deadline took the first or warm read,
+  a GET for that turn returns 503 with `Stackfork-Read: busy` while
+  the same turn is selected. Check HEAD for a new offer.
+- Once a client claims the final read, HEAD and a GET for that turn
+  return 410 while the listener can still reply. An unrelated URL
+  returns 404.
+
+During shutdown the listener can close a connection. Only check status
+again while the original owner is alive. Never replay a failed GET
+automatically.
 
 Run this single-client example in Bash with the handoff variables above.
 It uses HTTP to choose each read and checks the terminal events afterward.
@@ -443,12 +455,20 @@ printf '%s api %s 18080 %s\n' "$project" "$port" "$value" |
     done
     read -r shared
     for turn in first warm final; do
-      offer=$(/usr/bin/curl -q --noproxy '*' -fsSI "$shared" |
-        awk '$1 == "Stackfork-Read:" { sub(/\r$/, "", $2); print $2 }')
-      test "$offer" = "$turn"
-      /usr/bin/curl -q --noproxy '*' -fsS "$shared"
+      deadline=$((SECONDS + 5))
+      while true; do
+        if offer=$(/usr/bin/curl -q --noproxy '*' --max-time 1 -fsI "$shared" |
+          awk '$1 == "Stackfork-Read:" { sub(/\r$/, "", $2); print $2 }'); then
+          test "$offer" = "$turn" && break
+          test "$offer" = busy
+        else
+          case $? in 52|55|56) ;; *) exit 1 ;; esac
+        fi
+        test "$SECONDS" -lt "$deadline"
+        sleep 0.1
+      done
+      /usr/bin/curl -q --noproxy '*' -fsS -H "Stackfork-Read: $turn" "$shared"
       echo
-      if test "$turn" = warm; then sleep 2; fi
     done
     for event in warm sleeping stopped; do
       read -r result
@@ -457,10 +477,9 @@ printf '%s api %s 18080 %s\n' "$project" "$port" "$value" |
   }
 ```
 
-The two-second pause gives the VM time to shut down before the example
-checks for the final offer. The script stops if the expected offer is
-unavailable. Each wake allows 12 seconds for demand. The command has
-a total limit of 165 seconds.
+The example polls HEAD for up to about five seconds per turn.
+It sends each GET once and stops if a different turn appears. Each wake
+allows 12 seconds for demand. The command has a total limit of 165 seconds.
 
 To allow recovery, add `-recoverable` and read the extra receipt line
 immediately before `sleeping`. Keep the code separately. If the owner

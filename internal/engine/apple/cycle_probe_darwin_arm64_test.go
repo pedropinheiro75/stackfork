@@ -361,6 +361,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		reads = &trialReader{url: prefix + next, value: value, transport: transport}
 		reads.wait(ctx, t, "first")
 		reads.rejectOther(ctx, t)
+		reads.refuse(ctx, t, 409, "", "warm")
+		reads.refuse(ctx, t, 409, "", "first", "first")
 		reads.wait(ctx, t, "first")
 		checkRecord(2, recovery.Sleeping)
 		if inspect() != saved {
@@ -437,6 +439,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				warm = time.Since(start)
 				if reads != nil {
 					reads.wait(ctx, t, "busy")
+					reads.refuse(ctx, t, 503, "busy", "warm")
 				}
 				checkRecord(3, recovery.Ready)
 			}
@@ -468,7 +471,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				stalePaths = append(stalePaths, next, active)
 			} else {
 				reads.rejectOther(ctx, t)
+				reads.refuse(ctx, t, 409, "", "warm")
 				reads.wait(ctx, t, "final")
+				t.Log("late warm GET left the final wake available")
 			}
 			for _, stale := range stalePaths {
 				request("GET", stale, 404, "")
