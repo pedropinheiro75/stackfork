@@ -100,6 +100,10 @@ Every step node has `in_mode` (false = shown dimmed on the inactive branch).
 A stopped period is a gap: no points for that span (never zeros). An empty
 `points` list means "collecting samples".
 
+When `disk_deferred` is true, the dashboard skips the Docker disk query.
+Sizes come from the last available reading. A zero total in this state can
+mean there is no reading yet. The field is absent during normal polling.
+
 ## File ownership (each agent edits only its files; shared files below are done)
 
 - **A (metrics backend):** new `internal/metrics/` (sampler, ring buffer, docker stats, volume and image sizes, host app samples via the existing host process code), `internal/dashboard/project_resources.go` (`handleProjectResources`, starts/stops the sampler with the server).

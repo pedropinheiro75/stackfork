@@ -23,6 +23,7 @@ type Resources struct {
 	Totals       Totals    `json:"totals"`
 	Series       []Series  `json:"series"`
 	Services     []Svc     `json:"services"`
+	DiskDeferred bool      `json:"disk_deferred,omitempty"`
 	Disk         []Disk    `json:"disk"`
 	Images       []Image   `json:"images"`
 }

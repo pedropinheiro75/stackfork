@@ -168,7 +168,7 @@ func New(newStateBase, legacyStateBase, version string, port int) (*Server, erro
 func (s *Server) Warm() {
 	s.collect() //nolint:errcheck // a failure just leaves the cache cold
 	s.currentRepos()
-	s.disk.get()
+	s.diskUsage()
 	s.sampler() // history starts with the dashboard, not with the first Project page view
 }
 
@@ -230,12 +230,14 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	http.StripPrefix("/static/", http.FileServer(http.FS(sub))).ServeHTTP(w, r)
 }
 
+func (s *Server) inventoryOptions() inventory.Options {
+	return inventory.Options{NewStateBase: s.NewStateBase, LegacyStateBase: s.LegacyStateBase, Version: s.Version}
+}
+
 // collect returns the cached inventory (2 s TTL, one collection in flight
 // at a time - design.md D2), scoped to this server's state directories.
 func (s *Server) collect() (inventory.Inventory, error) {
-	inv, err := s.cache.get(inventory.Options{
-		NewStateBase: s.NewStateBase, LegacyStateBase: s.LegacyStateBase, Version: s.Version,
-	})
+	inv, err := s.cache.get(s.inventoryOptions())
 	inv.Instances = s.decorateCleanup(inv.Instances)
 	return inv, err
 }

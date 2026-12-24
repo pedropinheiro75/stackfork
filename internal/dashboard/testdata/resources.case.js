@@ -92,6 +92,18 @@ assert.ok(!html.includes("<path"), "no paths without samples");
 const off = clone(); off.series.forEach((s) => { s.points = []; }); off.services.forEach((s) => { s.state = "stopped"; });
 assert.ok(draw(off).includes("Nothing runs. Volumes keep 1.4 GB."), "stopped summary");
 
+// A newly started dashboard has no disk measurement while Docker is idle.
+off.disk_deferred = true;
+html = draw(off);
+assert.ok(html.includes("Last recorded sizes") && html.includes("1.4 GB"), "cached disk usage");
+off.totals.volumes_bytes = off.totals.images_bytes = off.totals.disk_bytes = 0;
+off.disk.forEach((d) => { d.volumes_bytes = 0; });
+off.images = [];
+html = draw(off);
+assert.ok(html.includes("Disk measurements are paused") && !html.includes("Volumes keep"), "deferred disk summary");
+assert.ok(!html.includes("rs-disk-row") && !html.includes("Images are counted"), "no empty disk chart");
+assert.ok(!/data-label="Disk"><span class="mono">0 MB/.test(html), "unknown disk usage shown as zero");
+
 // a limit equal to the machine total is no limit; stats_error shows a stale state; sampled_at drives the age
 html = draw(clone());
 assert.ok(!/422\u00a0MB \//.test(html.replace(/<[^>]+>/g, "")) && html.includes("% RAM"), "VM-total limit is no limit");

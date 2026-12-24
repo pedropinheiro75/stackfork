@@ -235,6 +235,13 @@
   }
 
   // ---------- disk ----------
+  function diskUnavailable(res) {
+    return res.disk_deferred && !(res.totals || {}).disk_bytes;
+  }
+  function diskSize(res, bytes) {
+    return diskUnavailable(res) ? "—" : fmtBytes(bytes || 0);
+  }
+
   function diskRows(res, order) {
     var imgBytes = {}, users = {}, images = res.images || [];
     images.forEach(function (im) { imgBytes[im.name] = im.bytes; });
@@ -295,7 +302,7 @@
         '<span class="rs-where" role="cell">' + (run.length ? run.length + (run.length === 1 ? " service" : " services") : "Stopped · volumes kept") + "</span>" +
         '<span class="rs-cell" role="cell" data-label="CPU"><span class="mono rs-val">' + (run.length ? fmtPct(cpu) : "—") + "</span></span>" +
         '<span class="rs-cell" role="cell" data-label="Memory"><span class="mono rs-val">' + (run.length ? fmtBytes(mem) : "—") + "</span></span>" +
-        '<span class="rs-cell" role="cell" data-label="Disk"><span class="mono">' + fmtBytes(diskBy[c] || 0) + "</span></span></div>";
+        '<span class="rs-cell" role="cell" data-label="Disk"><span class="mono">' + diskSize(res, diskBy[c]) + "</span></span></div>";
       return group + list.map(function (s) {
         var it = find(s), running = s.state !== "stopped";
         var lim = limitOf(s, machine), r = running && lim ? s.mem_bytes / lim : null, tn = r == null ? "" : tone(r);
@@ -316,7 +323,7 @@
     var t = res.totals || {};
     var total = '<div class="rs-row rs-total" role="row"><span role="rowheader">All checkouts</span><span class="rs-where" role="cell">' + nC + (nC === 1 ? " container" : " containers") + " · " + nH + (nH === 1 ? " host app" : " host apps") + "</span>" +
       '<span class="rs-cell" role="cell" data-label="CPU"><span class="mono rs-val">' + fmtPct(t.cpu_pct || 0) + '</span></span><span class="rs-cell" role="cell" data-label="Memory"><span class="mono rs-val">' + fmtBytes(t.mem_bytes || 0) +
-      '</span></span><span class="rs-cell" role="cell" data-label="Disk"><span class="mono">' + fmtBytes(t.disk_bytes || 0) + "</span></span></div>";
+      '</span></span><span class="rs-cell" role="cell" data-label="Disk"><span class="mono">' + diskSize(res, t.disk_bytes) + "</span></span></div>";
     var head = '<div class="rs-head micro" role="row"><span role="columnheader">Service</span><span role="columnheader">Runs in</span><span class="rs-num" role="columnheader">CPU · ' + RANGE_LABEL[m.range] +
       '</span><span class="rs-num" role="columnheader">Memory</span><span class="rs-num" role="columnheader">Disk</span></div>';
     return '<div role="table" aria-label="Resources by checkout and service">' + head + rows + total + "</div>";
@@ -342,6 +349,7 @@
     var t = res.totals || {}, mc = res.machine || {}, name = esc(o.name || "This project");
     var running = (res.services || []).some(function (s) { return s.state !== "stopped"; });
     if (!running && !(res.services || []).length && m.n === 0) return '<p class="rs-summary">No samples yet.</p>';
+    if (res.disk_deferred) return '<p class="rs-summary">Docker is idle. Disk measurements are paused.</p>';
     if (!running) return '<p class="rs-summary">Nothing runs. Volumes keep ' + fmtBytes(t.volumes_bytes || 0) + ".</p>";
     return '<p class="rs-summary">' + name + " uses <strong>" + ((t.cpu_pct || 0) / 100).toFixed(1) + NB + "cores</strong> of " + (mc.cores || "?") + ", <strong>" + fmtBytes(t.mem_bytes || 0) + "</strong> of " +
       fmtGBWhole(mc.memory_bytes || 0) + " memory and <strong>" + fmtBytes(t.disk_bytes || 0) + "</strong> of disk (" + fmtBytes(t.volumes_bytes || 0) + " volumes, " + fmtBytes(t.images_bytes || 0) + " images).</p>";
@@ -370,10 +378,14 @@
     }).join("") + "</fieldset>";
     var memSub = "Stacked by " + (by === "kind" ? "service kind" : "checkout");
     var imgTotal = (res.totals || {}).images_bytes;
-    var disk = '<figure class="rs-card rs-disk-card" aria-labelledby="rs-t-disk"><div class="rs-card-head"><figcaption><h3 class="rs-title" id="rs-t-disk">Disk</h3><p class="rs-sub">Now, per checkout · volumes and a share of the images</p></figcaption></div>' +
+    var diskLabel = res.disk_deferred ? "Last recorded sizes" : "Now, per checkout · volumes and a share of the images";
+    var disk = '<figure class="rs-card rs-disk-card" aria-labelledby="rs-t-disk"><div class="rs-card-head"><figcaption><h3 class="rs-title" id="rs-t-disk">Disk</h3><p class="rs-sub">' + diskLabel + '</p></figcaption></div>' +
       '<ul class="rs-legend" aria-label="Legend"><li><span class="rs-key rs-key-area rs-s0" aria-hidden="true"></span><span class="rs-legend-name">Volumes (checkout colour)</span></li><li><span class="rs-key rs-key-img" aria-hidden="true"></span><span class="rs-legend-name">Share of images</span></li></ul>' +
       '<div class="rs-disk">' + diskRows(res, m.order) + "</div>" +
       '<p class="rs-foot">Images are counted once in total (' + fmtBytes(imgTotal || 0) + "); a checkout's share splits each image between the checkouts that use it.</p></figure>";
+    if (diskUnavailable(res)) {
+      disk = '<figure class="rs-card rs-disk-card"><figcaption><h3 class="rs-title">Disk</h3><p class="rs-sub">No disk sizes available while Docker is idle.</p></figcaption></figure>';
+    }
     var stale = res.stats_error ? '<span class="rs-sampled rs-stale">Stats unavailable: ' + esc(res.stats_error) + ". Last values stay.</span>" : "";
     return '<div class="rs-bar-top' + (res.stats_error ? " rs-stale-on" : "") + '"><span class="rs-sampled">' + (stale || esc(sampled)) + '</span><span class="rs-bar-right">' + since + range + "</span></div>" +
       summary(res, o, m) +
