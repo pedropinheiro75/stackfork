@@ -180,8 +180,9 @@ func resumeBlock(in inventory.Instance, dir string) string {
 // as gone only after two failed polls in a row, so one slow answer is not a
 // restart.
 type watchPolls struct {
-	up    bool
-	fails int
+	up       bool
+	fails    int
+	deferred bool
 }
 
 // poll records one answer; it is true when Docker has returned after being
@@ -284,8 +285,15 @@ func (s *Server) Watch() {
 // was true before Docker went away or before a resume. It reports whether
 // the cascade watcher ticked.
 func (s *Server) watchTick(polls *watchPolls, cw cascadeTicker, cascadeDue bool) bool {
-	inv, err := s.collect()
-	reachable := err == nil && inv.Docker.Reachable
+	// During sleep the watcher needs no branch checks. Recheck the state
+	// on disk every poll so a pending wake returns to normal polling.
+	opts := inventory.Options{NewStateBase: s.NewStateBase, LegacyStateBase: s.LegacyStateBase}
+	reachable := false
+	if !polls.deferred || !inventory.AllSleeping(opts) {
+		inv, err := s.collect()
+		polls.deferred = err == nil && inv.Docker.Deferred
+		reachable = err == nil && inv.Docker.Reachable
+	}
 	back := polls.poll(reachable)
 	if !reachable || back {
 		cw.Reset()

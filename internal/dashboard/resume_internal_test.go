@@ -133,6 +133,77 @@ func TestWatchTickResumesFirstAndCascadesOnlyAfter(t *testing.T) {
 	}
 }
 
+// Once Docker checks are deferred, the watcher only needs to know whether
+// that is still true. An explicit inventory still checks the checkout.
+func TestWatchTickSleepingHost(t *testing.T) {
+	base, bin := t.TempDir(), t.TempDir()
+	dir := filepath.Join(base, "sf-sleep")
+	for _, path := range []string{dir, filepath.Join(base, "proxy")} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := state.WritePrivate(filepath.Join(base, "proxy", "host.json"), struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	m := state.Manifest{Project: "sf-sleep", Root: t.TempDir(), Branch: "main", WantRunning: true}
+	if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	idle := state.Idle{Minutes: 1, Containers: []string{"id"}}
+	if err := idle.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := filepath.Join(bin, "calls")
+	t.Setenv("CALLS", calls)
+	testsupport.FakeExe(t, filepath.Join(bin, "git"), "#!/bin/sh\necho git >> \"$CALLS\"\necho main\n")
+	testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\necho docker >> \"$CALLS\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	check := func(want string) {
+		t.Helper()
+		got, err := os.ReadFile(calls)
+		if err != nil || strings.Join(strings.Fields(string(got)), " ") != want {
+			t.Fatalf("tool calls %q, want %q (read error %v)", got, want, err)
+		}
+	}
+
+	srv, _ := New(base, t.TempDir(), "t", 1)
+	polls, cw := &watchPolls{up: true}, &fakeCascade{}
+	tick := func() {
+		t.Helper()
+		srv.cache = &inventoryCache{} // poll after the inventory TTL
+		if srv.watchTick(polls, cw, true) || cw.ticks != 0 {
+			t.Fatal("unexpected cascade")
+		}
+	}
+	tick()
+	if !polls.up || cw.resets != 1 {
+		t.Fatal("the first deferred poll should reset cascade but keep Docker up")
+	}
+	check("git")
+	tick()
+	tick()
+	if polls.up || cw.resets != 3 {
+		t.Fatal("continued sleep should count as missed polls and reset cascade")
+	}
+	check("git")
+	if inv, err := srv.collect(); err != nil || !inv.Docker.Deferred {
+		t.Fatalf("expected deferred inventory, got %+v, %v", inv.Docker, err)
+	}
+	check("git git")
+
+	idle.Pending = true
+	if err := idle.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	if !polls.up || cw.resets != 4 {
+		t.Fatal("pending transition did not resume Docker polling")
+	}
+	check("git git docker git")
+}
+
 // An instance skipped only because its lock was busy waits in the retry set
 // and is retried when the lock is free; one skipped for its branch never is.
 func TestResumeRetriesABusyInstanceButNotABranchMismatch(t *testing.T) {
