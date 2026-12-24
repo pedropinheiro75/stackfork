@@ -127,6 +127,13 @@ func (o *probeOwner) armRead(ctx context.Context, sleeping recovery.Record, prev
 			_, stop := o.store.Update(sleeping, recovery.Stopped)
 			return errors.Join(err, stop)
 		}
+		if o.checkpoint != nil && o.disk.phase == probe.CycleContinue && sleeping.Generation == o.checkpoint.generation {
+			if err := o.saveCheckpoint(ctx, sleeping, previous); err != nil {
+				_, stop := o.store.Update(sleeping, recovery.Stopped)
+				return errors.Join(err, stop)
+			}
+			return nil
+		}
 		// Do not advertise a renewal if the owner cannot allow the
 		// full demand window and another bounded launch.
 		if o.disk.phase == probe.CycleContinue && !canRenew(ctx) {

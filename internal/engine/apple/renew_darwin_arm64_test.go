@@ -11,7 +11,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
 
-func (r *trialReader) renewSessions(ctx context.Context, t *testing.T, counts []int, out *bufio.Scanner, check func(uint64, recovery.Phase), inspect func() recovery.Disk, saved recovery.Disk) recovery.Disk {
+func (r *trialReader) renewSessions(ctx context.Context, t *testing.T, counts []int, checkpoint bool, out *bufio.Scanner, check func(uint64, recovery.Phase), inspect func() recovery.Disk, saved recovery.Disk) recovery.Disk {
 	t.Helper()
 	event := func(want string) {
 		t.Helper()
@@ -35,6 +35,10 @@ func (r *trialReader) renewSessions(ctx context.Context, t *testing.T, counts []
 			r.refuse(ctx, t, 409, "", fmt.Sprintf("warm-%d-%d", generation-1, j))
 			r.read(ctx, t, turn)
 			stale = append(stale, turn)
+		}
+		if checkpoint && i == len(counts)-1 {
+			// The original owner will print the receipt after closing the port.
+			return saved
 		}
 		event("sleeping")
 		check(generation, recovery.Sleeping)

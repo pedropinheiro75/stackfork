@@ -46,7 +46,7 @@ STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
   -v -run '^TestTrustedHandoff$' ./internal/engine/apple
 ```
 
-Each of the ten cases gets a disposable checkout, private Docker config
+Each case gets a disposable checkout, private Docker config
 and new project. The test imports a local scratch image and creates a
 network and a named volume. The Docker program uses the guest application's
 Go storage code with an HTTP entry point. The guest keeps its original
@@ -74,6 +74,9 @@ again after binding. A changed input aborts the launch. No write is retried.
 - `foreground-renew` opens three successive read sessions with one
   foreground owner. After the explicit last read, it requires a clean
   stop before returning to Docker.
+- `foreground-checkpoint` lets the owner exit after three sessions.
+  A new owner must read the original value on a fresh URL before
+  the test returns to Docker.
 - `foreground-session` requests extra reads. It checks nine distinct
   replies on the first wake and the same sample on the next wake.
 - `foreground-recover` uses `handoff -recoverable`. After the second
@@ -524,7 +527,7 @@ For `handoff -read-url` without `-recoverable`, the original client can
 ask for another session on the same private URL. Start with
 `Stackfork-Read: first` and `Prefer: stackfork-reads-v2`. Require a
 200 response with `Preference-Applied: stackfork-reads-v2` before using
-this sequence. A receipt still uses the earlier protocol.
+this sequence. The `-recoverable` option still uses the earlier protocol.
 
 1. Check HEAD for each offer. Within the first session, the extra reads
    are labelled `warm-3-1`, `warm-3-2` and so on. Send one GET with the
@@ -544,6 +547,47 @@ the offer is available. Never replay a GET. The owner keeps the existing
 offering new boots when it lacks 32 seconds for demand and launch. An
 unused cold offer still expires after 12 seconds and ends the trial with
 an error. Only the running owner can renew a session.
+
+### Keep a checkpoint for one later read
+
+On a new disposable handoff, add `-checkpoint-after 2` to
+`handoff -read-url`. This counts complete v2 sessions, starting with
+the first wake. Choose a count of at least two before starting. You
+cannot combine this option with `-recoverable`.
+
+1. Request v2 on `first` and again on `next-4` as above. Let each
+   session go idle. Extra reads within a session do not count.
+2. After the second shutdown the command releases the port and exits.
+   Require exit status zero and a final line of `checkpoint HEX`.
+   Keep only the hex code in a private variable named `checkpoint`.
+   Treat it like the earlier recovery receipt. A normal finish,
+   interruption or timeout before this point gives no checkpoint.
+3. Leave the preparation and detached disk in place. Keep Docker down
+   for this sample. With the original trial build, run the following
+   in Bash. The new owner waits for one GET on a fresh URL at the
+   original port. Expect the original value at the end of the reply,
+   then `stopped`.
+
+```bash
+set -o pipefail
+printf '%s\n' "$checkpoint" |
+  "$bundle/stackfork-guest" resume -boot-inputs "$inputs" "$root" "$state" |
+  while IFS= read -r line; do
+    case "$line" in
+      http://127.0.0.1:*) curl -fsS --noproxy '*' "$line" || exit 1; echo ;;
+      stopped) echo stopped ;;
+      *) exit 1 ;;
+    esac
+  done
+```
+
+Resume can wait up to 90 seconds for the port. It consumes the
+checkpoint before printing the URL. A missed 12-second demand window
+or a failed read then ends the trial. Never replay the GET. A changed
+checkout or disk, an active owner or an old receipt prevents resume.
+Use this only with private, trusted state on the same Mac. This does
+not cover power loss or a remount. Returning to Docker is a separate
+manual operation on the original Docker volume.
 
 ## Prepared checkouts
 

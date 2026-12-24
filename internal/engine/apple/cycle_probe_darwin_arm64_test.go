@@ -31,11 +31,12 @@ func checkForegroundCycle(t *testing.T) {
 	t.Run("phases", checkCyclePhases)
 	t.Run("warm-admission", checkWarmAdmission)
 	t.Run("receipt", checkReceipt)
+	t.Run("checkpoint", checkCheckpoint)
 	t.Run("read-admission", checkReadAdmission)
 	bundle := buildCycleBundle(t)
 	for _, mode := range []string{
 		"resume", "stop", "changed", "handoff", "handoff-recover", "handoff-reads", "handoff-reads-session", "handoff-reads-session-recover", "handoff-reads-stop", "handoff-reads-recover",
-		"handoff-reads-renew", "handoff-reads-renew-stop", "handoff-reads-renew-changed", "loss", "loss-stop",
+		"handoff-reads-checkpoint", "handoff-reads-renew", "handoff-reads-renew-stop", "handoff-reads-renew-changed", "loss", "loss-stop",
 		"repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed",
 		"repeat-idle", "repeat-active", "repeat-idle-stop", "repeat-recover", "repeat-manual", "repeat-failed-stop",
 	} {
@@ -60,7 +61,8 @@ func buildCycleBundle(t *testing.T) string {
 
 func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
 	session := mode == "handoff-reads-session" || mode == "handoff-reads-session-recover" || mode == "foreground-session"
-	renew := strings.HasPrefix(mode, "handoff-reads-renew") || mode == "foreground-renew"
+	checkpoint := mode == "handoff-reads-checkpoint" || mode == "foreground-checkpoint"
+	renew := checkpoint || strings.HasPrefix(mode, "handoff-reads-renew") || mode == "foreground-renew"
 	readURL := renew || session || mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
 	handoffRecovery := mode == "handoff-reads-session-recover" || mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
 	limit := 3 * time.Minute
@@ -111,6 +113,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	skipWarm := recoverable && !session || mode == "repeat-idle" || mode == "repeat-idle-stop"
 	command := func() *exec.Cmd {
 		args := []string{invocation}
+		if checkpoint {
+			args = append(args, "-checkpoint-after", "3")
+		}
 		if readURL {
 			args = append(args, "-read-url")
 		}
@@ -128,6 +133,23 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			cmd.Stdin = strings.NewReader(record)
 		}
 		return cmd
+	}
+	if checkpoint {
+		for _, flags := range [][]string{
+			{"-checkpoint-after", "2"},
+			{"-read-url", "-checkpoint-after", "1"},
+			{"-read-url", "-checkpoint-after", "2", "-recoverable"},
+			{"-read-url", "-checkpoint-after", "2", "-checkpoint-after", "3"},
+		} {
+			c := command()
+			c.Args = append(append([]string{c.Path, "handoff"}, flags...), "-boot-inputs", inputs, f.root, base)
+			if out, err := c.CombinedOutput(); err == nil || c.ProcessState == nil || c.ProcessState.ExitCode() != 2 || !bytes.HasPrefix(out, []byte("usage:")) {
+				t.Fatal("accepted invalid checkpoint flags", flags)
+			}
+			if _, err := os.Lstat(journal); !os.IsNotExist(err) {
+				t.Fatal("invalid flags created a journal")
+			}
+		}
 	}
 	if transfer != nil {
 		refuse := func(input string) {
@@ -401,8 +423,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	}
 	generation := uint64(3)
 	warmStop := mode == "repeat-warm-stop"
+	reopen := "recover"
 	recoverCmd := func(code string) *exec.Cmd {
-		c := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), "recover", "-boot-inputs", inputs, f.root, base)
+		c := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), reopen, "-boot-inputs", inputs, f.root, base)
 		c.Stdin = strings.NewReader(code + "\n")
 		c.Env = []string{}
 		c.Dir = f.dir
@@ -415,6 +438,38 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Fatalf("unexpected recovery result %v", err)
 		}
 	}
+	// Each replacement process gets a new URL and exactly one GET.
+	freshOwner := func(code string, asleep uint64, proof string, old ...string) string {
+		t.Helper()
+		cmd = recoverCmd(code)
+		cmd.Stderr = &stderr
+		output, err = cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		scanner = bufio.NewScanner(output)
+		reads = nil
+		fresh := token()
+		for _, stale := range old {
+			if fresh == stale {
+				t.Fatal("reused a prior URL")
+			}
+			request("GET", stale, 404, "")
+		}
+		request("HEAD", fresh, 404, "")
+		request("PUT", fresh, 404, "")
+		checkRecord(asleep, recovery.Sleeping)
+		if inspect() != saved {
+			t.Fatal("premature attach")
+		}
+		if _, err := os.Lstat(filepath.Join(journal, proof)); !os.IsNotExist(err) {
+			t.Fatal("proof still available")
+		}
+		return fresh
+	}
 	var receipt string
 	var cold, warm time.Duration
 	if renew {
@@ -422,8 +477,46 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if mode == "handoff-reads-renew-stop" || mode == "handoff-reads-renew-changed" {
 			counts = counts[:2]
 		}
-		saved = reads.renewSessions(ctx, t, counts, scanner, checkRecord, inspect, saved)
+		saved = reads.renewSessions(ctx, t, counts, checkpoint, scanner, checkRecord, inspect, saved)
 		generation += uint64(len(counts))
+		if checkpoint {
+			if !scanner.Scan() {
+				t.Fatal("missing checkpoint", scanner.Err())
+			}
+			var ok bool
+			receipt, ok = strings.CutPrefix(scanner.Text(), "checkpoint ")
+			if b, err := hex.DecodeString(receipt); !ok || err != nil || len(b) != 32 {
+				t.Fatal("invalid checkpoint")
+			}
+			if scanner.Scan() || scanner.Err() != nil || cmd.Wait() != nil || stderr.Len() != 0 || ports.Listening(port) {
+				t.Fatal("checkpoint owner did not exit cleanly and release the listener")
+			}
+			checkRecord(generation-1, recovery.Sleeping)
+			after := inspect()
+			if after == saved {
+				t.Fatal("last session did not advance the disk")
+			}
+			saved = after
+			refuse(receipt) // A checkpoint is not a lost-owner receipt.
+			reopen = "resume"
+			refuse(strings.Repeat("0", 64))
+			// An active writer blocks even the correct receipt with an intact proof.
+			func() {
+				lock, err := recovery.OpenCommitted(journal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				refuse(receipt)
+			}()
+			flipByte(t, disk)
+			refuse(receipt)
+			flipByte(t, disk)
+			if inspect() != saved {
+				t.Fatal("refusal changed checkpoint")
+			}
+			next = freshOwner(receipt, generation-1, "checkpoint-proof", write, read, next)
+		}
 	} else if repeat {
 		start := time.Now()
 		get(next, "first")
@@ -566,32 +659,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				if inspect() != saved {
 					t.Fatal("changed after refusal")
 				}
-				cmd = recoverCmd(receipt)
-				cmd.Stderr = &stderr
-				output, err = cmd.StdoutPipe()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := cmd.Start(); err != nil {
-					t.Fatal(err)
-				}
-				scanner = bufio.NewScanner(output)
-				reads = nil // A new owner has its own single-use URL.
-				next = token()
-				for _, old := range []string{write, read, firstWake, active, again} {
-					if next == old {
-						t.Fatal("reused token")
-					}
-					request("GET", old, 404, "")
-				}
-				request("PUT", next, 404, "")
-				checkRecord(3, recovery.Sleeping)
-				if inspect() != saved {
-					t.Fatal("early attach")
-				}
-				if _, err := os.Lstat(filepath.Join(journal, "wake-proof")); !os.IsNotExist(err) {
-					t.Fatal("proof still available")
-				}
+				next = freshOwner(receipt, 3, "wake-proof", write, read, firstWake, active, again)
 			}
 		}
 	}
@@ -647,7 +715,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		return
 	}
 	finalRead := time.Now()
-	if renew {
+	if renew && !checkpoint {
 		reads.preference = "stackfork-finish-v2"
 		reads.read(ctx, t, fmt.Sprintf("next-%d", generation))
 		if len(reads.seen) != 10 {
@@ -673,7 +741,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		t.Fatal("listener or preparation after exit")
 	}
 	checkRecord(generation, recovery.Stopped)
-	if recoverable {
+	if recoverable || checkpoint {
 		refuse(receipt)
 	}
 	final := inspect()
@@ -696,7 +764,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if got, err := store.Load(want.Key); err != nil || got != want {
 		t.Fatal("cycle journal", got, err)
 	}
-	if renew {
+	if checkpoint {
+		t.Log("three sessions, detached checkpoint, original value on a fresh URL and terminal stop")
+	} else if renew {
 		t.Log("three sessions and an explicit final read on the same URL")
 	} else if reads != nil {
 		t.Logf("one read URL, client GET first wake %s, warm %s, second wake %s", cold, warm, wakeAgain)

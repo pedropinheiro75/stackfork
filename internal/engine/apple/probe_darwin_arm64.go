@@ -406,6 +406,10 @@ func runPrepared(ctx context.Context, root, base, bundle, kernel string, out io.
 		bundle:   bundle, kernel: kernel, store: store, port: port, disk: disk, out: out,
 		current: func() error { return p.current(root, base) },
 	}
+	if cycle && request.checkpoint != nil && request.checkpoint.generation != 0 {
+		owner.checkpoint = request.checkpoint
+		owner.checkpoint.manifest = p.manifestHash
+	}
 	if cycle && request.recoverable {
 		owner.receiptManifest = p.manifestHash
 	}
@@ -445,6 +449,7 @@ type probeOwner struct {
 	readPath        string
 	session         bool
 	receiptManifest string
+	checkpoint      *trialCheckpoint
 	autoIdle        bool
 	bundle, kernel  string
 	store           *recovery.Store
