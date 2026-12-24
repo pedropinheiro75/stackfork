@@ -289,6 +289,10 @@ Use Docker Compose with `start --wait`, a stable port and a Compose HTTP entry.
    Compose health checks and the HTTP port. Concurrent requests share the same start.
    Add a health check for apps that open their port before they can serve requests.
 
+If you lose the reply to a write during wake, check the app before sending
+the request again. The app can still save the write after you disconnect.
+Retrying it can create a duplicate.
+
 Use `stackfork idle` to read the policy and sleep record as JSON. All forms accept
 `--instance NAME`. Use `stackfork idle pin` to keep a running environment awake and
 `stackfork idle unpin` to restart its timer. To turn off sleep, wake the branch and
