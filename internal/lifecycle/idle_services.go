@@ -124,9 +124,7 @@ func reconcileStop(dir string, p state.Idle, rows []compose.StatusRow) error {
 		p.Pending = false
 		return p.Save(dir)
 	}
-	err := errors.New("could not confirm sleep, check the services and start manually")
-	if sameState(rows, p.Services, "running") {
-		return errors.Join(err, p.Awake(dir))
-	}
-	return err
+	// The stop can outlive its client. Even a fully running stack may
+	// still exit. Let IdleObserve confirm it stayed up after the grace period.
+	return errors.New("could not confirm sleep, check the services and start manually")
 }

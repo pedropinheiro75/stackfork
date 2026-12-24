@@ -71,7 +71,9 @@ esac
 		success, pending, asleep      bool
 	}{
 		{"missing service", fresh, web, "", "", "", lifecycle.IdleSleep, false, false, false},
-		{"failed stop", fresh, up, up, "fail", "stop", lifecycle.IdleSleep, false, false, false},
+		{"failed stop", fresh, up, up, "fail", "stop", lifecycle.IdleSleep, false, true, false},
+		{"reported stop still running", fresh, up, up, "success", "stop", lifecycle.IdleSleep, false, true, false},
+		{"failed stop already exited", fresh, up, down, "fail", "stop", lifecycle.IdleSleep, false, false, true},
 		{"partial stop", fresh, up, partial, "fail", "stop", lifecycle.IdleSleep, false, true, false},
 		{"unverified stop", fresh, up, "", "success", "stop", lifecycle.IdleSleep, false, true, false},
 		{"confirmed stop", fresh, up, down, "success", "stop", lifecycle.IdleSleep, true, false, true},
@@ -121,6 +123,49 @@ esac
 			}
 		})
 	}
+	t.Run("failed stop settles", func(t *testing.T) {
+		events := filepath.Join(t.TempDir(), "events")
+		t.Setenv("EVENTS", events)
+		t.Setenv("RESULT", "fail")
+		t.Setenv("BEFORE", up)
+		t.Setenv("AFTER", up)
+		record := filepath.Join(dir, "idle.json")
+		if err := fresh.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(record, past, past); err != nil {
+			t.Fatal(err)
+		}
+		transition := func(action lifecycle.IdleAction) error {
+			return lifecycle.IdleTransition(t.Context(), dir, action, past)
+		}
+		if err := transition(lifecycle.IdleSleep); err == nil {
+			t.Fatal("missing stop error")
+		}
+		if err := transition(lifecycle.IdleWake); err != lifecycle.ErrIdleStopping {
+			t.Fatalf("visit during unconfirmed stop got %v", err)
+		}
+		if err := transition(lifecycle.IdleObserve); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := state.ReadIdle(dir); err != nil || !p.Pending || p.PendingTarget != "exited" {
+			t.Fatal("lost stop reservation", p, err)
+		}
+		// The stop never took effect. A later observation can now confirm
+		// the original pair is still running without a second command.
+		if err := os.Chtimes(record, past, past); err != nil {
+			t.Fatal(err)
+		}
+		if err := transition(lifecycle.IdleObserve); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := state.ReadIdle(dir); err != nil || p.Reserved() || p.Minutes != fresh.Minutes {
+			t.Fatal("stop did not settle", p, err)
+		}
+		if log, err := os.ReadFile(events); err != nil || strings.TrimSpace(string(log)) != "stop" {
+			t.Fatalf("commands %q, %v", log, err)
+		}
+	})
 	t.Run("visit during stop", func(t *testing.T) {
 		events := filepath.Join(t.TempDir(), "events")
 		t.Setenv("EVENTS", events)
