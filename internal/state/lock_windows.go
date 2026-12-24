@@ -56,22 +56,35 @@ func tryLock(path string, flags uintptr) (*Lock, error) {
 // now: a shared, immediate lock attempt that is dropped at once. A missing
 // file or any error reads as not held.
 func Held(path string) bool {
+	held, _ := CheckHeld(path)
+	return held
+}
+
+// CheckHeld reports an exclusive holder, distinguishing an unlocked
+// file from a failed check. A missing file has no holder.
+func CheckHeld(path string) (bool, error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 	var ol syscall.Overlapped
 	r, _, e := procLockFileEx.Call(f.Fd(), lockfileFailImmediately, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
 	if r == 0 {
-		return errors.Is(e, errLockViolation)
+		if errors.Is(e, errLockViolation) {
+			return true, nil
+		}
+		return false, e
 	}
 	var ul syscall.Overlapped
 	procUnlockFileEx.Call(f.Fd(), 0, 1, 0, uintptr(unsafe.Pointer(&ul)))
-	return false
+	return false, nil
 }
 
-// Lock is a held exclusive lock on a state directory's .lock file.
+// Lock holds a shared or exclusive byte-range lock.
 type Lock struct {
 	file *os.File
 }

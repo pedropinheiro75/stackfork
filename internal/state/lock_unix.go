@@ -41,16 +41,29 @@ func tryLock(path string, mode, how int) (*Lock, error) {
 // now. It tries a shared, non-blocking lock and drops it at once. A missing
 // file or any error reads as not held.
 func Held(path string) bool {
+	held, _ := CheckHeld(path)
+	return held
+}
+
+// CheckHeld reports an exclusive holder, distinguishing an unlocked
+// file from a failed check. A missing file has no holder.
+func CheckHeld(path string) (bool, error) {
 	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		return errors.Is(err, syscall.EWOULDBLOCK)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return true, nil
+		}
+		return false, err
 	}
 	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	return false
+	return false, nil
 }
 
 // Lock holds a shared or exclusive flock.
