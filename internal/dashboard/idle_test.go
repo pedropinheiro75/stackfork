@@ -220,6 +220,9 @@ func TestIdleTransitionWarnings(t *testing.T) {
 		f := g.begin(tr, dir, action)
 		tr.mu.Unlock()
 		<-f.done
+		if f.err != failure {
+			t.Fatalf("transition returned %v, want %v", f.err, failure)
+		}
 		inv, err := s.cardInventory()
 		if err != nil {
 			t.Fatal(err)
@@ -265,9 +268,14 @@ func TestIdleTransitionWarnings(t *testing.T) {
 	if err := (state.Idle{Minutes: 30, Containers: []string{"web"}}).Save(dir); err != nil {
 		t.Fatal(err)
 	}
+	// A failed command can still leave a confirmed sleep. The error
+	// reaches the caller, but even a cached card should lose its warning.
+	attempt(lifecycle.IdleSleep, failure, "")
 	instances[0].Sleeping = true
+	attempt(lifecycle.IdleSleep, failure, "")
 	attempt(lifecycle.IdleSleep, nil, "")
 	attempt(lifecycle.IdleWake, failure, "wake failed")
+	attempt(lifecycle.IdleSleep, failure, "wake failed")
 	attempt(lifecycle.IdleObserve, nil, "wake failed")
 	attempt(lifecycle.IdleObserve, failure, "wake failed")
 	instances[0].Sleeping = false
@@ -275,6 +283,17 @@ func TestIdleTransitionWarnings(t *testing.T) {
 	if s.idleWarning(&instances[0]) != "" {
 		t.Fatal("stale warning after manual up")
 	}
+	if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	// A manual start cleared the reservation without rewriting the
+	// manifest. A later successful sleep must retire the old wake error.
+	if err := (state.Idle{Minutes: 30, Containers: []string{"web"}}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	instances[0].Sleeping = true
+	attempt(lifecycle.IdleSleep, nil, "")
+	instances[0].Sleeping = false
 	if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +309,10 @@ func TestIdleTransitionWarnings(t *testing.T) {
 	}
 	instances[0].Used = time.Time{}
 	attempt(lifecycle.IdleWake, nil, "")
+	if err := os.WriteFile(filepath.Join(dir, "idle.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	attempt(lifecycle.IdleSleep, failure, "sleep failed")
 	instances[0].IdleMinutes = 0
 	attempt(lifecycle.IdleSleep, failure, "")
 }

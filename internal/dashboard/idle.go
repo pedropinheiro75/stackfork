@@ -341,15 +341,23 @@ func (g *idleGateway) recordIdleResult(dir string, action lifecycle.IdleAction, 
 			return
 		}
 	}
+	if action == lifecycle.IdleSleep {
+		// Compose can report an error even when the final status check
+		// confirmed sleep. The caller still logs the command error.
+		if p, err := state.ReadIdle(dir); err == nil && p.Sleeping() {
+			if old, ok := failures.Load(project); result != nil && ok && old.(idleFailure).action == lifecycle.IdleWake {
+				return // a stale sleep cannot resolve a failed wake
+			}
+			failures.Delete(project)
+			return
+		}
+		if result == nil {
+			return // skipped sleep
+		}
+	}
 	if result != nil {
 		failures.Store(project, idleFailure{at: started, action: action})
 		return
-	}
-	if action == lifecycle.IdleSleep {
-		// A skipped sleep also returns nil.
-		if p, err := state.ReadIdle(dir); err != nil || !p.Sleeping() {
-			return
-		}
 	}
 	failures.Delete(project)
 }

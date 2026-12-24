@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The dashboard no longer shows a failed sleep warning when it confirms that every service stopped. The command error stays in the dashboard log.
+
 - A branch can still wake if Compose reports an error before its services finish stopping. Previously the dashboard could lose the wake link when all services still looked healthy.
 
 - The CLI and dashboard now hide the wake link if a sleeping branch loses its HTTP entry or stable port mapping. You can still start the branch manually.
