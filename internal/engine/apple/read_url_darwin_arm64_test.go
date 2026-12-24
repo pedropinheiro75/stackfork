@@ -21,7 +21,7 @@ func checkReadAdmission(t *testing.T) {
 	req := &http.Request{Method: "GET", Host: r.addr, RequestURI: "/shared", Body: http.NoBody}
 	for _, token := range r.tokens {
 		req.RequestURI = "/" + token
-		if r.claim(req) != -1 {
+		if _, code, _ := r.admit(req); code != 404 {
 			t.Fatal("challenge accepted as path")
 		}
 	}
@@ -30,13 +30,19 @@ func checkReadAdmission(t *testing.T) {
 		if i == 1 {
 			r.warmReady.Store(true)
 		}
+		want := []string{"first", "warm"}[i]
+		req.Header = http.Header{"Stackfork-Read": {want}}
 		const n = 16
 		start := make(chan struct{})
 		results := make(chan int, n)
 		for range n {
 			go func() {
 				<-start
-				results <- r.claim(req)
+				slot, code, turn := r.admit(req)
+				if !(code == 200 && turn == want && slot == i || code == 503 && turn == "busy" && slot == -1) {
+					t.Errorf("unexpected admission %d %d %q", slot, code, turn)
+				}
+				results <- slot
 			}()
 		}
 		close(start)
@@ -53,6 +59,26 @@ func checkReadAdmission(t *testing.T) {
 			t.Fatal("admissions", count)
 		}
 	}
+	check := func(method string, code int, turn string, fields ...string) {
+		t.Helper()
+		req.Method = method
+		req.Header = http.Header{"Stackfork-Read": fields}
+		slot, got, label := r.admit(req)
+		if got != code || label != turn || code != 200 && slot != -1 {
+			t.Fatalf("%s %q: slot %d status %d turn %q", method, fields, slot, got, label)
+		}
+	}
+	check("HEAD", 204, "busy")
+	check("GET", 503, "busy")
+	// A fresh launch offers the final read on the very same URL.
+	r = probeReads{addr: req.Host, readPath: "shared", tokens: [2]string{"", "last"}}
+	for _, fields := range [][]string{{"warm"}, {"first"}, {""}, {"final", "final"}, {"final", "warm"}, {"final, warm"}} {
+		check("GET", 409, "", fields...)
+		check("HEAD", 204, "final")
+	}
+	check("GET", 200, "final")
+	check("GET", 410, "", "final")
+	check("HEAD", 410, "")
 }
 
 type trialReader struct {
@@ -78,7 +104,7 @@ func (r *trialReader) rejectOther(ctx context.Context, t *testing.T) {
 	}
 }
 
-func (r *trialReader) request(ctx context.Context, t *testing.T, method, kind string) (*http.Response, error) {
+func (r *trialReader) request(ctx context.Context, t *testing.T, method, kind string, turns ...string) (*http.Response, error) {
 	t.Helper()
 	var body io.Reader
 	if kind == "body" {
@@ -87,6 +113,9 @@ func (r *trialReader) request(ctx context.Context, t *testing.T, method, kind st
 	req, err := http.NewRequestWithContext(ctx, method, r.url, body)
 	if err != nil {
 		t.Fatal("invalid read URL")
+	}
+	for _, turn := range turns {
+		req.Header.Add("Stackfork-Read", turn)
 	}
 	switch kind {
 	case "host":
@@ -140,11 +169,24 @@ func (r *trialReader) wait(ctx context.Context, t *testing.T, want string) {
 	}
 }
 
+func (r *trialReader) refuse(ctx context.Context, t *testing.T, code int, label string, turns ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	res, err := r.request(ctx, t, "GET", "", turns...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data := readTrialBody(t, res); res.StatusCode != code || len(data) != 0 || res.Header.Get("Stackfork-Read") != label {
+		t.Fatalf("unexpected read refusal %d %q", res.StatusCode, res.Header.Get("Stackfork-Read"))
+	}
+}
+
 func (r *trialReader) read(ctx context.Context, t *testing.T, want string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	res, err := r.request(ctx, t, "GET", "")
+	res, err := r.request(ctx, t, "GET", "", want)
 	if err != nil {
 		t.Fatal("read request", want, err)
 	}

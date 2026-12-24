@@ -59,21 +59,17 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		return
 	}
 	defer req.Body.Close()
-	// This snapshot never claims a turn or contacts the guest. A competing
-	// GET or the idle deadline can take the offer before the client does.
-	if req.Method == http.MethodHead {
-		if i := r.sharedSlot(req); i >= 0 {
-			turn := r.turn(i)
-			if r.used[i].Load() {
-				turn = "busy"
-			}
-			fmt.Fprintf(c, "HTTP/1.1 204 No Content\r\nStackfork-Read: %s\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", turn)
-			return
-		}
+	i, status, turn := r.admit(req)
+	var header string
+	if turn != "" {
+		header = "Stackfork-Read: " + turn + "\r\n"
 	}
-	i := r.claim(req)
-	if i < 0 {
-		io.WriteString(c, "HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	if status == http.StatusNoContent {
+		fmt.Fprintf(c, "HTTP/1.1 204 No Content\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n", header)
+		return
+	}
+	if status != http.StatusOK {
+		fmt.Fprintf(c, "HTTP/1.1 %d %s\r\n%sCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status, http.StatusText(status), header)
 		return
 	}
 	payload := r.tokens[i]
@@ -106,10 +102,6 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		if err != nil || !r.matches(body, want) {
 			return relay.ErrProtocol
 		}
-		var header string
-		if r.readPath != "" {
-			header = "Stackfork-Read: " + r.turn(i) + "\r\n"
-		}
 		_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\n%sCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", header, len(body), body)
 		return err
 	})
@@ -141,16 +133,37 @@ func (r *probeReads) turn(i int) string {
 	return "warm"
 }
 
-func (r *probeReads) claim(req *http.Request) int {
+// Only a 200 result owns a slot. A client can echo the turn it saw on
+// HEAD so a late warm request cannot spend the next wake.
+func (r *probeReads) admit(req *http.Request) (slot, status int, turn string) {
 	if r.readPath != "" {
 		i := r.sharedSlot(req)
-		if req.Method == http.MethodGet && i >= 0 && r.used[i].CompareAndSwap(false, true) {
-			return i
+		if i < 0 || req.Method != http.MethodHead && req.Method != http.MethodGet {
+			return -1, http.StatusNotFound, ""
 		}
-		return -1
+		turn = r.turn(i)
+		if req.Method == http.MethodHead {
+			if !r.used[i].Load() {
+				return -1, http.StatusNoContent, turn
+			}
+		} else {
+			if want := req.Header.Values("Stackfork-Read"); len(want) != 0 && (len(want) != 1 || want[0] != turn) {
+				return -1, http.StatusConflict, ""
+			}
+			if r.used[i].CompareAndSwap(false, true) {
+				return i, http.StatusOK, turn
+			}
+		}
+		if !r.warm {
+			return -1, http.StatusGone, ""
+		}
+		if req.Method == http.MethodHead {
+			return -1, http.StatusNoContent, "busy"
+		}
+		return -1, http.StatusServiceUnavailable, "busy"
 	}
 	if req.Body != http.NoBody || req.Host != r.addr {
-		return -1
+		return -1, http.StatusNotFound, ""
 	}
 	for i, token := range r.tokens {
 		method := http.MethodGet
@@ -161,10 +174,10 @@ func (r *probeReads) claim(req *http.Request) int {
 			continue
 		}
 		if token != "" && req.Method == method && req.RequestURI == "/"+token && r.used[i].CompareAndSwap(false, true) {
-			return i
+			return i, http.StatusOK, ""
 		}
 	}
-	return -1
+	return -1, http.StatusNotFound, ""
 }
 
 func newTrialToken() string {
