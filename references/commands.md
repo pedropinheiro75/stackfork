@@ -326,12 +326,13 @@ dependency confined to an inactive profile does not block enrollment.
 Naming a service explicitly enables its profiles only if the current
 selection does not already include it.
 
-The dashboard that manages sleep shows a warning on the branch card after a
-failed sleep or wake. Check its log for details. If a stop reports an error,
-the warning can clear once the dashboard confirms that the services stopped
-or stayed up. A failed wake still shows a warning while the branch sleeps.
-A successful wake clears it. Restarting the dashboard clears these notices
-and keeps the saved sleep records.
+The dashboard logs stop errors. If the final status check confirms that
+all the saved containers exited, the card shows the branch as asleep
+without a sleep failure warning. Otherwise the card warns about the failed
+sleep until a later check confirms the outcome or a retry succeeds.
+A failed wake still shows a warning while the branch sleeps. A successful
+wake clears it. Restarting the dashboard clears these notices and keeps
+the saved sleep records.
 
 After upgrading, start a branch manually once if its previous start used
 profiles or a subset of services. Older records lack that selection.
