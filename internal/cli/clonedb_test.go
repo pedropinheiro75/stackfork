@@ -2,13 +2,16 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/state"
+	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
 
 // writeCloneDBFixture writes one instance's manifest.json + compose.json
@@ -186,5 +189,143 @@ func TestVolumeDockerNameMissing(t *testing.T) {
 	model := map[string]interface{}{"volumes": map[string]interface{}{}}
 	if _, ok := volumeDockerName(model, "pgdata"); ok {
 		t.Fatal("expected not-found for a volume that isn't declared")
+	}
+}
+
+func TestCloneDBMissingManifest(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	missing := errors.New("not prepared")
+	if _, _, err := lockCloneInstance(dir, missing); err != missing {
+		t.Fatalf("missing directory: %v", err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := lockCloneInstance(dir, missing); err != missing {
+		t.Fatalf("missing manifest: %v", err)
+	}
+	if state.Held(filepath.Join(dir, ".lock")) {
+		t.Fatal("missing manifest left the instance locked")
+	}
+}
+
+func TestCloneDBInstanceLocks(t *testing.T) {
+	base := t.TempDir()
+	const source, target = "sf-source-1", "sf-target-1"
+	src, dst := filepath.Join(base, source), filepath.Join(base, target)
+	for _, name := range []string{source, target} {
+		model := strings.Replace(cloneDBFixtureCompose, "pgdata-vol", name+"-data", 1)
+		writeCloneDBFixture(t, base, name, filepath.Join(base, name+"-checkout"), "main", model)
+	}
+	if err := (state.Idle{Minutes: 1, Containers: []string{"db"}}).Save(src); err != nil {
+		t.Fatal(err)
+	}
+	// Signal only once the volume copy itself starts, after both the
+	// running-source check and the empty-target check.
+	bin := t.TempDir()
+	t.Setenv("CLONE_TEST", filepath.ToSlash(bin))
+	testsupport.FakeExe(t, filepath.Join(bin, "docker"), `#!/bin/sh
+set -eu
+cd "$CLONE_TEST"
+echo "$1" >> calls
+case "$*" in
+  *:/from:ro*)
+    : "${COPY_EXIT:?unexpected copy}"
+    : > copying
+    i=0
+    until test -e release; do
+      i=$((i+1))
+      test "$i" -lt 500 || exit 2
+      sleep 0.01
+    done
+    exit "$COPY_EXIT" ;;
+esac
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	clone := func() error {
+		var out bytes.Buffer
+		_, err := cmdCloneDB(&out, []string{"--from", source, "--volume", "pgdata"}, base, target, dst, base, base)
+		return err
+	}
+	checkReleased := func(t *testing.T) {
+		t.Helper()
+		for _, dir := range []string{src, dst} {
+			if state.Held(filepath.Join(dir, ".lock")) {
+				t.Errorf("lock still held for %s", dir)
+			}
+		}
+		p, err := state.ReadIdle(src)
+		if err != nil || !p.Sleeping() {
+			t.Fatalf("source did not stay asleep: %+v, %v", p, err)
+		}
+	}
+	for _, dir := range []string{src, dst} {
+		t.Run("busy "+filepath.Base(dir), func(t *testing.T) {
+			lock, err := state.AcquireLock(filepath.Join(dir, ".lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- clone() }()
+			select {
+			case err = <-done:
+			case <-time.After(5 * time.Second):
+				lock.Release()
+				t.Fatalf("waited on busy instance, then returned %v", <-done)
+			}
+			lock.Release()
+			if !errors.Is(err, state.ErrLocked) || !strings.Contains(err.Error(), filepath.Base(dir)) {
+				t.Errorf("expected busy instance, got %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(bin, "calls")); !os.IsNotExist(err) {
+				t.Error("contacted Docker on contention")
+			}
+			checkReleased(t)
+		})
+	}
+	for _, exit := range []string{"1", "0"} {
+		t.Run("copy exit "+exit, func(t *testing.T) {
+			t.Setenv("COPY_EXIT", exit)
+			copying, release := filepath.Join(bin, "copying"), filepath.Join(bin, "release")
+			done := make(chan error, 1)
+			go func() { done <- clone() }()
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, err := os.Stat(copying); err == nil {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("copy exited before barrier: %v", err)
+				case <-time.After(10 * time.Millisecond):
+				}
+				if time.Now().After(deadline) {
+					t.Error("copy never reached barrier")
+					break
+				}
+			}
+			for _, dir := range []string{src, dst} {
+				if !state.Held(filepath.Join(dir, ".lock")) {
+					t.Errorf("unlocked during copy: %s", filepath.Base(dir))
+				}
+			}
+			if err := os.WriteFile(release, nil, 0600); err != nil {
+				t.Error(err)
+			}
+			err := <-done
+			for _, path := range []string{copying, release} {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if exit == "0" && err != nil || exit == "1" && (err == nil || !strings.Contains(err.Error(), "copying ")) {
+				t.Fatalf("unexpected copy result: %v", err)
+			}
+			checkReleased(t)
+			m, err := state.ReadManifest(filepath.Join(dst, "manifest.json"))
+			if err != nil || m == nil || (m.Seeded != nil && *m.Seeded) != (exit == "0") {
+				t.Fatalf("unexpected seed marker after copy exit %s: %v", exit, err)
+			}
+		})
 	}
 }
