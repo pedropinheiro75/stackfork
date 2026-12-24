@@ -364,7 +364,14 @@ func (g *idleGateway) tick() {
 	direct := g.directHosts()
 	for _, dir := range lifecycle.InstanceDirs(g.s.NewStateBase, g.s.LegacyStateBase) {
 		p, err := state.ReadIdle(dir)
-		if err != nil || !p.Pending && !p.Eligible(time.Now()) {
+		if err != nil {
+			continue
+		}
+		eligible := p.Eligible(time.Now())
+		// A lease expires without a policy write. Remember direct traffic
+		// gaps during the lease, but wait for expiry before probing.
+		checkDirect := len(direct) > 0 && p.Minutes > 0 && !p.Pinned && !p.Reserved()
+		if !p.Pending && !eligible && !checkDirect {
 			continue
 		}
 		project := filepath.Base(dir)
@@ -392,7 +399,7 @@ func (g *idleGateway) tick() {
 			t.last = g.started
 		}
 		quiet := time.Duration(p.Minutes) * time.Minute
-		due := t.active == 0 && t.flight == nil && (t.routeLost || time.Since(t.last) >= quiet)
+		due := eligible && t.active == 0 && t.flight == nil && (t.routeLost || time.Since(t.last) >= quiet)
 		t.mu.Unlock()
 		if !due && len(direct) == 0 {
 			continue
