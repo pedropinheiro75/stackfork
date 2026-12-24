@@ -523,8 +523,8 @@ func HoldWork(dir string) (func(), error) { return holdWork(dir, false) }
 func HoldVolumeCopy(dir string) (func(), error) { return holdWork(dir, true) }
 
 func holdWork(dir string, copying bool) (func(), error) {
-	// Keep this lock for the full command. The idle gate protects only
-	// registration and the per-command lease lets ordinary work overlap.
+	// Reject a conflicting command before it can wait on the idle gate.
+	// Ordinary commands can still work alongside each other.
 	acquire := state.TrySharedLock
 	if copying {
 		acquire = state.TryLock
@@ -544,13 +544,32 @@ func holdWork(dir string, copying bool) (func(), error) {
 	return func() { release(); lock.Release() }, nil
 }
 
-func holdIdleWork(dir string, allowSleeping bool) (func(), error) {
-	gate, err := state.AcquireLock(filepath.Join(dir, ".idle.lock"))
+func holdIdleWork(dir string, copying bool) (func(), error) {
+	path := filepath.Join(dir, ".idle.lock")
+	if copying {
+		// Older commands register under this gate without taking .clone.lock.
+		// Check for existing leases and keep the gate through the copy so
+		// a later command cannot register between the check and extraction.
+		gate, err := state.TryLock(path)
+		if errors.Is(err, state.ErrLocked) {
+			return nil, fmt.Errorf("instance %q is busy registering work: %w", filepath.Base(dir), err)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := checkCopyActivity(dir); err != nil {
+			gate.Release()
+			return nil, err
+		}
+		return func() { gate.Release() }, nil
+	}
+
+	gate, err := state.AcquireLock(path)
 	if err != nil {
 		return nil, err
 	}
 	defer gate.Release()
-	if p, err := state.ReadIdle(dir); err != nil || (p.Pending || !allowSleeping && p.Reserved()) {
+	if p, err := state.ReadIdle(dir); err != nil || p.Reserved() {
 		return nil, errors.New("check idle state and wake the environment first")
 	}
 	f, err := os.CreateTemp(dir, ".active-*")
@@ -566,14 +585,42 @@ func holdIdleWork(dir string, allowSleeping bool) (func(), error) {
 	return func() { l.Release(); os.Remove(f.Name()) }, nil
 }
 
+func checkCopyActivity(dir string) error {
+	p, err := state.ReadIdle(dir)
+	if err != nil {
+		return err
+	}
+	if p.Pending {
+		return fmt.Errorf("instance %q has a pending sleep or wake. Wait for recovery before copying", filepath.Base(dir))
+	}
+	busy, err := IdleWorkActive(dir)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return fmt.Errorf("instance %q is busy with a one-off command: %w", filepath.Base(dir), state.ErrLocked)
+	}
+	return nil
+}
+
 // IdleWorkActive reports one-off work protected from automatic sleep.
 // Such work uses a separate lease and never changes the stack's intent.
 func IdleWorkActive(dir string) (bool, error) {
-	files, err := filepath.Glob(filepath.Join(dir, ".active-*"))
-	for _, f := range files {
-		if state.Held(f) {
-			return true, nil
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".active-") {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return false, errors.New("unexpected activity lease type")
+		}
+		held, err := state.CheckHeld(filepath.Join(dir, entry.Name()))
+		if err != nil || held {
+			return held, err
 		}
 	}
-	return false, err
+	return false, nil
 }

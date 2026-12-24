@@ -125,7 +125,7 @@ func TestIdleCloneSourceBlocksWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	if err := IdleTransition(t.Context(), dir, IdleWake, time.Time{}); err == nil || err.Error() != "background work is using the sleeping environment" {
+	if err := IdleTransition(t.Context(), dir, IdleWake, time.Time{}); !errors.Is(err, state.ErrLocked) {
 		t.Fatalf("wake guard: %v", err)
 	}
 }
@@ -293,6 +293,77 @@ func TestIdleCloneWork(t *testing.T) {
 		}
 	}
 	if err := (state.Idle{}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	release, err := HoldVolumeCopy(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+func TestIdleCloneOlderWork(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state[1]")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Older clients register a lease under .idle.lock, then keep only
+	// the lease while the command runs.
+	path := filepath.Join(dir, ".active-123")
+	lease, err := state.AcquireLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, err := HoldVolumeCopy(dir); !errors.Is(err, state.ErrLocked) {
+		if release != nil {
+			release()
+		}
+		t.Errorf("missed earlier work: %v", err)
+	}
+	lease.Release()
+
+	// A crashed client's unlocked file must not block a later copy.
+	release, err := HoldVolumeCopy(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock, err := state.TryLock(filepath.Join(dir, ".idle.lock")); !errors.Is(err, state.ErrLocked) {
+		if lock != nil {
+			lock.Release()
+		}
+		t.Errorf("allowed later registration: %v", err)
+	}
+	release()
+	done, err := HoldWork(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+}
+
+func TestIdleCloneRegistration(t *testing.T) {
+	dir := t.TempDir()
+	gate, err := state.AcquireLock(filepath.Join(dir, ".idle.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, err := HoldVolumeCopy(dir); !errors.Is(err, state.ErrLocked) {
+		if release != nil {
+			release()
+		}
+		t.Errorf("ignored registration in progress: %v", err)
+	}
+	gate.Release()
+
+	bad := filepath.Join(dir, ".active-invalid")
+	if err := os.Mkdir(bad, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if release, err := HoldVolumeCopy(dir); err == nil {
+		release()
+		t.Error("accepted an uncheckable lease")
+	}
+	if err := os.Remove(bad); err != nil {
 		t.Fatal(err)
 	}
 	release, err := HoldVolumeCopy(dir)

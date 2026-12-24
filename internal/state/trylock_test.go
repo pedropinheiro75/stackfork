@@ -33,3 +33,32 @@ func TestTryLockAndHeld(t *testing.T) {
 	}
 	l2.Release()
 }
+
+func TestTryLockShared(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".clone.lock")
+	if held, err := CheckHeld(path); err != nil || held {
+		t.Fatalf("missing lock: %v, %v", held, err)
+	}
+	if _, err := CheckHeld(path + "\x00"); err == nil {
+		t.Fatal("lost lock check error")
+	}
+	a, err := TrySharedLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Release()
+	b, err := TrySharedLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	if held, err := CheckHeld(path); err != nil || held {
+		t.Fatalf("shared lock reported as exclusive: %v, %v", held, err)
+	}
+	if l, err := TryLock(path); !errors.Is(err, ErrLocked) {
+		if l != nil {
+			l.Release()
+		}
+		t.Fatalf("expected exclusive lock to conflict: %v", err)
+	}
+}

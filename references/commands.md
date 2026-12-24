@@ -200,8 +200,13 @@ process restores the dump.
 During a volume copy, Stackfork locks both instances so a manual start
 cannot interrupt the copy. A copy also conflicts with `run`, `exec` and
 dump restores on either instance. The second operation reports that the
-instance is busy. Wait for the first to finish and retry. Keep other
-clients and database writers off both volumes during the copy.
+instance is busy. Wait for the first to finish and retry. If either
+instance has a pending sleep or wake, wait for recovery before copying.
+
+Start the copy with the current CLI. Older commands that register
+activity for auto sleep can wait until the copy ends, even if it fails.
+An older copy command, direct Docker commands and other writers can
+bypass this protection. Keep them off both volumes during the copy.
 
 Flags: `--from`, `--from-dump`, `--service`, `--database`, `--volume`, `--replace`, `--allow-running`
 ```sh
