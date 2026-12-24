@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `clone-db --from` refuses to copy a volume into a running instance, even with `--replace` or `--allow-running`.
+
 - `clone-db --from` now keeps both instances locked during the copy so a manual start cannot change the data midway.
 
 - The dashboard now closes each idle route check so it doesn't hold the host proxy port after a crash.
