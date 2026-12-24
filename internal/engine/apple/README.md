@@ -592,6 +592,28 @@ Use this only with private, trusted state on the same Mac. This does
 not cover power loss or a remount. Returning to Docker is a separate
 manual operation on the original Docker volume.
 
+### Check an unused checkpoint
+
+If `resume` fails before you see a URL, check the receipt before
+deciding whether to resume or cancel. Use the original trial build,
+preparation and private variables from the previous example.
+
+```bash
+printf '%s\n' "$checkpoint" |
+  "$bundle/stackfork-guest" verify-checkpoint -boot-inputs "$inputs" "$root" "$state"
+```
+
+Expect exit status zero and only `checkpoint verified` on stdout.
+The command checks the boot files, checkout, sleeping record, disk
+and receipt. It leaves the receipt intact. It never contacts the
+service port or starts a VM.
+
+A successful check applies only at that moment. Another process can
+claim the checkpoint after the check. A listening service can also
+prevent resume. If verification fails, another owner may be active,
+the files may have changed or the receipt may already be spent.
+Do not use a GET to test recovery or replay a previous request.
+
 ### Cancel a checkpoint before returning to Docker
 
 If you want to return to Docker without the last guest read, cancel the

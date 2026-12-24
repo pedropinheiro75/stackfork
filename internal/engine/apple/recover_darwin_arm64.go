@@ -103,11 +103,12 @@ type reopenAction uint8
 const (
 	recoverSleep reopenAction = iota
 	resumeCheckpoint
+	verifyCheckpoint
 	cancelCheckpoint
 )
 
 func reopenPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, entry string, action reopenAction) (result error) {
-	checkpoint := action == resumeCheckpoint || action == cancelCheckpoint
+	checkpoint := action == resumeCheckpoint || action == verifyCheckpoint || action == cancelCheckpoint
 	if len(entry) != 65 || entry[64] != '\n' {
 		return recovery.ErrInvalid
 	}
@@ -180,9 +181,12 @@ func reopenPrepared(ctx context.Context, root, base, bundle, kernel string, out 
 		hash = string(data)
 		return nil
 	}
-	if action == cancelCheckpoint {
+	if action == verifyCheckpoint || action == cancelCheckpoint {
 		if err := validate(); err != nil {
 			return err
+		}
+		if action == verifyCheckpoint {
+			return ctx.Err()
 		}
 		return stopCheckpoint(ctx, store, sleep, proof)
 	}
