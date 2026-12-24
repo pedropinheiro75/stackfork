@@ -50,26 +50,24 @@ func cmdCloneDB(stdout io.Writer, subArgs []string, root, project, instanceDir, 
 		return 0, errors.New("--from must name a different instance")
 	}
 
-	targetInfo, err := state.ReadManifest(filepath.Join(instanceDir, "manifest.json"))
+	// Keep manual starts and prepares out of both instances from the
+	// manifest reads through the copy and the target's seed marker.
+	targetInfo, targetLock, err := lockCloneInstance(instanceDir, errors.New("No prepared stack for this checkout/branch. Run prepare first."))
 	if err != nil {
 		return 0, err
 	}
-	if targetInfo == nil {
-		return 0, errors.New("No prepared stack for this checkout/branch. Run prepare first.")
-	}
+	defer targetLock.Release()
 
 	srcBase := newStateBase
 	if identity.IsLegacyInstance(*from) {
 		srcBase = legacyStateBase
 	}
 	srcDir := filepath.Join(srcBase, *from)
-	srcInfo, err := state.ReadManifest(filepath.Join(srcDir, "manifest.json"))
+	srcInfo, srcLock, err := lockCloneInstance(srcDir, fmt.Errorf("no such instance %q", *from))
 	if err != nil {
 		return 0, err
 	}
-	if srcInfo == nil {
-		return 0, fmt.Errorf("no such instance %q", *from)
-	}
+	defer srcLock.Release()
 
 	release, err := lifecycle.HoldCloneSource(srcDir)
 	if err != nil {
@@ -136,6 +134,30 @@ func cmdCloneDB(stdout io.Writer, subArgs []string, root, project, instanceDir, 
 	fmt.Fprintf(stdout, "copied %s (%s) into %s (%s)\n", *from, srcVolume, project, dstVolume)
 	setSeeded(instanceDir, boolPtr(true)) // data came from elsewhere: never seed it
 	return 0, nil
+}
+
+// Never wait for the other instance. Two copies in opposite directions
+// could otherwise each hold the lock the other needs.
+func lockCloneInstance(dir string, missing error) (*state.Manifest, *state.Lock, error) {
+	lock, err := state.TryLock(filepath.Join(dir, ".lock"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, missing
+	}
+	if errors.Is(err, state.ErrLocked) {
+		return nil, nil, fmt.Errorf("instance %q is busy (%w). Retry clone-db when the operation finishes", filepath.Base(dir), err)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+	if err == nil && info == nil {
+		err = missing
+	}
+	if err != nil {
+		lock.Release()
+		return nil, nil, err
+	}
+	return info, lock, nil
 }
 
 // sameProjectFiles compares each instance's Files relative to its own

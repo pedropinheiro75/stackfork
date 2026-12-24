@@ -174,6 +174,13 @@ stackfork hooks install --tool claude
 
 ### clone-db
 Seed this instance's database from another instance's volume or a local dump.
+
+With `--from`, the source can be asleep. Stackfork locks both instances
+while it copies the volume so a manual start cannot interrupt the copy.
+If either instance is busy, wait for that operation to finish and retry.
+Keep the database stopped during the copy. Starting it outside Stackfork
+can leave the copy inconsistent.
+
 Flags: `--from`, `--from-dump`, `--service`, `--database`, `--volume`, `--replace`, `--allow-running`
 ```sh
 stackfork clone-db --from sf-myapp-main-ab2267a
