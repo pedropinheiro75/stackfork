@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The dashboard can now restore wake URLs without querying Compose for manually stopped branches while Docker checks are deferred.
+
 - When the dashboard shows **Docker idle**, the disk banner and Project page now skip Docker disk measurements.
 
 - The dashboard watcher skips repeated Git checks while the host proxy can serve sleeping branches from saved state.

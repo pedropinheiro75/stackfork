@@ -16,6 +16,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -74,7 +75,7 @@ func HostProxyUp(base, legacy string, port int) (proxy.Info, error) {
 				}
 			}
 		}
-		return writeHostRoutes(base, legacy, port)
+		return writeHostRoutes(base, legacy, port, false)
 	})
 	if err != nil {
 		return proxy.Info{}, err
@@ -82,8 +83,14 @@ func HostProxyUp(base, legacy string, port int) (proxy.Info, error) {
 	return proxy.Status(base)
 }
 
-func writeHostRoutes(base, legacy string, port int) error {
-	routes, err := proxyRoutes(base, legacy, "host")
+func writeHostRoutes(base, legacy string, port int, dashboard bool) error {
+	var routes []proxy.Route
+	var err error
+	if dashboard {
+		routes, err = dashboardHostRoutes(base, legacy, port)
+	} else {
+		routes, err = proxyRoutes(base, legacy, "host")
+	}
 	if err != nil {
 		return err
 	}
@@ -139,6 +146,10 @@ func ProxyDown(base string) (proxy.Info, error) {
 // running proxy to pick it up, keeping whatever port is already configured
 // (proxy.ReadPort) and network Mode the daemon needs.
 func ProxyReload(newStateBase, legacyStateBase string) error {
+	return proxyReload(newStateBase, legacyStateBase, false)
+}
+
+func proxyReload(newStateBase, legacyStateBase string, dashboard bool) error {
 	if proxy.UsesHost(newStateBase) {
 		return proxy.WithLock(newStateBase, func() error {
 			if !proxy.HostRunning(newStateBase) {
@@ -151,7 +162,7 @@ func ProxyReload(newStateBase, legacyStateBase string) error {
 			if err := LocalDocker(); err != nil {
 				return err
 			}
-			return writeHostRoutes(newStateBase, legacyStateBase, port)
+			return writeHostRoutes(newStateBase, legacyStateBase, port, dashboard)
 		})
 	}
 	if err := LocalDocker(); err != nil {
@@ -181,19 +192,79 @@ func ProxyReload(newStateBase, legacyStateBase string) error {
 // instances are routable (task 9.2). Best effort: never fails the caller,
 // only warns on stderr.
 func ReloadProxyIfRunning(stderr io.Writer, newStateBase, legacyStateBase string) {
+	reloadProxyIfRunning(stderr, newStateBase, legacyStateBase, false)
+}
+
+// ReloadDashboardProxyIfRunning publishes or withdraws a dashboard or idle
+// listener. Unlike an explicit reload, this need not discover external starts.
+func ReloadDashboardProxyIfRunning(stderr io.Writer, base, legacy string) {
+	reloadProxyIfRunning(stderr, base, legacy, true)
+}
+
+func reloadProxyIfRunning(stderr io.Writer, newStateBase, legacyStateBase string, dashboard bool) {
 	info, err := proxy.Status(newStateBase)
 	if err != nil || !info.Running {
 		return
 	}
-	if err := ProxyReload(newStateBase, legacyStateBase); err != nil {
+	if err := proxyReload(newStateBase, legacyStateBase, dashboard); err != nil {
 		fmt.Fprintf(stderr, "warning: proxy reload failed: %s\n", err)
 	}
+}
+
+// AllSleeping reports whether the host proxy can serve wake requests from
+// saved state while the dashboard defers Docker checks.
+func AllSleeping(base, legacy string) bool {
+	if !proxy.UsesHost(base) {
+		return false
+	}
+	dirs := InstanceDirs(base, legacy)
+	sleepers := false
+	for _, dir := range dirs {
+		p, err := state.ReadIdle(dir)
+		if err != nil || p.Pending || runs.Busy(dir) || state.Held(filepath.Join(dir, ".lock")) || state.Held(filepath.Join(dir, ".idle.lock")) {
+			return false
+		}
+		m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+		if err != nil || m == nil || m.Project != filepath.Base(dir) || len(m.HostProcs)+len(m.Routes) > 0 {
+			return false
+		}
+		if busy, err := IdleWorkActive(dir); err != nil || busy {
+			return false
+		}
+		if p.Sleeping() && m.WantRunning && !m.Stopped {
+			sleepers = true
+			continue
+		}
+		if !m.Stopped || m.WantRunning || p.Reserved() {
+			return false
+		}
+	}
+	return sleepers
+}
+
+func dashboardHostRoutes(base, legacy string, port int) ([]proxy.Route, error) {
+	// A direct route may have been discovered by an explicit reload even
+	// though the manifest still says stopped. Recheck it before replacing it.
+	current := proxy.AcknowledgedHostRoutes(base, port)
+	if current == nil {
+		return proxyRoutes(base, legacy, "host")
+	}
+	for host, route := range current {
+		if host != identity.ReservedHostname && route.IdleProject == "" {
+			return proxyRoutes(base, legacy, "host")
+		}
+	}
+	return gatherProxyRoutes(base, legacy, "host", AllSleeping(base, legacy))
 }
 
 // proxyRoutes includes the optional CLI dashboard while its process owns
 // the route. Releasing the lock before reload removes its registration.
 func proxyRoutes(base, legacy, mode string) ([]proxy.Route, error) {
-	routes, err := GatherRoutes(base, legacy, mode)
+	return gatherProxyRoutes(base, legacy, mode, false)
+}
+
+func gatherProxyRoutes(base, legacy, mode string, deferStopped bool) ([]proxy.Route, error) {
+	routes, err := gatherRoutes(base, legacy, mode, deferStopped)
 	dir := filepath.Join(base, "dashboard")
 	if err == nil && state.Held(filepath.Join(dir, "route.lock")) {
 		if port := listenerPort(filepath.Join(dir, "route-port")); port != 0 {
@@ -224,6 +295,10 @@ func IdleHostname(dir string, info *state.Manifest, idle state.Idle) string {
 // rather than failing the whole generation - one broken instance must never
 // take every other instance's routing down.
 func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, error) {
+	return gatherRoutes(newStateBase, legacyStateBase, mode, false)
+}
+
+func gatherRoutes(newStateBase, legacyStateBase, mode string, deferStopped bool) ([]proxy.Route, error) {
 	var routes []proxy.Route
 	gateway := GatewayPort(newStateBase)
 	for _, dirPrefix := range []struct{ base, prefix string }{
@@ -252,6 +327,11 @@ func GatherRoutes(newStateBase, legacyStateBase, mode string) ([]proxy.Route, er
 				if enrolled {
 					routes = append(routes, proxy.Route{Hostname: hostname, Target: proxy.HostTarget(mode, gateway), IdleProject: info.Project})
 				}
+				continue
+			}
+			// Intent may have changed since the dashboard checked both roots.
+			if deferStopped && err == nil && info.Project == filepath.Base(dir) &&
+				info.Stopped && !info.WantRunning && len(info.HostProcs)+len(info.Routes) == 0 {
 				continue
 			}
 			if route, ok := instanceRoute(info, dir, mode); ok {

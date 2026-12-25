@@ -3,10 +3,12 @@ package lifecycle
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
@@ -124,5 +126,99 @@ func TestGatherRoutesPicksTheFrontendHostApp(t *testing.T) {
 	got := routeFor(t, nil, map[string]int{"api": 27882, "app": 28605})
 	if !strings.HasSuffix(got, ":28605") {
 		t.Errorf("target %q, want the frontend on 28605", got)
+	}
+}
+
+// The peer was stopped manually. Pretend it was then started outside
+// Stackfork so a Compose lookup is visible both on disk and in the routes.
+func TestDashboardHostRoutes(t *testing.T) {
+	for _, name := range []string{"sleep", "withdraw", "explicit", "direct", "unacknowledged", "unknown", "busy", "pending", "host app", "running", "no sleeper"} {
+		t.Run(name, func(t *testing.T) {
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			base, legacy, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			mkdir := func(base, name string) string {
+				t.Helper()
+				dir, err := state.Dir(base, name)
+				check(err)
+				return dir
+			}
+			lock := func(dir, name string) {
+				t.Helper()
+				l, err := state.AcquireLock(filepath.Join(dir, name))
+				check(err)
+				t.Cleanup(func() { check(l.Release()) })
+			}
+			called := filepath.Join(bin, "called")
+			t.Setenv("ROUTE_LOG", called)
+			testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\necho \"$3\" >> \"$ROUTE_LOG\"\nprintf '%s' '"+entryRoutePS+"'\n")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			host := mkdir(base, "proxy")
+			lock(host, "host.lock")
+			table := []proxy.Route{{Hostname: "stackfork.localhost", Target: "127.0.0.1:51001"}}
+			if name == "direct" {
+				table = append(table, proxy.Route{Hostname: "peer.localhost", Target: "127.0.0.1:47000"})
+			}
+			check(state.WritePrivate(filepath.Join(host, "host.json"), map[string]any{"Generation": "current", "Port": proxy.DefaultPort, "Routes": table}))
+			if name != "unacknowledged" {
+				check(state.WritePrivate(filepath.Join(host, "host-ready"), "current"))
+			}
+			lock(base, "watch.lock")
+			if name != "withdraw" {
+				release, err := RegisterGateway(base, 51002)
+				check(err)
+				t.Cleanup(func() { check(release()) })
+			}
+			if name != "no sleeper" {
+				site := mkdir(base, "sf-site")
+				check(state.WritePrivate(filepath.Join(site, "manifest.json"), state.Manifest{Project: "sf-site", WantRunning: true}))
+				check((state.Idle{Minutes: 1, Containers: []string{"abc"}, Pending: name == "pending"}).Save(site))
+			}
+			peer := mkdir(legacy, "idv-peer")
+			m := state.Manifest{Project: "idv-peer", Root: t.TempDir(), Stopped: true}
+			switch name {
+			case "unknown":
+				m.Stopped = false
+			case "busy":
+				lock(peer, ".lock")
+			case "host app":
+				m.HostProcs = map[string]state.HostProc{"app": {}}
+			case "running":
+				m.Stopped = false
+				m.WantRunning = true
+			}
+			check(state.WritePrivate(filepath.Join(peer, "manifest.json"), m))
+			check(os.WriteFile(filepath.Join(peer, "compose.json"), []byte(entryRouteModel), 0600))
+			var routes []proxy.Route
+			var err error
+			if name == "explicit" {
+				routes, err = proxyRoutes(base, legacy, "host")
+			} else {
+				routes, err = dashboardHostRoutes(base, legacy, proxy.DefaultPort)
+			}
+			check(err)
+			want := []proxy.Route{}
+			if name != "withdraw" && name != "no sleeper" {
+				want = append(want, proxy.Route{Hostname: "site.localhost", Target: "127.0.0.1:51002", IdleProject: "sf-site"})
+			}
+			got, err := os.ReadFile(called)
+			if name == "sleep" || name == "withdraw" {
+				if !os.IsNotExist(err) {
+					t.Fatalf("queried stopped peer: %s %v", got, err)
+				}
+			} else {
+				if err != nil || strings.TrimSpace(string(got)) != "idv-peer" {
+					t.Fatalf("missing peer lookup: %s %v", got, err)
+				}
+				want = append(want, proxy.Route{Hostname: "peer.localhost", Target: "127.0.0.1:48000"})
+			}
+			if !slices.Equal(routes, want) {
+				t.Fatalf("routes %+v, want %+v", routes, want)
+			}
+		})
 	}
 }

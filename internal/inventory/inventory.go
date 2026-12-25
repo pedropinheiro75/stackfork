@@ -282,32 +282,7 @@ type Options struct {
 // AllSleeping uses private state alone. Do not touch a dormant VM on behalf
 // of the dashboard when the host proxy can serve every wake from disk.
 func AllSleeping(opts Options) bool {
-	if !proxy.UsesHost(opts.NewStateBase) {
-		return false
-	}
-	dirs := lifecycle.InstanceDirs(opts.NewStateBase, opts.LegacyStateBase)
-	sleepers := false
-	for _, dir := range dirs {
-		p, err := state.ReadIdle(dir)
-		if err != nil || p.Pending || runs.Busy(dir) || state.Held(filepath.Join(dir, ".lock")) || state.Held(filepath.Join(dir, ".idle.lock")) {
-			return false
-		}
-		m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
-		if err != nil || m == nil || m.Project != filepath.Base(dir) || len(m.HostProcs)+len(m.Routes) > 0 {
-			return false
-		}
-		if busy, err := lifecycle.IdleWorkActive(dir); err != nil || busy {
-			return false
-		}
-		if p.Sleeping() && m.WantRunning && !m.Stopped {
-			sleepers = true
-			continue
-		}
-		if !m.Stopped || m.WantRunning || p.Reserved() {
-			return false
-		}
-	}
-	return sleepers
+	return lifecycle.AllSleeping(opts.NewStateBase, opts.LegacyStateBase)
 }
 
 // Collect builds the Inventory (task 1.1): both state directories, one

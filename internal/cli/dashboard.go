@@ -216,7 +216,7 @@ func runDashboard(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer
 		<-registered
 		if dashboardRoute != nil {
 			dashboardRoute.Release()
-			lifecycle.ReloadProxyIfRunning(stderr, newStateBase, legacyStateBase)
+			lifecycle.ReloadDashboardProxyIfRunning(stderr, newStateBase, legacyStateBase)
 		}
 	}
 
@@ -314,7 +314,7 @@ func openBrowser(url string) {
 // (design.md D2/task 2.4): stackfork.localhost routes to the dashboard while
 // it runs. Best effort - a problem here never blocks the dashboard. A var so
 // a test can make it slow.
-var registerDashboardWithProxy = lifecycle.ReloadProxyIfRunning
+var registerDashboardWithProxy = lifecycle.ReloadDashboardProxyIfRunning
 
 // bindError explains a failed bind, and says so when the port is held by
 // another stackfork dashboard (its API answers) rather than something else.

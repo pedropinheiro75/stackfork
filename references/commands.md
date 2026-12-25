@@ -304,8 +304,14 @@ When at least one branch sleeps and
 the rest are asleep or confirmed stopped, the host proxy keeps the sleeping
 branches' URLs available without a proxy container. A manual stop never
 enables URL wake. An unknown or busy branch keeps Docker checks active.
-The dashboard reads saved state and displays **Docker idle**. While checks
-are deferred, the disk banner and Project page keep their last disk readings.
+The dashboard reads saved state and displays **Docker idle**. When it
+starts or closes, it can rebuild the host proxy's wake routes without asking
+Compose about manually stopped branches. It still checks Compose if the
+proxy has a direct app route or has yet to confirm its route table.
+Run `stackfork proxy reload` to discover apps started outside Stackfork.
+
+While checks are deferred, the disk banner and Project page keep their
+last disk readings.
 Without a previous reading, the banner stays hidden and the Project page
 shows a dash for disk usage. The next eligible request can refresh those
 readings. Changes made outside Stackfork may stay invisible until the next
