@@ -423,8 +423,11 @@ A pending sleep or wake keeps Docker checks active. After an interruption,
 the dashboard checks the saved containers on its next poll once the branch
 is free. This check never starts or stops a service. It confirms sleep when
 all containers have exited. It confirms wake when all are running, their
-health checks pass and the entry port still matches. A confirmed wake
-starts a fresh idle interval.
+health checks pass and the entry port still matches. After an interrupted
+wake, the dashboard also checks the port for an early close. If the check
+fails, the wake stays pending. A new visit can wait for the port without
+starting the same running services again. A confirmed wake starts a fresh
+idle interval.
 
 A stop can continue after the dashboard quits or Compose reports an
 error. Stackfork keeps the wake reservation even if every service still
