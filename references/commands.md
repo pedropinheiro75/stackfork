@@ -311,7 +311,11 @@ proxy has a direct app route or has yet to confirm its route table.
 Run `stackfork proxy reload` to discover apps started outside Stackfork.
 When the host proxy confirms a direct route to a manually stopped branch,
 Stackfork checks Docker again to see whether the app is running. The branch
-stays ineligible for automatic wake. If you stop the app outside Stackfork,
+stays ineligible for automatic wake. If Docker does not answer, `list` shows
+`unknown` for that branch. Check the Docker connection and retry `open` or
+`env` before you start the app or reassign its ports.
+
+If you stop the app outside Stackfork,
 reload the proxy again to remove the route and let Docker checks pause.
 
 While checks are deferred, the disk banner and Project page keep their

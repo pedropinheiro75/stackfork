@@ -13,6 +13,15 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 )
 
+// Both open and env need a live service. An unreadable manifest has no
+// root and is independent of whether Docker answered the inventory query.
+func notRunningError(inst *inventory.Instance, docker inventory.DockerStatus) error {
+	if inst.State == inventory.StateUnknown && inst.Root != "" && docker.Error != "" {
+		return errors.New("instance state is unknown. Check the Docker connection and try again")
+	}
+	return fmt.Errorf("instance is %s, not running; run `stackfork up` first", inst.State)
+}
+
 func cmdOpen(stdout io.Writer, subArgs []string, project, newStateBase, legacyStateBase string) error {
 	fs := newFlagSet(stdout, "open")
 	printFlag := fs.Bool("print", false, "")
@@ -54,7 +63,7 @@ func cmdOpen(stdout io.Writer, subArgs []string, project, newStateBase, legacySt
 		return errors.New("sleep or wake is pending and the wake URL is unavailable. Check the dashboard and proxy or run `stackfork up` to start manually.")
 	}
 	if inst.State != inventory.StateRunning && inst.State != inventory.StatePartial {
-		return fmt.Errorf("instance is %s, not running; run `stackfork up` first", inst.State)
+		return notRunningError(inst, inv.Docker)
 	}
 
 	url := ""

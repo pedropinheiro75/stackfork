@@ -99,7 +99,7 @@ func envBlock(project, instanceDir, newStateBase, legacyStateBase string, withPa
 	// a live, currently-bound port) - refuse rather than hand a host app a
 	// silently incomplete environment.
 	if !inst.ComposeRunning() {
-		return "", fmt.Errorf("instance is %s, not running; run `stackfork up` first", inst.State)
+		return "", notRunningError(inst, inv.Docker)
 	}
 
 	block := inst.EnvBlock
