@@ -97,7 +97,7 @@ func (s *Sampler) Snapshot(targets []Target, rng time.Duration) Resources {
 	var projects []string
 	usedImages := map[string]bool{}
 	for _, t := range targets {
-		k := key(t.Project, t.Service)
+		k := t.key()
 		pts := [][3]float64{}
 		if r := s.rings[k]; r != nil {
 			for _, p := range r.since(from) {
@@ -106,7 +106,7 @@ func (s *Sampler) Snapshot(targets []Target, rng time.Duration) Resources {
 		}
 		res.Series = append(res.Series, Series{t.Checkout, t.Kind, t.Service, t.Where, pts})
 		sv := Svc{Checkout: t.Checkout, Service: t.Service, Where: t.Where, Image: t.Image, PID: t.PID, State: t.State}
-		l, ok := s.last[k]
+		l, ok := s.current(t, now)
 		sv.SampleMissing = !ok && t.State != "stopped"
 		if ok && t.State != "stopped" {
 			sv.CPUPct, sv.MemBytes, sv.MemLimitBytes = round1(l.cpu), l.mem, l.limit
@@ -195,12 +195,13 @@ func (s *Sampler) Memory(targets []Target) (int64, bool) {
 	if s.sampled.IsZero() {
 		return 0, false
 	}
+	now := s.now()
 	var total int64
 	for _, t := range targets {
 		if t.State == "stopped" {
 			continue
 		}
-		v, ok := s.last[key(t.Project, t.Service)]
+		v, ok := s.current(t, now)
 		if !ok || (t.Where == "docker" && s.statsErr != "") {
 			return 0, false
 		}

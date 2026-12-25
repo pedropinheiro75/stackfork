@@ -76,7 +76,17 @@ func (r *ring) since(t int64) []point {
 	return nil
 }
 
+// History follows a service across restarts, separately for Docker and host.
+type serviceKey struct {
+	project, service, where string
+}
+
+func (t Target) key() serviceKey { return serviceKey{t.Project, t.Service, t.Where} }
+
 type latest struct {
+	at         int64
+	pid        int
+	startedAt  time.Time
 	cpu        float64
 	mem, limit int64
 }
@@ -96,8 +106,8 @@ type Sampler struct {
 	Now     func() time.Time // nil = time.Now
 
 	mu       sync.Mutex
-	rings    map[string]*ring
-	last     map[string]latest
+	rings    map[serviceKey]*ring
+	last     map[serviceKey]latest
 	touched  time.Time
 	started  time.Time
 	sampled  time.Time
@@ -128,12 +138,20 @@ func (s *Sampler) now() time.Time {
 	return time.Now()
 }
 
-func key(project, service string) string { return project + "\x00" + service }
+// current requires s.mu. Keep the same identity and age checks on the
+// Project page, cards and readings retained during a Docker stats failure.
+func (s *Sampler) current(t Target, now time.Time) (latest, bool) {
+	l, ok := s.last[t.key()]
+	if !ok || l.at < now.Add(-retention).Unix() || l.pid != t.PID || !l.startedAt.Equal(t.StartedAt) {
+		return latest{}, false
+	}
+	return l, true
+}
 
-func (s *Sampler) ring(project, service string) *ring {
+func (s *Sampler) ring(t Target) *ring {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r := s.rings[key(project, service)]; r != nil {
+	if r := s.rings[t.key()]; r != nil {
 		return r
 	}
 	return &ring{}
@@ -223,21 +241,31 @@ func (s *Sampler) Tick() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.rings == nil {
-		s.rings, s.last, s.started = map[string]*ring{}, map[string]latest{}, now
+		s.rings, s.started = map[serviceKey]*ring{}, now
 	}
 	s.statsErr = ""
 	if err != nil {
 		s.statsErr = "docker stats: " + strings.TrimSpace(err.Error())
 	}
 	s.sampled = now
+	// Rebuild the current set so an absent target loses its reading even
+	// while its history is still visible.
+	next := make(map[serviceKey]latest, len(targets))
 	for _, t := range targets {
-		k := key(t.Project, t.Service)
+		if t.State == "stopped" {
+			continue
+		}
+		k := t.key()
 		var l latest
 		ok := false
 		switch {
-		case t.State == "stopped":
 		case t.Where == "host":
-			l, ok = latest{t.HostCPU, t.HostRSS, 0}, t.HostMeasured
+			l.cpu, l.mem, ok = t.HostCPU, t.HostRSS, t.HostMeasured
+		case err != nil:
+			if prev, valid := s.current(t, now); valid {
+				next[k] = prev
+			}
+			continue
 		default:
 			for _, r := range rows {
 				if containerOf(r.Name, t.Project, t.Service) {
@@ -246,17 +274,16 @@ func (s *Sampler) Tick() {
 			}
 		}
 		if !ok {
-			if err == nil || t.Where != "docker" { // a failed stats call keeps the last values
-				delete(s.last, k)
-			}
 			continue
 		}
 		if s.rings[k] == nil {
 			s.rings[k] = &ring{}
 		}
 		s.rings[k].add(point{now.Unix(), l.cpu, l.mem}, retention)
-		s.last[k] = l
+		l.at, l.pid, l.startedAt = now.Unix(), t.PID, t.StartedAt
+		next[k] = l
 	}
+	s.last = next
 	cut := now.Unix() - int64(retention.Seconds())
 	for k, r := range s.rings { // a service that is gone for good frees its ring
 		if p := r.points(); len(p) == 0 || p[len(p)-1].T < cut {

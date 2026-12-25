@@ -146,14 +146,14 @@ func TestSamplerTickSamplesAndGap(t *testing.T) {
 	*stats = `{"CPUPerc":"20.0%","MemUsage":"200MiB / 1GiB","Name":"sf-a-app-1"}`
 	*now = now.Add(60 * time.Second)
 	s.Tick()
-	app := s.ring("sf-a", "app").points()
+	app := s.ring(s.Targets()[0]).points()
 	if len(app) != 3 {
 		t.Fatalf("app points = %v, want 3 (gap on the stopped tick)", app)
 	}
 	if app[2].T-app[1].T != 70 {
 		t.Errorf("gap = %d s, want 70", app[2].T-app[1].T)
 	}
-	if h := s.ring("sf-a", "web").points(); len(h) != 4 || h[0].Mem != 1<<20 {
+	if h := s.ring(s.Targets()[1]).points(); len(h) != 4 || h[0].Mem != 1<<20 {
 		t.Errorf("host points = %v", h)
 	}
 }
@@ -162,7 +162,7 @@ func TestSamplerStatsErrorKeepsHostSamples(t *testing.T) {
 	s, _, stats := fixture(t)
 	*stats = "ERR"
 	s.Tick()
-	if s.StatsError() == "" || len(s.ring("sf-a", "app").points()) != 0 || len(s.ring("sf-a", "web").points()) != 1 {
+	if s.StatsError() == "" || len(s.ring(s.Targets()[0]).points()) != 0 || len(s.ring(s.Targets()[1]).points()) != 1 {
 		t.Errorf("err=%q", s.StatsError())
 	}
 }
@@ -222,6 +222,135 @@ func TestRingAddDoesNotCopyTheBuffer(t *testing.T) {
 	}
 }
 
+// A missing sample must disappear from both the Project page and the card.
+func checkMissingUsage(t *testing.T, s *Sampler, target Target, points int) {
+	t.Helper()
+	targets := []Target{target}
+	r := s.Snapshot(targets, retention)
+	v := r.Services[0]
+	if !v.SampleMissing || v.MemBytes != 0 || v.CPUPct != 0 || v.MemLimitBytes != 0 || r.Totals.MemBytes != 0 || r.Totals.CPUPct != 0 {
+		t.Errorf("stale project reading: %+v, totals %+v", v, r.Totals)
+	}
+	if n, ok := s.Memory(targets); ok || n != 0 {
+		t.Errorf("stale card reading: %d, known %t", n, ok)
+	}
+	if n := len(r.Series[0].Points); n != points {
+		t.Errorf("history has %d points, want %d", n, points)
+	}
+}
+
+func TestUsageAfterAbsence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		gap    time.Duration
+		tick   bool
+		points int
+	}{
+		{"brief", time.Minute, true, 1},
+		{"expired", 7 * time.Hour, true, 0},
+		{"before_tick", 7 * time.Hour, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, now, _ := fixture(t)
+			targets := s.Targets
+			app := targets()[:1]
+			s.Tick()
+			*now = now.Add(tc.gap)
+			if tc.tick {
+				s.Targets = func() []Target { return nil }
+				s.Tick()
+				s.Targets = targets
+			}
+			checkMissingUsage(t, s, app[0], tc.points)
+			s.Tick()
+			if n, ok := s.Memory(app); !ok || n != 100<<20 || s.Snapshot(app, retention).Services[0].SampleMissing {
+				t.Fatalf("no new reading after return: %d, known %t", n, ok)
+			}
+		})
+	}
+}
+
+func TestUsageHostIdentity(t *testing.T) {
+	for _, name := range []string{"pid", "started"} {
+		t.Run(name, func(t *testing.T) {
+			s, now, _ := fixture(t)
+			host := s.Targets()[1:]
+			s.Targets = func() []Target { return host }
+			host[0].StartedAt = *now
+			s.Tick()
+			*now = now.Add(3 * time.Second)
+			if name == "pid" {
+				host[0].PID = 9
+			} else {
+				host[0].StartedAt = *now
+			}
+			checkMissingUsage(t, s, host[0], 1)
+			host[0].HostRSS = 3 << 20
+			s.Tick()
+			r := s.Snapshot(host, retention)
+			if n, ok := s.Memory(host); !ok || n != 3<<20 || r.Totals.MemBytes != n || len(r.Series[0].Points) != 2 {
+				t.Fatalf("replacement sample: %d, known %t, %+v", n, ok, r)
+			}
+		})
+	}
+}
+
+func TestUsageSameName(t *testing.T) {
+	s, _, _ := fixture(t)
+	targets := s.Targets()
+	targets[1].Service = targets[0].Service
+	s.Targets = func() []Target { return targets }
+	s.Tick()
+	r := s.Snapshot(targets, retention)
+	if n, ok := s.Memory(targets); !ok || n != 101<<20 || r.Totals.MemBytes != n {
+		t.Errorf("combined memory: %d, known %t, totals %+v", n, ok, r.Totals)
+	}
+	for i, want := range []int64{100 << 20, 1 << 20} {
+		if r.Services[i].MemBytes != want || len(r.Series[i].Points) != 1 || int64(r.Series[i].Points[0][2]) != want {
+			t.Errorf("mixed sources: %+v, %+v", r.Services[i], r.Series[i])
+		}
+	}
+}
+
+func TestUsageDuringStatsError(t *testing.T) {
+	s, now, stats := fixture(t)
+	targets := s.Targets()
+	s.Targets = func() []Target { return targets }
+	s.Tick()
+	*stats = "ERR"
+	*now = now.Add(time.Minute)
+	s.Tick()
+	app := targets[:1]
+	r := s.Snapshot(app, retention)
+	if r.StatsError == "" || r.Totals.MemBytes != 100<<20 || r.Services[0].SampleMissing {
+		t.Fatalf("missing last reading or warning: %+v", r)
+	}
+	if _, ok := s.Memory(app); ok {
+		t.Fatal("card accepted stale Docker reading")
+	}
+	// A failing stats call for another service must not preserve a stopped app.
+	targets[0].State = "stopped"
+	targets = append(targets, Target{Project: "sf-b", Service: "db", State: "running", Where: "docker"})
+	s.Tick()
+	targets[0].State = "running"
+	checkMissingUsage(t, s, targets[0], 1)
+}
+
+func TestUsageErrorExpiry(t *testing.T) {
+	s, now, stats := fixture(t)
+	app := s.Targets()[:1]
+	s.Tick()
+	*stats = "ERR"
+	*now = now.Add(retention)
+	s.Tick()
+	if r := s.Snapshot(app, retention); r.Totals.MemBytes != 100<<20 || r.StatsError == "" {
+		t.Fatal("lost last Docker reading at retention boundary")
+	}
+	*now = now.Add(time.Second)
+	s.Tick()
+	checkMissingUsage(t, s, app[0], 0)
+}
+
 func TestTickPrunesRingsOlderThanRetention(t *testing.T) {
 	s, now, _ := fixture(t)
 	s.Tick()
@@ -231,8 +360,11 @@ func TestTickPrunesRingsOlderThanRetention(t *testing.T) {
 	s.Tick()
 	s.Targets = targets
 	s.mu.Lock()
-	n := len(s.rings)
+	n, current := len(s.rings), len(s.last)
 	s.mu.Unlock()
+	if current != 0 {
+		t.Errorf("%d current readings kept", current)
+	}
 	if n != 0 {
 		t.Errorf("%d rings kept", n)
 	}
@@ -247,7 +379,7 @@ func TestFailedStatsKeepsTheLastValues(t *testing.T) {
 	if res.Totals.MemBytes != 100<<20+1<<20 {
 		t.Errorf("totals after a failed tick: %+v", res.Totals)
 	}
-	if n := len(s.ring("sf-a", "app").points()); n != 1 {
+	if n := len(s.ring(s.Targets()[0]).points()); n != 1 {
 		t.Errorf("a failed tick adds no container point, got %d", n)
 	}
 }
@@ -306,7 +438,12 @@ func TestTouchWakesRun(t *testing.T) {
 }
 
 func TestIdleMemoryPerEnvironment(t *testing.T) {
-	s := &Sampler{sampled: time.Now(), last: map[string]latest{key("a", "web"): {mem: 3}, key("b", "web"): {mem: 42}, key("a", "db"): {mem: 4}}}
+	now := time.Now()
+	s := &Sampler{sampled: now, last: map[serviceKey]latest{
+		{"a", "web", ""}: {at: now.Unix(), mem: 3},
+		{"b", "web", ""}: {at: now.Unix(), mem: 42},
+		{"a", "db", ""}:  {at: now.Unix(), mem: 4},
+	}}
 	targets := []Target{{Project: "a", Service: "web", State: "running"}, {Project: "a", Service: "db", State: "running"}}
 	if n, ok := s.Memory(targets); !ok || n != 7 {
 		t.Fatalf("memory %d, known %v", n, ok)

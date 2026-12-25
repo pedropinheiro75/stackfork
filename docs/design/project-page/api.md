@@ -106,8 +106,14 @@ The CPU and memory totals include only services with readings. Hide those
 totals if any service in the group has the flag. A measured zero has no flag.
 
 `sampled_at` records the last sampler tick, even when Docker checks pause.
-History can include points from before sleep. If a stats request fails,
-`stats_error` warns that the dashboard kept the last available values.
+History can include points from before sleep. Docker and host services
+keep separate histories even when they share a name. A tick that misses
+a service clears its current reading. A change to the host PID or start
+time also makes the previous reading unavailable.
+
+If Docker stats fails, `stats_error` warns that the dashboard can still
+show the last reading for an active Docker service. That reading expires
+six hours after collection. The card omits memory during the failure.
 
 When `disk_deferred` is true, the dashboard skips the Docker disk query.
 Sizes come from the last available reading. A zero total in this state can
