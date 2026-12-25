@@ -1,10 +1,13 @@
 package lifecycle
 
 import (
+	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/runs"
@@ -371,4 +374,41 @@ func TestIdleCloneRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
+}
+
+func TestIdlePortReady(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action func(net.Conn, context.CancelFunc)
+		ready  bool
+	}{
+		{"open", func(net.Conn, context.CancelFunc) {}, true},
+		{"early close", func(c net.Conn, _ context.CancelFunc) { c.Close() }, false},
+		{"data", func(c net.Conn, _ context.CancelFunc) { c.Write([]byte("x")) }, true},
+		{"cancel", func(_ net.Conn, cancel context.CancelFunc) { cancel() }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				client, peer := net.Pipe()
+				defer peer.Close()
+				start := time.Now()
+				go func() {
+					time.Sleep(10 * time.Millisecond)
+					tc.action(peer, cancel)
+				}()
+				if got := idlePortReady(ctx, client); got != tc.ready {
+					t.Errorf("ready = %t, want %t", got, tc.ready)
+				}
+				want := 10 * time.Millisecond
+				if tc.name == "open" {
+					want = 100 * time.Millisecond
+				}
+				if elapsed := time.Since(start); elapsed != want {
+					t.Errorf("probe took %s, want %s", elapsed, want)
+				}
+			})
+		})
+	}
 }

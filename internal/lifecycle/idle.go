@@ -503,11 +503,11 @@ func IdleTransition(parent context.Context, dir string, action IdleAction, last 
 	if !mapped(up) {
 		return errors.New("entry port missing after start")
 	}
-	// A service without a health check may still be binding its socket.
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	dialer := net.Dialer{Timeout: time.Second}
 	for {
-		conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-		if err == nil {
-			conn.Close()
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		if err == nil && idlePortReady(ctx, conn) {
 			return p.Awake(dir)
 		}
 		select {
@@ -516,6 +516,21 @@ func IdleTransition(parent context.Context, dir string, action IdleAction, last 
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// Docker can accept a connection on the host and immediately close it
+// while the app is still starting. Wait for an early close without
+// sending a request, since even a GET can change application data.
+func idlePortReady(ctx context.Context, conn net.Conn) bool {
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if err := conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		return false
+	}
+	var b [1]byte
+	n, err := conn.Read(b[:])
+	return ctx.Err() == nil && (n > 0 || errors.Is(err, os.ErrDeadlineExceeded))
 }
 
 // HoldWork protects overlapping CLI commands without serializing them.
