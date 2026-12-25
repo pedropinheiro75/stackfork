@@ -219,6 +219,7 @@ func AllSleeping(base, legacy string) bool {
 	}
 	dirs := InstanceDirs(base, legacy)
 	sleepers := false
+	var stoppedHosts []string
 	for _, dir := range dirs {
 		p, err := state.ReadIdle(dir)
 		if err != nil || p.Pending || runs.Busy(dir) || state.Held(filepath.Join(dir, ".lock")) || state.Held(filepath.Join(dir, ".idle.lock")) {
@@ -238,8 +239,28 @@ func AllSleeping(base, legacy string) bool {
 		if !m.Stopped || m.WantRunning || p.Reserved() {
 			return false
 		}
+		if host, err := identity.BrowserHostname(m.Project, m.Hostname); err == nil && host != identity.ReservedHostname {
+			stoppedHosts = append(stoppedHosts, host)
+		}
 	}
-	return sleepers
+	if !sleepers || len(stoppedHosts) == 0 {
+		return sleepers
+	}
+
+	// An explicit reload can discover an app started outside Stackfork.
+	// Its direct route invalidates the saved stop for inventory purposes.
+	// Only Docker can say whether the app is still running.
+	port, err := proxy.ReadPort(base)
+	if err != nil {
+		return false
+	}
+	routes := proxy.AcknowledgedHostRoutes(base, port)
+	for _, host := range stoppedHosts {
+		if route, ok := routes[host]; ok && route.IdleProject == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func dashboardHostRoutes(base, legacy string, port int) ([]proxy.Route, error) {
