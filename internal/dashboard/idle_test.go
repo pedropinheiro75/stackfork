@@ -1,8 +1,10 @@
 package dashboard
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -217,6 +219,126 @@ func TestIdleActivityAndRequestFidelity(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestIdleWebSocket(t *testing.T) {
+	// Echo a single masked "ok" frame after the client checks the idle timer.
+	nonce := base64.StdEncoding.EncodeToString([]byte("the sample nonce"))
+	const accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+	g, dir, m := idleHTTPGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Sec-WebSocket-Key") != nonce || r.Header.Get("Upgrade") != "websocket" {
+			http.Error(w, "missing handshake", http.StatusBadRequest)
+			return
+		}
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+		buf.Flush()
+		var frame [8]byte
+		if _, err := io.ReadFull(buf, frame[:]); err == nil {
+			conn.Write([]byte{0x81, 2, frame[6] ^ frame[2], frame[7] ^ frame[3]})
+		}
+	})
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sleeper := state.Idle{Minutes: 1, Containers: []string{"web"}}
+	check(sleeper.Save(dir))
+	var wakes, stops atomic.Int32
+	g.transition = func(_ context.Context, path string, action lifecycle.IdleAction, _ time.Time) error {
+		switch action {
+		case lifecycle.IdleWake:
+			wakes.Add(1)
+			return sleeper.Awake(path)
+		case lifecycle.IdleSleep:
+			stops.Add(1)
+			return sleeper.Save(path)
+		default:
+			return errors.New("unexpected idle observation")
+		}
+	}
+	g.probe = "test"
+	done := make(chan struct{})
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.ServeHTTP(w, r)
+		if r.Method == http.MethodGet {
+			close(done)
+		}
+	}))
+	defer gateway.Close()
+	host := httptest.NewUnstartedServer(nil)
+	defer host.Close()
+	port := host.Listener.Addr().(*net.TCPAddr).Port
+	route := proxy.Route{Hostname: m.Hostname, Target: gateway.Listener.Addr().String(), IdleProject: m.Project}
+	handler, err := proxy.HostHandler(port, []proxy.Route{route})
+	check(err)
+	host.Config.Handler = handler
+	host.Start()
+	check(proxy.WritePort(g.s.NewStateBase, port))
+
+	// RFC 6455 section 1.3 handshake, with a deadline covering the frame too.
+	socket, err := net.DialTimeout("tcp", host.Listener.Addr().String(), 5*time.Second)
+	check(err)
+	defer socket.Close()
+	check(socket.SetDeadline(time.Now().Add(10 * time.Second)))
+	_, err = io.WriteString(socket, "GET /hmr HTTP/1.1\r\nHost: "+m.Hostname+"\r\n"+
+		"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"+
+		"Sec-WebSocket-Key: "+nonce+"\r\n\r\n")
+	check(err)
+	reader := bufio.NewReader(socket)
+	resp, err := http.ReadResponse(reader, nil)
+	check(err)
+	defer resp.Body.Close()
+	if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != accept || wakes.Load() != 1 {
+		t.Fatalf("upgrade returned %d after %d wakes", resp.StatusCode, wakes.Load())
+	}
+
+	tr := g.traffic(m.Project)
+	age := func() {
+		tr.mu.Lock()
+		tr.last = time.Now().Add(-2 * time.Minute)
+		tr.mu.Unlock()
+	}
+	tick := func(want int32) {
+		t.Helper()
+		g.tick()
+		tr.mu.Lock()
+		f := tr.flight
+		tr.mu.Unlock()
+		if f != nil {
+			<-f.done
+			check(f.err)
+		}
+		if stops.Load() != want {
+			t.Fatalf("got %d stops, want %d", stops.Load(), want)
+		}
+	}
+	age()
+	tick(0) // The open connection alone protects the branch.
+	_, err = socket.Write([]byte{0x81, 0x82, 1, 2, 3, 4, 'o' ^ 1, 'k' ^ 2})
+	check(err)
+	var reply [4]byte
+	_, err = io.ReadFull(reader, reply[:])
+	check(err)
+	if string(reply[:]) != "\x81\x02ok" {
+		t.Fatalf("unexpected reply %x", reply)
+	}
+	check(socket.Close())
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway still holds the closed socket")
+	}
+	tick(0) // Closing the connection starts a fresh quiet interval.
+	age()
+	tick(1)
 }
 
 func TestIdleWriteDuringWake(t *testing.T) {
