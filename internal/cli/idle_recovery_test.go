@@ -252,7 +252,6 @@ esac
 	}{
 		{"stop still running", "exited", up, true, false},
 		{"start still pending", "running", down, true, false},
-		{"wake finished", "running", up, false, false},
 		{"stop finished", "exited", down, false, true},
 		{"legacy running", "", up, true, false},
 		{"legacy exited", "", down, true, false},
@@ -278,12 +277,13 @@ esac
 			}
 		})
 	}
-	t.Run("published before listening", func(t *testing.T) {
+	publishedPort := func(t *testing.T) (net.Listener, string) {
+		t.Helper()
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer ln.Close()
+		t.Cleanup(func() { ln.Close() })
 		host := ln.Addr().(*net.TCPAddr).Port
 		probe := *m
 		probe.Ports = slices.Clone(m.Ports)
@@ -295,15 +295,63 @@ esac
 		if err := state.WritePrivate(manifest, &probe); err != nil {
 			t.Fatal(err)
 		}
-		defer func() {
+		t.Cleanup(func() {
 			if err := state.WritePrivate(manifest, m); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
+		rows := strings.Replace(up, fmt.Sprintf("\"PublishedPort\":%d", port), fmt.Sprintf("\"PublishedPort\":%d", host), 1)
+		return ln, rows
+	}
+	t.Run("pending wake", func(t *testing.T) {
+		p := pending
+		p.PendingTarget = "running"
+		for _, tc := range []struct {
+			name   string
+			action lifecycle.IdleAction
+			ready  bool
+		}{
+			{"observer", lifecycle.IdleObserve, true},
+			{"visit", lifecycle.IdleWake, true},
+			{"changed mapping", lifecycle.IdleWake, false},
+			{"closed port", lifecycle.IdleObserve, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ln, rows := publishedPort(t)
+				events := filepath.Join(t.TempDir(), "events")
+				t.Setenv("EVENTS", events)
+				t.Setenv("RESULT", "reject")
+				switch tc.name {
+				case "closed port":
+					ln.Close()
+				case "changed mapping":
+					rows = strings.Replace(rows, "8080", "8081", 1)
+				}
+				t.Setenv("BEFORE", rows)
+				if err := p.Save(dir); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				err := lifecycle.IdleTransition(ctx, dir, tc.action, past)
+				if (err == nil) != tc.ready || ctx.Err() != nil {
+					t.Errorf("ready = %t, unexpected recovery result: %v", tc.ready, err)
+				}
+				got, err := state.ReadIdle(dir)
+				if err != nil || got.Reserved() == tc.ready || got.Pending == tc.ready || !tc.ready && got.PendingTarget != "running" {
+					t.Errorf("unexpected wake reservation: %+v, %v", got, err)
+				}
+				if _, err := os.Stat(events); !os.IsNotExist(err) {
+					t.Fatal("started an already running service")
+				}
+			})
+		}
+	})
+	t.Run("published before listening", func(t *testing.T) {
+		ln, rows := publishedPort(t)
 		events := filepath.Join(t.TempDir(), "events")
 		t.Setenv("EVENTS", events)
 		t.Setenv("RESULT", "success")
-		rows := strings.Replace(up, fmt.Sprintf("\"PublishedPort\":%d", port), fmt.Sprintf("\"PublishedPort\":%d", host), 1)
 		t.Setenv("BEFORE", strings.ReplaceAll(rows, "running", "exited"))
 		t.Setenv("AFTER", rows)
 		if err := reserved.Save(dir); err != nil {

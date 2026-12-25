@@ -457,6 +457,11 @@ func IdleTransition(parent context.Context, dir string, action IdleAction, last 
 			if !idleSettled(dir, p, "running") {
 				return nil
 			}
+			// A previous dashboard may have exited between Compose
+			// reporting running and the app opening its entry port.
+			if p.PendingTarget == "running" && !checkIdlePort(ctx, port) {
+				return errors.New("entry port not ready after interrupted wake")
+			}
 			return p.Awake(dir)
 		}
 		if !sameState(rows, byService, "exited") {
@@ -484,6 +489,12 @@ func IdleTransition(parent context.Context, dir string, action IdleAction, last 
 			}
 		}
 	}
+	if p.Pending && p.PendingTarget == "running" && sameState(rows, byService, "running") {
+		if !mapped(rows) {
+			return errors.New("entry port changed")
+		}
+		return finishIdleWake(ctx, dir, p, port)
+	}
 	p.Pending = true
 	p.PendingTarget = "running"
 	if err := p.Save(dir); err != nil {
@@ -503,11 +514,19 @@ func IdleTransition(parent context.Context, dir string, action IdleAction, last 
 	if !mapped(up) {
 		return errors.New("entry port missing after start")
 	}
+	return finishIdleWake(ctx, dir, p, port)
+}
+
+func checkIdlePort(ctx context.Context, port int) bool {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	dialer := net.Dialer{Timeout: time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	return err == nil && idlePortReady(ctx, conn)
+}
+
+func finishIdleWake(ctx context.Context, dir string, p state.Idle, port int) error {
 	for {
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
-		if err == nil && idlePortReady(ctx, conn) {
+		if checkIdlePort(ctx, port) {
 			return p.Awake(dir)
 		}
 		select {
