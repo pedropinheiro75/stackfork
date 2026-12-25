@@ -103,10 +103,18 @@
     var grid = Object.keys(gridSet).map(Number).sort(function (a, b) { return a - b; }), n = grid.length;
     items.forEach(function (it) { it.cpu = onGrid(it.pts, 1, grid, thr); it.mem = onGrid(it.pts, 2, grid, thr); });
 
+    // A service can have history from before sleep but no reading since wake.
+    var missing = (res.services || []).filter(function (s) { return s.sample_missing; });
+    var gaps = items.filter(function (it) {
+      return missing.some(function (s) {
+        return it.s.checkout === s.checkout && it.s.service === s.service && it.s.where === s.where;
+      });
+    });
     function group(keyOf, names, slots, metric) {
       return names.map(function (name, k) {
         var members = items.filter(function (it) { return keyOf(it.s) === name; }).map(function (it) { return it[metric]; });
-        return { name: name, label: slots.label ? slots.label(name) : name, slot: slots.slot(name, k), values: sum(members, n) };
+        var incomplete = gaps.some(function (it) { return keyOf(it.s) === name; });
+        return { name: name, incomplete: incomplete, label: slots.label ? slots.label(name) : name, slot: slots.slot(name, k), values: sum(members, n) };
       });
     }
     // checkouts beyond four fold into one grey "Other" group
@@ -115,13 +123,14 @@
       var gs = group(function (s) { return s.checkout; }, shown, { slot: function (c) { return slotOf(order, c); } }, metric);
       if (rest.length) {
         var members = items.filter(function (it) { return rest.indexOf(it.s.checkout) >= 0; }).map(function (it) { return it[metric]; });
-        gs.push({ name: "Other", label: "Other", slot: 0, values: sum(members, n) });
+        var incomplete = missing.some(function (s) { return rest.indexOf(s.checkout) >= 0; });
+        gs.push({ incomplete: incomplete, name: "Other", label: "Other", slot: 0, values: sum(members, n) });
       }
       return gs;
     }
     var m = {
       range: range, span: span, start: start, end: end, grid: grid, n: n, interval: interval, thr: thr, short: short,
-      last: has ? last : null, order: order, items: items,
+      last: has ? last : null, order: order, items: items, incomplete: missing.length > 0,
       cpu: byCheckout("cpu"),
       mem: { checkout: byCheckout("mem"), kind: group(function (s) { return s.kind; }, KINDS, { slot: function (k, i) { return i + 1; }, label: function (k) { return KIND_LABEL[k]; } }, "mem") },
     };
@@ -190,7 +199,7 @@
     return groups.map(function (g) {
       var cur = currentOf(m, g);
       return '<li><span class="rs-key rs-key-' + kind + " rs-s" + g.slot + '" aria-hidden="true"></span><span class="rs-legend-name">' + esc(g.label) +
-        '</span><span class="rs-legend-val">' + (cur == null ? "stopped" : fmt(cur)) + "</span></li>";
+        '</span><span class="rs-legend-val">' + (g.incomplete ? "—" : cur == null ? "stopped" : fmt(cur)) + "</span></li>";
     }).join("");
   }
   function empty(m) { return m.n === 0; }
@@ -296,25 +305,27 @@
     var rows = order.map(function (c) {
       var list = svcs.filter(function (s) { return s.checkout === c; });
       var run = list.filter(function (s) { return s.state !== "stopped"; });
+      var complete = run.length && !run.some(function (s) { return s.sample_missing; });
       var cpu = 0, mem = 0;
       run.forEach(function (s) { cpu += s.cpu_pct || 0; mem += s.mem_bytes || 0; if (s.where === "host") nH++; else nC++; });
       var group = '<div class="rs-row rs-group" role="row"><span class="rs-name" role="rowheader"><span class="rs-key rs-key-area rs-s' + slotOf(order, c) + '" aria-hidden="true"></span><b>' + esc(c) + "</b></span>" +
         '<span class="rs-where" role="cell">' + (run.length ? run.length + (run.length === 1 ? " service" : " services") : "Stopped · volumes kept") + "</span>" +
-        '<span class="rs-cell" role="cell" data-label="CPU"><span class="mono rs-val">' + (run.length ? fmtPct(cpu) : "—") + "</span></span>" +
-        '<span class="rs-cell" role="cell" data-label="Memory"><span class="mono rs-val">' + (run.length ? fmtBytes(mem) : "—") + "</span></span>" +
+        '<span class="rs-cell" role="cell" data-label="CPU"><span class="mono rs-val">' + (complete ? fmtPct(cpu) : "—") + "</span></span>" +
+        '<span class="rs-cell" role="cell" data-label="Memory"><span class="mono rs-val">' + (complete ? fmtBytes(mem) : "—") + "</span></span>" +
         '<span class="rs-cell" role="cell" data-label="Disk"><span class="mono">' + diskSize(res, diskBy[c]) + "</span></span></div>";
       return group + list.map(function (s) {
         var it = find(s), running = s.state !== "stopped";
-        var lim = limitOf(s, machine), r = running && lim ? s.mem_bytes / lim : null, tn = r == null ? "" : tone(r);
+        var measured = running && !s.sample_missing;
+        var lim = limitOf(s, machine), r = measured && lim ? s.mem_bytes / lim : null, tn = r == null ? "" : tone(r);
         var where = s.where === "host" ? "<span>Host app</span><span class=\"mono\">" + [s.pid ? "pid " + s.pid : "", s.uptime_s ? "up " + dur(s.uptime_s) : ""].filter(Boolean).join(" · ") + "</span>" :
           "<span>Docker</span><span class=\"mono\">" + esc(s.image) + "</span>";
-        var memVal = !running ? "—" : fmtBytes(s.mem_bytes) + (lim ? " / " + fmtBytes(lim) : "");
-        var extra = !running ? "" : lim ?
+        var memVal = !measured ? "—" : fmtBytes(s.mem_bytes) + (lim ? " / " + fmtBytes(lim) : "");
+        var extra = !measured ? "" : lim ?
           '<svg class="rs-bar" width="40" height="4" viewBox="0 0 40 4" aria-hidden="true" focusable="false"' + (tn ? ' data-tone="' + tn + '"' : "") + '><rect class="rs-bar-track" width="40" height="4" rx="2"/><rect class="rs-bar-fill" width="' + Math.max(2, Math.round(Math.min(1, r) * 40)) + '" height="4" rx="2"/></svg>' :
           (machine.memory_bytes ? '<span class="rs-share" title="Share of the ' + fmtGBWhole(machine.memory_bytes) + ' on this machine">' + (s.mem_bytes / machine.memory_bytes * 100).toFixed(1) + NB + "% RAM</span>" : "");
         return '<div class="rs-row" role="row"><span class="rs-name" role="cell"><b>' + esc(s.service) + "</b>" + (running ? "" : '<span class="rs-dim">stopped</span>') + "</span>" +
           '<span class="rs-where" role="cell">' + where + "</span>" +
-          '<span class="rs-cell" role="cell" data-label="CPU">' + sparkline(m, it, 1, 0, running) + '<span class="mono rs-val">' + (running ? fmtPct(s.cpu_pct) : "—") + "</span></span>" +
+          '<span class="rs-cell" role="cell" data-label="CPU">' + sparkline(m, it, 1, 0, running) + '<span class="mono rs-val">' + (measured ? fmtPct(s.cpu_pct) : "—") + "</span></span>" +
           '<span class="rs-cell" role="cell" data-label="Memory"' + (r != null ? ' title="' + Math.round(r * 100) + NB + '% of the container limit"' : "") + ">" +
           sparkline(m, it, 2, lim, running) + '<span class="mono rs-val' + (tn ? " rs-tone-" + tn : "") + '">' + memVal + "</span>" + extra + "</span>" +
           '<span class="rs-cell" role="cell" data-label="Disk">' + (s.where === "host" ? '<span class="rs-dim" title="Host apps write to the checkout; not measured">—</span>' : '<span class="mono">' + (s.disk_bytes ? fmtBytes(s.disk_bytes) : '<span class="rs-dim" title="Volumes are counted per checkout">—</span>') + "</span>") + "</span></div>";
@@ -322,7 +333,7 @@
     }).join("");
     var t = res.totals || {};
     var total = '<div class="rs-row rs-total" role="row"><span role="rowheader">All checkouts</span><span class="rs-where" role="cell">' + nC + (nC === 1 ? " container" : " containers") + " · " + nH + (nH === 1 ? " host app" : " host apps") + "</span>" +
-      '<span class="rs-cell" role="cell" data-label="CPU"><span class="mono rs-val">' + fmtPct(t.cpu_pct || 0) + '</span></span><span class="rs-cell" role="cell" data-label="Memory"><span class="mono rs-val">' + fmtBytes(t.mem_bytes || 0) +
+      '<span class="rs-cell" role="cell" data-label="CPU"><span class="mono rs-val">' + fmtPct(m.incomplete ? null : t.cpu_pct || 0) + '</span></span><span class="rs-cell" role="cell" data-label="Memory"><span class="mono rs-val">' + fmtBytes(m.incomplete ? null : t.mem_bytes || 0) +
       '</span></span><span class="rs-cell" role="cell" data-label="Disk"><span class="mono">' + diskSize(res, t.disk_bytes) + "</span></span></div>";
     var head = '<div class="rs-head micro" role="row"><span role="columnheader">Service</span><span role="columnheader">Runs in</span><span class="rs-num" role="columnheader">CPU · ' + RANGE_LABEL[m.range] +
       '</span><span class="rs-num" role="columnheader">Memory</span><span class="rs-num" role="columnheader">Disk</span></div>';
@@ -332,7 +343,7 @@
   function callouts(res, m) {
     return (res.services || []).map(function (s) {
       var lim = limitOf(s, res.machine);
-      if (s.state === "stopped" || !lim) return "";
+      if (s.state === "stopped" || s.sample_missing || !lim) return "";
       var r = s.mem_bytes / lim, tn = tone(r);
       if (!tn) return "";
       var it = null;
@@ -351,8 +362,10 @@
     if (!running && !(res.services || []).length && m.n === 0) return '<p class="rs-summary">No samples yet.</p>';
     if (res.disk_deferred) return '<p class="rs-summary">Docker is idle. Disk measurements are paused.</p>';
     if (!running) return '<p class="rs-summary">Nothing runs. Volumes keep ' + fmtBytes(t.volumes_bytes || 0) + ".</p>";
+    var disk = '<strong>' + fmtBytes(t.disk_bytes || 0) + "</strong> of disk (" + fmtBytes(t.volumes_bytes || 0) + " volumes, " + fmtBytes(t.images_bytes || 0) + " images).</p>";
+    if (m.incomplete) return '<p class="rs-summary">CPU and memory totals need a reading from each running service. This project uses ' + disk;
     return '<p class="rs-summary">' + name + " uses <strong>" + ((t.cpu_pct || 0) / 100).toFixed(1) + NB + "cores</strong> of " + (mc.cores || "?") + ", <strong>" + fmtBytes(t.mem_bytes || 0) + "</strong> of " +
-      fmtGBWhole(mc.memory_bytes || 0) + " memory and <strong>" + fmtBytes(t.disk_bytes || 0) + "</strong> of disk (" + fmtBytes(t.volumes_bytes || 0) + " volumes, " + fmtBytes(t.images_bytes || 0) + " images).</p>";
+      fmtGBWhole(mc.memory_bytes || 0) + " memory and " + disk;
   }
 
   // ---------- page ----------

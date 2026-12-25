@@ -56,6 +56,7 @@ type Svc struct {
 	Image         string  `json:"image"`
 	PID           int     `json:"pid"`
 	State         string  `json:"state"`
+	SampleMissing bool    `json:"sample_missing,omitempty"`
 	CPUPct        float64 `json:"cpu_pct"`
 	MemBytes      int64   `json:"mem_bytes"`
 	MemLimitBytes int64   `json:"mem_limit_bytes"`
@@ -105,7 +106,9 @@ func (s *Sampler) Snapshot(targets []Target, rng time.Duration) Resources {
 		}
 		res.Series = append(res.Series, Series{t.Checkout, t.Kind, t.Service, t.Where, pts})
 		sv := Svc{Checkout: t.Checkout, Service: t.Service, Where: t.Where, Image: t.Image, PID: t.PID, State: t.State}
-		if l, ok := s.last[k]; ok && t.State != "stopped" {
+		l, ok := s.last[k]
+		sv.SampleMissing = !ok && t.State != "stopped"
+		if ok && t.State != "stopped" {
 			sv.CPUPct, sv.MemBytes, sv.MemLimitBytes = round1(l.cpu), l.mem, l.limit
 			res.Totals.CPUPct += l.cpu
 			res.Totals.MemBytes += l.mem
