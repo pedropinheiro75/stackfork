@@ -71,6 +71,31 @@ assert.strictEqual(api._fmt.bytes(512 * 1048576), "512 MB");
 assert.strictEqual(api._fmt.bytes(1073741824 * 3.55), "3.5 GB".replace("3.5", (3.55).toFixed(1)));
 assert.strictEqual(api._fmt.pct(6.25), "6.3 %".replace("6.3", (6.25).toFixed(1)));
 
+// A running service can have history but no reading since wake.
+const waking = clone();
+Object.assign(waking.services[0], { sample_missing: true, cpu_pct: 0, mem_bytes: 0, mem_limit_bytes: 0 });
+waking.totals.cpu_pct -= base.services[0].cpu_pct;
+waking.totals.mem_bytes -= base.services[0].mem_bytes;
+html = draw(waking);
+const usageRows = (page) => page.split('<div class="rs-row').slice(1).map((row) =>
+  [...row.matchAll(/class="mono rs-val[^"]*">([^<]*)</g)].map((match) => match[1]));
+const usage = usageRows(html);
+assert.deepStrictEqual(usage[1], ["—", "—"], "running without a sample");
+assert.deepStrictEqual(usage[0], ["—", "—"], "partial checkout");
+assert.deepStrictEqual(usage[usage.length - 1], ["—", "—"], "partial project");
+assert.deepStrictEqual(usage[2], ["5.1 %", "422 MB"], "available peer");
+assert.deepStrictEqual(usage[4], usageRows(draw(base))[4], "complete checkout");
+assert.ok(html.includes("CPU and memory totals") && !html.includes("acme-web uses"), "partial summary");
+assert.ok(html.includes("2.8 GB</strong> of disk"), "partial summary keeps disk usage");
+assert.ok(!html.includes(">0.0 % RAM") && !html.includes("callout-attention"), "no placeholder share or alert");
+assert.strictEqual(count(html, /class="rs-legend-val">—/g), 2, "incomplete checkout legends");
+assert.strictEqual(count(draw(waking, { kindToggle: "kind" }), /class="rs-legend-val">—/g), 2, "incomplete kind and CPU legends");
+assert.strictEqual(card(html, "cpu"), cpu, "prior series stays visible");
+delete waking.services[0].sample_missing;
+html = draw(waking);
+assert.deepStrictEqual(usageRows(html)[1], ["0.0 %", "0 MB"], "measured zero");
+assert.ok(html.includes("acme-web uses"), "complete summary");
+
 // hostile names never become markup
 const bad = clone(), evil = '<img src=x onerror=alert(1)>', evilCo = '"><script>alert(2)</script>';
 bad.series.forEach((s) => { if (s.service === "db") s.service = evil; if (s.checkout === "feature/invoices") s.checkout = evilCo; });
@@ -87,6 +112,9 @@ html = draw(none);
 assert.strictEqual(count(html, /Collecting samples… \(first point in 10 s\)/g), 2, "empty state in both time charts");
 assert.ok(html.includes("rs-disk-row") && !html.includes("Show chart data as a table"));
 assert.ok(!html.includes("<path"), "no paths without samples");
+
+none.services.forEach((s) => { s.sample_missing = true; });
+assert.ok(usageRows(draw(none)).every((row) => row.join("") === "——"), "before the first sample");
 
 // nothing runs
 const off = clone(); off.series.forEach((s) => { s.points = []; }); off.services.forEach((s) => { s.state = "stopped"; });

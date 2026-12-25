@@ -100,6 +100,15 @@ Every step node has `in_mode` (false = shown dimmed on the inactive branch).
 A stopped period is a gap: no points for that span (never zeros). An empty
 `points` list means "collecting samples".
 
+A running or starting service with no CPU and memory reading has
+`sample_missing: true`. Its CPU and memory fields stay at zero for compatibility.
+The CPU and memory totals include only services with readings. Hide those
+totals if any service in the group has the flag. A measured zero has no flag.
+
+`sampled_at` records the last sampler tick, even when Docker checks pause.
+History can include points from before sleep. If a stats request fails,
+`stats_error` warns that the dashboard kept the last available values.
+
 When `disk_deferred` is true, the dashboard skips the Docker disk query.
 Sizes come from the last available reading. A zero total in this state can
 mean there is no reading yet. The field is absent during normal polling.

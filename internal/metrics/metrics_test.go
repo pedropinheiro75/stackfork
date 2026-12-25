@@ -83,6 +83,58 @@ func fixture(t *testing.T) (*Sampler, *time.Time, *string) {
 	return s, &now, &stats
 }
 
+func TestSnapshotMissingSample(t *testing.T) {
+	s, now, stats := fixture(t)
+	targets := s.Targets()
+	check := func(app, web bool) Resources {
+		t.Helper()
+		res := s.Snapshot(targets, time.Hour)
+		data, err := json.Marshal(res.Services)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []map[string]any
+		if err := json.Unmarshal(data, &rows); err != nil {
+			t.Fatal(err)
+		}
+		for i, missing := range []bool{app, web} {
+			if v, ok := rows[i]["sample_missing"]; ok != missing || (ok && v != true) {
+				t.Fatalf("%s sample_missing = %v, want flag present only when missing (%v)", targets[i].Service, v, missing)
+			}
+		}
+		return res
+	}
+	check(true, true)
+	s.Targets = func() []Target { return targets }
+	*stats = "ERR"
+	s.Tick()
+	check(true, false)
+	*stats = `{"CPUPerc":"0.00%","MemUsage":"0B / 1GiB","Name":"sf-a-app-1"}`
+	s.Tick()
+	if r := check(false, false); r.Services[0].MemBytes != 0 || r.Services[0].CPUPct != 0 {
+		t.Fatal("expected measured zero")
+	}
+	*stats = "ERR"
+	s.Tick()
+	if r := check(false, false); r.StatsError == "" {
+		t.Fatal("missing warning on retained sample")
+	}
+	targets[0].State = "stopped"
+	*now = now.Add(time.Minute)
+	s.Tick()
+	check(false, false)
+	targets[0].State = "running"
+	if r := check(true, false); len(r.Series[0].Points) != 1 || r.SampledAt == "" {
+		t.Fatal("missing history across restart")
+	}
+	targets[1].HostMeasured = false
+	*stats = `{"CPUPerc":"2%","MemUsage":"1MiB / 1GiB","Name":"sf-a-app-1"}`
+	s.Tick()
+	if r := check(false, true); r.Totals.MemBytes != 1<<20 {
+		t.Fatalf("available subtotal = %+v", r.Totals)
+	}
+}
+
 func TestSamplerTickSamplesAndGap(t *testing.T) {
 	s, now, stats := fixture(t)
 	s.Tick()

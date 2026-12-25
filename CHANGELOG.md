@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.
+
 - If the dashboard quits during wake, its replacement now checks the app port before clearing the pending wake. A new visit waits for the port when the services are already running.
 
 - Waking a sleeping branch now retries the port check if Docker accepts a connection and closes it before the app starts listening.
