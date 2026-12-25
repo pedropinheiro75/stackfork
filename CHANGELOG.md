@@ -7,6 +7,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The dashboard now discards old CPU and memory readings when a service disappears from a sample or a host process changes. Docker and host services with the same name have separate readings.
 
+- When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
+
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.
 
 - If the dashboard quits during wake, its replacement now checks the app port before clearing the pending wake. A new visit waits for the port when the services are already running.

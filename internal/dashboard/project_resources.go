@@ -42,6 +42,7 @@ func resourceTargets(in inventory.Instance) []metrics.Target {
 	var out []metrics.Target
 	for _, sv := range in.Services {
 		t := metrics.Target{Project: in.Project, Checkout: in.Branch, Service: sv.Name, Where: "docker", Image: sv.Image, State: resourceState(sv.State)}
+		t.ContainerIDs = sv.ContainerIDs
 		switch {
 		case sv.Host != nil:
 			t.Service, t.Where, t.Kind, t.Image, t.PID = sv.Label, "host", "host-app", "", sv.Host.PID
