@@ -165,7 +165,7 @@ func (s *Server) startIdleGateway(projects *sync.Map) *idleGateway {
 func (g *idleGateway) refresh() {
 	for _, dir := range lifecycle.InstanceDirs(g.s.NewStateBase, g.s.LegacyStateBase) {
 		if p, _ := state.ReadIdle(dir); p.Minutes > 0 {
-			lifecycle.ReloadProxyIfRunning(os.Stderr, g.s.NewStateBase, g.s.LegacyStateBase)
+			lifecycle.ReloadDashboardProxyIfRunning(os.Stderr, g.s.NewStateBase, g.s.LegacyStateBase)
 			return
 		}
 	}
