@@ -11,7 +11,7 @@ var mib, gib = float64(1 << 20), float64(1 << 30)
 
 func TestSamplerParseStats(t *testing.T) {
 	out := `{"CPUPerc":"0.00%","MemUsage":"24.24MiB / 7.817GiB","Name":"sf-a-postgres-1"}
-{"CPUPerc":"6.25%","MemUsage":"1.2GiB / 2GiB","Name":"sf-a-app-1"}
+{"CPUPerc":"6.25%","MemUsage":"1.2GiB / 2GiB","ID":"aaaa11112222","Name":"sf-a-app-1"}
 not json
 {"CPUPerc":"--","MemUsage":"-- / --","Name":"sf-a-dead-1"}`
 	got := parseStats(out)
@@ -61,7 +61,7 @@ func TestSamplerRingRetentionAndRange(t *testing.T) {
 
 func fixture(t *testing.T) (*Sampler, *time.Time, *string) {
 	now := time.Unix(2_000_000, 0)
-	stats := `{"CPUPerc":"10.0%","MemUsage":"100MiB / 1GiB","Name":"sf-a-app-1"}`
+	stats := `{"CPUPerc":"10.0%","MemUsage":"100MiB / 1GiB","ID":"aaaa11112222","Name":"sf-a-app-1"}`
 	s := &Sampler{
 		Docker: func(args ...string) (string, error) {
 			if args[0] == "stats" {
@@ -75,7 +75,7 @@ func fixture(t *testing.T) (*Sampler, *time.Time, *string) {
 		Now: func() time.Time { return now },
 		Targets: func() []Target {
 			return []Target{
-				{Project: "sf-a", Checkout: "main", Service: "app", Kind: "app", Where: "docker", Image: "app:dev", State: "running"},
+				{Project: "sf-a", Checkout: "main", Service: "app", Kind: "app", Where: "docker", ContainerIDs: []string{"aaaa11112222"}, Image: "app:dev", State: "running"},
 				{Project: "sf-a", Checkout: "main", Service: "web", Kind: "host-app", Where: "host", State: "running", PID: 5, HostMeasured: true, HostCPU: 3, HostRSS: 1 << 20},
 			}
 		},
@@ -109,7 +109,7 @@ func TestSnapshotMissingSample(t *testing.T) {
 	*stats = "ERR"
 	s.Tick()
 	check(true, false)
-	*stats = `{"CPUPerc":"0.00%","MemUsage":"0B / 1GiB","Name":"sf-a-app-1"}`
+	*stats = `{"CPUPerc":"0.00%","MemUsage":"0B / 1GiB","ID":"aaaa11112222","Name":"sf-a-app-1"}`
 	s.Tick()
 	if r := check(false, false); r.Services[0].MemBytes != 0 || r.Services[0].CPUPct != 0 {
 		t.Fatal("expected measured zero")
@@ -128,7 +128,7 @@ func TestSnapshotMissingSample(t *testing.T) {
 		t.Fatal("missing history across restart")
 	}
 	targets[1].HostMeasured = false
-	*stats = `{"CPUPerc":"2%","MemUsage":"1MiB / 1GiB","Name":"sf-a-app-1"}`
+	*stats = `{"CPUPerc":"2%","MemUsage":"1MiB / 1GiB","ID":"aaaa11112222","Name":"sf-a-app-1"}`
 	s.Tick()
 	if r := check(false, true); r.Totals.MemBytes != 1<<20 {
 		t.Fatalf("available subtotal = %+v", r.Totals)
@@ -143,7 +143,7 @@ func TestSamplerTickSamplesAndGap(t *testing.T) {
 	*stats = "" // container gone from docker stats: stopped, no point
 	*now = now.Add(10 * time.Second)
 	s.Tick()
-	*stats = `{"CPUPerc":"20.0%","MemUsage":"200MiB / 1GiB","Name":"sf-a-app-1"}`
+	*stats = `{"CPUPerc":"20.0%","MemUsage":"200MiB / 1GiB","ID":"aaaa11112222","Name":"sf-a-app-1"}`
 	*now = now.Add(60 * time.Second)
 	s.Tick()
 	app := s.ring(s.Targets()[0]).points()
@@ -456,4 +456,59 @@ func TestIdleMemoryPerEnvironment(t *testing.T) {
 	if _, ok := s.Memory(targets); ok {
 		t.Fatal("reported incomplete sample")
 	}
+}
+
+func TestUsageDockerIdentity(t *testing.T) {
+	s, now, stats := fixture(t)
+	app := s.Targets()[:1]
+	s.Targets = func() []Target { return app }
+	s.Tick()
+	// Inventory saw a replacement before the next stats tick.
+	app[0].ContainerIDs = []string{"bbbb11112222"}
+	checkMissingUsage(t, s, app[0], 1)
+	*stats = "ERR"
+	s.Tick()
+	checkMissingUsage(t, s, app[0], 1)
+	if s.StatsError() == "" {
+		t.Fatal("missing stats error")
+	}
+	*now = now.Add(time.Minute)
+	*stats = `{"ID":"bbbb11112222","CPUPerc":"2%","MemUsage":"20MiB / 1GiB","Name":"sf-a-app-1"}`
+	s.Tick()
+	res := s.Snapshot(app, retention)
+	if n, ok := s.Memory(app); !ok || n != 20<<20 || res.Services[0].CPUPct != 2 || len(res.Series[0].Points) != 2 {
+		t.Fatalf("replacement reading: %d, known %t, %+v", n, ok, res)
+	}
+	// This time stats saw the replacement first.
+	*stats = `{"ID":"cccc11112222","CPUPerc":"3%","MemUsage":"30MiB / 1GiB","Name":"sf-a-app-1"}`
+	s.Tick()
+	checkMissingUsage(t, s, app[0], 2)
+	app[0].ContainerIDs = []string{"cccc11112222"}
+	checkMissingUsage(t, s, app[0], 2)
+}
+
+func TestUsageDockerReplicas(t *testing.T) {
+	s, _, stats := fixture(t)
+	app := s.Targets()[:1]
+	app[0].ContainerIDs = []string{"aaaa11112222", "bbbb11112222"}
+	s.Targets = func() []Target { return app }
+	first := *stats
+	second := `{"ID":"bbbb11112222","CPUPerc":"2%","MemUsage":"20MiB / 1GiB","Name":"sf-a-app-2"}`
+	*stats = second + "\n" + first
+	s.Tick()
+	if n, ok := s.Memory(app); !ok || n != 120<<20 || s.Snapshot(app, retention).Totals.CPUPct != 12 {
+		t.Fatalf("replica total: %d, known %t", n, ok)
+	}
+	app[0].ContainerIDs = []string{"aaaa11112222"}
+	checkMissingUsage(t, s, app[0], 1)
+	s.Tick() // stats still show two
+	checkMissingUsage(t, s, app[0], 1)
+	app[0].ContainerIDs = []string{"aaaa11112222", "bbbb11112222"}
+	*stats = first // stats show only one
+	s.Tick()
+	checkMissingUsage(t, s, app[0], 1)
+	app[0].ContainerIDs = []string{""}
+	*stats = `{"CPUPerc":"0%","MemUsage":"0B / 1GiB","Name":"sf-a-app-1"}`
+	s.Tick()
+	checkMissingUsage(t, s, app[0], 1)
 }

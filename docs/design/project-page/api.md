@@ -111,9 +111,16 @@ keep separate histories even when they share a name. A tick that misses
 a service clears its current reading. A change to the host PID or start
 time also makes the previous reading unavailable.
 
+A Docker reading belongs to the running containers seen in inventory.
+If a container changes or the replica count changes, the dashboard waits
+for matching IDs from Docker stats. Missing IDs or an incomplete set
+leave a gap in the series. Earlier points stay in the service history.
+A cached inventory can still show the previous containers until it refreshes.
+
 If Docker stats fails, `stats_error` warns that the dashboard can still
 show the last reading for an active Docker service. That reading expires
-six hours after collection. The card omits memory during the failure.
+six hours after collection or when the container IDs change. Cards with
+active Docker services omit memory during the failure.
 
 When `disk_deferred` is true, the dashboard skips the Docker disk query.
 Sizes come from the last available reading. A zero total in this state can

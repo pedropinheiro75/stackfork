@@ -17,15 +17,15 @@ func resourcesServer(t *testing.T) *Server {
 	t.Helper()
 	insts := []inventory.Instance{
 		{Project: "sf-a", Branch: "main", State: "running", Services: []inventory.Service{
-			{Name: "app", Image: "acme-app:dev", State: "running"},
-			{Name: "db", Image: "postgres:17", State: "running"},
+			{Name: "app", Image: "acme-app:dev", State: "running", ContainerIDs: []string{"aaaa11112222"}},
+			{Name: "db", Image: "postgres:17", State: "running", ContainerIDs: []string{"bbbb11112222"}},
 		}},
 		{Project: "sf-b", Branch: "feature/x", State: "partial", Services: []inventory.Service{
-			{Name: "db", Image: "postgres:17", State: "running"},
+			{Name: "db", Image: "postgres:17", State: "running", ContainerIDs: []string{"cccc11112222"}},
 			{Name: "host:web", Label: "web", Kind: "host", State: "running", Host: &inventory.HostInfo{
 				PID: 4242, Measured: true, RSSBytes: 300 << 20, CPUPercent: 2.5, StartedAt: "2026-10-26T10:00:00Z"}},
 		}},
-		{Project: "sf-other", Branch: "main", State: "running", Services: []inventory.Service{{Name: "app", Image: "x:1", State: "running"}}},
+		{Project: "sf-other", Branch: "main", State: "running", Services: []inventory.Service{{Name: "app", Image: "x:1", State: "running", ContainerIDs: []string{"dddd11112222"}}}},
 	}
 	s, err := New(t.TempDir(), t.TempDir(), "test", 55512)
 	if err != nil {
@@ -51,10 +51,10 @@ func resourcesServer(t *testing.T) *Server {
 		},
 		Docker: func(args ...string) (string, error) {
 			if args[0] == "stats" {
-				return `{"CPUPerc":"6.25%","MemUsage":"1.5GiB / 2GiB","Name":"sf-a-app-1"}
-{"CPUPerc":"0.00%","MemUsage":"100MiB / 2GiB","Name":"sf-a-db-1"}
-{"CPUPerc":"1.0%","MemUsage":"50MiB / 2GiB","Name":"sf-b-db-1"}
-{"CPUPerc":"90%","MemUsage":"1GiB / 2GiB","Name":"sf-other-app-1"}`, nil
+				return `{"CPUPerc":"6.25%","MemUsage":"1.5GiB / 2GiB","ID":"aaaa11112222","Name":"sf-a-app-1"}
+{"CPUPerc":"0.00%","MemUsage":"100MiB / 2GiB","ID":"bbbb11112222","Name":"sf-a-db-1"}
+{"CPUPerc":"1.0%","MemUsage":"50MiB / 2GiB","ID":"cccc11112222","Name":"sf-b-db-1"}
+{"CPUPerc":"90%","MemUsage":"1GiB / 2GiB","ID":"dddd11112222","Name":"sf-other-app-1"}`, nil
 			}
 			return `{"Images":[{"Repository":"postgres","Tag":"17","Size":"400MB"},{"Repository":"acme-app","Tag":"dev","Size":"600MB"}],
 "Volumes":[{"Name":"sf-a_pgdata","Size":"800MB"},{"Name":"sf-b_pgdata","Size":"100MB"},{"Name":"sf-other_pgdata","Size":"5GB"}]}`, nil
@@ -200,5 +200,30 @@ func TestWarmStartsSamplerOnceAndCloseStopsIt(t *testing.T) {
 	case <-stop:
 	default:
 		t.Fatal("Close did not stop the sampler")
+	}
+}
+
+func TestResourceReplacement(t *testing.T) {
+	s := resourcesServer(t)
+	s.cache.last.Docker.Reachable = true
+	card := func() string {
+		t.Helper()
+		inv, err := s.cardInventory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inv.Instances[0].Memory
+	}
+	if got := card(); got != "1636 MiB" {
+		t.Fatalf("original card memory = %q", got)
+	}
+	s.cache.last.Instances[0].Services[0].ContainerIDs = []string{"ffff11112222"}
+	if got := card(); got != "" {
+		t.Fatalf("stale card memory = %q", got)
+	}
+	rec := getResources(s, "name=acme&range=1h")
+	var res metrics.Resources
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &res) != nil || len(res.Services) != 4 || !res.Services[0].SampleMissing || res.Services[1].SampleMissing || res.Totals.MemBytes != 450<<20 {
+		t.Fatalf("resources after replacement: %d %s", rec.Code, rec.Body)
 	}
 }

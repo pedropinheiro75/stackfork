@@ -1162,3 +1162,24 @@ func TestWakeURLMatchesReload(t *testing.T) {
 		}
 	})
 }
+
+func TestResourceContainerIDs(t *testing.T) {
+	services := []Service{{Name: "web"}, {Name: "db"}, {Name: "host:web", Host: &HostInfo{PID: 42}}}
+	fillContainerIDs(services, []containerRow{
+		{Service: "web", State: "running", ID: "replica-b"},
+		{Service: "web", State: "running", ID: "one-off", OneOff: true},
+		{Service: "web", State: "exited", ID: "old"},
+		{Service: "web", State: "running", ID: "replica-a"},
+		{Service: "db", State: "running", ID: "database-id"},
+	})
+	if got := strings.Join(services[0].ContainerIDs, ","); got != "replica-a,replica-b" {
+		t.Fatalf("web replicas = %q", got)
+	}
+	if got := strings.Join(services[1].ContainerIDs, ","); got != "database-id" || len(services[2].ContainerIDs) != 0 {
+		t.Fatalf("unexpected IDs: %+v", services)
+	}
+	b, err := json.Marshal(services)
+	if err != nil || strings.Contains(string(b), "replica-a") || strings.Contains(string(b), "database-id") {
+		t.Fatalf("internal IDs in inventory: %s, %v", b, err)
+	}
+}

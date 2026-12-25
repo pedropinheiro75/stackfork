@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,9 +30,10 @@ const (
 // already measured.
 type Target struct {
 	Project, Checkout, Service string
-	Kind                       string // app, database, host-app, utility
-	Where                      string // docker, host
-	Image, State               string // State: running, starting, stopped
+	Kind                       string   // app, database, host-app, utility
+	Where                      string   // docker, host
+	Image, State               string   // State: running, starting, stopped
+	ContainerIDs               []string // sorted running Docker replicas from inventory
 	PID                        int
 	StartedAt                  time.Time
 	HostMeasured               bool
@@ -84,11 +86,12 @@ type serviceKey struct {
 func (t Target) key() serviceKey { return serviceKey{t.Project, t.Service, t.Where} }
 
 type latest struct {
-	at         int64
-	pid        int
-	startedAt  time.Time
-	cpu        float64
-	mem, limit int64
+	containerIDs []string
+	at           int64
+	pid          int
+	startedAt    time.Time
+	cpu          float64
+	mem, limit   int64
 }
 
 type dfData struct {
@@ -142,7 +145,10 @@ func (s *Sampler) now() time.Time {
 // Project page, cards and readings retained during a Docker stats failure.
 func (s *Sampler) current(t Target, now time.Time) (latest, bool) {
 	l, ok := s.last[t.key()]
-	if !ok || l.at < now.Add(-retention).Unix() || l.pid != t.PID || !l.startedAt.Equal(t.StartedAt) {
+	if !ok || l.at < now.Add(-retention).Unix() {
+		return latest{}, false
+	}
+	if l.pid != t.PID || !l.startedAt.Equal(t.StartedAt) || !slices.Equal(l.containerIDs, t.ContainerIDs) {
 		return latest{}, false
 	}
 	return l, true
@@ -267,11 +273,16 @@ func (s *Sampler) Tick() {
 			}
 			continue
 		default:
+			// Stats and inventory can straddle a replacement or a scale
+			// change. Only record a point for the full set we observed.
 			for _, r := range rows {
 				if containerOf(r.Name, t.Project, t.Service) {
-					l.cpu, l.mem, l.limit, ok = l.cpu+r.CPU, l.mem+r.Mem, r.Limit, true
+					l.containerIDs = append(l.containerIDs, r.ID)
+					l.cpu, l.mem, l.limit = l.cpu+r.CPU, l.mem+r.Mem, r.Limit
 				}
 			}
+			slices.Sort(l.containerIDs)
+			ok = len(l.containerIDs) > 0 && l.containerIDs[0] != "" && slices.Equal(l.containerIDs, t.ContainerIDs)
 		}
 		if !ok {
 			continue
@@ -303,7 +314,7 @@ func containerOf(name, project, service string) bool {
 }
 
 type statRow struct {
-	Name       string
+	ID, Name   string
 	CPU        float64
 	Mem, Limit int64
 }
@@ -313,7 +324,7 @@ type statRow struct {
 func parseStats(out string) []statRow {
 	var rows []statRow
 	for _, line := range strings.Split(out, "\n") {
-		var raw struct{ Name, CPUPerc, MemUsage string }
+		var raw struct{ ID, Name, CPUPerc, MemUsage string }
 		if json.Unmarshal([]byte(strings.TrimSpace(line)), &raw) != nil {
 			continue
 		}
@@ -324,7 +335,7 @@ func parseStats(out string) []statRow {
 		if err != nil || !ok || !ok1 || !ok2 {
 			continue
 		}
-		rows = append(rows, statRow{raw.Name, cpu, mem, limit})
+		rows = append(rows, statRow{raw.ID, raw.Name, cpu, mem, limit})
 	}
 	return rows
 }

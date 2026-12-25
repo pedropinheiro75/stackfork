@@ -120,6 +120,9 @@ type Service struct {
 	// Finished is a one-shot job (lifecycle.OneShotServices) that exited 0: it
 	// did its work, so it does not make the stack partial.
 	Finished bool `json:"finished,omitempty"`
+	// ContainerIDs identifies the running replicas for resource samples.
+	// Keep the IDs sorted so a change in Docker row order has no effect.
+	ContainerIDs []string `json:"-"`
 	// WaitingFor lists the dependencies a StateWaiting service waits for.
 	WaitingFor []string   `json:"waiting_for,omitempty"`
 	Endpoints  []Endpoint `json:"endpoints,omitempty"`
@@ -477,6 +480,7 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 		if stale := state.ProxyStaleApps(filepath.Dir(manifestPath), info.HostProcs); len(stale) > 0 {
 			inst.Warnings = append(inst.Warnings, fmt.Sprintf("proxy changed the app URL; restart host apps to apply (%s)", strings.Join(stale, ", ")))
 		}
+		fillContainerIDs(inst.Services, rows)
 		fillOneOffs(&inst, rows)
 		inst.Apps = appendRouteAndKnowledgeApps(apps, info, hostname)
 		if k, _ := knowledge.LoadForCheckout(info.Root); k != nil && k.Entry != nil && k.Entry.None {
@@ -1360,6 +1364,22 @@ func healthReason(detail string) string {
 		return "health check timing out (Docker may be overloaded or the service is slow to answer)"
 	default:
 		return detail
+	}
+}
+
+func fillContainerIDs(services []Service, rows []containerRow) {
+	byService := make(map[string][]string)
+	for _, r := range rows {
+		if !r.OneOff && r.State == "running" {
+			byService[r.Service] = append(byService[r.Service], r.ID)
+		}
+	}
+	for i := range services {
+		svc := &services[i]
+		if svc.Host == nil {
+			svc.ContainerIDs = byService[svc.Name]
+			sort.Strings(svc.ContainerIDs)
+		}
 	}
 }
 
