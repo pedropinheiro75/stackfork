@@ -2,12 +2,15 @@ package cli
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
@@ -157,6 +160,74 @@ func TestOpenRefusesStoppedInstance(t *testing.T) {
 	_, stderr, code := runCLI(t, append(append([]string{}, flags...), "--root", main, "--instance", instance, "open", "--print")...)
 	if code == 0 || !strings.Contains(stderr, "not running") {
 		t.Fatalf("expected a not-running refusal, got code=%d %q", code, stderr)
+	}
+}
+
+func TestDirectAppDockerError(t *testing.T) {
+	root, base, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(exec.Command("git", "init", "-q", "-b", "main", root).Run())
+	testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\n[ \"$STACKFORK_TEST_DOCKER_ONLINE\" = yes ] && exit 0\necho offline-fixture >&2\nexit 1\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("STACKFORK_TEST_DOCKER_ONLINE", "no")
+	flags := []string{"--state-dir", base, "--legacy-state-dir", t.TempDir()}
+	dir, err := state.Dir(base, "sf-peer")
+	check(err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	check(err)
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	m := state.Manifest{Project: "sf-peer", Branch: "main", Root: root, Stopped: true, Ports: []state.PortAlloc{{Service: "web", Host: port, Target: 8080}}}
+	check(state.WritePrivate(filepath.Join(dir, "manifest.json"), m))
+	check(state.WritePrivate(filepath.Join(dir, "compose.json"), map[string]any{"services": map[string]any{"web": map[string]any{}}}))
+	host := proxy.Dir(base)
+	check(proxy.WritePort(base, 40123))
+	lock, err := state.AcquireLock(filepath.Join(host, "host.lock"))
+	check(err)
+	defer lock.Release()
+	check(state.WritePrivate(filepath.Join(host, "host-ready"), "current"))
+	route := proxy.Route{Target: ln.Addr().String()}
+	for _, tc := range []struct{ generation, hostname, idleProject, want string }{
+		{"previous", "peer.localhost", "", "stopped"},
+		{"current", "other.localhost", "", "stopped"},
+		{"current", "peer.localhost", "sf-peer", "stopped"},
+		{"current", "peer.localhost", "", "unknown"},
+	} {
+		route.Hostname, route.IdleProject = tc.hostname, tc.idleProject
+		check(state.WritePrivate(filepath.Join(host, "host.json"), map[string]any{"Port": 40123, "Generation": tc.generation, "Routes": []proxy.Route{route}}))
+		out, stderr, code := runCLI(t, append(flags, "list", "--json")...)
+		var inv inventory.Inventory
+		check(json.Unmarshal([]byte(out), &inv))
+		if code != 0 || inv.Docker.Error == "" || len(inv.Instances) != 1 {
+			t.Fatalf("expected failed inventory read: %s %s", out, stderr)
+		}
+		peer := inv.Instances[0]
+		if peer.State != tc.want || peer.WantRunning || peer.WakeURL != "" {
+			t.Errorf("generation %s route %+v: got %q, want %q", tc.generation, route, peer.State, tc.want)
+		}
+		if tc.want == "unknown" && strings.Contains(strings.Join(peer.Warnings, " "), "reassign-ports") {
+			t.Error("cannot attribute the busy port without Docker")
+		}
+	}
+	args := append(flags, "--instance", "sf-peer")
+	for _, cmd := range [][]string{{"open", "--print"}, {"open", "web", "--print"}, {"env"}} {
+		out, stderr, code := runCLI(t, append(args, cmd...)...)
+		if code == 0 || out != "" || !strings.Contains(stderr, "unknown") || !strings.Contains(stderr, "Docker") || strings.Contains(stderr, "stackfork up") || strings.Contains(stderr, "offline-fixture") {
+			t.Errorf("%v: expected unknown state without start advice, got %d %q %q", cmd, code, out, stderr)
+		}
+	}
+	// The same route must not mask a successful Docker read with no rows.
+	t.Setenv("STACKFORK_TEST_DOCKER_ONLINE", "yes")
+	out, stderr, code := runCLI(t, append(flags, "list", "--json")...)
+	var inv inventory.Inventory
+	check(json.Unmarshal([]byte(out), &inv))
+	if code != 0 || !inv.Docker.Reachable || len(inv.Instances) != 1 || inv.Instances[0].State != inventory.StateStopped {
+		t.Fatalf("expected confirmed stop after recovery: %s %s", out, stderr)
 	}
 }
 

@@ -358,8 +358,12 @@ func Collect(opts Options) (Inventory, error) {
 		r, ok := hostRoutes()[hostname]
 		return ok && r.IdleProject == project && r.Target == proxy.HostTarget("host", gateway)
 	}
+	var routesOnError map[string]proxy.Route
+	if dockerErr != nil && inv.Proxy.Running && proxy.UsesHost(opts.NewStateBase) {
+		routesOnError = hostRoutes()
+	}
 	for _, e := range entries {
-		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap, canWake)
+		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap, canWake, routesOnError)
 		inv.Instances = append(inv.Instances, inst)
 	}
 
@@ -395,7 +399,7 @@ func Collect(opts Options) (Inventory, error) {
 
 // buildInstance turns one manifest into an Instance, given the containers
 // (if any) already parsed for its Compose project.
-func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyStatus ProxyStatus, snap *psSnapshot, canWake func(string, string) bool) Instance {
+func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyStatus ProxyStatus, snap *psSnapshot, canWake func(string, string) bool, routesOnError map[string]proxy.Route) Instance {
 	project := filepath.Base(filepath.Dir(manifestPath))
 	info, err := state.ReadManifest(manifestPath)
 	if err != nil || info == nil {
@@ -481,7 +485,15 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 		inst.EnvBlock = buildEnvBlock(services)
 	}
 
-	inst.Warnings = append(inst.Warnings, busyPortWarnings(info, statusRows)...)
+	// A direct route can outlive an app started outside Stackfork.
+	// Without Docker we cannot confirm the saved stop or say who owns the port.
+	route, routed := routesOnError[hostname]
+	if inst.State == StateStopped && info.Stopped && !info.WantRunning && !idle.Reserved() &&
+		routed && route.IdleProject == "" && hostname != "" && hostname != identity.ReservedHostname {
+		inst.State = StateUnknown
+	} else {
+		inst.Warnings = append(inst.Warnings, busyPortWarnings(info, statusRows)...)
+	}
 
 	if k, ok := knowledgeStatus(info.Root); ok {
 		inst.Knowledge = k
