@@ -357,7 +357,10 @@ Use Docker Compose with `start --wait`, a stable port and a Compose HTTP entry.
    It omits RAM until it has a complete sample. A stopped service contributes zero.
 4. Visit the saved URL or choose **Wake**. Stackfork starts the same containers and waits for
    Compose health checks and the HTTP port. Concurrent requests share the same start.
-   Add a health check for apps that open their port before they can serve requests.
+   Docker can accept a connection before the app starts listening. If the connection
+   closes within 100 ms, Stackfork checks the port again without sending an HTTP request.
+   An open connection alone cannot confirm the app is ready. Add a Compose health
+   check if the app needs more time before it can serve requests.
 
 If you lose the reply to a write during wake, check the app before sending
 the request again. The app can still save the write after you disconnect.

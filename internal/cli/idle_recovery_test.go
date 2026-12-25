@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +278,83 @@ esac
 			}
 		})
 	}
+	t.Run("published before listening", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		host := ln.Addr().(*net.TCPAddr).Port
+		probe := *m
+		probe.Ports = slices.Clone(m.Ports)
+		for i, p := range probe.Ports {
+			if p.Host == port {
+				probe.Ports[i].Host = host
+			}
+		}
+		if err := state.WritePrivate(manifest, &probe); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := state.WritePrivate(manifest, m); err != nil {
+				t.Error(err)
+			}
+		}()
+		events := filepath.Join(t.TempDir(), "events")
+		t.Setenv("EVENTS", events)
+		t.Setenv("RESULT", "success")
+		rows := strings.Replace(up, fmt.Sprintf("\"PublishedPort\":%d", port), fmt.Sprintf("\"PublishedPort\":%d", host), 1)
+		t.Setenv("BEFORE", strings.ReplaceAll(rows, "running", "exited"))
+		t.Setenv("AFTER", rows)
+		if err := reserved.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		stop := context.AfterFunc(ctx, func() { ln.Close() })
+		defer stop()
+		done := make(chan struct{})
+		var wakeErr error
+		go func() {
+			defer close(done)
+			wakeErr = lifecycle.IdleTransition(ctx, dir, lifecycle.IdleWake, past)
+		}()
+		defer func() {
+			cancel()
+			<-done
+			if wakeErr != nil {
+				t.Error(wakeErr)
+			}
+		}()
+		// Docker can accept the connection and then close it before
+		// the app binds. The second connection stays open for HTTP.
+		first, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := state.ReadIdle(dir); err != nil || !p.Pending || p.PendingTarget != "running" {
+			t.Error("lost pending wake", p, err)
+		}
+		first.Close()
+		second, err := ln.Accept()
+		if err != nil {
+			t.Fatal("wake did not retry the closed port", err)
+		}
+		defer second.Close()
+		if err := second.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := second.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+			t.Fatalf("expected a silent probe followed by close, got %d bytes, %v", n, err)
+		}
+		<-done
+		if p, err := state.ReadIdle(dir); err != nil || p.Reserved() {
+			t.Fatal("wake did not settle", p, err)
+		}
+		if log, err := os.ReadFile(events); err != nil || string(log) != "start\n" {
+			t.Fatalf("expected one start, got %q, %v", log, err)
+		}
+	})
 	t.Run("long stop", func(t *testing.T) {
 		// Both containers can still be running when the ordinary 75s
 		// window expires. A visit must not overwrite the pending stop.

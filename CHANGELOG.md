@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Waking a sleeping branch now retries the port check if Docker accepts a connection and closes it before the app starts listening.
+
 - If Docker cannot confirm whether a manually stopped app is running behind a direct host route, `list` now shows `unknown`. `open` and `env` ask you to check Docker.
 
 - After `stackfork proxy reload` discovers an app started outside Stackfork, `list` and `open` now check Docker for that app even when another branch sleeps.
