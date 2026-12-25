@@ -19,7 +19,7 @@ Dependency caches across restarts: `prepare` turns an anonymous volume on a depe
 ### up
 Start the prepared stack.
 Flags: `--build`, `--force`, `--mode`, `--profile`, `--service`, `--wait-timeout`
-`--build` rebuilds images first. `--profile NAME` and `--service NAME` are repeatable: they enable a Compose profile and limit the start to those services. `--wait-timeout SECONDS` (default 180) bounds the wait for healthy services. `--force` overrides the never-learned refusal (people only).
+`--build` rebuilds images first. `--profile NAME` and `--service NAME` are repeatable: they enable a Compose profile and limit the start to those services. The dashboard's Start, `start-env` and `resume` enable the profiles of the last whole-stack `up` again, until `down`. `--wait-timeout SECONDS` (default 180) bounds the wait for healthy services. `--force` overrides the never-learned refusal (people only).
 If Compose fails with `endpoint with name X already exists in network N` (Docker keeps these after a crash or a full disk) and N is one of this project's networks and X is not a running container, `up` force-disconnects X, prints a note and retries once.
 `--mode container|hybrid` names the plan mode that decides whether this `up` runs the one-time seed (default: the configured mode); `start-env` sets it.
 A container that already runs keeps the secret files it started with: Compose does not recreate it when only a value changed, and stackfork keeps no record of values to compare. When a service that lists a secret already runs, `up` prints a note with the fix: `stackfork stop SERVICE && stackfork start SERVICE`. `up`, `up --build` and `restart` do not deliver a new value to a mounted secret file. This is about files under `/run/secrets`. A value mapped as `${VAR}` in `environment:` is part of the container configuration, and a changed one makes `up` recreate the container.
@@ -54,11 +54,28 @@ stackfork where
 ```
 
 ### list
-Every instance across every checkout.
+Every instance across every checkout. STATE says how each one reads, with the reason in parentheses. The dashboard and the macOS menu show the same decision.
 Flags: `--json`
 ```sh
 stackfork list --json
 ```
+
+| STATE | When |
+|---|---|
+| `running` | Everything that the last start selected runs. An unhealthy service is only the reason: `running (db is unhealthy)`. |
+| `partial` | Something that the instance needs is down or does not answer: `partial (db is down)`. |
+| `starting`, `resetting` | A run is in progress: `starting (step 3 of 6)`. The dashboard offers Start and Stop again when it ends. |
+| `sleeping` | Auto sleep stopped it. |
+| `changing state` | A sleep or a wake is in progress. |
+| `not confirmed` | A sleep or a wake ran out of time and nothing confirmed the result. |
+| `stopped` | Nothing runs. |
+| `unknown` | Docker does not answer and nothing proves that the instance is stopped. |
+| `checkout missing`, `branch missing` | The folder or the branch is gone. Run `stackfork gc`. |
+
+These do not make an instance `partial`: a command that finished, a local app that a person stopped, a service that hybrid mode replaces, and a service of a profile that the last start did not ask for.
+A failed operation shows beside the state: `stopped (start failed)`.
+
+In `--json`, `view` has the decision: `state`, `tone`, `glyph`, `label`, `reason`, `detail`, `problem`, `live`, `blocked` and `actions`, the one to offer first. The top-level `state` only adds up the services: `running`, `partial`, `stopped`, `unknown`, `missing-checkout` or `missing-branch`.
 
 ### run
 Run a one-off command in a fresh container (no dependency conflict with anything already running).
@@ -151,7 +168,7 @@ Sub-forms:
 `stackfork down` stops host processes before it runs the compose down. Known limit: if the supervisor itself is killed with SIGKILL (not through `host stop`), its command keeps running without a supervisor; `host stop NAME` still finds the entry, sees the supervisor is gone and cleans up, but cannot reach the orphaned command, so stop it by hand. A foreground `host` run from an interactive shell leads its own job group, so `host stop` can stop it too; inside a pipeline the signal also reaches the other members. On Windows it stops the process tree with `taskkill /T /F`, with no graceful stop; see SECURITY.md.
 With several host apps one is "the app" for the proxy route, the App chip, Open App and `urls`: the recorded entry's service, else the plan's `app_service`, else a host app whose command runs a frontend dev server (vite, next, nuxt, astro, webpack serve, react-scripts, ng serve, remix, svelte-kit; or `npm|pnpm|yarn|bun [run] dev|start|serve` when the `package.json` in its directory, which is the only file read, depends on one of them; a tie prefers app, web, frontend, ui, client over api, backend, server, worker), else the first by name. The other host apps get a chip with their own name. Chips and URLs use `http://<hostname>:<port>`.
 Each run also writes `host-NAME.json` (mode 0600) in the instance directory: the command's pid and start time, the supervisor's pid, the argv with resolved secret values redacted and the `KEY=VALUE` arguments of an `env` prefix masked as `KEY=***`, the working directory, the port, and on exit `exited_at` and `exit_code` (128 plus the signal number for a signal). The environment is never recorded. The manifest (`manifest.json`, also 0600) keeps the real command line, because `host restart` and `up` need it to run the app again.
-The dashboard shows each host app as a row of the service table: state chip, an endpoint `http://<hostname>:<port>` while it listens, and under the name `pid 4242 · 312 MB · 3% CPU · up 12m` (memory and CPU sum the process and its children, from one `ps` call per refresh; unknown on Windows) or `exited 1 at 17:12`. Logs, Stop, Start and Restart work like the other rows. `/api/instances` lists them with a `host` object (`pid`, `rss_bytes`, `cpu_percent`, `started_at`, `exited_at`, `exit_code`, `listening`, `measured`). An instance whose host app is down is `partial` with a warning, not `running`.
+The dashboard shows each host app as a row of the service table: state chip, an endpoint `http://<hostname>:<port>` while it listens, and under the name `pid 4242 · 312 MB · 3% CPU · up 12m` (memory and CPU sum the process and its children, from one `ps` call per refresh; unknown on Windows) or `exited 1 at 17:12`. Logs, Stop, Start and Restart work like the other rows. `/api/instances` lists them with a `host` object (`pid`, `rss_bytes`, `cpu_percent`, `started_at`, `exited_at`, `exit_code`, `listening`, `measured`). A host app that ended by itself makes the instance `partial`, with a warning, if the plan starts it or it had answered on its port. So does one that is alive but does not answer, from 30 seconds after its start, if the plan gives it a port or it had answered before. A command that finished or failed without ever answering, and an app that a person stopped, do not.
 In hybrid mode `up` (and the dashboard Start) also starts the host apps that are down: each host step of the plan (its command wins over an older recorded one), and each recorded app only if it was a server (its port answered at least once), ended by itself (a signal or a non-zero code) and nobody stopped it. A command that exited 0, a one-shot that never listened, and an app stopped with `host stop` or the dashboard Stop stay down (`stopped_by_person` in `host-NAME.json`); `host start` or `host restart` clears that, and `host restart NAME` always runs it. Each start is a `host` step of the run. A plan with host steps that this machine did not approve starts nothing (`stackfork plan --trust`).
 Flags: `--port`, `--dir` (working directory, relative to the checkout), `--port-env` (extra env names set to the port, comma separated), `--wait-timeout` (`host start` only)
 ```sh
@@ -293,8 +310,9 @@ withhold wake URLs until the replacement dashboard registers a listener.
 The host proxy must also confirm the route to that listener. During a
 reload the link can briefly disappear.
 
-If only some services are running during a pending sleep or wake,
-`stackfork list --json` still reports the branch as `partial`.
+While a sleep or a wake is pending, `stackfork list` shows
+`changing state`. When its time is over and nothing confirmed the
+result, it shows `not confirmed` and names the services that run.
 `stackfork open` uses the wake URL so the gateway can recover the
 other services. If that URL is unavailable, the command asks you to
 check the dashboard and proxy. You can still request a specific link
@@ -470,7 +488,8 @@ If wake fails or takes too long, the proxy returns 503. When the service
 list shows that the containers or configuration no longer match the saved
 sleep record, the response asks you to check the branch and run
 `stackfork up`. It omits `Retry-After` because another visit cannot
-recreate a missing service. The dashboard also offers **Start manually**.
+recreate a missing service. After a failed wake the dashboard offers
+**Start manually** first.
 
 For a temporary failure, retry after five seconds. If you changed the
 checkout or inputs, check the branch before starting it manually.
@@ -532,7 +551,7 @@ stackfork live cleanup suggest --grace 48
 ```
 
 ### repos
-List the git repos under the configured roots: group, readiness (`ready` = verified learned knowledge in any checkout; `needs-learn` = it could run from an adapter, a prepared instance or a profile reference, but nobody verified how; `draft`; `unknown`), running count, worktrees, branches without a worktree, last commit. Local git only, never a network call; results are cached per repo while its git metadata is unchanged. With no roots it says how to add one. `--prompt REPO BRANCH` prints the text to give an agent to learn and verify a project that is not `ready`.
+List the git repos under the configured roots: group, readiness (`ready` = verified learned knowledge in any checkout; `needs-learn` = it could run from an adapter, a prepared instance or a profile reference, but nobody verified how; `draft`; `unknown`), running count, worktrees, branches without a worktree, last commit. Local git only, never a network call; results are cached per repo while its git metadata is unchanged. With no roots it says how to add one. `--prompt REPO BRANCH` prints the text to give an agent to learn and verify a project that is not `ready`. In `--json`, the `instance` of a worktree has the same `view` as in `list --json`.
 Flags: `--json`, `--rescan`, `--prompt`
 ```sh
 stackfork repos --json

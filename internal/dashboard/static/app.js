@@ -152,16 +152,10 @@
       '><span class="chip-glyph" aria-hidden="true">' + c.glyph + "</span>" + escapeHtml(c.label) + "</span>";
   }
 
-  // stateChip/serviceChip must match dashboard/dot.go. Stopped is off (grey):
-  // failed is only for something broken.
-  function stateChip(state) {
-    var c = {
-      running: ["ok", GLYPH.ok, "Running"], partial: ["attention", GLYPH.partial, "Partial"],
-      sleeping: ["off", GLYPH.off, "Sleeping"], stopped: ["off", GLYPH.off, "Stopped"], "missing-checkout": ["failed", GLYPH.failed, "Checkout missing"],
-      "missing-branch": ["failed", GLYPH.failed, "Branch missing"],
-    }[state] || ["attention", "?", "Unknown"];
-    return { cls: c[0], glyph: c[1], label: c[2] };
-  }
+  // inst.view is the server's decision about the branch (inventory.Decide): its
+  // state, the reason and the actions. The page shows it and decides nothing.
+  // viewChip must match dashboard/view.go, serviceChip dashboard/dot.go.
+  function viewChip(v) { return { cls: v.tone, glyph: v.glyph, label: v.label, title: v.detail }; }
 
   function serviceChip(svc) {
     var r = { cls: "off", glyph: GLYPH.off, label: "", title: dotTitle(svc) };
@@ -178,7 +172,7 @@
     else if (svc.state === "not-started") r.label = "Not started";
     else if (svc.state === "optional") r.label = "Optional";
     else if (svc.state === "exited" || svc.state === "stopped") r.label = "Stopped";
-    else if (!svc.state) r.label = "Unknown";
+    else if (svc.state === "unknown" || !svc.state) { r.glyph = "?"; r.label = "Unknown"; }
     else r.label = svc.state.charAt(0).toUpperCase() + svc.state.slice(1);
     return r;
   }
@@ -189,6 +183,7 @@
     if (svc.state === "waiting") return "waiting for " + (svc.waiting_for || []).join(", ") + " to become healthy";
     if (svc.state === "running" && svc.health === "unhealthy") return "running, unhealthy";
     if (svc.state === "running" && svc.health === "health: starting") return "running, health check starting";
+    if (svc.state === "unknown") return "Docker does not answer";
     return svc.state || "";
   }
 
@@ -258,27 +253,6 @@
     return '<span class="app-chip stopped" title="Starts with the stack">' + l + "</span>";
   }
 
-  // Open App opens the entry; a link never stands in for it. Must match inventory.OpenApp (dot.go's openApp).
-  function pickOpenApp(apps, none) {
-    var list = apps || [], i;
-    for (i = 0; i < list.length; i++) {
-      if (list[i].source === "entry") return isWebUrl(list[i].url) && list[i].running ? list[i] : null;
-    }
-    if (none) {
-      for (i = 0; i < list.length; i++) {
-        if (list[i].source === "route" && list[i].label === "App" && isWebUrl(list[i].url) && list[i].running) return list[i];
-      }
-      return null;
-    }
-    var labels = ["App", ""];
-    for (var j = 0; j < labels.length; j++) {
-      for (i = 0; i < list.length; i++) {
-        if (list[i].source !== "link" && !(list[i].source === "route" && list[i].label !== "App") && isWebUrl(list[i].url) && list[i].running && (!labels[j] || list[i].label === labels[j])) return list[i];
-      }
-    }
-    return null;
-  }
-
   function hostHint(apps) {
     var h = "";
     (apps || []).forEach(function (a) { if (!h && a.source === "knowledge" && a.hint) h = a.hint; });
@@ -288,7 +262,7 @@
   // endpointNote must match dot.go's endpointNote.
   function endpointNote(state, proxied) {
     var parts = [];
-    if (state !== "running") parts.push(state === "optional" || state === "not-started" || state === "waiting" ? "(not started)" : "(stopped)");
+    if (state !== "running") parts.push(state === "unknown" ? "(unknown)" : state === "optional" || state === "not-started" || state === "waiting" ? "(not started)" : "(stopped)");
     if (proxied) parts.push("(proxy)");
     return parts.join(" ");
   }
@@ -372,15 +346,6 @@
   var FROM_MAIN_TITLE = "deletes this environment's volumes, moves this worktree's adapter files aside and starts it with the main checkout's recipe; asks first";
   // A reset is a streamed repo action like a Start (runRepoAction).
   function isStreamAction(a) { return a === "start" || a === "reset"; }
-
-  // The Starting… chip replaces the state chip while a run is in progress,
-  // whoever started it (a terminal included).
-  function startingChip(inst) {
-    var lr = inst.last_run;
-    if (!lr || lr.outcome !== "running") return null;
-    var liveRun = lr.trigger === "live", reset = !liveRun && lr.command === "reset";
-    return { cls: "busy", glyph: GLYPH.busy, label: reset ? "Resetting…" : "Starting…", title: lr.step ? "step " + lr.step_n + " of " + lr.step_total + ": " + lr.step : (liveRun ? "Live run in progress" : reset ? "Reset in progress" : "Start in progress") };
-  }
 
   // A failed seed step is reported by the seed callout; the card never shows
   // two callouts for one failure.
@@ -505,10 +470,11 @@
       '<td class="cell-actions"><div class="row-actions"><button type="button" class="btn btn-ghost logs-button mobile-hide"' + pa +
       ' data-key="' + escapeHtml(key) + '/logs">Logs</button>' +
       menuHtml(key + "/menu", "More actions for " + (svc.label || svc.name), "More actions",
-        (running
+        // a container needs Docker to start or stop, a local app does not
+        (svc.kind !== "host" && inst.view.blocked ? "" : (running
           ? menuItem(key + "/menu/stop", "Stop", "", ' data-action="service-stop"' + pa)
           : menuItem(key + "/menu/start", "Start", "", ' data-action="service-start"' + pa)) +
-        menuItem(key + "/menu/restart", "Restart", "", ' data-action="restart"' + pa) +
+        menuItem(key + "/menu/restart", "Restart", "", ' data-action="restart"' + pa)) +
         (svc.kind === "host" && (svc.state === "exited" || svc.state === "finished") ? menuItem(key + "/menu/remove", "Remove", "", ' data-action="host-remove"' + pa) : "") +
         menuItem(key + "/menu/env", "Environment…", "", " data-env-open" + pa) +
         menuItem(key + "/menu/logs", "Logs", "", pa, "logs-button mobile-only")) +
@@ -517,7 +483,36 @@
     );
   }
 
-  function isLive(inst) { return inst.state === "running" || inst.state === "partial"; }
+  function isLive(inst) { return !!inst.view.live; }
+
+  // The actions of the rule. The first one, Open App and Stop are buttons; the
+  // rest go in the menu, with a Stop of their own on a phone.
+  function actionButtons(inst) {
+    var v = inst.view, p = escapeHtml(inst.project);
+    return (v.actions || []).map(function (a, i) {
+      var key = ' data-key="' + p + "/" + a.id + '"', label = escapeHtml(a.label);
+      if (a.id === "open") return '<a class="btn" href="' + escapeHtml(a.url) + '" target="_blank" rel="noopener"' + key + ' title="' + escapeHtml(a.url) + '">' + label + "</a>";
+      if (a.id === "down") return v.live ? '<button type="button" class="btn btn-ghost mobile-hide" data-action="down" data-project="' + p + '"' + key + (blockedAttrs(v) || ' title="Stop (keeps volumes)"') + ">" + label + "</button>" : "";
+      if (i > 0) return "";
+      if (a.id === "run") return '<button type="button" class="btn"' + key + runLogAttrs(inst.project, a.run, "") + ">" + label + "</button>";
+      if (a.id === "clean") return '<button type="button" class="btn"' + key + ' data-run="stackfork gc"' + (blockedAttrs(v) || ' title="stackfork gc"') + ">" + label + "</button>";
+      if (a.id === "wake" && !v.blocked) return '<a class="btn" href="' + escapeHtml(a.url) + '" target="_blank" rel="noopener"' + key + ">" + label + "</a>";
+      return '<button type="button" class="btn" data-action="' + a.id + '" data-project="' + p + '"' + (a.service ? ' data-service="' + escapeHtml(a.service) + '"' : "") + key +
+        (blockedAttrs(v) || (v.live && a.id === "up" ? ' title="Start the stopped services"' : "")) + ">" + label + "</button>";
+    }).join("");
+  }
+  function actionItems(inst) {
+    var v = inst.view, p = escapeHtml(inst.project);
+    return (v.actions || []).map(function (a, i) {
+      var key = inst.project + "/menu/" + a.id;
+      if (a.id !== "down" && (i === 0 || a.id === "open")) return "";
+      if (a.id === "wake" && !v.blocked) {
+        return '<a role="menuitem" class="menu-item" tabindex="-1" data-key="' + escapeHtml(key) + '" href="' + escapeHtml(a.url) + '" target="_blank" rel="noopener"><span class="menu-label">' + escapeHtml(a.label) + "</span></a>";
+      }
+      return menuItem(key, a.label, "", ' data-action="' + a.id + '" data-project="' + p + '"' + blockedAttrs(v), a.id === "down" && v.live ? "mobile-only" : "");
+    }).join("");
+  }
+  function blockedAttrs(v) { return v.blocked ? ' disabled title="' + escapeHtml(v.blocked) + '"' : ""; }
 
   function versionHtml(inst) {
     var p = escapeHtml(inst.project);
@@ -528,26 +523,18 @@
     var collapsed = isCollapsed(inst.project, !live);
     var cmds = commandsOf(inst);
     var down = cmds[0];
-    // While recovery is pending, use Wake or Start instead of the app port.
-    var openApp = inst.state === "partial" && inst.idle_pending ? null : pickOpenApp(inst.apps, inst.entry_none);
 
-    var items = "";
-    if (inst.state === "partial" && !inst.sleeping && !inst.idle_pending) items += menuItem(inst.project + "/menu/up", "Start stopped services", "", ' data-action="up" data-project="' + p + '"');
-    if (live) {
-      items += menuItem(inst.project + "/menu/restart", "Restart", "", ' data-action="restart" data-project="' + p + '"');
-      items += menuItem(inst.project + "/menu/down", "Stop", "", ' data-action="down" data-project="' + p + '"', "mobile-only");
-    }
+    var items = actionItems(inst);
     function idleItem(action, label) {
       return menuItem(inst.project + "/menu/" + action, label, "", ' data-action="' + action + '" data-project="' + p + '"');
     }
-    if (inst.sleeping || inst.idle_pending) {
-      items += idleItem("up", "Start manually");
-      if (!live) items += idleItem("down", "Stop and disable wake");
-    } else if (inst.idle_minutes) {
-      items += inst.pinned ? idleItem("idle-unpin", "Unpin") : idleItem("idle-pin", "Pin to keep awake");
-      items += idleItem("idle-off", "Turn off auto sleep");
-    } else {
-      items += idleItem("idle-on", "Sleep after 30 idle minutes");
+    if (!inst.sleeping && !inst.idle_pending) { // else the actions above end the sleep
+      if (inst.idle_minutes) {
+        items += inst.pinned ? idleItem("idle-unpin", "Unpin") : idleItem("idle-pin", "Pin to keep awake");
+        items += idleItem("idle-off", "Turn off auto sleep");
+      } else {
+        items += idleItem("idle-on", "Sleep after 30 idle minutes");
+      }
     }
     items += lastRunItem(inst);
     items += menuItem(inst.project + "/menu/path", "Copy path", "", ' data-copy="' + escapeHtml(inst.root) + '"');
@@ -571,8 +558,8 @@
     items += menuItem(inst.project + "/menu/remove", "Remove instance and data", down + " --forget", ' data-run="' + escapeHtml(down + " --forget") + '"', "menu-item-danger");
 
     var idleLabel = inst.pinned ? "Pinned" : inst.protected ? "Active work" : inst.idle_minutes ? "Sleep · " + inst.idle_minutes + " min" : "";
-    var shownState = inst.sleeping && inst.state === "stopped" ? "sleeping" : inst.state;
-    var chips = '<div class="stack-chips">' + chipHtml(startingChip(inst) || stateChip(shownState)) +
+    var chips = '<div class="stack-chips">' + chipHtml(viewChip(inst.view)) +
+      (inst.view.reason ? '<span class="state-reason">' + escapeHtml(inst.view.reason) + "</span>" : "") +
       (idleLabel ? '<span class="chip chip-off">' + escapeHtml(idleLabel) + '</span>' : "") + (inst.legacy ? '<span class="chip chip-off">legacy</span>' : "") +
       (inst.knowledge && (inst.knowledge.status === "draft" || inst.knowledge.status === "stale")
         ? '<span class="chip chip-attention" title="Setup knowledge: ' + escapeHtml(inst.knowledge.status) + '"><span class="chip-glyph" aria-hidden="true">' + GLYPH.attention + "</span>Setup unverified</span>" : "") +
@@ -583,12 +570,7 @@
     var meta = '<div class="stack-meta mono"><span class="stack-path" title="' + escapeHtml(inst.root) + '">' + escapeHtml(inst.rel_root || inst.root) + "</span>" +
       (inst.hostname ? '<span class="stack-sep" aria-hidden="true"> · </span><span class="stack-host" title="' + escapeHtml(inst.hostname) + '">' + escapeHtml(inst.hostname) + "</span>" : "") +
       (inst.memory ? '<span class="stack-sep" aria-hidden="true"> · </span><span class="stack-host">RAM ' + escapeHtml(inst.memory) + "</span>" : "") + "</div>";
-    var actions =
-      (isWebUrl(inst.wake_url || "") ? '<a class="btn" href="' + escapeHtml(inst.wake_url) + '" target="_blank" rel="noopener" data-key="' + p + '/wake">Wake</a>' :
-       !live || inst.state === "partial" ? '<button type="button" class="btn" data-action="up" data-project="' + p + '" data-key="' + p + '/up"' + (live ? ' title="Start the stopped services"' : "") + ">Start</button>" : "") +
-      (live && openApp && isWebUrl(openApp.url) ? '<a class="btn" href="' + escapeHtml(openApp.url) + '" target="_blank" rel="noopener" data-key="' + p + '/open" title="' + escapeHtml(openApp.url) + '">Open App</a>' : "") +
-      (live ? '<button type="button" class="btn btn-ghost mobile-hide" data-action="down" data-project="' + p + '" data-key="' + p + '/down" title="Stop (keeps volumes)">Stop</button>' : "") +
-      menuHtml(inst.project + "/menu", "More actions for " + name, "More actions", items);
+    var actions = actionButtons(inst) + menuHtml(inst.project + "/menu", "More actions for " + name, "More actions", items);
 
     var warnings = (inst.warnings || []).length
       ? '<div class="callout callout-attention" data-callout="warnings"><span class="callout-glyph" aria-hidden="true">' + GLYPH.attention + '</span><div class="callout-body"><ul class="warnings">' +
@@ -724,16 +706,17 @@
     return out;
   }
 
+  // The states a project counts, in order. Must match dashboard/view.go's viewStates.
+  var viewStates = [["running", "running"], ["partial", "partial"], ["starting", "starting"], ["changing", "changing state"],
+    ["unconfirmed", "not confirmed"], ["unknown", "unknown"], ["sleeping", "sleeping"]];
+
   function projectChips(all) {
-    var running = all.filter(function (v) { return v.state === "running"; }).length;
-    var partial = all.filter(function (v) { return v.state === "partial"; }).length;
     var chips = [];
-    if (running) chips.push({ cls: "ok", glyph: GLYPH.ok, label: running + " running" });
-    if (partial) chips.push({ cls: "attention", glyph: GLYPH.partial, label: partial + " partial" });
-    var sleeping = all.filter(function (v) { return v.sleeping && v.state === "stopped"; }).length;
-    if (sleeping) chips.push({ cls: "off", glyph: GLYPH.off, label: sleeping + " sleeping" });
-    if (!running && !partial && !sleeping) chips.push({ cls: "off", glyph: GLYPH.off, label: "Stopped" });
-    return chips;
+    viewStates.forEach(function (s) {
+      var of = all.filter(function (inst) { return inst.view.state === s[0]; });
+      if (of.length) chips.push({ cls: of[0].view.tone, glyph: of[0].view.glyph, label: of.length + " " + s[1] });
+    });
+    return chips.length ? chips : [{ cls: "off", glyph: GLYPH.off, label: "Stopped" }];
   }
 
   function projectHtml(g) {
@@ -810,7 +793,8 @@
 
     document.getElementById("view-instances").classList.toggle("stale", state.stale);
 
-    document.getElementById("rail-count-instances").textContent = all.filter(isLive).length + "/" + all.length;
+    // what runs for sure: a branch that may run counts in Running only, not here
+    document.getElementById("rail-count-instances").textContent = all.filter(function (i) { return i.state === "running" || i.state === "partial"; }).length + "/" + all.length;
 
     if (inv.docker.deferred) setStatus("docker-status", "off", "Docker", "idle");
     else setStatus("docker-status", inv.docker.reachable ? "ok" : "failed", "Docker", inv.docker.reachable ? "ok" : "unreachable");
@@ -836,14 +820,14 @@
   }
 
   function poll() {
-    fetch("/api/instances", { credentials: "same-origin" })
+    return fetch("/api/instances", { credentials: "same-origin" })
       .then(function (r) {
         if (!r.ok) throw new Error("status " + r.status);
         return r.json();
       })
       .then(function (inv) {
         state.inventory = inv;
-        state.stale = !inv.docker.reachable && !inv.docker.deferred;
+        state.stale = false;
         noteLiveRuns(inv.instances || [], toast);
         render();
       })
@@ -1101,6 +1085,12 @@
     });
     document.getElementById("proxy-stop").addEventListener("click", function () {
       runAction("proxy-down", "");
+    });
+    document.getElementById("docker-retry").addEventListener("click", function (e) {
+      var btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Checking\u2026";
+      poll().then(function () { btn.disabled = false; btn.textContent = "Try again"; });
     });
     document.getElementById("proxy-banner-dismiss").addEventListener("click", function () {
       proxyHintDismissed = document.getElementById("proxy-banner-text").textContent;
@@ -2184,7 +2174,7 @@
       var s = reposState.starts[key];
       b.disabled = true;
       var busyText = s.reset ? "Resetting\u2026" : "Starting\u2026";
-      if (!s.inMenu && b.textContent !== busyText) b.textContent = busyText;
+      if (!s.inMenu && b.textContent !== busyText) { b.dataset.was = b.textContent; b.textContent = busyText; }
       var anchor = s.inMenu ? b.closest(".menu-anchor") : b;
       var p = anchor.previousElementSibling;
       if (!p || !p.classList.contains("row-progress")) {
@@ -2379,7 +2369,7 @@
         [btn, live].forEach(function (b) {
           if (!b) return;
           b.disabled = false;
-          if (!inMenu) b.textContent = btnText;
+          if (!inMenu) b.textContent = b.dataset.was || btnText; // a render may have made it another button
         });
         progress.remove();
         reposState.busy--;
@@ -2460,6 +2450,8 @@
       if (setv) { setSecretValue(setv); return; }
       var act = e.target.closest("[data-repo-action]");
       if (act) { runRepoAction(act); return; }
+      var up = e.target.closest("button[data-action]"); // a branch's own action, as on its card
+      if (up) { up.disabled = true; runAction(up.dataset.action, up.dataset.project).then(function () { up.disabled = false; loadRepos(); poll(); }); return; }
       var copy = e.target.closest(".copyable, .menu-item[data-copy]");
       if (copy) {
         e.preventDefault();
@@ -2741,11 +2733,11 @@
   // The script tests (appscript_runs_test.go) load this file in Node and ask
   // for the functions they exercise; a browser never defines __sfExport.
   // The Project page (project.js) reuses these helpers instead of posting on its own.
-  window.sfDash = { post: post, toast: toast, log: log, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, showLogs: showLogs,
+  window.sfDash = { post: post, toast: toast, log: log, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, showLogs: showLogs, openRunLog: openRunLog,
     openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup, stackColorIndex: stackColorIndex };
 
   if (typeof window.__sfExport === "function") {
-    window.__sfExport({ reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, runChip: runChip, versionHtml: versionHtml, cleanupNoteHtml: cleanupNoteHtml, agoText: agoText, pickStep: pickStep, stepsHtml: stepsHtml, runCalloutHtml: runCalloutHtml, paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, paintLive: paintLive, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets, needsSecretCheck: needsSecretCheck, isStreamAction: isStreamAction, retryCommand: retryCommand, startingChip: startingChip, pickOpenApp: pickOpenApp, isFlagLike: isFlagLike, flagNext: flagNext, envRowsOf: envRowsOf, envRowHtml: envRowHtml, envOverridesHtml: envOverridesHtml, envEdit: envEdit, envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges });
+    window.__sfExport({ reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, runChip: runChip, versionHtml: versionHtml, cleanupNoteHtml: cleanupNoteHtml, agoText: agoText, pickStep: pickStep, stepsHtml: stepsHtml, runCalloutHtml: runCalloutHtml, paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, paintLive: paintLive, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets, needsSecretCheck: needsSecretCheck, isStreamAction: isStreamAction, retryCommand: retryCommand, projectChips: projectChips, isFlagLike: isFlagLike, flagNext: flagNext, envRowsOf: envRowsOf, envRowHtml: envRowHtml, envOverridesHtml: envOverridesHtml, envEdit: envEdit, envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges });
   }
 
   if (document.readyState === "loading") {

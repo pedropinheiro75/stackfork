@@ -26,6 +26,10 @@ type HostInfo struct {
 	Measured   bool    `json:"measured"`
 	RSSBytes   int64   `json:"rss_bytes,omitempty"`
 	CPUPercent float64 `json:"cpu_percent,omitempty"`
+	// Listened and StoppedByPerson come from the record of this process: it
+	// answered on its port at least once, and a person ended it.
+	Listened        bool `json:"-"`
+	StoppedByPerson bool `json:"-"`
 }
 
 // procRow is one line of `ps -A -o pid=,ppid=,rss=,pcpu=`.
@@ -120,6 +124,9 @@ const hostGrace = 30 * time.Second
 func hostInspect(instanceDir, name string, proc state.HostProc, snap *psSnapshot, now time.Time) (st string, info *HostInfo, meta string) {
 	rec, _ := state.ReadHostRecord(instanceDir, name)
 	info = &HostInfo{StartedAt: proc.StartedAt, Port: proc.Port}
+	if rec != nil && rec.SupervisorPID == proc.PID {
+		info.Listened, info.StoppedByPerson = rec.Listened, rec.StoppedByPerson
+	}
 	alive := proc.PID != 0 && state.HostIdentity(proc)
 	info.Listening = alive && ports.Listening(proc.Port)
 	if alive {
@@ -199,7 +206,7 @@ func (i Instance) ComposeRunning() bool {
 		return false
 	}
 	for _, s := range i.Services {
-		if s.Kind != "host" && s.State != "running" && s.State != ServiceOptional && !s.Finished {
+		if s.Kind != "host" && s.State != "running" && s.State != ServiceOptional && !s.Finished && !s.LeftOut {
 			return false
 		}
 	}

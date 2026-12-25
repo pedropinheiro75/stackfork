@@ -2,18 +2,37 @@ import Foundation
 
 /// What the menu shows, as plain values (D10). The AppKit layer only draws it.
 struct MenuModel: Equatable {
-    enum RowAction: Equatable { case start, stop, openDashboard }
+    enum RowAction: Equatable {
+        /// Sent to the dashboard.
+        case run(InstanceAction, String)
+        /// Opened in the browser: the address that starts a sleeping branch.
+        case wake(URL, String)
+        /// Opened in the browser: the running app. It needs no Docker.
+        case visit(URL, String)
+        case openDashboard
+    }
 
     struct Row: Equatable {
         let project: String
         let branch: String
         let glyph: String
         let stateWord: String
+        /// Why it is in this state, and what failed.
+        let notes: [String]
         /// `Starting…` or `Stopping…` while an action the app sent runs.
         let busy: String?
+        /// Why nothing that needs Docker can work now.
+        let blocked: String?
         let actions: [RowAction]
         var title: String { "\(glyph) \(branch)  \(busy ?? stateWord)" }
-        var actionsEnabled: Bool { busy == nil }
+
+        func isEnabled(_ action: RowAction) -> Bool {
+            switch action {
+            case .openDashboard: return true
+            case .visit: return busy == nil
+            case .run, .wake: return busy == nil && blocked == nil
+            }
+        }
     }
 
     struct Group: Equatable {
@@ -23,14 +42,15 @@ struct MenuModel: Equatable {
 
     enum List: Equatable {
         case none
-        case dockerDown
         case groups([Group], more: Int)
     }
 
     static let rowLimit = 25
-    static let dockerDownText = "Docker is not running"
+    static let dockerSilentText = "Docker does not answer"
 
     let statusText: String
+    /// Said above the list, whose rows may then be Unknown.
+    let dockerSilent: Bool
     let list: List
     let showRestart: Bool
     let showLog: Bool
@@ -47,10 +67,10 @@ struct MenuModel: Equatable {
         }
         if usedDefaultPath { status += " (using a default PATH)" }
 
-        var list = List.none
+        var list = List.none, dockerSilent = false
         if state == .ready, let inventory {
-            let showInstances = inventory.docker.reachable || inventory.docker.deferred == true
-            list = showInstances ? groups(inventory.instances, pending: pending) : .dockerDown
+            dockerSilent = !inventory.docker.reachable && inventory.docker.deferred != true
+            list = groups(inventory.instances, pending: pending)
         }
         var showRestart = false, showLog = false
         switch state {
@@ -58,7 +78,7 @@ struct MenuModel: Equatable {
         case .restarting: showLog = true
         default: break
         }
-        return MenuModel(statusText: status, list: list, showRestart: showRestart, showLog: showLog)
+        return MenuModel(statusText: status, dockerSilent: dockerSilent, list: list, showRestart: showRestart, showLog: showLog)
     }
 
     // MARK: Grouping, sorted as the page sorts (app.js groupProjects)
@@ -75,9 +95,7 @@ struct MenuModel: Equatable {
         return name.isEmpty ? project : name
     }
 
-    static func isLive(_ instance: InstancesResponse.Instance) -> Bool {
-        instance.state == "running" || instance.state == "partial"
-    }
+    static func isLive(_ instance: InstancesResponse.Instance) -> Bool { instance.view?.live ?? false }
 
     private static func milliseconds(_ text: String?) -> Double {
         guard let text else { return 0 }
@@ -123,17 +141,27 @@ struct MenuModel: Equatable {
     }
 
     static func row(_ instance: InstancesResponse.Instance, pending: InstanceAction?) -> Row {
-        let (glyph, word, actions): (String, String, [RowAction])
-        switch instance.state {
-        case "running": (glyph, word, actions) = ("●", "Running", [.stop, .openDashboard])
-        case "partial": (glyph, word, actions) = ("◐", "Partial", [.start, .stop, .openDashboard])
-        case "stopped": (glyph, word, actions) = ("○", instance.sleeping == true ? "Sleeping" : "Stopped", [.start, .openDashboard])
-        case "waiting": (glyph, word, actions) = ("◌", "Waiting", [.openDashboard])
-        default: (glyph, word, actions) = ("◇", "Unknown", [.openDashboard])
+        let view = instance.view
+        // The page has the rest: a restart, a run in progress, a cleanup.
+        let actions: [RowAction] = (view?.actions ?? []).compactMap { action in
+            switch action.id {
+            case "up": return .run(.up, action.label)
+            case "down": return .run(.down, action.label)
+            case "wake": return webURL(action.url).map { .wake($0, action.label) }
+            case "open": return webURL(action.url).map { .visit($0, action.label) }
+            default: return nil
+            }
         }
         let busy = pending.map { $0 == .up ? "Starting…" : "Stopping…" }
         let branch = (instance.branch ?? "").isEmpty ? instance.project : instance.branch!
-        return Row(project: instance.project, branch: branch, glyph: glyph, stateWord: word, busy: busy, actions: actions)
+        return Row(project: instance.project, branch: branch, glyph: view?.glyph ?? "?", stateWord: view?.label ?? "Unknown",
+                   notes: [view?.reason, view?.problem].compactMap { $0 }, busy: busy, blocked: view?.blocked,
+                   actions: actions + [.openDashboard])
+    }
+
+    private static func webURL(_ text: String?) -> URL? {
+        guard let text, let url = URL(string: text), url.scheme == "http" || url.scheme == "https" else { return nil }
+        return url
     }
 }
 

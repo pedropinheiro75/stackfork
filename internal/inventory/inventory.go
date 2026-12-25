@@ -6,6 +6,7 @@ package inventory
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,6 +125,12 @@ type Service struct {
 	// WaitingFor lists the dependencies a StateWaiting service waits for.
 	WaitingFor []string   `json:"waiting_for,omitempty"`
 	Endpoints  []Endpoint `json:"endpoints,omitempty"`
+	// LeftOut is a container that the last start of the whole stack did not
+	// select. Planned is a local app that the startup plan starts, and Serves
+	// one that the plan gives a port to answer on. See lacking.
+	LeftOut bool `json:"-"`
+	Planned bool `json:"-"`
+	Serves  bool `json:"-"`
 
 	// The rest are read from the snapshot already on disk (design.md D3a):
 	// no extra docker call. Image and Kind pick the dashboard's logo;
@@ -187,6 +195,9 @@ type Instance struct {
 	IsMain bool   `json:"is_main,omitempty"`
 	Legacy bool   `json:"legacy"`
 	State  string `json:"state"`
+	// View is how the branch reads and what can be done with it (see Decide).
+	// State is only what its services add up to.
+	View View `json:"view"`
 
 	Services  []Service        `json:"services,omitempty"`
 	Knowledge *KnowledgeStatus `json:"knowledge,omitempty"`
@@ -261,6 +272,12 @@ type Instance struct {
 	Protected   bool   `json:"protected,omitempty"`
 	Memory      string `json:"memory,omitempty"`
 	WakeURL     string `json:"wake_url,omitempty"`
+
+	// PendingTarget is what a pending sleep or wake leads to ("exited",
+	// "running" or "" when the record does not say) and PendingUntil when it
+	// runs out of time.
+	PendingTarget string    `json:"-"`
+	PendingUntil  time.Time `json:"-"`
 }
 
 // Inventory is the whole machine's state, task 1.1's D1 type.
@@ -363,7 +380,7 @@ func Collect(opts Options) (Inventory, error) {
 		routesOnError = hostRoutes()
 	}
 	for _, e := range entries {
-		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap, canWake, routesOnError)
+		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Docker, inv.Proxy, snap, canWake, routesOnError)
 		inv.Instances = append(inv.Instances, inst)
 	}
 
@@ -393,13 +410,17 @@ func Collect(opts Options) (Inventory, error) {
 		}
 		return a.Project < b.Project
 	})
+	now := time.Now()
+	for i := range inv.Instances {
+		inv.Instances[i].View = Decide(inv.Instances[i], Facts{Docker: inv.Docker, Now: now})
+	}
 
 	return inv, nil
 }
 
 // buildInstance turns one manifest into an Instance, given the containers
 // (if any) already parsed for its Compose project.
-func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyStatus ProxyStatus, snap *psSnapshot, canWake func(string, string) bool, routesOnError map[string]proxy.Route) Instance {
+func buildInstance(manifestPath string, legacy bool, rows []containerRow, docker DockerStatus, proxyStatus ProxyStatus, snap *psSnapshot, canWake func(string, string) bool, routesOnError map[string]proxy.Route) Instance {
 	project := filepath.Base(filepath.Dir(manifestPath))
 	info, err := state.ReadManifest(manifestPath)
 	if err != nil || info == nil {
@@ -423,11 +444,14 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 	inst.WantRunning = info.WantRunning
 	idle, idleErr := state.ReadIdle(filepath.Dir(manifestPath))
 	if idleErr == nil {
-		inst.IdlePending = idle.Pending
+		inst.IdlePending, inst.PendingTarget = idle.Pending, idle.PendingTarget
+		if idle.Pending {
+			inst.PendingUntil, _ = lifecycle.IdlePendingUntil(filepath.Dir(manifestPath), info, idle)
+		}
 		inst.Sleeping, inst.IdleMinutes, inst.Pinned, inst.Protected = idle.Sleeping(), idle.Minutes, idle.Pinned, idle.Until > time.Now().Unix()
 	}
 	fillSeed(&inst, info, filepath.Dir(manifestPath))
-	inst.LastRun = lastRun(filepath.Dir(manifestPath))
+	inst.LastRun = ReadLastRun(filepath.Dir(manifestPath))
 	if o, err := state.ReadEnvOverrides(filepath.Dir(manifestPath)); err == nil {
 		inst.EnvOverrides = o.Count()
 	}
@@ -445,53 +469,50 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 		inst.State = StateMissingBranch
 		inst.Warnings = append(inst.Warnings, fmt.Sprintf("branch %s no longer exists in %s; run `stackfork gc`", info.Branch, info.Root))
 	default:
-		services, serviceState, apps, appWarnings := servicesForInstance(manifestPath, statusRows, hostname, info, proxyStatus)
+		services, apps, appWarnings := servicesForInstance(manifestPath, statusRows, hostname, info, proxyStatus)
 		hosts := hostServices(info, hostname, filepath.Dir(manifestPath), snap)
+		k, _ := knowledge.LoadForCheckout(info.Root)
+		if k != nil {
+			inst.EntryNone = k.Entry != nil && k.Entry.None
+			if len(hosts) > 0 { // the mode that Start uses
+				markPlanned(hosts, k.Plan, lifecycle.PlanMode(info.Root, cmp.Or(identity.MainRepoOf(info.Root), info.Root)))
+			}
+		}
 		inst.Services = append(append([]Service{}, services...), hosts...)
 		fillReload(inst.Services, info.Root)
-		inst.State = serviceState
-		inst.Warnings = append(inst.Warnings, serviceWarnings(project, services)...)
-		if serviceState == StateRunning {
-			for _, h := range hosts {
-				if h.State == "exited" {
-					inst.State = StatePartial
-					inst.Warnings = append(inst.Warnings, fmt.Sprintf("host app %s is not running (%s); start it with `stackfork host restart %s` or Restart in the dashboard", h.Label, h.Meta, h.Label))
+		var hostWarnings []string
+		// A direct route can outlive an app started outside Stackfork.
+		// Without Docker we cannot confirm the saved stop.
+		route, routed := routesOnError[hostname]
+		direct := routed && route.IdleProject == "" && hostname != identity.ReservedHostname
+		if docker.Silent() && !inst.Sleeping && (!info.Stopped || info.WantRunning || direct) {
+			// Nothing proves that the containers are stopped.
+			inst.State = StateUnknown
+			for i := range inst.Services {
+				if inst.Services[i].State == StateStopped {
+					inst.Services[i].State = StateUnknown
 				}
 			}
+		} else {
+			inst.State, hostWarnings = addUp(services, hosts)
 		}
-		if serviceState == StateStopped {
-			// Docker lost the containers (a restart, a sleep) while the host
-			// apps kept running: they run without their database.
-			var alive []string
-			for _, h := range hosts {
-				if h.State == "running" || h.State == "starting" {
-					alive = append(alive, h.Label)
-				}
-			}
-			if len(alive) > 0 {
-				inst.State = StatePartial
-				inst.Warnings = append(inst.Warnings, fmt.Sprintf("the containers are stopped but host apps %s still run; Start brings the containers back, Stop stops everything", strings.Join(alive, ", ")))
-			}
+		// Auto sleep stops the services on purpose: no warning asks to restart them.
+		if asleep := inst.Sleeping && inst.State == StateStopped; !inst.IdlePending && !asleep {
+			inst.Warnings = append(inst.Warnings, serviceWarnings(project, services)...)
 		}
-		inst.Warnings = append(inst.Warnings, appWarnings...)
+		inst.Warnings = append(append(inst.Warnings, hostWarnings...), appWarnings...)
 		if stale := state.ProxyStaleApps(filepath.Dir(manifestPath), info.HostProcs); len(stale) > 0 {
 			inst.Warnings = append(inst.Warnings, fmt.Sprintf("proxy changed the app URL; restart host apps to apply (%s)", strings.Join(stale, ", ")))
 		}
 		fillOneOffs(&inst, rows)
 		inst.Apps = appendRouteAndKnowledgeApps(apps, info, hostname)
-		if k, _ := knowledge.LoadForCheckout(info.Root); k != nil && k.Entry != nil && k.Entry.None {
-			inst.EntryNone = true
+		if docker.Silent() {
+			turnOffSilentRoutes(inst.Apps, info, k)
 		}
 		inst.EnvBlock = buildEnvBlock(services)
 	}
 
-	// A direct route can outlive an app started outside Stackfork.
-	// Without Docker we cannot confirm the saved stop or say who owns the port.
-	route, routed := routesOnError[hostname]
-	if inst.State == StateStopped && info.Stopped && !info.WantRunning && !idle.Reserved() &&
-		routed && route.IdleProject == "" && hostname != "" && hostname != identity.ReservedHostname {
-		inst.State = StateUnknown
-	} else {
+	if !docker.Silent() { // else a port of its own container looks like someone else's
 		inst.Warnings = append(inst.Warnings, busyPortWarnings(info, statusRows)...)
 	}
 
@@ -525,6 +546,64 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 		inst.WakeURL = wake
 	}
 	return inst
+}
+
+// addUp is the state that the services of a branch add up to: stopped when
+// none runs, running when nothing it needs is missing, else partial. It warns
+// about the local apps that ended or that outlived their containers.
+func addUp(services, hosts []Service) (string, []string) {
+	alive := localApps(hosts)
+	up := slices.ContainsFunc(services, func(s Service) bool { return s.State == "running" })
+	if !up && len(alive) == 0 {
+		return StateStopped, nil
+	}
+	lacks := lacking(slices.Concat(services, hosts))
+	if len(services) > 0 && len(lacks) == 0 { // no service at all is a snapshot that cannot be read
+		return StateRunning, nil
+	}
+	var warnings []string
+	for _, h := range hosts {
+		if slices.ContainsFunc(lacks, func(l lack) bool { return l.why == lackEnded && l.name == h.Label }) {
+			warnings = append(warnings, fmt.Sprintf("host app %s is not running (%s); start it with `stackfork host restart %s` or Restart in the dashboard", h.Label, h.Meta, h.Label))
+		}
+	}
+	if !up {
+		// Docker lost the containers (a restart, a sleep) while the host apps
+		// kept running: they run without their database.
+		warnings = append(warnings, fmt.Sprintf("the containers are stopped but host apps %s still run; Start brings the containers back, Stop stops everything", strings.Join(alive, ", ")))
+	}
+	return StatePartial, warnings
+}
+
+// markPlanned notes which local apps the startup plan starts in mode, and
+// which of them it gives a port to answer on.
+func markPlanned(hosts []Service, plan knowledge.Plan, mode string) {
+	steps, _ := plan.ForMode(mode)
+	for _, step := range steps {
+		for i := range hosts {
+			if step.Kind == knowledge.KindHost && hosts[i].Label == step.Name {
+				hosts[i].Planned, hosts[i].Serves = true, step.Listens()
+			}
+		}
+	}
+}
+
+// selection says whether the last start of the whole stack started a service:
+// a mode that leaves services out names the others, and a profile starts only
+// when it was asked for. sure is false when neither applies. The record of
+// such a start looks like the one of a version that kept no selection.
+func selection(name string, raw map[string]interface{}, info *state.Manifest) (selected, sure bool) {
+	if len(info.UpServices) > 0 {
+		return slices.Contains(info.UpServices, name), true
+	}
+	profiles, _ := raw["profiles"].([]interface{})
+	if len(profiles) == 0 {
+		return true, false
+	}
+	return slices.ContainsFunc(profiles, func(p interface{}) bool {
+		n, _ := p.(string)
+		return slices.Contains(info.UpProfiles, n) || slices.Contains(info.UpProfiles, "*")
+	}), true
 }
 
 func checkoutExists(root string) bool {
@@ -593,11 +672,11 @@ func ReadComposeServices(instanceDir string) (map[string]interface{}, error) {
 // servicesForInstance reads the instance's snapshot for its declared
 // service list (so a never-started service still gets a row) and matches
 // each one against its container, if any.
-func servicesForInstance(manifestPath string, rows []compose.StatusRow, hostname string, info *state.Manifest, proxyStatus ProxyStatus) ([]Service, string, []AppLink, []string) {
+func servicesForInstance(manifestPath string, rows []compose.StatusRow, hostname string, info *state.Manifest, proxyStatus ProxyStatus) ([]Service, []AppLink, []string) {
 	instanceDir := filepath.Dir(manifestPath)
 	svcMap, err := readComposeServices(instanceDir)
 	if err != nil {
-		return nil, StateStopped, nil, nil
+		return nil, nil, nil
 	}
 	names := make([]string, 0, len(svcMap))
 	for name := range svcMap {
@@ -630,14 +709,14 @@ func servicesForInstance(manifestPath string, rows []compose.StatusRow, hostname
 
 	jobs := lifecycle.OneShotServices(svcMap)
 	var services []Service
-	running, total := 0, len(names)
 	for _, name := range names {
-		svc := Service{Name: name, State: StateStopped}
 		raw0, _ := svcMap[name].(map[string]interface{})
-		if _, ok := rowByService[name]; !ok {
+		selected, sure := selection(name, raw0, info)
+		svc := Service{Name: name, State: StateStopped, LeftOut: !selected}
+		// A service that was started for sure had a container: without one it is down.
+		if _, ok := rowByService[name]; !ok && !(selected && sure && !needsNoContainer(name, svcMap, rowByService)) {
 			if p, _ := raw0["profiles"].([]interface{}); len(p) > 0 || len(rowByService) > 0 {
 				svc.State = ServiceOptional // ponytail: no container ever created
-				total--
 			}
 		}
 		if row, ok := rowByService[name]; ok {
@@ -647,12 +726,7 @@ func servicesForInstance(manifestPath string, rows []compose.StatusRow, hostname
 			}
 			svc.HealthDetail = row.HealthDetail
 			svc.Health = row.Health
-			if svc.State == "running" {
-				running++
-			} else if svc.State == "exited" && row.ExitCode != nil && *row.ExitCode == 0 && jobs[name] {
-				svc.Finished = true
-				total--
-			}
+			svc.Finished = svc.State == "exited" && row.ExitCode != nil && *row.ExitCode == 0 && jobs[name]
 		}
 		raw, hasRaw := svcMap[name].(map[string]interface{})
 		if hasRaw {
@@ -695,15 +769,7 @@ func servicesForInstance(manifestPath string, rows []compose.StatusRow, hostname
 		}
 		apps = withLinkChips(apps, chips)
 	}
-
-	switch {
-	case total == 0 || running == 0:
-		return services, StateStopped, apps, appWarnings
-	case running == total:
-		return services, StateRunning, apps, appWarnings
-	default:
-		return services, StatePartial, apps, appWarnings
-	}
+	return services, apps, appWarnings
 }
 
 // stablePorts lists each service's snapshot-published host ports, the
@@ -1173,7 +1239,8 @@ type LastRun struct {
 // tailLines is how many lines of a failed step's log the card shows.
 const tailLines = 6
 
-func lastRun(instanceDir string) *LastRun {
+// ReadLastRun is the newest run recorded in instanceDir; nil when it has none.
+func ReadLastRun(instanceDir string) *LastRun {
 	r := runs.Latest(instanceDir)
 	if r == nil {
 		return nil
@@ -1242,6 +1309,7 @@ func seedRunLog(instanceDir, root string) (text string, run int, step string) {
 type InstanceRef struct {
 	Project string `json:"project"`
 	State   string `json:"state"`
+	View    View   `json:"view"`
 	// FromMain: Instance.FromMain (a linked worktree whose main checkout is prepared).
 	FromMain bool `json:"from_main,omitempty"`
 }
@@ -1318,7 +1386,7 @@ func serviceWarnings(project string, services []Service) []string {
 	}
 	for _, s := range services {
 		switch {
-		case s.Finished: // a job that did its work is no problem
+		case s.Finished || s.LeftOut && s.State != "running": // a job that did its work, or a service nobody asked for
 		case s.Health == "unhealthy":
 			add(&unhealthy, s.Name, healthReason(s.HealthDetail))
 		case s.State == "exited" || s.State == "dead" || s.State == "restarting":

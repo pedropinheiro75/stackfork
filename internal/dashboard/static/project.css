@@ -65,6 +65,7 @@
 .pp-co-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); }
 .pp-co-actions .btn { background: var(--surface-2); }
 .pp-co-actions .btn-ghost { background: transparent; }
+.pp-co-actions a.btn { text-decoration: none; }
 .pp-mode { font: 500 12px/16px var(--font-mono); color: var(--fg-muted); }
 .pp-mode[data-mode="hybrid"] { color: var(--fg); }
 .pp-disclosure { margin-top: var(--space-1); }

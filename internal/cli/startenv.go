@@ -353,6 +353,12 @@ func StartEnv(out, errOut io.Writer, o StartOptions) (retErr error) {
 		}
 		return nil
 	}
+	// Until a stop, a start keeps the profiles that the last one asked for. The
+	// first up of this run replaces that record.
+	var profiles []string
+	if m, _ := state.ReadManifest(filepath.Join(instanceDir, "manifest.json")); m != nil {
+		profiles = m.UpProfiles
+	}
 	up := func(out io.Writer, services []string) error {
 		fmt.Fprintf(out, "starting %s\n", project)
 		args := append([]string{}, base...)
@@ -369,7 +375,24 @@ func StartEnv(out, errOut io.Writer, o StartOptions) (retErr error) {
 		for _, s := range services {
 			args = append(args, "--service", s)
 		}
-		defer markInRun(instanceDir)()
+		for _, p := range profiles {
+			args = append(args, "--profile", p)
+		}
+		// One plan can have several ups. Each of them records what they start
+		// together, so a failure half way does not hide what is still down. A live
+		// rebuild starts a part of the stack and says nothing about the rest.
+		var whole *lifecycle.Selection
+		if o.Live == nil || o.Live.Compose {
+			names, all, err := lifecycle.StartedServices(instanceDir, plan, mode)
+			if err != nil {
+				return err
+			}
+			if all && len(services) > 0 { // the up of every service comes later: until then, name them
+				names = lifecycle.EnabledServices(instanceDir, profiles)
+			}
+			whole = &lifecycle.Selection{Services: names}
+		}
+		defer markInRun(instanceDir, whole)()
 		code, err := run(args, out, out)
 		if err != nil {
 			return err

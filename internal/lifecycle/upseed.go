@@ -214,19 +214,26 @@ func UpAndSeed(out, errOut io.Writer, a UpSeed) UpOutcome {
 	return res
 }
 
-// RunError is the error the run of an `up` ends with. It also sets the run's
-// retry command: a failed seed is retried by `seed`, anything else by `up`.
+// UpRetry is the command that retries a failed `up` with the same profiles:
+// without them it would leave their services out and forget them.
+func UpRetry(project string, profiles []string) string {
+	cmd := "stackfork --instance " + project + " up"
+	for _, p := range profiles {
+		cmd += " --profile " + shellQuote(p)
+	}
+	return cmd
+}
+
+// RunError is the error the run of an `up` ends with. The run already has the
+// `up` as its retry command; a failed seed is retried by `seed`.
 func (o UpOutcome) RunError(rec *runs.Run, project string) error {
-	cmd := "stackfork --instance " + project + " "
 	switch {
 	case o.Err != nil:
-		rec.SetRetry(cmd + "up")
 		return o.Err
 	case o.Code != 0:
-		rec.SetRetry(cmd + "up")
 		return fmt.Errorf("up exited with status %d", o.Code)
 	case o.SeedErr != nil:
-		rec.SetRetry(cmd + "seed")
+		rec.SetRetry("stackfork --instance " + project + " seed")
 		return fmt.Errorf("seed failed: %v; retry with stackfork seed", o.SeedErr)
 	}
 	return nil

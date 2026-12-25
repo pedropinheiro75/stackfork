@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -155,9 +156,19 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		// "start"/"stop" actions, the same ones `stackfork start SERVICE`/
 		// `stackfork stop SERVICE` use.
 		lifecycleAction := req.Action
+		var apps []string // local apps that a restart of the whole branch restarts too
 		switch req.Action {
+		case "up":
+			// Start and resume bring back what the last start asked for. A stop
+			// clears the record.
+			opts.Profiles = info.UpProfiles
 		case "restart":
 			opts.Service = req.Service
+			if req.Service == "" {
+				if opts.Targets, apps, err = s.restartTargets(req.Project); err != nil {
+					return actionResponse{Message: err.Error()}
+				}
+			}
 		case "service-start":
 			lifecycleAction, opts.Service = "start", req.Service
 		case "service-stop":
@@ -189,10 +200,10 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		if lifecycleAction == "up" { // a failed up leaves seeded:false for the next up
 			mode := lifecycle.PlanMode(root, main)
 			resume := req.trigger == TriggerResume
-			if resume { // what the mode starts: a host app's replaced service stays down
+			if resume { // what the mode starts: a host app's replaced service stays down, and the record says so
 				if k, _, kerr := knowledge.LoadFor(root, main); kerr == nil && k != nil {
 					if names, all, serr := lifecycle.StartedServices(instanceDir, k.Plan, mode); serr == nil && !all {
-						opts.Services = names
+						opts.Services, opts.Whole = names, &lifecycle.Selection{Services: names}
 					}
 				}
 			}
@@ -201,7 +212,7 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 			if berr != nil { // another run owns the instance: nothing runs
 				return actionResponse{Message: berr.Error()}
 			}
-			rec.SetRetry("stackfork --instance " + req.Project + " up")
+			rec.SetRetry(lifecycle.UpRetry(req.Project, opts.Profiles))
 			if m, _ := state.ReadManifest(filepath.Join(instanceDir, "manifest.json")); resume && m != nil && m.SeedPending {
 				rec.Step("seed", knowledge.KindExec, "seed").Skip("seed pending; run Start or stackfork seed")
 			}
@@ -234,7 +245,15 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 					return actionResponse{Message: out.String() + perr.Error()}
 				}
 			}
-			code, err = compose(&out, &out)
+			if req.Action != "restart" || req.Service != "" || len(opts.Targets) > 0 {
+				code, err = compose(&out, &out)
+			}
+			// The supervisor of a local app takes the instance lock, so these come after.
+			for _, app := range apps {
+				if err == nil && code == 0 {
+					err = lifecycle.HostRestart(&out, root, instanceDir, app, s.NewStateBase, s.LegacyStateBase)
+				}
+			}
 		}
 		resp := execResult(lifecycleAction, code, err, out.String())
 		if resp.OK && len(cascaded) > 0 { // a cascading stop says what else it stopped
@@ -267,6 +286,27 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 	default:
 		return actionResponse{Message: "unknown action"}
 	}
+}
+
+// restartTargets are what a restart of the whole branch acts on. Without Docker
+// it refuses: the local servers alone are not the branch.
+func (s *Server) restartTargets(project string) (services, apps []string, err error) {
+	inv, err := s.collect()
+	if err != nil {
+		return nil, nil, err
+	}
+	if inv.Docker.Silent() {
+		return nil, nil, errors.New("Docker does not answer. Start Docker, then try again")
+	}
+	for _, in := range inv.Instances {
+		if in.Project == project {
+			services, apps = in.RestartTargets()
+		}
+	}
+	if len(services)+len(apps) == 0 {
+		return nil, nil, errors.New("nothing runs here to restart; use Start")
+	}
+	return services, apps, nil
 }
 
 // restartForProxy restarts the host apps the proxy change moved, under each

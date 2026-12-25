@@ -53,7 +53,7 @@ fi
 if [ "$1" = "ps" ]; then
   [ -n "$DOCKER_FAKE_PS_SLEEP" ] && sleep "$DOCKER_FAKE_PS_SLEEP"
   case " $* " in
-    *" -a "*) printf '%s' "${DOCKER_FAKE_PS_ALL:-$DOCKER_FAKE_PS}" ;;
+    *" -a "* | *" --all "*) printf '%s' "${DOCKER_FAKE_PS_ALL:-$DOCKER_FAKE_PS}" ;;
     *"` + identity.LegacyLabelRoot + `"*) printf '%s' "$DOCKER_FAKE_PS_LEGACY" ;;
     *) printf '%s' "$DOCKER_FAKE_PS" ;;
   esac

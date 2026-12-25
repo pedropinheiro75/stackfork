@@ -56,11 +56,16 @@
   function isWeb(u) { return /^https?:\/\//.test(u || ""); }
   function byKey(list, key) { for (var i = 0; i < (list || []).length; i++) if (list[i].key === key) return list[i]; return null; }
 
-  var STATE_CHIP = {
-    running: ["ok", "\u25CF", "Running"], partial: ["attention", "\u25D1", "Partial"], starting: ["busy", "\u25D4", "Starting\u2026"],
-    stopped: ["off", "\u25CB", "Stopped"], "no-stack": ["off", "\u25CB", "No stack"]
-  };
-  function stateChip(s) { var c = STATE_CHIP[s] || STATE_CHIP["no-stack"]; return chip(c[0], c[1], c[2]); }
+  // c.view is the server's decision about a checkout's branch (inventory.Decide): its state, the
+  // reason and the actions. This page shows it and decides nothing. Absent: no stack yet.
+  function viewChip(v) {
+    if (!v) return chip("off", "\u25CB", "No stack");
+    return chip(v.tone, v.glyph, v.label, [v.detail || v.reason, v.problem].filter(Boolean).join(" \u00B7 "));
+  }
+  function actionsOf(c) { return c.view ? c.view.actions || [] : [{ id: "up", label: "Start" }]; }
+  // Start on this page is for a branch where nothing runs; its row has the rest.
+  function startable(c) { return !c.view || (!c.view.live && !c.view.blocked && actionsOf(c).some(function (a) { return a.id === "up"; })); }
+  function inState(p, states) { return (p.checkouts || []).filter(function (c) { return c.view && states.indexOf(c.view.state) >= 0; }).length; }
   function runChip(r) {
     if (r.outcome === "succeeded") return chip("ok", "\u25CF", "Succeeded");
     if (r.outcome === "failed") return chip("failed", "\u2298", "Failed" + (r.failed_step ? " at " + r.failed_step : ""));
@@ -167,10 +172,12 @@
 
   // The checkout's Start / Retry button, shared by the row and the Start... menu.
   function startAttrs(p, c) { return ' data-repo-action="start" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) + '"'; }
+  // up, down and restart do what they do on the branch's card. Only a stopped checkout starts with its plan.
+  function actAttrs(c, a) { return ' data-act="' + a.id + '" data-project="' + esc(c.project) + '"' + (a.service ? ' data-service="' + esc(a.service) + '"' : ""); }
+  function startsWithPlan(c, a) { return a.id === "up" && (!c.view || c.view.state === "stopped"); }
 
   function header(p) {
-    var run = 0, starting = 0;
-    (p.checkouts || []).forEach(function (c) { if (c.state === "running" || c.state === "partial") run++; else if (c.state === "starting") starting++; });
+    var run = inState(p, ["running", "partial"]), starting = inState(p, ["starting"]), unknown = inState(p, ["unknown"]);
     var draft = 0, g = p.workflow && p.workflow[p.default_mode];
     if (g) (g.nodes || []).forEach(function (n) { if (n.kind === "step" && n.plan_state === "draft" && n.in_mode) draft++; });
     var chips = "";
@@ -178,6 +185,7 @@
     else {
       if (run) chips += chip("ok", "\u25CF", run + " running");
       if (starting) chips += chip("busy", "\u25D4", starting + " starting");
+      if (unknown) chips += chip("attention", "?", unknown + " unknown", "Docker does not answer");
       if (draft) chips += chip("attention", "\u25B2", plural(draft, "draft step"), "Learn proposed a step that is not recorded yet");
       if (p.knowledge.state === "draft") chips += chip("attention", "\u25B2", "Setup draft", "Setup knowledge is not verified yet");
       if (p.knowledge.state === "borrowed") chips += chip("off", "\u25CB", "Setup from " + (p.knowledge.from || "another worktree"));
@@ -191,7 +199,7 @@
     var startItems = "";
     if (isSetUp(p)) {
       (p.checkouts || []).forEach(function (c) {
-        if (c.state === "stopped" || c.state === "no-stack") startItems += menuItem(p.path + "/start/" + c.key, c.branch, "", startAttrs(p, c));
+        if (startable(c)) startItems += menuItem(p.path + "/start/" + c.key, c.branch, "", startsWithPlan(c, { id: "up" }) ? startAttrs(p, c) : actAttrs(c, { id: "up" }));
       });
       (p.branches_not_checked_out || []).forEach(function (b) {
         startItems += menuItem(p.path + "/startbr/" + b.branch, b.branch, "new worktree", ' data-repo-action="start" data-repo="' + esc(p.path) + '" data-branch="' + esc(b.branch) +
@@ -233,22 +241,34 @@
       (a ? '<rect class="ab-ahead" width="' + a + '" height="4" rx="2"/>' : "") + (b ? '<rect class="ab-behind" x="' + a + '" width="' + b + '" height="4" rx="2"/>' : "") +
       '</svg><span class="mono ab-count" aria-hidden="true">' + c.ahead + " \u00B7 " + c.behind + '</span><span class="sr-only">' + abText(c) + " upstream</span></span>";
   }
+  // The first action of the rule is the row's button; the rest are in its menu.
   function rowAction(p, c) {
-    var r = c.last_run, k = esc(p.path + "/co/" + c.key);
-    if (c.state === "running" || c.state === "partial") {
-      if (isWeb(c.open_url)) return '<a class="btn" href="' + esc(c.open_url) + '" target="_blank" rel="noopener" data-key="' + k + '/open" title="' + esc(c.open_url) + '">Open App</a>';
-      return '<button type="button" class="btn" data-logs data-project="' + esc(c.project) + '" data-key="' + k + '/logs">Logs</button>';
+    var v = c.view || {}, a = actionsOf(c)[0] || {}, r = c.last_run, k = esc(p.path + "/co/" + c.key);
+    if (v.blocked && a.id && a.id !== "open" && a.id !== "run") return '<button type="button" class="btn" disabled title="' + esc(v.blocked) + '">' + esc(a.label) + "</button>";
+    if (a.id === "open" || a.id === "wake") {
+      return isWeb(a.url) ? '<a class="btn" href="' + esc(a.url) + '" target="_blank" rel="noopener" data-key="' + k + "/" + a.id + '" title="' + esc(a.url) + '">' + esc(a.label) + "</a>" : "";
     }
-    if (c.state === "starting") return '<button type="button" class="btn" data-logs data-project="' + esc(c.project) + '" data-key="' + k + '/logs">Logs</button>';
+    if (a.id === "run") return '<button type="button" class="btn" data-run-log="' + a.run + '" data-project="' + esc(c.project) + '" data-key="' + k + '/run">' + esc(a.label) + "</button>";
+    if (a.id === "clean") return '<button type="button" class="btn" data-run="stackfork gc" data-key="' + k + '/clean" title="stackfork gc">' + esc(a.label) + "</button>";
+    if (a.id === "down") return '<button type="button" class="btn" data-logs data-project="' + esc(c.project) + '" data-key="' + k + '/logs">Logs</button>';
+    if (!a.id) return "";
+    if (!startsWithPlan(c, a)) return '<button type="button" class="btn"' + actAttrs(c, a) + ' data-key="' + k + "/" + a.id + '">' + esc(a.label) + "</button>";
     if (!isSetUp(p)) return '<button type="button" class="btn" disabled title="Set up this repo first">Start</button>';
     var retry = r && r.outcome === "failed";
-    return '<button type="button" class="btn"' + startAttrs(p, c) + ' data-key="' + k + '/start" title="' + (retry ? "Start again after the failed run" : "Start this checkout") + '">' + (retry ? "Retry" : "Start") + "</button>";
+    return '<button type="button" class="btn"' + startAttrs(p, c) + ' data-key="' + k + '/start" title="' + (retry ? "Start again after the failed run" : "Start this checkout") + '">' + esc(retry ? "Retry" : a.label) + "</button>";
   }
   function rowMenu(p, c) {
-    var items = menuItem(p.path + "/co/" + c.key + "/menu/path", "Copy path", c.path === p.path ? p.path : relPath(p.path, c.path), ' data-copy="' + esc(c.path) + '"');
-    if (c.project && (c.state === "running" || c.state === "partial" || c.state === "starting")) {
-      items += menuItem(p.path + "/co/" + c.key + "/menu/stop", "Stop", "keeps volumes", ' data-stop data-project="' + esc(c.project) + '"');
-    }
+    var v = c.view || {}, k = p.path + "/co/" + c.key + "/menu/";
+    var items = menuItem(k + "path", "Copy path", c.path === p.path ? p.path : relPath(p.path, c.path), ' data-copy="' + esc(c.path) + '"');
+    (v.actions || []).forEach(function (a, i) {
+      if (i === 0 && a.id !== "down") return;
+      if (a.id === "open" || a.id === "wake") {
+        if (isWeb(a.url) && (a.id === "open" || !v.blocked)) items += '<a role="menuitem" class="menu-item" tabindex="-1" data-key="' + esc(k + a.id) + '" href="' + esc(a.url) + '" target="_blank" rel="noopener"><span class="menu-label">' + esc(a.label) + "</span></a>";
+      } else {
+        items += menuItem(k + a.id, a.label, a.id === "down" ? "keeps volumes" : "", actAttrs(c, a) + (v.blocked ? ' disabled title="' + esc(v.blocked) + '"' : ""));
+      }
+    });
+    if (v.live && v.state !== "unknown") items += menuItem(k + "logs", "Logs", "", ' data-logs data-project="' + esc(c.project) + '"');
     if (c.project && isSetUp(p)) {
       items += menuItem(p.path + "/co/" + c.key + "/menu/reset", "Reset environment\u2026", "", ' data-repo-action="reset" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) +
         '" title="deletes this environment\'s volumes and starts it again from the code in the worktree; asks first"');
@@ -267,7 +287,7 @@
       '<span class="pp-co-path mono" title="' + esc(c.path) + '">' + esc(relPath(p.path, c.path)) + "</span>" +
       '<span class="pp-co-ab">' + abBar(c) + "</span>" +
       '<span class="pp-co-mode"><span class="pp-mode" data-mode="' + esc(c.mode) + '">' + esc(c.mode) + "</span></span>" +
-      '<span class="wt-state">' + stateChip(c.state) + "</span>" +
+      '<span class="wt-state">' + viewChip(c.view) + "</span>" +
       '<span class="pp-co-run">' + runCell + "</span>" +
       '<span class="pp-co-actions">' + rowAction(p, c) + rowMenu(p, c) + "</span>" +
       '<span class="pp-co-meta small mono">' + esc(relPath(p.path, c.path)) + " \u00B7 " + esc(abText(c)) + " \u00B7 " + esc(c.mode) + "</span></div>";
@@ -282,16 +302,14 @@
       brs.map(function (b) {
         return '<div class="wt-row wt-branch-row"><span class="wt-lane" aria-hidden="true"><svg width="24" height="100%" focusable="false"><rect class="lane-trunk lane-dashed" x="11" y="0" width="2" height="100%"/><rect class="lane-stub lane-none lane-dashed" x="11" y="50%" width="9" height="2"/><circle class="lane-dot lane-none lane-hollow" cx="20" cy="50%" r="3"/></svg></span>' +
           '<span class="wt-branch"><span class="branch-pill branch-pill-plain">' + esc(b.branch) + '</span></span><span class="wt-path mono muted">not checked out</span><span class="wt-ab"><span class="ab-none">' + esc(b.upstream || "no upstream") + "</span></span>" +
-          '<span class="wt-state">' + stateChip("no-stack") + '</span><span class="wt-actions">' +
+          '<span class="wt-state">' + viewChip(null) + '</span><span class="wt-actions">' +
           (isSetUp(p) ? '<button type="button" class="btn" data-repo-action="start" data-repo="' + esc(p.path) + '" data-branch="' + esc(b.branch) + '" data-key="' + esc(p.path + "/br/" + b.branch) +
             '/start" data-confirm="' + esc("Create a worktree for " + b.branch + " and start its environment?") + '">Start</button>' : '<button type="button" class="btn" disabled title="Set up this repo first">Start</button>') + "</span></div>";
       }).join("") + "</div></details>" : "";
     return '<div class="pp-co">' + head + rows + "</div>" + br;
   }
   function checkoutsSub(p) {
-    var list = p.checkouts || [], n = 0;
-    list.forEach(function (c) { if (c.state === "running" || c.state === "partial") n++; });
-    return plural(list.length, "checkout") + " \u00B7 " + n + " running";
+    return plural((p.checkouts || []).length, "checkout") + " \u00B7 " + inState(p, ["running", "partial"]) + " running";
   }
 
   // ----- workflow bar -----
@@ -583,7 +601,8 @@
       return;
     }
     if ((el = t.closest("[data-logs]"))) { d.showLogs(el.dataset.project, "", el); return; }
-    if ((el = t.closest("[data-stop]"))) { track(d.runAction("down", el.dataset.project)); return; }
+    if ((el = t.closest("[data-run-log]"))) { d.openRunLog(el.dataset.project, Number(el.dataset.runLog), "", el); return; }
+    if ((el = t.closest("[data-act]"))) { track(d.runAction(el.dataset.act, el.dataset.project, el.dataset.service)); return; }
     if ((el = t.closest("[data-secrets-check]"))) { track(d.checkSecrets(el)); return; }
     if ((el = t.closest("[data-learn]"))) { learn(el); return; }
     if ((el = t.closest("[data-rescan]"))) {

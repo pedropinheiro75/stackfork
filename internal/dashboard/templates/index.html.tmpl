@@ -56,7 +56,7 @@
 
 <div class="banners">
   <div id="disk-banner" class="banner banner-attention" role="alert" hidden><span class="banner-glyph" aria-hidden="true">&#9650;</span><span class="banner-text"><span id="disk-text"></span>. Builds and installs fail with "no space left on device" when it fills up.</span> <button type="button" class="btn free-space-btn">Free Docker space</button></div>
-  <div id="docker-banner" class="banner banner-failed" role="alert" hidden><span class="banner-glyph" aria-hidden="true">&#9650;</span><span class="banner-text">Docker is unreachable; showing the last known data.</span></div>
+  <div id="docker-banner" class="banner banner-failed" role="alert"{{if not .Docker.Silent}} hidden{{end}}><span class="banner-glyph" aria-hidden="true">&#9650;</span><span class="banner-text">Docker does not answer. A branch that may still run shows as Unknown, and Start and Wake wait until Docker is back.</span><button type="button" id="docker-retry" class="btn btn-ghost">Try again</button></div>
   <div id="proxy-banner" class="banner banner-busy" role="status"{{if not .Proxy.Hint}} hidden{{end}}><span class="banner-glyph" aria-hidden="true">&#9432;</span><span id="proxy-banner-text" class="banner-text">{{.Proxy.Hint}}</span><button type="button" id="proxy-banner-dismiss" class="btn btn-ghost" aria-label="Dismiss">Dismiss</button></div>
 </div>
 

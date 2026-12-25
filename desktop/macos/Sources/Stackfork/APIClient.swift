@@ -24,6 +24,24 @@ struct InstancesResponse: Decodable, Equatable, Sendable {
         let error: String?
     }
 
+    /// The dashboard's decision about a branch: its state, the reason and what
+    /// can be done now. The menu shows it and decides nothing.
+    struct View: Decodable, Equatable, Sendable {
+        struct Action: Decodable, Equatable, Sendable {
+            let id: String
+            let label: String
+            let url: String?
+        }
+
+        let glyph: String
+        let label: String
+        let reason: String?
+        let problem: String?
+        let live: Bool?
+        let blocked: String?
+        let actions: [Action]?
+    }
+
     struct Instance: Decodable, Equatable, Sendable {
         let project: String
         let root: String?
@@ -32,12 +50,11 @@ struct InstancesResponse: Decodable, Equatable, Sendable {
         let relRoot: String?
         let isMain: Bool?
         let legacy: Bool?
-        let state: String
-        let sleeping: Bool?
+        let view: View?
         let used: String?
 
         enum CodingKeys: String, CodingKey {
-            case project, root, branch, app, legacy, state, sleeping, used
+            case project, root, branch, app, legacy, view, used
             case relRoot = "rel_root", isMain = "is_main"
         }
     }

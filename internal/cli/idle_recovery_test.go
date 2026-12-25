@@ -487,7 +487,7 @@ func TestIdlePendingPrune(t *testing.T) {
 			t.Fatal("pending branch selected by stopped scope")
 		}
 		var b strings.Builder
-		if _, err := cmdList(&b, nil, flags[1], flags[3]); err != nil || !strings.Contains(b.String(), "idle pending") {
+		if _, err := cmdList(&b, nil, flags[1], flags[3]); err != nil || !strings.Contains(b.String(), "changing state (sleep or wake in progress)") {
 			t.Fatal("missing recovery state", b.String(), err)
 		}
 	}

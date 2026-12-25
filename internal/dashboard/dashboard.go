@@ -37,17 +37,15 @@ var indexTemplateSrc embed.FS
 // (design.md D3a); everything else (escaping, formatting) is either
 // html/template's own job or already done in Go before Execute.
 var indexFuncs = template.FuncMap{
-	"stateChip":       stateChip,
+	"viewChip":        viewChip,
 	"serviceChip":     serviceChip,
 	"knowledgeTone":   knowledgeTone,
 	"displayName":     displayName,
 	"lane":            lane,
 	"plural":          plural,
 	"runnable":        runnable,
-	"openApp":         openApp,
 	"warningCommands": warningCommands,
 	"endpointNote":    endpointNote,
-	"isLive":          func(state string) bool { return isRunningState(state) },
 	"initial":         initials,
 	"appName":         appName,
 	"domID":           domID,
@@ -238,7 +236,7 @@ func (s *Server) inventoryOptions() inventory.Options {
 // at a time - design.md D2), scoped to this server's state directories.
 func (s *Server) collect() (inventory.Inventory, error) {
 	inv, err := s.cache.get(s.inventoryOptions())
-	inv.Instances = s.decorateCleanup(inv.Instances)
+	inv.Instances = s.decorateCleanup(s.decide(inv, time.Now()))
 	return inv, err
 }
 
@@ -405,9 +403,8 @@ func stackColorIndex(app string) int {
 	return sum % stackPaletteSize
 }
 
-// isRunningState reports whether an instance counts as "running" for the
-// D3a Running/Stopped split: any service running counts, same as the
-// header's own running count.
+// isRunningState reports whether an instance counts as "running" in the
+// header's count: any service running counts, one that may run does not.
 func isRunningState(state string) bool {
 	return state == inventory.StateRunning || state == inventory.StatePartial
 }
@@ -473,38 +470,21 @@ func buildProjects(instances []inventory.Instance) []projectData {
 	last := map[*projectData]int64{}
 	live := map[*projectData]bool{}
 	for _, p := range order {
-		running, partial, sleeping := 0, 0, 0
+		var views []inventory.View
 		for _, v := range p.Versions {
-			if v.Sleeping && v.State == inventory.StateStopped {
-				sleeping++
-			}
-			switch v.State {
-			case inventory.StateRunning:
-				running++
-			case inventory.StatePartial:
-				partial++
-			}
+			views = append(views, v.View)
+			live[p] = live[p] || v.View.Live
 			if ms := v.Used.UnixMilli(); ms > last[p] {
 				last[p] = ms
 			}
 		}
-		live[p] = running+partial > 0
-		if running > 0 {
-			p.Chips = append(p.Chips, chipView{Class: "ok", Glyph: glyphOK, Label: fmt.Sprintf("%d running", running)})
-		}
-		if partial > 0 {
-			p.Chips = append(p.Chips, chipView{Class: "attention", Glyph: glyphPartial, Label: fmt.Sprintf("%d partial", partial)})
-		}
-		if sleeping > 0 {
-			p.Chips = append(p.Chips, chipView{Class: "off", Glyph: glyphOff, Label: fmt.Sprintf("%d sleeping", sleeping)})
-		}
-		if !live[p] && sleeping == 0 {
-			p.Chips = append(p.Chips, chipView{Class: "off", Glyph: glyphOff, Label: "Stopped"})
+		if p.Chips = stateCounts(views); len(p.Chips) == 0 {
+			p.Chips = []chipView{{Class: "off", Glyph: glyphOff, Label: "Stopped"}}
 		}
 		sort.SliceStable(p.Versions, func(i, j int) bool {
 			a, b := p.Versions[i], p.Versions[j]
-			if al, bl := isRunningState(a.State), isRunningState(b.State); al != bl {
-				return al
+			if a.View.Live != b.View.Live {
+				return a.View.Live
 			}
 			if a.IsMain != b.IsMain {
 				return a.IsMain
@@ -604,6 +584,13 @@ type inventoryCache struct {
 	lastErr error
 	lastAt  time.Time
 	pending chan struct{}
+	seen    map[string]sighting // by project
+}
+
+func (c *inventoryCache) sighting(project string) sighting {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seen[project]
 }
 
 func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error) {
@@ -630,6 +617,7 @@ func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error
 
 	c.mu.Lock()
 	c.last, c.lastErr, c.lastAt = inv, err, time.Now()
+	c.seen = sightings(c.seen, inv, c.lastAt)
 	c.pending = nil
 	c.mu.Unlock()
 	close(ch)

@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 )
@@ -37,7 +39,7 @@ var entryChipCases = []struct {
 		`Start manually`, `>Docs →</a>`,
 	}, []string{`>Open App</a>`, `>Start</button>`}},
 	{"pending partial without wake", partialApp(true, ""), []string{
-		`>Start</button>`, `Start manually`, `>Docs →</a>`,
+		`>Start manually</button>`, `>Docs →</a>`,
 	}, []string{`>Open App</a>`, `>Wake</a>`}},
 	{"ordinary partial", partialApp(false, ""), []string{
 		`>Start</button>`, `>Open App</a>`, `>Docs →</a>`,
@@ -97,6 +99,9 @@ func init() {
 
 // Open App follows the entry; a link chip never stands in for a missing entry.
 func TestOpenAppPrefersEntry(t *testing.T) {
+	openApp := func(apps []inventory.AppLink, none bool) *inventory.Action {
+		return decided(inventory.Instance{State: inventory.StateRunning, Apps: apps, EntryNone: none}).View.Action(inventory.ActOpen)
+	}
 	link := inventory.AppLink{Label: "Dashboard", Source: "link", Running: true, URL: "http://l"}
 	svc := inventory.AppLink{Label: "App", Source: "service", Running: true, URL: "http://s"}
 	ent := inventory.AppLink{Label: "App", Source: "entry", Running: true, URL: "http://e"}
@@ -120,39 +125,36 @@ func TestOpenAppPrefersEntry(t *testing.T) {
 	}
 }
 
-// app.js's pickOpenApp picks what dot.go's openApp picks, for every shape of
-// app strip.
-func TestOpenAppScriptAgrees(t *testing.T) {
+// app.js counts the states of a project as the first HTML does, in one order.
+func TestProjectChipsScriptAgrees(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	link := inventory.AppLink{Label: "Dashboard", Source: "link", Running: true, URL: "http://l"}
-	svc := inventory.AppLink{Label: "web", Source: "service", Running: true, URL: "http://s"}
-	app := inventory.AppLink{Label: "App", Source: "service", Running: true, URL: "http://a", Guessed: true}
-	mail := inventory.AppLink{Label: "Mail inbox", Source: "service", Running: true, URL: "http://m"}
-	ent := inventory.AppLink{Label: "App", Source: "entry", Running: true, URL: "http://e"}
-	stoppedEnt := inventory.AppLink{Label: "App", Source: "entry", URL: "http://e"}
-	type pick struct {
-		Apps []inventory.AppLink `json:"apps"`
-		None bool                `json:"none"`
+	at := func(state string, mutate func(*inventory.Instance)) inventory.Instance {
+		i := inst("acme", "sf-"+state, state, state, false, time.Now())
+		if mutate != nil {
+			mutate(&i)
+		}
+		return decided(i)
 	}
-	lists := []pick{}
-	for _, apps := range [][]inventory.AppLink{
-		{link, ent, svc}, {{Label: "App", Source: "entry", Warning: "w"}, link, svc}, {stoppedEnt, svc},
-		{link, svc}, {link}, {mail, app}, {mail, svc}, {}, nil,
-	} {
-		lists = append(lists, pick{Apps: apps})
+	run := at("stopped", func(i *inventory.Instance) { i.LastRun = &inventory.LastRun{Command: "reset", Outcome: "running"} })
+	asleep := at("stopped", func(i *inventory.Instance) { i.Sleeping = true })
+	pending := at("partial", func(i *inventory.Instance) { i.IdlePending = true })
+	waking := at("stopped", func(i *inventory.Instance) { i.IdlePending, i.PendingUntil = true, time.Now().Add(time.Hour) })
+	lists := [][]inventory.Instance{
+		{asleep, at("unknown", nil), pending, waking, run, at("partial", nil), at("running", nil), at("running", nil), at("stopped", nil)},
+		{at("stopped", nil), at("missing-branch", nil)}, {asleep, at("stopped", nil)},
 	}
-	route := inventory.AppLink{Label: "App", Source: "route", Running: true, URL: "http://r"}
-	api := inventory.AppLink{Label: "api", Source: "route", Running: true, URL: "http://api"}
-	lists = append(lists, pick{Apps: []inventory.AppLink{mail, svc}, None: true}, pick{Apps: []inventory.AppLink{svc, route}, None: true},
-		pick{Apps: []inventory.AppLink{api, route}}, pick{Apps: []inventory.AppLink{api}}, pick{Apps: []inventory.AppLink{api, route}, None: true}, pick{Apps: []inventory.AppLink{api}, None: true})
+	want := []string{
+		"ok ● 2 running|attention ◐ 1 partial|busy ◔ 1 starting|busy ◔ 1 changing state|attention ◐ 1 not confirmed|attention ? 1 unknown|off ○ 1 sleeping",
+		"off ○ Stopped", "off ○ 1 sleeping",
+	}
 	dir := t.TempDir()
 	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.json")
 	b, _ := json.Marshal(lists)
 	os.WriteFile(in, b, 0o600)
-	cmd := exec.Command(node, abs(t, "testdata/appjs_harness.js"), abs(t, "static/app.js"), abs(t, "testdata/open_app.case.js"))
+	cmd := exec.Command(node, abs(t, "testdata/appjs_harness.js"), abs(t, "static/app.js"), abs(t, "testdata/project_chips.case.js"))
 	cmd.Env = append(os.Environ(), "SF_PARITY_IN="+in, "SF_PARITY_OUT="+out)
 	if o, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, o)
@@ -162,13 +164,13 @@ func TestOpenAppScriptAgrees(t *testing.T) {
 	if err := json.Unmarshal(raw, &js); err != nil || len(js) != len(lists) {
 		t.Fatalf("%v %s", err, raw)
 	}
-	for i, c := range lists {
-		want := ""
-		if a := openApp(c.Apps, c.None); a != nil {
-			want = a.URL
+	for i, l := range lists {
+		var got []string
+		for _, c := range buildProjects(l)[0].Chips {
+			got = append(got, c.Class+" "+c.Glyph+" "+c.Label)
 		}
-		if js[i] != want {
-			t.Errorf("list %d: app.js picks %q, openApp %q", i, js[i], want)
+		if first := strings.Join(got, "|"); first != want[i] || js[i] != want[i] {
+			t.Errorf("list %d:\n first HTML %s\n app.js     %s\n want       %s", i, first, js[i], want[i])
 		}
 	}
 }

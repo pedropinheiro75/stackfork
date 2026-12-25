@@ -46,6 +46,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         var shortcut: () -> String?
         var openDashboard: () -> Void
         var run: (InstanceAction, String) -> Void
+        var visit: (URL) -> Void
         var toggleLogin: () -> Void
         var approveLogin: () -> Void
         var restart: () -> Void
@@ -104,12 +105,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if let shortcut { menu.addItem(item("Shortcut: \(shortcut)")) }
         menu.addItem(.separator())
 
+        if model.dockerSilent {
+            menu.addItem(item(MenuModel.dockerSilentText))
+            menu.addItem(.separator())
+        }
         switch model.list {
         case .none:
             break
-        case .dockerDown:
-            menu.addItem(item(MenuModel.dockerDownText))
-            menu.addItem(.separator())
         case .groups(let groups, let more):
             for group in groups {
                 let header = item(group.app)
@@ -142,15 +144,20 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         parent.isEnabled = true
         let submenu = NSMenu()
         submenu.autoenablesItems = false
+        for note in row.notes { submenu.addItem(item(note)) }
+        if !row.notes.isEmpty { submenu.addItem(.separator()) }
         for action in row.actions {
+            let entry: NSMenuItem
             switch action {
-            case .start:
-                submenu.addItem(item("Start", enabled: row.actionsEnabled) { [handlers] in handlers.run(.up, row.project) })
-            case .stop:
-                submenu.addItem(item("Stop", enabled: row.actionsEnabled) { [handlers] in handlers.run(.down, row.project) })
+            case .run(let what, let label):
+                entry = item(label, enabled: row.isEnabled(action)) { [handlers] in handlers.run(what, row.project) }
+            case .wake(let url, let label), .visit(let url, let label):
+                entry = item(label, enabled: row.isEnabled(action)) { [handlers] in handlers.visit(url) }
             case .openDashboard:
-                submenu.addItem(item("Open Dashboard", action: handlers.openDashboard))
+                entry = item("Open Dashboard", action: handlers.openDashboard)
             }
+            if !row.isEnabled(action) { entry.toolTip = row.blocked }
+            submenu.addItem(entry)
         }
         parent.submenu = submenu
         return parent

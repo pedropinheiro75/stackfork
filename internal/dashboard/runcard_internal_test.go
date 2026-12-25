@@ -22,6 +22,14 @@ func runInst(lr *inventory.LastRun, mutate func(*inventory.Instance)) inventory.
 	if mutate != nil {
 		mutate(&i)
 	}
+	return decided(i)
+}
+
+// viewInst is runInst for a rule that needs more than the instance.
+func viewInst(f inventory.Facts, mutate func(*inventory.Instance)) inventory.Instance {
+	i := runInst(nil, mutate)
+	f.Now = time.Now()
+	i.View = inventory.Decide(i, f)
 	return i
 }
 
@@ -38,7 +46,53 @@ var runCardCases = []struct {
 		i.IdleMinutes = 30
 		i.WakeURL = "http://branch.localhost"
 		i.Memory = "0 MiB"
-	}), []string{"Sleeping", "Wake</a>", "RAM 0 MiB"}, nil},
+	}), []string{"Sleeping", "Wake</a>", "RAM 0 MiB", `data-action="up" data-project="sf-acme-web-2ffa6841c75d"><span class="menu-label">Start manually</span>`, ">Stop and disable wake<"}, []string{">Start</button>"}},
+	{"sleeping without an address", runInst(nil, func(i *inventory.Instance) { i.Sleeping, i.IdleMinutes = true, 30 }),
+		[]string{`<span class="state-reason">URL wake unavailable</span>`, ">Start manually</button>", ">Stop and disable wake<"}, []string{"/menu/up", "/wake"}},
+	{"the last wake failed", viewInst(inventory.Facts{Docker: inventory.DockerStatus{Reachable: true}, IdleProblem: inventory.WakeFailed}, func(i *inventory.Instance) {
+		i.Sleeping, i.IdleMinutes, i.WakeURL = true, 30, "http://branch.localhost/?a=1&b=2"
+	}), []string{">Start manually</button>", `<a role="menuitem" class="menu-item" tabindex="-1" data-key="sf-acme-web-2ffa6841c75d/menu/wake" href="http://branch.localhost/?a=1&amp;b=2"`}, []string{`class="btn" href=`}},
+	{"going to sleep", runInst(nil, func(i *inventory.Instance) {
+		i.State, i.IdlePending, i.PendingTarget, i.PendingUntil, i.WakeURL = "partial", true, "exited", time.Now().Add(time.Hour), "http://branch.localhost"
+	}), []string{"chip-busy", "Changing state", `<span class="state-reason">going to sleep</span>`, "Wake</a>", `data-key="sf-acme-web-2ffa6841c75d/down"`}, []string{`data-action="up"`, "idle-on"}},
+	{"waking up, nothing runs and no address", runInst(nil, func(i *inventory.Instance) {
+		i.IdlePending, i.PendingTarget, i.PendingUntil = true, "running", time.Now().Add(time.Hour)
+	}), []string{"waking up", ">Stop and disable wake<"}, []string{`data-action="up"`, "mobile-only", `data-key="sf-acme-web-2ffa6841c75d/down"`}},
+	{"sleep not confirmed", runInst(nil, func(i *inventory.Instance) {
+		i.State, i.IdlePending, i.PendingTarget = "partial", true, "exited"
+		i.Services = []inventory.Service{{Name: "db", State: "running"}, {Name: "web", State: "exited"}}
+	}), []string{"Not confirmed", `<span class="state-reason">db still runs</span>`, ">Start manually</button>"}, []string{"Partial"}},
+	{"a service is down", runInst(nil, func(i *inventory.Instance) {
+		i.State = "partial"
+		i.Services = []inventory.Service{{Name: "db", State: "exited"}, {Name: "web", State: "running"}}
+	}), []string{"Partial", `<span class="state-reason">db is down</span>`, `title="Start the stopped services">Start</button>`, ">Restart<"}, []string{"Start stopped services"}},
+	{"a local app does not answer", runInst(nil, func(i *inventory.Instance) {
+		i.State = "partial"
+		i.Services = []inventory.Service{{Name: "host:web", Label: "web", Kind: "host", State: "running", Host: &inventory.HostInfo{Port: 3000, Listened: true}}}
+	}), []string{`data-action="restart" data-project="sf-acme-web-2ffa6841c75d" data-service="host:web" data-key="sf-acme-web-2ffa6841c75d/restart">Restart web</button>`, "web does not answer"}, []string{`data-action="up"`}},
+	{"Docker is silent", viewInst(inventory.Facts{}, func(i *inventory.Instance) {
+		i.State, i.WantRunning = "unknown", true
+		i.Services = []inventory.Service{
+			{Name: "db", State: "unknown", Endpoints: []inventory.Endpoint{{Scheme: "tcp", URL: "127.0.0.1:20001", Container: 5432, Known: true}}},
+			{Name: "mail", State: "optional"},
+			{Name: "host:web", Label: "web", Kind: "host", State: "exited", Meta: "exited 1 at 17:12", Host: &inventory.HostInfo{}},
+		}
+	}), []string{`data-collapsed="0"`, `<span class="chip-glyph" aria-hidden="true">?</span>Unknown`, `<span class="state-reason">Docker does not answer</span>`, "127.0.0.1:20001 (unknown)",
+		`data-action="service-start" data-project="sf-acme-web-2ffa6841c75d" data-service="host:web"`},
+		[]string{`data-action="up"`, `data-action="down"`, `data-service="db"><span class="menu-label">Start`, `data-service="mail"><span class="menu-label">Start`, `data-service="mail"><span class="menu-label">Restart`, "(stopped)"}},
+	{"Docker is silent and a run is in progress", viewInst(inventory.Facts{}, func(i *inventory.Instance) {
+		i.State, i.LastRun = "unknown", &inventory.LastRun{ID: 9, Command: "start-env", Outcome: "running"}
+	}), []string{`data-run-id="9" data-step="">View run</button>`}, []string{"disabled"}},
+	{"Docker is silent and the branch sleeps", viewInst(inventory.Facts{}, func(i *inventory.Instance) {
+		i.Sleeping, i.IdleMinutes, i.WakeURL = true, 30, "http://branch.localhost"
+		i.Services = []inventory.Service{{Name: "db", State: "stopped"}}
+	}), []string{"Sleeping", `data-key="sf-acme-web-2ffa6841c75d/wake" disabled title="Docker does not answer">Wake</button>`,
+		`data-key="sf-acme-web-2ffa6841c75d/menu/up" data-action="up" data-project="sf-acme-web-2ffa6841c75d" disabled title="Docker does not answer"`},
+		[]string{"href=", `data-action="service-start"`}},
+	{"checkout gone and Docker is silent", viewInst(inventory.Facts{}, func(i *inventory.Instance) { i.State = "missing-checkout" }),
+		[]string{`data-run="stackfork gc" disabled title="Docker does not answer">Clean up</button>`}, nil},
+	{"checkout gone", runInst(nil, func(i *inventory.Instance) { i.State = "missing-checkout" }),
+		[]string{"Checkout missing", "its folder is gone", `data-run="stackfork gc" title="stackfork gc">Clean up</button>`}, []string{`data-action="up"`}},
 	{"pinned", runInst(nil, func(i *inventory.Instance) {
 		i.State = "running"
 		i.Pinned = true
@@ -114,7 +168,8 @@ var runCardCases = []struct {
 		Retry: "stackfork --instance sf-acme-web-2ffa6841c75d host restart api", Tail: "Error: boom"}, nil),
 		[]string{`Env change failed at step <code class="mono">restart-api</code>`, `data-dismiss-run="14"`, ">Dismiss<"}, []string{"Start failed"}},
 	{"running", runInst(&inventory.LastRun{ID: 3, Command: "start-env", Trigger: "cli", Outcome: "running", Step: "seed", StepN: 3, StepTotal: 6, StartedAt: ago5()}, nil),
-		[]string{`title="step 3 of 6: seed"`, "Starting…"}, []string{">Stopped<", "callout"}},
+		[]string{`title="step 3 of 6: seed"`, "Starting…", `<span class="state-reason">step 3 of 6</span>`, `data-run-log data-project="sf-acme-web-2ffa6841c75d" data-run-id="3" data-step="">View run</button>`},
+		[]string{">Stopped<", "callout", `data-action="up"`, `data-action="down"`}},
 	{"failed start-env", runInst(&inventory.LastRun{ID: 4, Command: "start-env", Trigger: "dashboard", Outcome: "failed", FailedStep: "app", StartedAt: ago5(), EndedAt: ago5(),
 		Retry: "stackfork --root /src/acme-web/.worktrees/feature-login start-env", Tail: "line 1\nboom <b>"}, nil),
 		[]string{`class="callout callout-failed" data-run-outcome="failed"`, `Start failed at step <code class="mono">app</code>`, `data-repo-action="start"`,
@@ -145,6 +200,8 @@ var runCardCases = []struct {
 		Retry: "stackfork --instance sf-acme-web-2ffa6841c75d up", Tail: "boom"}, nil),
 		[]string{`class="callout callout-failed" data-run-outcome="failed"`, `Live run failed at step <code class="mono">migrate</code>`, `data-live-op="resume" data-repo="/src/acme-web" data-key="sf-acme-web-2ffa6841c75d/run/retry" title="Resume live mode">Resume<`},
 		[]string{">Retry<", `data-run="stackfork --instance`, `data-repo-action="start"`}},
+	{"failed resume", runInst(&inventory.LastRun{ID: 33, Command: "up", Trigger: "resume", Outcome: "failed", StartedAt: ago5(), EndedAt: ago5()}, nil),
+		[]string{">Resume failed</p>"}, []string{"Start failed"}},
 	{"live run succeeded", runInst(&inventory.LastRun{ID: 32, Command: "live", Trigger: "live", Outcome: "succeeded", StartedAt: ago5(), EndedAt: ago5().Add(41 * time.Second)}, nil),
 		[]string{"Last run", "live · succeeded · 41 s · 5 min ago"}, []string{"callout"}},
 	{"cleanup suggest", runInst(nil, func(i *inventory.Instance) {

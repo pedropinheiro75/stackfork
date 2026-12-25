@@ -122,6 +122,13 @@ func (p Plan) HostSteps() []Step {
 // IsHostExec reports whether the step is an exec step that runs on the host.
 func (s Step) IsHostExec() bool { return s.Kind == KindExec && s.On == OnHost }
 
+// Listens reports whether a host step gives its app a port to answer on. An
+// app without one may be a worker, which never listens.
+func (s Step) Listens() bool {
+	argv, _ := SplitArgv(s.Cmd)
+	return s.Port != 0 || len(s.PortEnv) > 0 || UsesSelfPort(argv)
+}
+
 // HostRunSteps returns the steps that run a command on the host, in order:
 // the host steps and the exec steps with on: host. Trust covers them.
 func (p Plan) HostRunSteps() []Step {
