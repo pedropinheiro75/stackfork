@@ -309,6 +309,10 @@ starts or closes, it can rebuild the host proxy's wake routes without asking
 Compose about manually stopped branches. It still checks Compose if the
 proxy has a direct app route or has yet to confirm its route table.
 Run `stackfork proxy reload` to discover apps started outside Stackfork.
+When the host proxy confirms a direct route to a manually stopped branch,
+Stackfork checks Docker again to see whether the app is running. The branch
+stays ineligible for automatic wake. If you stop the app outside Stackfork,
+reload the proxy again to remove the route and let Docker checks pause.
 
 While checks are deferred, the disk banner and Project page keep their
 last disk readings.

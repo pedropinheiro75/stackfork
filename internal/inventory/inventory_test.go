@@ -777,6 +777,86 @@ func TestSleepingHostInventorySkipsDaemon(t *testing.T) {
 	}
 }
 
+// A proxy reload can discover an external start without changing the
+// peer's saved intent. The route calls for a Docker check, even if the
+// peer has already stopped again by the time we collect.
+func TestSleepingHostDirectPeer(t *testing.T) {
+	installFakeDocker(t)
+	base, legacy := t.TempDir(), t.TempDir()
+	opts := Options{NewStateBase: base, LegacyStateBase: legacy}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := gitRepo(t, "main")
+	writeInstance(t, base, "sf-site", root, "main", []string{"web"}, nil)
+	site := filepath.Join(base, "sf-site")
+	state.SetWantRunning(site, true)
+	check((state.Idle{Minutes: 1, Containers: []string{"abc"}}).Save(site))
+	writeInstance(t, legacy, "idv-peer", gitRepo(t, "main"), "main", []string{"web"}, nil)
+	path := filepath.Join(legacy, "idv-peer", "manifest.json")
+	peer, err := state.ReadManifest(path)
+	check(err)
+	peer.Stopped = true
+	host := filepath.Join(base, "proxy")
+	check(os.MkdirAll(host, 0700))
+	lock, err := state.AcquireLock(filepath.Join(host, "host.lock"))
+	check(err)
+	defer lock.Release()
+	check(proxy.WritePort(base, 40123))
+	check(state.WritePrivate(filepath.Join(host, "host-ready"), "current"))
+
+	for _, tc := range []struct {
+		name, hostname, selected, generation, idleProject string
+		query, running                                    bool
+	}{
+		{"direct", "peer.localhost", "", "current", "", true, true},
+		{"custom", "web.localhost", "web.localhost", "current", "", true, true},
+		{"stale", "peer.localhost", "", "current", "", true, false},
+		{"pending reload", "peer.localhost", "", "next", "", false, false},
+		{"gateway", "peer.localhost", "", "current", "idv-peer", false, false},
+		{"other app", "other.localhost", "", "current", "", false, false},
+		{"sleeper", "sf-site.localhost", "", "current", "", false, false},
+		{"dashboard", "stackfork.localhost", "stackfork.localhost", "current", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			peer.Hostname = tc.selected
+			check(state.WritePrivate(path, peer))
+			route := proxy.Route{Hostname: tc.hostname, Target: "127.0.0.1:43123", IdleProject: tc.idleProject}
+			check(state.WritePrivate(filepath.Join(host, "host.json"), map[string]any{
+				"Port": 40123, "Generation": tc.generation, "Routes": []proxy.Route{route},
+			}))
+			t.Setenv("DOCKER_FAKE_PS", "")
+			if tc.running {
+				t.Setenv("DOCKER_FAKE_PS", psLine(t, "idv-peer", "web", "running", "", ""))
+			}
+			if AllSleeping(opts) == tc.query {
+				t.Error("wrong deferral for watcher")
+			}
+			inv, err := Collect(opts)
+			check(err)
+			if inv.Docker.Deferred == tc.query || inv.Docker.Reachable != tc.query {
+				t.Fatalf("wrong inventory deferral: %+v", inv.Docker)
+			}
+			for _, inst := range inv.Instances {
+				if inst.Project == "idv-peer" {
+					want := StateStopped
+					if tc.running {
+						want = StateRunning
+					}
+					if inst.State != want || inst.WantRunning || inst.WakeURL != "" {
+						t.Fatalf("unexpected peer state %q, want running %t, wake URL %q", inst.State, inst.WantRunning, inst.WakeURL)
+					}
+					return
+				}
+			}
+			t.Fatal("peer missing")
+		})
+	}
+}
+
 func TestWakeURLMatchesReload(t *testing.T) {
 	installFakeDocker(t)
 	base, legacy := t.TempDir(), t.TempDir()

@@ -342,7 +342,8 @@ func Collect(opts Options) (Inventory, error) {
 	}
 
 	snap := &psSnapshot{}
-	// Only read the host route table if a sleeper needs it, once per collection.
+	// Check wake routes after any Docker query. The host may have reloaded
+	// since AllSleeping checked for direct routes to stopped peers.
 	hostRoutes := sync.OnceValue(func() map[string]proxy.Route {
 		return proxy.AcknowledgedHostRoutes(opts.NewStateBase, inv.Proxy.Port)
 	})
