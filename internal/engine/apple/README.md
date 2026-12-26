@@ -74,8 +74,8 @@ again after binding. A changed input aborts the launch. No write is retried.
 - `foreground-renew` opens three successive read sessions with one
   foreground owner. After the explicit last read, it requires a clean
   stop before returning to Docker.
-- `foreground-checkpoint` lets the owner exit after three sessions.
-  The test verifies the checkpoint before and after a busy port
+- `foreground-checkpoint` runs the CLI handoff with `--read-url --checkpoint-after 3`.
+  The CLI verifies the checkpoint before and after a busy port
   prevents resume. Once the port is free, a new owner must read the
   original value on a fresh URL before the test returns to Docker.
 - `foreground-cancel` runs the same checks but cancels the checkpoint
@@ -628,17 +628,18 @@ an error. Only the running owner can renew a session.
 
 ### Keep a checkpoint for one later read
 
-On a new disposable handoff, use the standalone helper and add
-`-checkpoint-after 2` to `handoff -read-url`. This counts complete v2 sessions, starting with
-the first wake. Choose a count of at least two before starting. You
-cannot combine this option with `-recoverable`.
+On a new disposable handoff, add `--checkpoint-after 2` to
+`doctor --guest-handoff --read-url` before `ROOT`. This counts complete
+v2 sessions, starting with the first wake. Choose a count of at least two. The 165-second limit still applies.
+Do not combine this option with `--recoverable`. The standalone equivalent
+is `handoff -read-url -checkpoint-after 2`.
 
 1. Request v2 on `first` and again on `next-4` as above. Let each
    session go idle. Extra reads within a session do not count.
 2. After the second shutdown the command releases the port and exits.
    Require exit status zero and a final line of `checkpoint HEX`.
    Keep only the hex code in a private variable named `checkpoint`.
-   Treat it like the earlier recovery receipt. A normal finish,
+   Use it only with `doctor --guest-checkpoint`. A normal finish,
    interruption or timeout before this point gives no checkpoint.
 3. Leave the preparation and detached disk in place. Keep Docker down
    for this sample. With the original trial build, run the following
@@ -649,7 +650,7 @@ cannot combine this option with `-recoverable`.
 ```bash
 set -o pipefail
 printf '%s\n' "$checkpoint" |
-  "$bundle/stackfork-guest" resume -boot-inputs "$inputs" "$root" "$state" |
+  stackfork doctor --guest-checkpoint resume "$root" "$state" "$bundle" "$pin" "$inputs" |
   while IFS= read -r line; do
     case "$line" in
       http://127.0.0.1:*) curl -fsS --noproxy '*' "$line" || exit 1; echo ;;
@@ -675,7 +676,7 @@ preparation and private variables from the previous example.
 
 ```bash
 printf '%s\n' "$checkpoint" |
-  "$bundle/stackfork-guest" verify-checkpoint -boot-inputs "$inputs" "$root" "$state"
+  stackfork doctor --guest-checkpoint verify "$root" "$state" "$bundle" "$pin" "$inputs"
 ```
 
 Expect exit status zero and only `checkpoint verified` on stdout.
@@ -701,14 +702,14 @@ instead of `resume` in step 3.
 
 ```bash
 printf '%s\n' "$checkpoint" |
-  "$bundle/stackfork-guest" cancel-checkpoint -boot-inputs "$inputs" "$root" "$state"
+  stackfork doctor --guest-checkpoint cancel "$root" "$state" "$bundle" "$pin" "$inputs"
 ```
 
 Require exit status zero and only `stopped` on stdout. The command
 requires the same receipt, checkout, boot files and detached disk as
 `resume`. It saves a stop for that generation and removes the verifier.
 It leaves the disk intact and never binds the port, starts a VM or
-calls Docker. Both commands now refuse the receipt. Return to Docker
+calls Docker. Verify, resume and cancel now refuse the receipt. Return to Docker
 manually using its original volume.
 
 If the command fails, the stop may already be saved even if the verifier
