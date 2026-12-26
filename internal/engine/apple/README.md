@@ -40,10 +40,9 @@ The loader checks both and discards the staged files. A separate supervisor
 boots this program in the VM test and in the local
 [create-status trial](#store-one-build-status-record). The normal CLI can
 [prepare and check a checkout](#prepare-a-build-status-checkout) for it.
-One explicit option can
-[store a record](#store-a-record-with-the-normal-cli) through the helper.
-Only the helper itself can
-[read that record again](#read-a-stored-build-status-record).
+Two explicit options run the helper. One can
+[store a record](#store-a-record-with-the-normal-cli) and the other can
+[read it again](#read-a-record-with-the-normal-cli).
 
 On Apple silicon with Go 1.26.10, run these checks from the repository
 root. They need no kernel, disk image or Docker daemon.
@@ -246,7 +245,8 @@ go test -race -tags enginevm -count=1 -run '^TestStatusCreate(Refusals|Identity|
 This experimental trial confirms a stored record after the writer has
 exited. It boots a new private VM on a copy of the disk. Use it only with
 a disposable preparation on Apple silicon. Only the helper from the
-`--status` build has this command.
+`--status` build does this work. The normal CLI can
+[run that helper for you](#read-a-record-with-the-normal-cli).
 
 You need a preparation with a finished `create-status` attempt, its
 unchanged checkout, and the same record. Trust the local build, the kernel
@@ -271,11 +271,21 @@ and returned it. It does not show that a build ran or that the result is
 true. The digests in `stored.json` find damage and mixed files. They do not
 prove who wrote them.
 
-Every failure prints `status record not verified` with exit status 1. This
-covers a wrong record, a changed checkout, unfinished or changed files, a
-running writer or reader, and a failed or interrupted boot. It does not
-mean that the record is gone. The helper never retries or repairs anything.
-Correct the cause and run the command again.
+A failed verification prints `status record not verified` and exits with
+status 1. This covers a wrong record, a changed checkout, unfinished or
+changed files, a running writer or reader, and a failed or interrupted boot.
+It does not mean that the record is gone. The helper never retries or
+repairs anything. Correct the cause and run the command again.
+
+Two other failures are not failed verifications.
+
+- A wrong command line, such as one without `-boot-inputs`, prints a usage
+  line with exit status 2. The helper read no input and no files.
+- The helper can verify the record and then fail to print the result. It
+  prints `status record verified, but the result was not printed` with exit
+  status 1. If standard output is a closed pipe, SIGPIPE ends it without a
+  message. A signal can also end it while it waits to print. Run the command
+  again with a working output.
 
 Before the boot the helper takes the lock on `guest-status` and holds it
 until the end. It accepts only this state:
@@ -314,8 +324,8 @@ VM. The other cases use a stand-in for the launcher and start no VM.
 go test -race -tags enginevm -count=1 -run '^TestStatusRead' ./internal/engine/apple
 ```
 
-This trial has no normal CLI option yet. It does not cover restoring the
-disk, wake on demand or traffic. Docker stays the default.
+This trial does not cover restoring the disk, wake on demand or traffic.
+Docker stays the default.
 
 ### Store a record with the normal CLI
 
@@ -381,14 +391,69 @@ launcher have exited before you remove it.
 
 The CLI never retries, removes a claim or starts this trial from another
 command. `stackfork up` still uses Docker. To check the record later, use
-the helper's [read command](#read-a-stored-build-status-record).
+the [read option](#read-a-record-with-the-normal-cli).
 
-These tests use stand-ins for the helper and start no VM.
+These tests use stand-ins for the helper and start no VM. They also cover
+the read option.
 
 ```sh
 go test -race -count=1 -run '^TestStatusCommand' ./internal/engine/apple
-go test -race -count=1 -run '^TestGuestStatusCreate' ./internal/cli
+go test -race -count=1 -run '^TestGuestStatus(Create|Read)' ./internal/cli
 ```
+
+### Read a record with the normal CLI
+
+An ordinary Stackfork build on Apple silicon can also run the
+[read trial](#read-a-stored-build-status-record). Use it after the writer has
+exited. The same requirements apply. You also need the helper digest from
+[the steps above](#store-a-record-with-the-normal-cli). Record it when you
+build the bundle, never at the time of the read.
+
+1. Set `record` to the 32 characters that you stored.
+2. Send exactly 32 bytes and EOF within five seconds. Use absolute
+   physical paths, in this order and with no other flags.
+
+   ```sh
+   printf '%s' "$record" |
+     stackfork doctor --guest-status-read "$root" "$state" "$status" "$pin" "$inputs"
+   ```
+
+3. Expect exit status zero and only `status record verified`.
+4. Run it again if you want. Each run boots a new VM on a new copy of the
+   disk.
+
+The CLI checks the input and the preparation, and stages and starts the
+helper, in the same way as for a new record. The helper gets the record only
+on standard input. Success needs exit status zero and exactly the expected
+line. The result means the same as for the direct command. It does not show
+that a build ran or that the result is true.
+
+On failure the exit status is 1. The CLI never repeats the helper's output,
+the record or a path.
+
+- `guest status record not verified`: the CLI has no confirmation. The cause
+  can be the input, a changed checkout or bundle, a preparation without a
+  finished attempt, a helper without this command, or an interrupt. It does
+  not mean that the record is gone. Correct the cause and run it again.
+- `guest status record verified, but the result was not printed`: standard
+  output was closed.
+- `guest status record verified, but the private helper copy was not removed`:
+  remove the copy yourself.
+
+A wrong command line also gives exit status 1. The message is the usage line
+or `invalid guest trial SHA-256`. A signal that arrives while the CLI prints
+can end it without a message.
+
+The read never writes to the preparation. An unused preparation stays unused
+and can still take its one record. The saved port can be busy.
+
+The time limits match the store option. The CLI interrupts the helper after
+70 seconds or on a signal, and kills it eight seconds later. After a forced
+kill of the CLI or the helper, look for `/private/tmp/sf-status-*` and
+`/private/tmp/sf-read-PID-*`. Check that the helper and the launcher have
+exited before you remove them.
+
+No other command starts this read, and Stackfork never does it on its own.
 
 ## Live Docker handoff
 

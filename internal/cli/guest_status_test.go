@@ -31,15 +31,18 @@ const (
 	guestStatusPrepare = "--guest-status-prepare"
 	guestStatusCheck   = "--guest-status-check"
 	guestStatusCreate  = "--guest-status-create"
+	guestStatusRead    = "--guest-status-read"
 
 	guestStatusCannotPrepare = "stackfork: cannot prepare the guest status trial\n"
 	guestStatusMismatch      = "stackfork: checkout does not match the prepared guest status trial\n"
 	guestAPIMismatch         = "stackfork: checkout does not match the prepared guest API trial\n"
 
-	guestStatusRecord  = "01020f1e2d3c4b5a0001117100000000" // synthetic
-	guestStatusStored  = "status record stored and read back\n"
-	guestStatusRefused = "stackfork: guest status create refused, this call started no attempt\n"
-	guestStatusUnknown = "stackfork: guest status create has an unknown outcome, do not retry this preparation\n"
+	guestStatusRecord     = "01020f1e2d3c4b5a0001117100000000" // synthetic
+	guestStatusStored     = "status record stored and read back\n"
+	guestStatusRefused    = "stackfork: guest status create refused, this call started no attempt\n"
+	guestStatusUnknown    = "stackfork: guest status create has an unknown outcome, do not retry this preparation\n"
+	guestStatusVerified   = "status record verified\n"
+	guestStatusUnverified = "stackfork: guest status record not verified\n"
 
 	guestStatusProcess = "STACKFORK_TEST_GUEST_STATUS"
 )
@@ -614,8 +617,31 @@ func TestGuestStatusCrossWorkload(t *testing.T) {
 	}
 }
 
-// A malformed call must not read the record or reach the ordinary doctor.
 func TestGuestStatusCreateArguments(t *testing.T) {
+	checkGuestStatusArguments(t, guestStatusCreate, guestStatusRefused)
+}
+
+func TestGuestStatusReadArguments(t *testing.T) {
+	checkGuestStatusArguments(t, guestStatusRead, guestStatusUnverified)
+
+	// Create keeps its own usage error beside a read, in either order.
+	const usage = "stackfork: usage: stackfork doctor --guest-status-create ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"doctor", guestStatusCreate, dir, dir, dir, strings.Repeat("a", 64), dir, guestStatusRead},
+		{"doctor", guestStatusRead, dir, dir, dir, strings.Repeat("a", 64), dir, guestStatusCreate},
+		{"doctor", guestStatusRead, guestStatusCreate + "=" + dir},
+	} {
+		if out, stderr, code := runCLI(t, args...); code != 1 || out != "" || stderr != usage {
+			t.Errorf("combined options %v: %d %q %q", args, code, out, stderr)
+		}
+	}
+}
+
+// A malformed call must not read the record or reach the ordinary doctor.
+// A valid call without a preparation must end with the given refusal.
+func checkGuestStatusArguments(t *testing.T, option, refusal string) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", "")
@@ -634,7 +660,7 @@ func TestGuestStatusCreateArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	valid := []string{"doctor", guestStatusCreate, dir, dir, dir, strings.Repeat("a", 64), dir}
+	valid := []string{"doctor", option, dir, dir, dir, strings.Repeat("a", 64), dir}
 	with := func(i int, value string) []string {
 		args := slices.Clone(valid)
 		args[i] = value
@@ -648,16 +674,16 @@ func TestGuestStatusCreateArguments(t *testing.T) {
 			t.Errorf("unexpected result for %v: %d %q %q", args, code, out, stderr)
 		}
 	}
-	const usage = "stackfork: usage: stackfork doctor --guest-status-create ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	usage := "stackfork: usage: stackfork doctor " + option + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 	for _, args := range [][]string{
 		valid[:2], valid[:6],
-		extra(dir), extra("--free-space"), extra("--verbose"), extra(guestStatusCreate),
+		extra(dir), extra("--free-space"), extra("--verbose"), extra(option),
 		extra("--secret", guestStatusRecord),
 		append([]string{"--root", dir}, valid...),
 		append([]string{"--state-dir", dir}, valid...),
 		slices.Insert(slices.Clone(valid), 1, "--free-space"),
-		{"doctor", dir, dir, dir, valid[5], dir, guestStatusCreate},
-		with(1, guestStatusCreate+"="+dir),
+		{"doctor", dir, dir, dir, valid[5], dir, option},
+		with(1, option+"="+dir),
 		with(2, "."), with(3, "."), with(4, "."), with(6, "."),
 		with(5, "aa"), with(5, valid[5]+"aa"),
 	} {
@@ -671,7 +697,7 @@ func TestGuestStatusCreateArguments(t *testing.T) {
 		"--guest-recoverable", "--guest-recover", "--guest-handoff", "--guest-checkpoint",
 		guestStatusPrepare, guestStatusCheck,
 	} {
-		for _, args := range [][]string{extra(other), {"doctor", other, dir, guestStatusCreate}} {
+		for _, args := range [][]string{extra(other), {"doctor", other, dir, option}} {
 			out, stderr, code := runCLI(t, args...)
 			if code != 1 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor "+other+" ") {
 				t.Errorf("combined options %v: %d %q %q", args, code, out, stderr)
@@ -687,7 +713,7 @@ func TestGuestStatusCreateArguments(t *testing.T) {
 		t.Errorf("a refusal read the record: %q %v", left, err)
 	}
 	if supported {
-		refuse(guestStatusRefused, valid...)
+		refuse(refusal, valid...)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("refusal wrote files: %v %v", entries, err)
@@ -730,6 +756,21 @@ func main() {
 	case "padded":
 		os.Stdout.WriteString("status record stored and read back\n" + string(input))
 		return
+	case "verified":
+		os.Stdout.WriteString("status record verified\n")
+		return
+	case "padded read":
+		os.Stdout.WriteString("status record verified\n" + string(input))
+		return
+	case "kept copy":
+		os.Chmod(dir, 0500)
+		os.Stdout.WriteString("status record verified\n")
+		return
+	case "unverified":
+		os.Stderr.WriteString("status record not verified\n")
+	case "older":
+		os.Stderr.WriteString("usage: stackfork-guest check-status-inputs [-boot-inputs DIR]\n")
+		os.Exit(2)
 	case "refused":
 		os.Stderr.WriteString("guest status create refused\n")
 	case "interrupted":
@@ -790,153 +831,341 @@ func guestStatusBundle(t *testing.T) (bundle, pin string) {
 	return bundle, fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-// Run the CLI as a process, with its real standard streams and signals.
-func TestGuestStatusCreate(t *testing.T) {
-	bundle, pin := guestStatusBundle(t)
-	root, home := guestStatusCheckout(t)
-	base := prepareGuestState(t, guestStatusPrepare, root)
-	inputs, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
+// guestStatusTrial runs one option of the CLI as a process, with its real
+// standard streams and signals. The stand-in replaces the pinned helper.
+type guestStatusTrial struct {
+	option, helper     string // the CLI option and the helper command behind it
+	root, home, base   string
+	bundle, pin        string
+	inputs, seen, tree string
+}
+
+func newGuestStatusTrial(t *testing.T, option, helper string) *guestStatusTrial {
+	t.Helper()
+	s := &guestStatusTrial{option: option, helper: helper}
+	s.bundle, s.pin = guestStatusBundle(t)
+	s.root, s.home = guestStatusCheckout(t)
+	s.base = prepareGuestState(t, guestStatusPrepare, s.root)
+	var err error
+	if s.inputs, err = filepath.EvalSymlinks(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	seen, program := filepath.Join(inputs, "seen"), filepath.Join(bundle, "status")
-	before := guestTree(t, root, base, home)
-	command := func(pin, input string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
-		var stdout, stderr bytes.Buffer
-		cmd := exec.Command(os.Args[0], "doctor", guestStatusCreate, root, base, bundle, pin, inputs)
-		cmd.Env = append(os.Environ(), guestStatusProcess+"=1", "STACKFORK_TEST_CANARY=private")
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &stdout, &stderr
-		return cmd, &stdout, &stderr
+	s.seen = filepath.Join(s.inputs, "seen")
+	s.tree = guestTree(t, s.root, s.base, s.home)
+	return s
+}
+
+// answer selects what the stand-in does.
+func (s *guestStatusTrial) answer(t *testing.T, outcome string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(s.bundle, "status"), []byte(outcome), 0700); err != nil {
+		t.Fatal(err)
 	}
-	// checkCall reads what the helper saw, if it started at all.
-	checkCall := func(t *testing.T, started bool) {
-		t.Helper()
-		if guestTree(t, root, base, home) != before {
-			t.Error("the CLI changed the checkout, state or home")
+}
+
+func (s *guestStatusTrial) command(pin, input string) (cmd *exec.Cmd, stdout, stderr *bytes.Buffer) {
+	stdout, stderr = new(bytes.Buffer), new(bytes.Buffer)
+	cmd = exec.Command(os.Args[0], "doctor", s.option, s.root, s.base, s.bundle, pin, s.inputs)
+	cmd.Env = append(os.Environ(), guestStatusProcess+"=1", "STACKFORK_TEST_CANARY=private")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), stdout, stderr
+	return cmd, stdout, stderr
+}
+
+// run requires the exact output of one call. An error text means exit 1.
+func (s *guestStatusTrial) run(t *testing.T, pin, input, wantOut, wantErr string) {
+	t.Helper()
+	cmd, stdout, stderr := s.command(pin, input)
+	err := cmd.Run()
+	code := 1
+	if wantErr == "" {
+		code = 0
+	}
+	if cmd.ProcessState.ExitCode() != code || stdout.String() != wantOut || stderr.String() != wantErr {
+		t.Errorf("unexpected result: %v %q %q", err, stdout, stderr)
+	}
+}
+
+// checkCall reads what the helper saw, if it started at all.
+func (s *guestStatusTrial) checkCall(t *testing.T, started bool) {
+	t.Helper()
+	if !started {
+		s.checkTree(t)
+		if _, err := os.Lstat(s.seen); !os.IsNotExist(err) {
+			t.Error("started the helper", err)
 		}
-		data, err := os.ReadFile(seen)
-		if !started {
-			if !os.IsNotExist(err) {
-				t.Error("started the helper", err)
-			}
-			return
-		}
-		var call struct {
-			Args, Env        []string
-			Input, Dir, Mode string
-		}
-		if err != nil || json.Unmarshal(data, &call) != nil {
-			t.Fatal("the helper did not start", err)
-		}
-		if err := os.Remove(seen); err != nil {
-			t.Fatal(err)
-		}
-		if want := []string{"create-status", "-boot-inputs", inputs, root, base}; !slices.Equal(call.Args, want) || call.Input != guestStatusRecord {
-			t.Errorf("helper input: %q %q", call.Args, call.Input)
-		}
-		if len(call.Env) != 0 {
-			t.Errorf("helper inherited %d variables", len(call.Env))
-		}
-		if filepath.Dir(call.Dir) != "/private/tmp" || !strings.HasPrefix(filepath.Base(call.Dir), "sf-status-") || call.Mode != "drwx------" {
-			t.Errorf("helper ran in %s with mode %s", call.Dir, call.Mode)
-		}
-		if _, err := os.Lstat(call.Dir); !os.IsNotExist(err) {
+		return
+	}
+	if dir := s.checkStarted(t); dir != "" {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
 			t.Error("kept the private copy", err)
 		}
 	}
+}
+
+func (s *guestStatusTrial) checkTree(t *testing.T) {
+	t.Helper()
+	if guestTree(t, s.root, s.base, s.home) != s.tree {
+		t.Error("the CLI changed the checkout, state or home")
+	}
+}
+
+// checkStarted requires one call of the helper and returns the private
+// directory that it ran in.
+func (s *guestStatusTrial) checkStarted(t *testing.T) string {
+	t.Helper()
+	s.checkTree(t)
+	var call struct {
+		Args, Env        []string
+		Input, Dir, Mode string
+	}
+	data, err := os.ReadFile(s.seen)
+	if err != nil || json.Unmarshal(data, &call) != nil {
+		t.Fatal("the helper did not start", err)
+	}
+	if err := os.Remove(s.seen); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{s.helper, "-boot-inputs", s.inputs, s.root, s.base}; !slices.Equal(call.Args, want) || call.Input != guestStatusRecord {
+		t.Errorf("helper input: %q %q", call.Args, call.Input)
+	}
+	if len(call.Env) != 0 {
+		t.Errorf("helper inherited %d variables", len(call.Env))
+	}
+	if filepath.Dir(call.Dir) != "/private/tmp" || !strings.HasPrefix(filepath.Base(call.Dir), "sf-status-") || call.Mode != "drwx------" {
+		t.Errorf("helper ran in %s with mode %s", call.Dir, call.Mode)
+		return ""
+	}
+	return call.Dir
+}
+
+// closedOutput runs a successful helper without a reader for the result.
+func (s *guestStatusTrial) closedOutput(t *testing.T, outcome, want string) {
+	t.Helper()
+	s.answer(t, outcome)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close() // no reader is left before the process starts
+	cmd, _, stderr := s.command(s.pin, guestStatusRecord)
+	cmd.Stdout = w
+	err = cmd.Run()
+	w.Close()
+	if cmd.ProcessState.ExitCode() != 1 || stderr.String() != want {
+		t.Errorf("unexpected result: %v %q", err, stderr)
+	}
+	s.checkCall(t, true)
+}
+
+// terminated stops the CLI while its helper works.
+func (s *guestStatusTrial) terminated(t *testing.T, want string) {
+	t.Helper()
+	s.answer(t, "interrupted")
+	cmd, stdout, stderr := s.command(s.pin, guestStatusRecord)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for {
+		if _, err := os.Lstat(s.seen); err == nil {
+			break
+		}
+		if time.Since(start) > 20*time.Second {
+			cmd.Process.Kill()
+			t.Fatalf("the helper did not start: %v %q", cmd.Wait(), stderr)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	start = time.Now()
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Error(err)
+	}
+	err := cmd.Wait()
+	if cmd.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || stderr.String() != want {
+		t.Errorf("unexpected result: %v %q %q", err, stdout, stderr)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Error("the helper never got the interrupt", elapsed)
+	}
+	s.checkCall(t, true)
+}
+
+// refuseAPIBundle ends a trial. An API build has another program beside
+// its helper.
+func (s *guestStatusTrial) refuseAPIBundle(t *testing.T, want string) {
+	t.Helper()
+	if err := os.Rename(filepath.Join(s.bundle, "status"), filepath.Join(s.bundle, "api")); err != nil {
+		t.Fatal(err)
+	}
+	s.run(t, s.pin, guestStatusRecord, "", want)
+	s.checkCall(t, false)
+	acceptGuestStatus(t, s.root, s.base, readGuestPort(t, s.root, s.base))
+}
+
+func TestGuestStatusCreate(t *testing.T) {
+	s := newGuestStatusTrial(t, guestStatusCreate, "create-status")
+	for _, tc := range []struct {
+		name, outcome, pin, input string
+		out, stderr               string
+		started                   bool
+	}{
+		{"stored", "stored", s.pin, guestStatusRecord, guestStatusStored, "", true},
+		{"padded", "padded", s.pin, guestStatusRecord, "", guestStatusUnknown, true},
+		{"refused", "refused", s.pin, guestStatusRecord, "", guestStatusRefused, true},
+		{"other error", "other", s.pin, guestStatusRecord, "", guestStatusUnknown, true},
+		{"read answer", "verified", s.pin, guestStatusRecord, "", guestStatusUnknown, true},
+		{"read refusal", "unverified", s.pin, guestStatusRecord, "", guestStatusUnknown, true},
+		{"empty input", "stored", s.pin, "", "", guestStatusRefused, false},
+		{"extra newline", "stored", s.pin, guestStatusRecord + "\n", "", guestStatusRefused, false},
+		{"wrong digest", "stored", strings.Repeat("0", 64), guestStatusRecord, "", guestStatusRefused, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.answer(t, tc.outcome)
+			s.run(t, tc.pin, tc.input, tc.out, tc.stderr)
+			s.checkCall(t, tc.started)
+		})
+	}
+	t.Run("closed output", func(t *testing.T) {
+		s.closedOutput(t, "stored", "stackfork: guest status record stored, but the result was not printed\n")
+	})
+	t.Run("terminated", func(t *testing.T) { s.terminated(t, guestStatusUnknown) })
+	s.refuseAPIBundle(t, guestStatusRefused)
+}
+
+// Every failed read has the same message. It repeats nothing from the
+// helper and gives no advice about the preparation.
+func TestGuestStatusRead(t *testing.T) {
+	s := newGuestStatusTrial(t, guestStatusRead, "read-status")
+
+	// A read does not need the saved port, so keep it busy throughout.
+	held, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", readGuestPort(t, s.root, s.base)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
 
 	for _, tc := range []struct {
 		name, outcome, pin, input string
 		out, stderr               string
 		started                   bool
 	}{
-		{"stored", "stored", pin, guestStatusRecord, guestStatusStored, "", true},
-		{"padded", "padded", pin, guestStatusRecord, "", guestStatusUnknown, true},
-		{"refused", "refused", pin, guestStatusRecord, "", guestStatusRefused, true},
-		{"other error", "other", pin, guestStatusRecord, "", guestStatusUnknown, true},
-		{"empty input", "stored", pin, "", "", guestStatusRefused, false},
-		{"extra newline", "stored", pin, guestStatusRecord + "\n", "", guestStatusRefused, false},
-		{"wrong digest", "stored", strings.Repeat("0", 64), guestStatusRecord, "", guestStatusRefused, false},
+		{"verified", "verified", s.pin, guestStatusRecord, guestStatusVerified, "", true},
+		{"repeated", "verified", s.pin, guestStatusRecord, guestStatusVerified, "", true},
+		{"padded", "padded read", s.pin, guestStatusRecord, "", guestStatusUnverified, true},
+		{"not verified", "unverified", s.pin, guestStatusRecord, "", guestStatusUnverified, true},
+		{"other error", "other", s.pin, guestStatusRecord, "", guestStatusUnverified, true},
+		{"older helper", "older", s.pin, guestStatusRecord, "", guestStatusUnverified, true},
+		{"create answer", "stored", s.pin, guestStatusRecord, "", guestStatusUnverified, true},
+		{"create refusal", "refused", s.pin, guestStatusRecord, "", guestStatusUnverified, true},
+		{"empty input", "verified", s.pin, "", "", guestStatusUnverified, false},
+		{"extra newline", "verified", s.pin, guestStatusRecord + "\n", "", guestStatusUnverified, false},
+		{"wrong digest", "verified", strings.Repeat("0", 64), guestStatusRecord, "", guestStatusUnverified, false},
+		{"after a refusal", "verified", s.pin, guestStatusRecord, guestStatusVerified, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := os.WriteFile(program, []byte(tc.outcome), 0700); err != nil {
+			s.answer(t, tc.outcome)
+			s.run(t, tc.pin, tc.input, tc.out, tc.stderr)
+			s.checkCall(t, tc.started)
+		})
+	}
+
+	// Correct the file and the same preparation can be read again.
+	project, err := identity.ProjectName(s.root, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"changed checkout": filepath.Join(s.root, "compose.yaml"),
+		"damaged manifest": filepath.Join(s.base, project, "manifest.json"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.answer(t, "verified")
+			original, err := os.ReadFile(path)
+			if err != nil {
 				t.Fatal(err)
 			}
-			cmd, stdout, stderr := command(tc.pin, tc.input)
-			err := cmd.Run()
-			code := 1
-			if tc.stderr == "" {
-				code = 0
-			}
-			if cmd.ProcessState.ExitCode() != code || stdout.String() != tc.out || stderr.String() != tc.stderr {
-				t.Errorf("unexpected result: %v %q %q", err, stdout, stderr)
-			}
-			checkCall(t, tc.started)
+			writeGuestFile(t, path, append(bytes.Clone(original), '\n'))
+			s.tree = guestTree(t, s.root, s.base, s.home)
+			s.run(t, s.pin, guestStatusRecord, "", guestStatusUnverified)
+			s.checkCall(t, false)
+
+			writeGuestFile(t, path, original)
+			s.tree = guestTree(t, s.root, s.base, s.home)
+			s.run(t, s.pin, guestStatusRecord, guestStatusVerified, "")
+			s.checkCall(t, true)
 		})
 	}
 
 	t.Run("closed output", func(t *testing.T) {
-		if err := os.WriteFile(program, []byte("stored"), 0700); err != nil {
+		s.closedOutput(t, "verified", "stackfork: guest status record verified, but the result was not printed\n")
+	})
+
+	t.Run("kept copy", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		s.answer(t, "kept copy")
+		s.run(t, s.pin, guestStatusRecord, "", "stackfork: guest status record verified, but the private helper copy was not removed\n")
+		dir := s.checkStarted(t)
+		if dir == "" {
+			return
+		}
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal("the message needs a copy that is still there", err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)
 		}
+	})
+
+	t.Run("terminated", func(t *testing.T) { s.terminated(t, guestStatusUnverified) })
+
+	t.Run("interrupted input", func(t *testing.T) {
+		s.answer(t, "verified")
 		r, w, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Close() // no reader is left before the process starts
-		cmd, _, stderr := command(pin, guestStatusRecord)
-		cmd.Stdout = w
-		err = cmd.Run()
-		w.Close()
-		if cmd.ProcessState.ExitCode() != 1 || stderr.String() != "stackfork: guest status record stored, but the result was not printed\n" {
-			t.Errorf("unexpected result: %v %q", err, stderr)
-		}
-		checkCall(t, true)
-	})
-
-	t.Run("terminated", func(t *testing.T) {
-		if err := os.WriteFile(program, []byte("interrupted"), 0700); err != nil {
+		defer r.Close()
+		defer w.Close() // the record never gets its EOF
+		if _, err := w.WriteString(guestStatusRecord); err != nil {
 			t.Fatal(err)
 		}
-		cmd, stdout, stderr := command(pin, guestStatusRecord)
+		cmd, stdout, stderr := s.command(s.pin, "")
+		cmd.Stdin = r
+		// The CLI inherits an ignored interrupt from this shell until it
+		// starts to catch it, so an early one cannot end it. Repeat the
+		// interrupt until the CLI exits.
+		ready := filepath.Join(s.inputs, "ready")
+		cmd.Args = append([]string{"/bin/sh", "-c", `trap '' INT; : >"$0"; exec "$@"`, ready, cmd.Path}, cmd.Args[1:]...)
+		cmd.Path = "/bin/sh"
+		start := time.Now()
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		start := time.Now()
-		for {
-			if _, err := os.Lstat(seen); err == nil {
-				break
+		exit := make(chan error, 1)
+		go func() { exit <- cmd.Wait() }()
+		for running := true; running; {
+			select {
+			case err = <-exit:
+				running = false
+			case <-time.After(10 * time.Millisecond):
+				if _, err := os.Lstat(ready); err == nil {
+					cmd.Process.Signal(os.Interrupt)
+				}
 			}
-			if time.Since(start) > 20*time.Second {
-				cmd.Process.Kill()
-				t.Fatalf("the helper did not start: %v %q", cmd.Wait(), stderr)
-			}
-			time.Sleep(5 * time.Millisecond)
 		}
-		start = time.Now()
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Error(err)
-		}
-		err := cmd.Wait()
-		if cmd.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || stderr.String() != guestStatusUnknown {
+		if cmd.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || stderr.String() != guestStatusUnverified {
 			t.Errorf("unexpected result: %v %q %q", err, stdout, stderr)
 		}
-		if elapsed := time.Since(start); elapsed > 5*time.Second {
-			t.Error("the helper never got the interrupt", elapsed)
+		// Without the interrupt the input limit takes five seconds.
+		if elapsed := time.Since(start); elapsed >= 5*time.Second {
+			t.Error("the interrupt did not end the input", elapsed)
 		}
-		checkCall(t, true)
+		s.checkCall(t, false)
 	})
 
-	// An API build has another program beside its helper.
-	if err := os.Rename(program, filepath.Join(bundle, "api")); err != nil {
-		t.Fatal(err)
-	}
-	cmd, stdout, stderr := command(pin, guestStatusRecord)
-	if err := cmd.Run(); err == nil || stdout.Len() != 0 || stderr.String() != guestStatusRefused {
-		t.Errorf("API bundle: %v %q %q", err, stdout, stderr)
-	}
-	checkCall(t, false)
-	acceptGuestStatus(t, root, base, readGuestPort(t, root, base))
+	s.refuseAPIBundle(t, guestStatusUnverified)
 }
 
 func readGuestPort(t *testing.T, root, base string) int {

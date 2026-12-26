@@ -89,6 +89,26 @@ func createGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte
 	return 0, nil
 }
 
+// readGuestStatus prints only fixed text, like createGuestStatus. A read
+// leaves the preparation as it was, so one message covers every failure
+// before the record is verified.
+func readGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string) (int, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
+	err := apple.RunStatusRead(ctx, root, base, bundle, pin, inputs, os.Stdin)
+	stop() // before printing, as in createGuestStatus
+	switch {
+	case errors.Is(err, apple.ErrStatusCleanup):
+		return 1, errors.New("guest status record verified, but the private helper copy was not removed")
+	case err != nil:
+		return 1, errors.New("guest status record not verified")
+	}
+	defer catchClosedOutput()()
+	if _, err := fmt.Fprintln(stdout, "status record verified"); err != nil {
+		return 1, errors.New("guest status record verified, but the result was not printed")
+	}
+	return 0, nil
+}
+
 func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string, opts guestTrial) (int, error) {
 	var trial apple.GuestTrial
 	var failure string

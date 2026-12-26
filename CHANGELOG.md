@@ -89,6 +89,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-status-create` can store one build record from standard input in the experimental build status sample and read it back. It requires a trusted local build and its SHA-256 digest. Each preparation gets one attempt. Docker remains the default.
 
+- On Apple silicon, `stackfork doctor --guest-status-read` can verify that stored build record in a new VM after the writer exits. It uses the same trusted build and digest, works on a private copy of the disk and leaves the original as it was. You can repeat it.
+
 - On Apple silicon, `stackfork doctor --guest-idle` can save a sample value on a disposable disk and read it back after two automatic VM shutdowns and wakes. This requires a trusted local build of the experimental API trial. Docker remains the default.
 
 - On Apple silicon, `stackfork doctor --guest-recoverable` issues a single-use receipt at the second sleep of the experimental API. If the helper dies then, `doctor --guest-recover` can serve the saved value on a fresh URL.

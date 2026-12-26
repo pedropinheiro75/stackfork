@@ -26,9 +26,11 @@ const (
 	commandRecord = "01020f1e2d3c4b5a0001117100000000"
 
 	// Shell steps with the exact lines of the real helper.
-	commandStored  = `printf 'status record stored and read back\n'`
-	commandRefused = `printf 'guest status create refused\n' >&2`
-	commandFailed  = `printf 'guest status create failed, do not retry this preparation\n' >&2`
+	commandStored     = `printf 'status record stored and read back\n'`
+	commandRefused    = `printf 'guest status create refused\n' >&2`
+	commandFailed     = `printf 'guest status create failed, do not retry this preparation\n' >&2`
+	commandVerified   = `printf 'status record verified\n'`
+	commandUnverified = `printf 'status record not verified\n' >&2`
 )
 
 // commandTrial is one prepared checkout with a shell script in place of
@@ -40,7 +42,7 @@ type commandTrial struct {
 	project, seen, staged      string
 }
 
-func newCommandTrial(t *testing.T, script string) *commandTrial {
+func newCommandTrial(t *testing.T, op statusOperation, script string) *commandTrial {
 	t.Helper()
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -65,7 +67,7 @@ func newCommandTrial(t *testing.T, script string) *commandTrial {
 	if s.project, err = identity.ProjectName(s.root, "main"); err != nil {
 		t.Fatal(err)
 	}
-	s.statusCommand = statusCommand{limit: time.Minute, stop: 5 * time.Second, stage: func(_, dir string, _ [32]byte) error {
+	s.statusCommand = statusCommand{op: op, limit: time.Minute, stop: 5 * time.Second, stage: func(_, dir string, _ [32]byte) error {
 		s.staged = dir
 		// Append, so that a second call would show.
 		record := fmt.Sprintf("#!/bin/sh\nseen='%s'\nprintf '%%s\\n' \"$@\" >>\"$seen/args\"\n/bin/cat >>\"$seen/input\"\n", s.seen)
@@ -91,7 +93,7 @@ func (s *commandTrial) prepare(t *testing.T) string {
 	return base
 }
 
-func (s *commandTrial) create() error {
+func (s *commandTrial) call() error {
 	return s.run(s.ctx, s.root, s.base, s.bundle, [32]byte{}, s.inputs, commandRecord)
 }
 
@@ -108,7 +110,7 @@ func (s *commandTrial) afterStage(event func()) {
 // checkCall requires one helper call with the record only on stdin.
 func (s *commandTrial) checkCall(t *testing.T) {
 	t.Helper()
-	args := strings.Join([]string{"create-status", "-boot-inputs", s.inputs, s.root, s.base}, "\n") + "\n"
+	args := strings.Join([]string{s.op.command, "-boot-inputs", s.inputs, s.root, s.base}, "\n") + "\n"
 	for name, want := range map[string]string{"args": args, "input": commandRecord} {
 		if got, err := os.ReadFile(filepath.Join(s.seen, name)); err != nil || string(got) != want {
 			t.Errorf("helper %s: %q %v", name, got, err)
@@ -260,9 +262,9 @@ func TestStatusCommandRefusals(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newCommandTrial(t, commandStored)
+			s := newCommandTrial(t, statusCreate, commandStored)
 			tc.setup(t, s)
-			err := s.create()
+			err := s.call()
 			if !errors.Is(err, tc.want) || errors.Is(err, ErrStatusUnknown) || errors.Is(err, ErrStatusCleanup) {
 				t.Fatal("expected a refusal before the start", err)
 			}
@@ -272,6 +274,16 @@ func TestStatusCommandRefusals(t *testing.T) {
 			s.checkRemoved(t)
 		})
 	}
+}
+
+// checkTranscript runs one script and requires its exact outcome.
+func checkTranscript(t *testing.T, op statusOperation, script string, want error) {
+	t.Helper()
+	s := newCommandTrial(t, op, script)
+	if err := s.call(); err != want {
+		t.Errorf("got %v, want %v", err, want)
+	}
+	s.checkCall(t)
 }
 
 func TestStatusCommandTranscript(t *testing.T) {
@@ -298,14 +310,10 @@ func TestStatusCommandTranscript(t *testing.T) {
 		{"refused as usage", commandRefused + "; exit 2", ErrStatusUnknown},
 		{"refused with output", "printf x; " + commandRefused + "; exit 1", ErrStatusUnknown},
 		{"refused twice", commandRefused + "; " + commandRefused + "; exit 1", ErrStatusUnknown},
+		{"read answer", commandVerified, ErrStatusUnknown},
+		{"read refusal", commandUnverified + "; exit 1", ErrStatusUnknown},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newCommandTrial(t, tc.script)
-			if err := s.create(); err != tc.want {
-				t.Errorf("got %v, want %v", err, tc.want)
-			}
-			s.checkCall(t)
-		})
+		t.Run(tc.name, func(t *testing.T) { checkTranscript(t, statusCreate, tc.script, tc.want) })
 	}
 
 	// Keep draining after the bound, so the helper never sees a closed pipe.
@@ -320,18 +328,53 @@ func TestStatusCommandTranscript(t *testing.T) {
 	}
 }
 
+// Only the two lines of a read count for a read. The answers of a create or
+// of a helper without this command never do.
+func TestStatusCommandReadTranscript(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		want         error
+	}{
+		{"verified", commandVerified, nil},
+		{"not verified", commandUnverified + "; exit 1", errStatusRefused},
+		{"older helper", `printf 'usage: stackfork-guest check-status-inputs [-boot-inputs DIR]\n' >&2; exit 2`, ErrStatusUnknown},
+		{"silent", "exit 0", ErrStatusUnknown},
+		{"silent failure", "exit 1", ErrStatusUnknown},
+		{"verified with failure", commandVerified + "; exit 1", ErrStatusUnknown},
+		{"verified as usage", commandVerified + "; exit 2", ErrStatusUnknown},
+		{"verified then killed", commandVerified + "; kill -KILL $$", ErrStatusUnknown},
+		{"no newline", "printf 'status record verified'", ErrStatusUnknown},
+		{"repeated", commandVerified + "; " + commandVerified, ErrStatusUnknown},
+		{"record in output", commandVerified + `; /bin/cat "$seen/input"`, ErrStatusUnknown},
+		{"diagnostic", commandVerified + "; printf x >&2", ErrStatusUnknown},
+		{"wrong stream", commandVerified + " >&2", ErrStatusUnknown},
+		{"both answers", commandVerified + "; " + commandUnverified, ErrStatusUnknown},
+		{"not verified with success", commandUnverified, ErrStatusUnknown},
+		{"create answer", commandStored, ErrStatusUnknown},
+		{"create refusal", commandRefused + "; exit 1", ErrStatusUnknown},
+		{"create failure", commandFailed + "; exit 1", ErrStatusUnknown},
+		{"create and read answers", commandStored + "; " + commandVerified, ErrStatusUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkTranscript(t, statusRead, tc.script, tc.want) })
+	}
+}
+
 func TestStatusCommandInterrupted(t *testing.T) {
 	// The private copy must still exist while the helper stops.
 	const stopped = `; [ -x "$0" ] && : >"$seen/stopped"; `
 	for _, tc := range []struct {
-		name, trap string
-		want       error
+		name string
+		op   statusOperation
+		trap string
+		want error
 	}{
-		{"attempt", commandFailed + stopped + "exit 1", ErrStatusUnknown},
-		{"refused", commandRefused + stopped + "exit 1", errStatusRefused},
-		{"late success", commandStored + stopped + "exit 0", ErrStatusUnknown},
-		{"ignored", "", ErrStatusUnknown},
-		{"deadline", commandFailed + stopped + "exit 1", ErrStatusUnknown},
+		{"attempt", statusCreate, commandFailed + stopped + "exit 1", ErrStatusUnknown},
+		{"refused", statusCreate, commandRefused + stopped + "exit 1", errStatusRefused},
+		{"late success", statusCreate, commandStored + stopped + "exit 0", ErrStatusUnknown},
+		{"ignored", statusCreate, "", ErrStatusUnknown},
+		{"deadline", statusCreate, commandFailed + stopped + "exit 1", ErrStatusUnknown},
+		{"read", statusRead, commandUnverified + stopped + "exit 1", errStatusRefused},
+		{"late read", statusRead, commandVerified + stopped + "exit 0", ErrStatusUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The trap contains single quotes, so keep it in a function.
@@ -339,7 +382,7 @@ func TestStatusCommandInterrupted(t *testing.T) {
 			if tc.trap != "" {
 				trap = "finish() {\n" + tc.trap + "\n}\ntrap finish INT"
 			}
-			s := newCommandTrial(t, trap+"\necho $$ >\"$seen/ready\"\nwhile :; do /bin/sleep 0.05; done")
+			s := newCommandTrial(t, tc.op, trap+"\necho $$ >\"$seen/ready\"\nwhile :; do /bin/sleep 0.05; done")
 			// A shell cannot trap a signal that it inherited as ignored, for
 			// example from a background job. Catching it here resets it.
 			ctx, cancel := signal.NotifyContext(t.Context(), os.Interrupt)
@@ -364,7 +407,7 @@ func TestStatusCommandInterrupted(t *testing.T) {
 				}()
 			}
 			start := time.Now()
-			if err := s.create(); err != tc.want {
+			if err := s.call(); err != tc.want {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
 			if elapsed := time.Since(start); elapsed > 30*time.Second {
@@ -399,15 +442,19 @@ func TestStatusCommandCleanup(t *testing.T) {
 		t.Skip("root ignores directory permissions")
 	}
 	for _, tc := range []struct {
+		op     statusOperation
 		script string
 		want   error
 	}{
-		{commandStored, ErrStatusCleanup},
-		{commandRefused + "; exit 1", errStatusRefused},
-		{commandFailed + "; exit 1", ErrStatusUnknown},
+		{statusCreate, commandStored, ErrStatusCleanup},
+		{statusCreate, commandRefused + "; exit 1", errStatusRefused},
+		{statusCreate, commandFailed + "; exit 1", ErrStatusUnknown},
+		{statusRead, commandVerified, ErrStatusCleanup},
+		{statusRead, commandUnverified + "; exit 1", errStatusRefused},
+		{statusRead, "exit 1", ErrStatusUnknown},
 	} {
-		s := newCommandTrial(t, "/bin/chmod 0500 .\n"+tc.script)
-		err := s.create()
+		s := newCommandTrial(t, tc.op, "/bin/chmod 0500 .\n"+tc.script)
+		err := s.call()
 		if chmod := os.Chmod(s.staged, 0700); chmod != nil {
 			t.Fatal(chmod)
 		}
@@ -416,7 +463,7 @@ func TestStatusCommandCleanup(t *testing.T) {
 		}
 		for _, outcome := range []error{ErrStatusCleanup, errStatusRefused, ErrStatusUnknown} {
 			if errors.Is(err, outcome) != (outcome == tc.want) {
-				t.Errorf("got %v, want %v", err, tc.want)
+				t.Errorf("%s: got %v, want %v", tc.op.command, err, tc.want)
 			}
 		}
 	}
