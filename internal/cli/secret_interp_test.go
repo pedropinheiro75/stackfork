@@ -85,3 +85,43 @@ func TestUpNotesThatARunningServiceKeepsItsSecretValue(t *testing.T) {
 		t.Fatalf("%s %s", out, e)
 	}
 }
+
+// A start that gives a container values says when, and no more: a dashboard that read
+// them before cannot know that they are the ones (lifecycle.LogSecrets).
+func TestAStartSaysWhenItGaveSecrets(t *testing.T) {
+	t.Setenv("SF_TEST_START_GIVEN", "given-canary-value")
+	repo, base, _ := startSecretProject(t, "npm_token=env:SF_TEST_START_GIVEN")
+	run := func(args ...string) string {
+		t.Helper()
+		if _, e, code := runCLI(t, append([]string{"--root", repo, "--state-dir", base[1], "--legacy-state-dir", base[3]}, args...)...); code != 0 {
+			t.Fatalf("%v: %d %s", args, code, e)
+		}
+		found, _ := filepath.Glob(filepath.Join(base[1], "*", "secrets-given.json"))
+		if len(found) == 0 {
+			return ""
+		}
+		b, err := os.ReadFile(found[0])
+		if err != nil || strings.Contains(string(b), "canary") {
+			t.Fatalf("%s %v", b, err)
+		}
+		return string(b)
+	}
+	if got := run("run", "worker", "--", "true"); got != "" {
+		t.Errorf("a container of its own has no log to come back to: %s", got)
+	}
+	last := ""
+	for _, args := range [][]string{{"up", "--wait-timeout", "10"}, {"start", "app"}} {
+		got := run(args...)
+		if got == last {
+			t.Errorf("%v says nothing", args)
+		}
+		last = got
+	}
+	if got := run("stop", "app"); got != last {
+		t.Error("a stop gives nothing")
+	}
+	os.Unsetenv("SF_TEST_START_GIVEN")
+	if got := run("start", "worker"); got != last {
+		t.Error("a start without values gives none")
+	}
+}

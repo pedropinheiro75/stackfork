@@ -4,16 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 
-	"github.com/pedropinheiro75/stackfork/internal/compose"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
@@ -155,9 +153,19 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		// "start"/"stop" actions, the same ones `stackfork start SERVICE`/
 		// `stackfork stop SERVICE` use.
 		lifecycleAction := req.Action
+		var apps []string // local apps that a restart of the whole branch restarts too
 		switch req.Action {
+		case "up":
+			// Start and resume bring back what the last start asked for. A stop
+			// clears the record.
+			opts.Profiles = info.UpProfiles
 		case "restart":
 			opts.Service = req.Service
+			if req.Service == "" {
+				if opts.Targets, apps, err = s.restartTargets(req.Project); err != nil {
+					return actionResponse{Message: err.Error()}
+				}
+			}
 		case "service-start":
 			lifecycleAction, opts.Service = "start", req.Service
 		case "service-stop":
@@ -165,9 +173,9 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		}
 		if req.Action == "up" && req.trigger == "" && s.StartEnv != nil && planRunsHost(root) {
 			// lifecycle.Execute only knows compose; a hybrid up runs the plan.
-			// StartEnv starts the checkout's current branch: it must be this card's.
+			// StartEnv starts the checkout's current branch: it must be this instance's.
 			if cur, _ := exec.Command("git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD").Output(); strings.TrimSpace(string(cur)) != branch {
-				return actionResponse{Message: fmt.Sprintf("%s is now on %s, not %s; switch back or start it from Repos", root, strings.TrimSpace(string(cur)), branch)}
+				return actionResponse{Message: fmt.Sprintf("%s is now on %s, not %s; switch back or start it from Repositories", root, strings.TrimSpace(string(cur)), branch)}
 			}
 			if err := s.StartEnv(&out, &out, root, TriggerDashboard, nil); err != nil {
 				return actionResponse{Message: err.Error()}
@@ -189,10 +197,10 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		if lifecycleAction == "up" { // a failed up leaves seeded:false for the next up
 			mode := lifecycle.PlanMode(root, main)
 			resume := req.trigger == TriggerResume
-			if resume { // what the mode starts: a host app's replaced service stays down
+			if resume { // what the mode starts: a host app's replaced service stays down, and the record says so
 				if k, _, kerr := knowledge.LoadFor(root, main); kerr == nil && k != nil {
 					if names, all, serr := lifecycle.StartedServices(instanceDir, k.Plan, mode); serr == nil && !all {
-						opts.Services = names
+						opts.Services, opts.Whole = names, &lifecycle.Selection{Services: names}
 					}
 				}
 			}
@@ -201,7 +209,7 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 			if berr != nil { // another run owns the instance: nothing runs
 				return actionResponse{Message: berr.Error()}
 			}
-			rec.SetRetry("stackfork --instance " + req.Project + " up")
+			rec.SetRetry(lifecycle.UpRetry(req.Project, opts.Profiles))
 			if m, _ := state.ReadManifest(filepath.Join(instanceDir, "manifest.json")); resume && m != nil && m.SeedPending {
 				rec.Step("seed", knowledge.KindExec, "seed").Skip("seed pending; run Start or stackfork seed")
 			}
@@ -234,7 +242,15 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 					return actionResponse{Message: out.String() + perr.Error()}
 				}
 			}
-			code, err = compose(&out, &out)
+			if req.Action != "restart" || req.Service != "" || len(opts.Targets) > 0 {
+				code, err = compose(&out, &out)
+			}
+			// The supervisor of a local app takes the instance lock, so these come after.
+			for _, app := range apps {
+				if err == nil && code == 0 {
+					err = lifecycle.HostRestart(&out, root, instanceDir, app, s.NewStateBase, s.LegacyStateBase)
+				}
+			}
 		}
 		resp := execResult(lifecycleAction, code, err, out.String())
 		if resp.OK && len(cascaded) > 0 { // a cascading stop says what else it stopped
@@ -267,6 +283,27 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 	default:
 		return actionResponse{Message: "unknown action"}
 	}
+}
+
+// restartTargets are what a restart of the whole branch acts on. Without Docker
+// it refuses: the local servers alone are not the branch.
+func (s *Server) restartTargets(project string) (services, apps []string, err error) {
+	inv, err := s.collect()
+	if err != nil {
+		return nil, nil, err
+	}
+	if inv.Docker.Silent() {
+		return nil, nil, errors.New("Docker does not answer. Start Docker, then try again")
+	}
+	for _, in := range inv.Instances {
+		if in.Project == project {
+			services, apps = in.RestartTargets()
+		}
+	}
+	if len(services)+len(apps) == 0 {
+		return nil, nil, errors.New("nothing runs here to restart; use Start")
+	}
+	return services, apps, nil
 }
 
 // restartForProxy restarts the host apps the proxy change moved, under each
@@ -427,146 +464,4 @@ func (s *Server) resolveInstance(project string) (instanceDir, root, branch stri
 		return "", "", "", nil, fmt.Errorf("no such instance %q", project)
 	}
 	return instanceDir, info.Root, info.Branch, info, nil
-}
-
-// handleLogs streams a service's logs (task 4.3): `?project=&service=&
-// tail=200&follow=1`, redacted the same way `stackfork logs` is. Follow
-// mode ends when the client disconnects (the request's own context, which
-// exec.CommandContext ties the docker process to), and at most
-// maxLogStreams run at once - past that, 429.
-func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
-	project := r.URL.Query().Get("project")
-	if project == "" {
-		http.Error(w, "project is required", http.StatusBadRequest)
-		return
-	}
-	service := r.URL.Query().Get("service")
-	tail := r.URL.Query().Get("tail")
-	if tail == "" {
-		tail = "200"
-	}
-	if n, err := strconv.Atoi(tail); err != nil || n < 0 {
-		http.Error(w, "invalid tail", http.StatusBadRequest)
-		return
-	}
-	follow := r.URL.Query().Get("follow") == "1"
-
-	instanceDir, root, _, info, err := s.resolveInstance(project)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-	if name, ok := hostName(info, service); ok {
-		// Snapshot only: a host log is a plain file, so follow=1 gets the
-		// same snapshot plus a closing note instead of a live stream.
-		n, _ := strconv.Atoi(tail)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		secrets, serr := lifecycle.LogSecrets(instanceDir, info)
-		if serr != nil {
-			needSecretCheck(w, serr)
-			return
-		}
-		redacted := redact.NewWriter(w, secrets)
-		redacted.Write(lastLines(filepath.Join(instanceDir, "host-"+name+".log"), n)) //nolint:errcheck // client gone
-		if follow {
-			redacted.Write([]byte("(live follow is not available for host apps; reopen to refresh)\n")) //nolint:errcheck // client gone
-		}
-		redacted.Close()
-		return
-	}
-
-	select {
-	case s.logSlots <- struct{}{}:
-		defer func() { <-s.logSlots }()
-	default:
-		http.Error(w, "too many concurrent log streams", http.StatusTooManyRequests)
-		return
-	}
-
-	configPath := filepath.Join(instanceDir, "compose.json")
-	args := []string{"compose", "-p", project, "--project-directory", root,
-		"--env-file", os.DevNull, "-f", configPath, "--profile", "*",
-		"logs", "--tail", tail}
-	if follow {
-		args = append(args, "--follow")
-	}
-	if service != "" {
-		args = append(args, service)
-	}
-
-	secrets, serr := lifecycle.LogSecrets(instanceDir, info)
-	if serr != nil {
-		needSecretCheck(w, serr)
-		return
-	}
-	cmd := exec.CommandContext(r.Context(), "docker", args...)
-	cmd.Env = compose.DockerEnv(nil)
-
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	redacted := redact.NewWriter(flushWriter{w}, secrets)
-	cmd.Stdout = redacted
-	cmd.Stderr = redacted
-	cmd.Run() //nolint:errcheck // the client sees whatever reached the stream; a nonzero exit isn't reported separately
-	redacted.Close()
-}
-
-// needSecretCheck answers a log request that cannot be redacted without a
-// prompt (design D11): no log is shown until the person starts a check.
-func needSecretCheck(w http.ResponseWriter, why error) {
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Stackfork-Needs", "secret-check")
-	w.WriteHeader(http.StatusConflict)
-	fmt.Fprintln(w, why.Error()) // the gate sentence, then one line per reason
-}
-
-// flushWriter flushes the underlying ResponseWriter after every write, so
-// a follow-mode log stream reaches the browser as it happens rather than
-// buffering until the response ends.
-type flushWriter struct{ w http.ResponseWriter }
-
-func (f flushWriter) Write(p []byte) (int, error) {
-	n, err := f.w.Write(p)
-	if flusher, ok := f.w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-	return n, err
-}
-
-// hostLogWindow bounds how much of a host log is read: a dev server can log
-// for days.
-const hostLogWindow = 256 << 10
-
-// lastLines returns the last n lines of a file, reading only its final
-// hostLogWindow bytes (nil when it cannot be read).
-func lastLines(path string, n int) []byte {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	off := max(0, fi.Size()-hostLogWindow)
-	b := make([]byte, fi.Size()-off)
-	if _, err := f.ReadAt(b, off); err != nil && err != io.EOF {
-		return nil
-	}
-	if off > 0 { // the window starts mid-line: drop that partial line
-		if i := bytes.IndexByte(b, '\n'); i >= 0 {
-			b = b[i+1:]
-		} else {
-			return nil
-		}
-	}
-	lines := bytes.SplitAfter(b, []byte("\n"))
-	if len(lines) > 0 && len(lines[len(lines)-1]) == 0 {
-		lines = lines[:len(lines)-1]
-	}
-	if n < len(lines) {
-		lines = lines[len(lines)-n:]
-	}
-	return bytes.Join(lines, nil)
 }

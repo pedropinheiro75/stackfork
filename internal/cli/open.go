@@ -16,8 +16,11 @@ import (
 // Both open and env need a live service. An unreadable manifest has no
 // root and is independent of whether Docker answered the inventory query.
 func notRunningError(inst *inventory.Instance, docker inventory.DockerStatus) error {
-	if inst.State == inventory.StateUnknown && inst.Root != "" && docker.Error != "" {
-		return errors.New("instance state is unknown. Check the Docker connection and try again")
+	switch {
+	case docker.Silent() && inst.State == inventory.StateUnknown && inst.Root != "":
+		return errors.New("instance state is unknown: Docker does not answer. Check the Docker connection and try again")
+	case docker.Silent():
+		return fmt.Errorf("instance is %s, not running, and Docker does not answer. Start Docker, then run `stackfork up`", inst.State)
 	}
 	return fmt.Errorf("instance is %s, not running; run `stackfork up` first", inst.State)
 }
@@ -62,12 +65,15 @@ func cmdOpen(stdout io.Writer, subArgs []string, project, newStateBase, legacySt
 		// A direct port bypasses the gateway that can finish recovery.
 		return errors.New("sleep or wake is pending and the wake URL is unavailable. Check the dashboard and proxy or run `stackfork up` to start manually.")
 	}
-	if inst.State != inventory.StateRunning && inst.State != inventory.StatePartial {
+	url := ""
+	if inst.State == inventory.StateUnknown {
+		url = localURL(inst, service)
+	}
+	if inst.State != inventory.StateRunning && inst.State != inventory.StatePartial && url == "" {
 		return notRunningError(inst, inv.Docker)
 	}
 
-	url := ""
-	if service != "" {
+	if service != "" && url == "" {
 		// An app or link name wins over a service of the same name (D11).
 		for _, app := range inst.Apps {
 			if (app.Source == "entry" || app.Source == "link" || app.Label == "App") && strings.EqualFold(app.Label, service) {
@@ -79,7 +85,7 @@ func cmdOpen(stdout io.Writer, subArgs []string, project, newStateBase, legacySt
 			}
 		}
 	}
-	if service == "" {
+	if service == "" && url == "" {
 		k, _ := knowledge.LoadForCheckout(inst.Root)
 		app, err := inventory.OpenApp(inst.Apps, k != nil && k.Entry != nil && k.Entry.None, false)
 		if err != nil {
@@ -104,6 +110,24 @@ func cmdOpen(stdout io.Writer, subArgs []string, project, newStateBase, legacySt
 		openBrowser(url)
 	}
 	return nil
+}
+
+// localURL is what can be opened while Docker does not answer: the branch's
+// app, or the one called name, when it runs outside a container. "" when
+// nothing shows that it runs.
+func localURL(inst *inventory.Instance, name string) string {
+	if name == "" {
+		if a := inst.View.Action(inventory.ActOpen); a != nil {
+			return a.URL
+		}
+		return ""
+	}
+	for _, app := range inst.Apps {
+		if app.Running && (app.Service == name || strings.EqualFold(app.Label, name)) {
+			return app.URL
+		}
+	}
+	return ""
 }
 
 // openWhy names why a chip has no URL.

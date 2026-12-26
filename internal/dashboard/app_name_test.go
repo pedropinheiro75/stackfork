@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -11,10 +12,9 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
-// TestStackIconUsesAppName: the avatar initials and the card heading come
-// from the app (the repo's main checkout folder), never from the worktree
-// slug or the instance prefix.
-func TestStackIconUsesAppName(t *testing.T) {
+// The name of a tree is the app (the folder of the main checkout), never the
+// slug of a worktree or the prefix of an instance.
+func TestTreeUsesTheAppName(t *testing.T) {
 	installFakeDocker(t)
 	newBase, legacyBase := t.TempDir(), t.TempDir()
 	root := filepath.Join(t.TempDir(), "export-user-portal")
@@ -52,19 +52,10 @@ func TestStackIconUsesAppName(t *testing.T) {
 	}
 	body := rec.Body.String()
 
-	if !strings.Contains(body, `class="avatar"`) || !strings.Contains(body, `class="stack version lane-`) {
-		t.Fatalf("expected a lane avatar element:\n%s", body)
-	}
-	start := strings.Index(body, `class="avatar"`)
-	end := strings.Index(body[start:], "</span>") + start
-	iconElement := body[start:end]
-	if !strings.HasSuffix(iconElement, ">EU") {
-		t.Fatalf("expected the avatar initials EU (from the app folder export-user-portal), got element %q", iconElement)
-	}
-	if !strings.Contains(body, `class="project-name" id="proj-export-user-portal-h">export-user-portal</h2>`) {
-		t.Fatalf("expected the project heading to be the app name:\n%s", body)
+	if !regexp.MustCompile(`<h2 class="tree-name" id="[^"]*">export-user-portal</h2>`).MatchString(body) {
+		t.Errorf("expected the app name as the heading:\n%s", body)
 	}
 	if strings.Count(body, ">export-user-portal<") != 1 {
-		t.Fatalf("the app name must appear once, not on every version:\n%s", body)
+		t.Errorf("the app name must appear once, not on every branch:\n%s", body)
 	}
 }

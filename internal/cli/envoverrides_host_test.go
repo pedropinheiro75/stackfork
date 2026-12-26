@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 // An override of a host app comes after the instance's block and after the
@@ -49,5 +52,33 @@ func TestHostChildEnvOrder(t *testing.T) {
 	}
 	if got := strings.Join(order, ","); got != "A=block,A=override,PORT=1,STACKFORK_HOST_RUN=1" {
 		t.Errorf("order %s", got)
+	}
+}
+
+// The log of an app starts with it. From then on it has none of the values that an
+// override had before. A run in a terminal writes to the terminal, so the log stays.
+func TestAHostAppForgetsWhatWasReplaced(t *testing.T) {
+	t.Setenv("STACKFORK_PORT_RANGE_START", "31500")
+	t.Setenv("STACKFORK_PORT_RANGE_END", "31999")
+	root, stateDir, project, psLine := envSetup(t, hostFixture)
+	t.Setenv("DOCKER_FAKE_PS", psLine+"\n")
+	dir := filepath.Join(stateDir, project)
+	writeOverrides(t, dir, "app", "API_TOKEN", "the-new-value")
+	o, err := state.ReadEnvOverrides(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Replaced = map[string][]string{"app": {"API_TOKEN"}, "other": {"X_KEY"}}
+	if err := o.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ args, want string }{{"host app", "map[app:[API_TOKEN] other:[X_KEY]]"}, {"host --supervise app", "map[other:[X_KEY]]"}} {
+		args := append([]string{"--root", root, "--state-dir", stateDir}, strings.Fields(c.args)...)
+		if _, stderr, code := runCLI(t, append(args, "--", "true")...); code != 0 {
+			t.Fatalf("%s: %s", c.args, stderr)
+		}
+		if o, err := state.ReadEnvOverrides(dir); err != nil || fmt.Sprint(o.Replaced) != c.want {
+			t.Errorf("%s: %+v %v", c.args, o, err)
+		}
 	}
 }

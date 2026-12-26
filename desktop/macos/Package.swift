@@ -1,7 +1,7 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
-// AppKit, WebKit, ServiceManagement and Foundation only; no package dependency.
+// Frameworks of the system only (AppKit, SwiftUI, WebKit); no package dependency.
 let package = Package(
     name: "Stackfork",
     platforms: [.macOS(.v14)],

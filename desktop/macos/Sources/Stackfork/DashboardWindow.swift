@@ -80,6 +80,15 @@ final class DashboardWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, W
         webView.load(URLRequest(url: url))
     }
 
+    /// Goes to a place of the page: `repos`, or `environment/PROJECT`. Only the
+    /// fragment of the address changes, so the page loads again only when it is
+    /// there already.
+    func go(to place: String) {
+        guard let dashboardURL, var address = URLComponents(url: dashboardURL, resolvingAgainstBaseURL: true) else { return }
+        address.fragment = place
+        if let url = address.url { webView.load(URLRequest(url: url)) }
+    }
+
     /// Dock icon and Command-Tab while the window is visible; none after.
     func show() {
         NSApp.setActivationPolicy(.regular)

@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -451,17 +450,14 @@ func TestIdleWriteDuringWake(t *testing.T) {
 	}
 }
 
-func TestIdleCardAndResume(t *testing.T) {
-	in := inventory.Instance{Project: "sf-sleep", App: "Store", Branch: "feature", State: inventory.StateStopped, WantRunning: true, Sleeping: true, IdleMinutes: 30, Memory: "0 MiB", WakeURL: "http://feature.localhost"}
+func TestIdleRowAndResume(t *testing.T) {
+	in := decided(inventory.Instance{Project: "sf-sleep", App: "Store", Branch: "feature", State: inventory.StateStopped, WantRunning: true, Sleeping: true, IdleMinutes: 30, Memory: "0 MiB", WakeURL: "http://feature.localhost"})
 	if len(resumable([]inventory.Instance{in})) != 0 {
 		t.Fatal("resumed sleeper")
 	}
-	var b bytes.Buffer
-	if err := indexTemplate.ExecuteTemplate(&b, "project", buildProjects([]inventory.Instance{in})[0]); err != nil {
-		t.Fatal(err)
-	}
-	for _, part := range []string{"Sleeping", "RAM 0 MiB", "Sleep · 30 min", "Wake</a>", "Stop and disable wake"} {
-		if !strings.Contains(b.String(), part) {
+	row := rowHTML(t, in)
+	for _, part := range []string{"Sleeping", "0 MB", ">Wake</a>", "Stop and disable wake"} {
+		if !strings.Contains(row, part) {
 			t.Errorf("missing %s", part)
 		}
 	}
@@ -469,15 +465,12 @@ func TestIdleCardAndResume(t *testing.T) {
 
 func TestIdlePendingRecoveryMenu(t *testing.T) {
 	for _, status := range []string{inventory.StateStopped, inventory.StatePartial} {
-		in := inventory.Instance{Project: "sf-pending", App: "Store", Branch: "feature", State: status, WantRunning: true, IdlePending: true, IdleMinutes: 30}
+		in := decided(inventory.Instance{Project: "sf-pending", App: "Store", Branch: "feature", State: status, WantRunning: true, IdlePending: true, IdleMinutes: 30})
 		if len(resumable([]inventory.Instance{in})) != 0 {
 			t.Fatal("resumed a pending branch")
 		}
-		var b bytes.Buffer
-		if err := indexTemplate.ExecuteTemplate(&b, "project", buildProjects([]inventory.Instance{in})[0]); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Count(b.String(), "/menu/up\"") != 1 || !strings.Contains(b.String(), "Start manually") || strings.Contains(b.String(), "Pin to keep awake") {
+		row := rowHTML(t, in)
+		if strings.Count(row, `data-action="up"`) != 1 || !strings.Contains(row, "Start manually") || strings.Contains(row, "Pin to keep awake") {
 			t.Fatal("missing or duplicate recovery action", status)
 		}
 	}
@@ -564,7 +557,7 @@ func TestIdleTransitionWarnings(t *testing.T) {
 	attempt(lifecycle.IdleObserve, failure, "wake failed")
 	instances[0].Sleeping = false
 	// Manual up can clear the reservation without rewriting the manifest.
-	if s.idleWarning(&instances[0]) != "" {
+	if p, w := s.idleProblem(&instances[0]); p != "" || w != "" {
 		t.Fatal("stale warning after manual up")
 	}
 	if err := (state.Idle{Minutes: 30}).Save(dir); err != nil {
@@ -588,7 +581,7 @@ func TestIdleTransitionWarnings(t *testing.T) {
 	attempt(lifecycle.IdleObserve, nil, "")
 	attempt(lifecycle.IdleWake, failure, "wake failed")
 	instances[0].Used = time.Now().Add(time.Minute)
-	if s.idleWarning(&instances[0]) != "" {
+	if p, w := s.idleProblem(&instances[0]); p != "" || w != "" {
 		t.Fatal("stale warning after a manual change")
 	}
 	instances[0].Used = time.Time{}

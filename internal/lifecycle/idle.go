@@ -207,6 +207,26 @@ func idleStopWindow(dir string, selected map[string]string) time.Duration {
 	return max(idleTimeout, window)
 }
 
+// IdlePendingUntil is when the pending sleep or wake in dir runs out of time.
+// Until then its Compose command can still change the containers. The branch
+// list and the check before a manual start wait for the same moment.
+func IdlePendingUntil(dir string, m *state.Manifest, p state.Idle) (time.Time, error) {
+	fi, err := os.Stat(filepath.Join(dir, "idle.json"))
+	if err != nil {
+		return time.Time{}, err
+	}
+	window := idleTimeout
+	if p.PendingTarget != "running" {
+		window = idleStopWindow(dir, p.Services)
+		if window == 0 || p.Snapshot != m.ConfigSHA256 {
+			// Without the original selection, allow the dashboard's full
+			// operation budget before a manual override.
+			window = 15 * time.Minute
+		}
+	}
+	return fi.ModTime().Add(window), nil
+}
+
 // A successful manual start clears the reservation. An orphaned Compose
 // stop can still undo that start, even with every service healthy now.
 func checkManualStart(dir string, m *state.Manifest) error {
@@ -214,17 +234,11 @@ func checkManualStart(dir string, m *state.Manifest) error {
 	if err != nil || !p.Pending || p.PendingTarget == "running" {
 		return nil
 	}
-	fi, err := os.Stat(filepath.Join(dir, "idle.json"))
+	until, err := IdlePendingUntil(dir, m, p)
 	if err != nil {
 		return err
 	}
-	window := idleStopWindow(dir, p.Services)
-	if window == 0 || p.Snapshot != m.ConfigSHA256 {
-		// Without the original selection, allow the dashboard's full
-		// operation budget before a manual override.
-		window = 15 * time.Minute
-	}
-	if time.Since(fi.ModTime()) >= window {
+	if !time.Now().Before(until) {
 		return nil
 	}
 

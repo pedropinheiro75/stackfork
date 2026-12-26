@@ -1,0 +1,245 @@
+{{/* The Environments list and the parts of the shell that follow it. The page
+includes each part; GET /fragments/environments sends them all, and app.js puts
+the ones that changed in the element with that id. The line breaks and indents
+of this file do not reach the page (parseIndexTemplate). */}}
+
+{{define "parts"}}
+<div data-part="tree-pills">{{template "tree-pills" .}}</div>
+<div data-part="tree-list">{{template "tree-list" .}}</div>
+<div data-part="engine-face">{{template "engine-face" .}}</div>
+<div data-part="engine-body">{{template "engine-body" .}}</div>
+<div data-part="status-engine">{{template "status-engine" .}}</div>
+<div data-part="count-environments">{{.Total}}</div>
+{{end}}
+
+{{define "tree-pills"}}
+{{if .Loading}}<span class="page-note" role="status">Reading Docker&hellip;</span>
+{{else if .Total}}
+<button type="button" class="pill" data-filter="all" data-key="filter/all" aria-pressed="true">All<span class="pill-n">{{.Total}}</span></button>
+{{range .Pills}}<button type="button" class="pill" data-filter="{{.Key}}" data-key="filter/{{.Key}}" aria-pressed="false"><span class="led led-{{.Dot}}" aria-hidden="true"></span>{{.Label}}<span class="pill-n">{{.N}}</span></button>{{end}}
+{{if .Problems}}<span class="pill-sep" aria-hidden="true"></span><button type="button" class="pill" data-filter="problems" data-key="filter/problems" aria-pressed="false"><span class="led led-failed" aria-hidden="true"></span>Problems<span class="pill-n">{{.Problems}}</span></button>{{end}}
+{{end}}
+{{end}}
+
+{{define "tree-list"}}
+{{if .Loading}}{{template "tree-skeleton" .}}
+{{else if eq .Total 0}}
+<div class="empty" id="tree-empty">
+<svg class="empty-mark" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg>
+<h2>Run every branch at once</h2>
+<p>One stack, forked into as many isolated copies as you need.</p>
+<p><button type="button" class="btn" data-goto="repos" data-key="empty/repos">Open Repositories</button></p>
+<p class="empty-or">Or run this in a project folder:</p>
+<p class="command-row"><code class="mono">stackfork prepare &amp;&amp; stackfork up</code><button type="button" class="btn btn-ghost" data-copy="stackfork prepare &amp;&amp; stackfork up" data-key="empty/copy">Copy</button></p>
+</div>
+{{else}}{{range .Repos}}{{template "repo-tree" .}}{{end}}{{end}}
+{{end}}
+
+{{define "tree-skeleton"}}
+<div class="skeleton" aria-hidden="true">
+<div class="skel-head"><span class="skel-tile"></span><span class="skel-bar skel-w3"></span></div>
+<div class="skel-row"><span class="skel-bar skel-w1"></span><span class="skel-bar skel-w4"></span></div>
+<div class="skel-row"><span class="skel-bar skel-w4"></span><span class="skel-bar skel-w5"></span></div>
+<div class="skel-row"><span class="skel-bar skel-w2"></span><span class="skel-bar skel-w4"></span></div>
+<div class="skel-head"><span class="skel-tile"></span><span class="skel-bar skel-w2"></span></div>
+<div class="skel-row"><span class="skel-bar skel-w1"></span><span class="skel-bar skel-w4"></span></div>
+</div>
+{{end}}
+
+{{define "repo-tree"}}{{$app := .App}}{{$id := domID .Root}}{{$key := print "repo/" .Root}}
+<section class="tree" id="repo-{{$id}}" data-app="{{$app}}" data-repo="{{.Root}}" data-rank="{{.Rank}}" data-used="{{.Used}}" aria-labelledby="repo-{{$id}}-h">
+<header class="tree-head">
+<span class="tree-tile" aria-hidden="true"><svg class="tree-stack" focusable="false"><use href="#i-stack"/></svg></span>
+<h2 class="tree-name" id="repo-{{$id}}-h">{{$app}}</h2>
+<span class="tree-sum">{{.Summary}}</span>
+{{with .Live}}<span class="tag tag-{{.Class}}"{{if .Title}} title="{{.Title}}"{{end}}>{{.Label}}</span>{{end}}
+<span class="tree-path mono" title="{{.Root}}">{{.Path}}</span>
+<button type="button" class="icon-btn tree-add" data-key="{{$key}}/add" data-project-action="start" data-repo="{{.Root}}" aria-label="Start a branch of {{$app}}" title="Start a branch">{{icon "plus"}}</button>
+<div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$app}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/start" data-project-action="start" data-repo="{{.Root}}">{{icon "plus"}}<span class="menu-label">Start a branch&hellip;</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/repos" data-project-action="repos" data-repo="{{.Root}}">{{icon "repo"}}<span class="menu-label">Show in Repositories</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/path" data-copy="{{.Root}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
+</div></div>
+</header>
+{{range .Rows}}{{template "branch-row" .}}{{end}}
+{{if .Folded}}
+<div class="fold" data-open="0">
+<svg class="fold-line" width="60" height="44" viewBox="0 0 60 44" aria-hidden="true" focusable="false"><path d="M14 0c0 14 5 22 18 22"/><circle cx="35.5" cy="22" r="1.5"/><circle cx="40.5" cy="22" r="1.5"/><circle cx="45.5" cy="22" r="1.5"/></svg>
+<button type="button" class="fold-row" data-toggle-fold data-key="{{$key}}/fold" aria-expanded="false" aria-controls="fold-{{$id}}"><span class="twist" aria-hidden="true">{{icon "right"}}</span><span class="fold-n">{{len .Folded}} stopped</span><span class="fold-names mono">{{.FoldedNames}}</span><span class="fold-word" data-open-word="Hide">Show</span></button>
+</div>
+<div class="fold-body" id="fold-{{$id}}">{{range .Folded}}{{template "branch-row" .}}{{end}}</div>
+{{end}}
+</section>
+{{end}}
+
+{{define "branch-row"}}
+{{$b := .}}{{$p := .Project}}{{$v := .View}}{{$name := .Name}}{{$id := domID .Project}}{{$addr := .Address}}
+<article class="twig{{if .Trunk}} twig-trunk{{else}} fork-{{.Lane}}{{end}} node-{{.Node}}" id="env-{{$id}}" data-project="{{$p}}" data-state="{{$v.State}}" data-live="{{if $v.Live}}1{{else}}0{{end}}" data-filter-key="{{.FilterKey}}"{{if $v.Problem}} data-problem="1"{{end}} data-search="{{.Search}}" data-open="0"{{if .Last}} data-last="1"{{end}}>
+<svg class="fork" width="60" height="56" viewBox="0 0 60 56" aria-hidden="true" focusable="false">{{if .Trunk}}<circle class="fork-gap" cx="14" cy="28" r="8"/><circle class="fork-node" cx="14" cy="28" r="5"/>{{else}}<path class="fork-line" d="M14 4C14 20 19 28 32 28"/><circle class="fork-node" cx="38" cy="28" r="5"/>{{end}}</svg>
+<div class="twig-row">
+<div class="twig-name">
+<div class="twig-title"><h3 class="twig-branch" title="{{.Branch}}&#10;{{.Root}}"><a href="#environment/{{$p}}" data-key="{{$p}}/page">{{.Branch}}</a></h3>
+{{if .EnvOverrides}}<a class="tag tag-attention" href="#environment/{{$p}}/variables" data-key="{{$p}}/envchip" title="These variables differ from the project, only in this environment">{{plural .EnvOverrides "override"}}</a>{{end}}
+{{if .Pinned}}<span class="tag" title="Auto sleep leaves this branch awake">Pinned</span>{{else if .Protected}}<span class="tag" title="Work in progress keeps this branch awake">Active work</span>{{end}}
+{{if .Knowledge}}{{if or (eq .Knowledge.Status "draft") (eq .Knowledge.Status "stale")}}<span class="tag tag-attention" title="Setup knowledge: {{.Knowledge.Status}}">Setup unverified</span>{{end}}{{end}}
+{{if .Legacy}}<span class="tag">legacy</span>{{end}}
+{{if .Warnings}}<button type="button" class="tag tag-attention twig-warn" data-toggle-twig data-key="{{$p}}/warntag" aria-expanded="false" aria-controls="more-{{$id}}">{{plural (len .Warnings) "warning"}}</button>{{end}}</div>
+{{if $addr.URL}}<a class="twig-address" href="{{$addr.URL}}" target="_blank" rel="noopener" data-key="{{$p}}/address" title="{{$addr.URL}}">{{$addr.Text}}</a>{{else}}<span class="twig-address" title="{{$addr.Text}}">{{$addr.Text}}</span>{{end}}
+</div>
+<div class="twig-state">{{$c := viewChip $v}}<span class="state state-{{if eq $v.State "unknown"}}unknown{{else}}{{$c.Class}}{{end}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span>
+{{if $v.Reason}}<span class="state-reason">{{$v.Reason}}</span>{{end}}
+{{if $v.Problem}}<span class="state-problem"><svg class="g g-failed" aria-hidden="true" focusable="false"><use href="#g-slash"/></svg>{{$v.Problem}}</span>{{end}}</div>
+<div class="twig-services">{{if .Services}}<button type="button" class="tiles" data-toggle-twig data-key="{{$p}}/toggle" aria-expanded="false" aria-controls="more-{{$id}}" aria-label="{{plural (len .Services) "service"}} of {{$name}}">
+{{with .HostTile}}<span class="tile tile-hosts{{if .Off}} tile-off{{end}}" title="{{.Title}}">{{icon "laptop"}}{{.N}}</span>{{end}}
+{{range .FirstTiles}}<span class="tile{{if .Off}} tile-off{{end}}" data-kind="{{.Kind}}" title="{{.Title}}"><span class="service-logo" data-kind="{{.Kind}}"></span></span>{{end}}
+{{if .MoreTiles}}<span class="tile-more">+{{.MoreTiles}}</span>{{end}}<span class="twist" aria-hidden="true">{{icon "right"}}</span></button>{{end}}</div>
+<div class="twig-memory"><span class="sr-only">Memory </span>{{.MemoryText}}</div>
+<div class="twig-actions">
+{{range $i, $a := .Buttons}}{{$cls := "icon-btn icon-btn-line"}}{{if .Word}}{{$cls = "btn btn-small"}}{{end}}{{if $i}}{{$cls = print $cls " wide-only"}}{{end}}{{template "branch-button" (buttonOf $b . $cls)}}{{end}}
+<div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$p}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>{{template "branch-menu" .}}</div></div>
+</div>
+</div>
+{{template "branch-notices" .}}
+<div class="twig-more" id="more-{{$id}}">
+{{if .Warnings}}<div class="notice notice-attention" data-notice="warnings">{{icon "warning"}}<ul class="notice-list">{{range .Warnings}}<li>{{withCode .}}</li>{{end}}</ul>{{if .RecipeGap}}<div class="notice-actions"><button type="button" class="btn btn-small" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" data-key="{{$p}}/warnings/resetmain" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">Reset from main&hellip;</button></div>{{end}}</div>{{end}}
+{{range .Services}}{{template "service-row" (serviceOf $b .)}}{{end}}
+</div>
+</article>
+{{end}}
+
+{{define "branch-button"}}
+{{$p := .B.Project}}{{$v := .B.View}}{{$name := .B.Name}}{{$cls := .Class}}{{with .A}}
+{{if or (eq .ID "open") (and (eq .ID "wake") (not $v.Blocked))}}<a class="{{$cls}}" href="{{.URL}}" target="_blank" rel="noopener" data-key="{{$p}}/{{.ID}}"{{if .Word}}{{else}} aria-label="{{.Label}} of {{$name}}" title="{{.Label}}: {{.URL}}"{{end}}>{{icon .Icon}}{{if .Word}}{{.Label}}{{end}}</a>
+{{else if eq .ID "run"}}<a class="{{$cls}}" href="#environment/{{$p}}/runs/{{.Run}}" data-key="{{$p}}/run" aria-label="{{.Label}} of {{$name}}" title="{{.Label}}">{{icon .Icon}}</a>
+{{else if eq .ID "clean"}}<button type="button" class="{{$cls}}" data-key="{{$p}}/clean" data-run="stackfork gc"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="stackfork gc"{{end}}>{{icon .Icon}}{{.Label}}</button>
+{{else}}<button type="button" class="{{$cls}}" data-action="{{.ID}}" data-project="{{$p}}"{{if .Service}} data-service="{{.Service}}"{{end}} data-key="{{$p}}/{{.ID}}{{if .Service}}/service{{end}}"{{if not .Word}} aria-label="{{.Label}} {{$name}}"{{end}}{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else if eq .ID "down"}} title="Stop. Keeps its data"{{else if and .Word $v.Live (eq .ID "up")}} title="Start the stopped services"{{else if not .Word}} title="{{.Label}}"{{end}}>{{icon .Icon}}{{if .Word}}{{.Label}}{{end}}</button>
+{{end}}{{end}}
+{{end}}
+
+{{define "run-retry"}}
+{{$p := .B.Project}}{{$v := .B.View}}{{$root := .B.Root}}{{$cls := .Class}}{{with .Run}}
+{{if .RetryLive}}<button type="button" class="{{$cls}}" data-live-op="resume" data-repo="{{.Repo}}" data-key="{{$p}}/run/retry" title="Resume live mode">Resume</button>
+{{else if .RetryStart}}<button type="button" class="{{$cls}}" data-repo-action="{{.RetryAction}}"{{if .FromMain}} data-from-main="1"{{end}} data-repo="{{.Repo}}" data-path="{{$root}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.RetryTitle}}"{{end}}>Retry</button>
+{{else if .CanRetry}}<button type="button" class="{{$cls}}" data-run="{{.Retry}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.Retry}}"{{end}}>Retry</button>{{end}}{{end}}
+{{end}}
+
+{{define "branch-menu"}}
+{{$p := .Project}}{{$v := .View}}{{$hint := .HostHint}}{{$down := index .Commands 0}}
+{{range .MenuActions}}{{$cls := "menu-item"}}{{if .Narrow}}{{$cls = "menu-item narrow-only"}}{{end}}
+{{if or (eq .ID "open") (and (eq .ID "wake") (not $v.Blocked))}}<a role="menuitem" class="{{$cls}}" tabindex="-1" data-key="{{$p}}/menu/{{.ID}}" href="{{.URL}}" target="_blank" rel="noopener">{{icon .Icon}}<span class="menu-label">{{.Label}}</span></a>
+{{else}}<button type="button" role="menuitem" class="{{$cls}}" tabindex="-1" data-key="{{$p}}/menu/{{.ID}}" data-action="{{.ID}}" data-project="{{$p}}"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{end}}>{{icon .Icon}}<span class="menu-label">{{.Label}}</span></button>
+{{end}}{{end}}
+{{range $i, $a := .OtherLinks}}{{if .Off}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/link{{$i}}" disabled title="{{.Off}}">{{icon "open"}}<span class="menu-label">Open {{.Label}}</span><span class="menu-hint">{{if .Warning}}not available{{else}}not running{{end}}</span></button>
+{{else}}<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/link{{$i}}" href="{{.URL}}" target="_blank" rel="noopener" title="{{.URL}}{{if .Direct}} (direct: {{.Direct}}){{end}}">{{icon "open"}}<span class="menu-label">Open {{.Label}}</span></a>{{end}}{{end}}
+{{if or .MenuActions .OtherLinks}}<hr class="menu-sep{{if and (not .OtherLinks) .OnlyNarrow}} narrow-only{{end}}" role="separator">{{end}}
+<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/logs" href="#environment/{{$p}}/logs">{{icon "logs"}}<span class="menu-label">Show logs</span></a>
+<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/variables" href="#environment/{{$p}}/variables">{{icon "variables"}}<span class="menu-label">Variables</span>{{if .EnvOverrides}}<span class="menu-hint">{{.EnvOverrides}} changed</span>{{end}}</a>
+{{with .LastRunMenu}}<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/lastrun" href="#environment/{{$p}}/runs/{{.Run}}">{{icon "history"}}<span class="menu-label">{{.Label}}</span><span class="menu-hint">{{.Text}}</span></a>{{end}}
+{{if or .Sleeping .IdlePending}}{{else if .IdleMinutes}}
+{{if .Pinned}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/idle-unpin" data-action="idle-unpin" data-project="{{$p}}">{{icon "pin"}}<span class="menu-label">Unpin</span></button>
+{{else}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/idle-pin" data-action="idle-pin" data-project="{{$p}}">{{icon "pin"}}<span class="menu-label">Pin to keep awake</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/idle-off" data-action="idle-off" data-project="{{$p}}">{{icon "moon"}}<span class="menu-label">Turn off auto sleep</span><span class="menu-hint">after {{.IdleMinutes}} min</span></button>
+{{else}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/idle-on" data-action="idle-on" data-project="{{$p}}">{{icon "moon"}}<span class="menu-label">Sleep after 30 idle minutes</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/path" data-copy="{{.Root}}" title="{{.Root}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
+{{if .EnvBlock}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/env" data-copy="{{.EnvBlock}}" data-copy-kind="env_block" data-copy-project="{{$p}}">{{icon "copy"}}<span class="menu-label">Copy .env for the local app</span></button>{{end}}
+{{if $hint}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/host" data-copy="{{$hint}}" title="{{$hint}}">{{icon "laptop"}}<span class="menu-label">How to run the local app</span><span class="menu-cmd mono">{{$hint}}</span></button>{{end}}
+{{range $i, $c := warningCommands .Commands}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/cmd{{$i}}" {{if runnable $c}}data-run{{else}}data-copy{{end}}="{{$c}}">{{if runnable $c}}{{icon "play"}}{{else}}{{icon "copy"}}{{end}}<span class="menu-label">{{if runnable $c}}Run command{{else}}Copy command{{end}}</span><span class="menu-cmd mono">{{$c}}</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/copydown" data-copy="{{$down}}" title="{{$down}}">{{icon "copy"}}<span class="menu-label">Copy down command</span></button>
+<hr class="menu-sep" role="separator">
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/reset" data-repo-action="reset" data-repo="{{.Main}}" data-path="{{.Root}}" title="Deletes the data of this environment and starts it again from the code in the worktree. Asks first">{{icon "refresh"}}<span class="menu-label">Reset environment&hellip;</span></button>
+{{if .FromMain}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/resetmain" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">{{icon "refresh"}}<span class="menu-label">Reset from main&hellip;</span></button>{{end}}
+{{if .SeedCommand}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/seeddone" data-run="{{.SeedDone}}" title="{{.SeedDone}}">{{icon "check"}}<span class="menu-label">Mark as seeded</span></button>
+<button type="button" role="menuitem" class="menu-item menu-item-danger" tabindex="-1" data-key="{{$p}}/menu/seedforce" data-run="{{.SeedForce}}" title="{{.SeedForce}}">{{icon "refresh"}}<span class="menu-label">Seed again, overwriting data</span></button>{{end}}
+<hr class="menu-sep" role="separator">
+<button type="button" role="menuitem" class="menu-item menu-item-danger" tabindex="-1" data-key="{{$p}}/menu/remove" data-run="{{$down}} --forget" title="{{$down}} --forget">{{icon "trash"}}<span class="menu-label">Remove environment and data&hellip;</span></button>
+{{end}}
+
+{{define "branch-notices"}}
+{{$p := .Project}}{{$inst := .}}
+{{if .SeedCommand}}<div class="notice notice-failed" data-notice="seed">{{icon "alert"}}<div class="notice-text"><span class="notice-title">Database seed failed</span>{{if .SeedError}}<span class="notice-detail mono" title="{{.SeedError}}">{{endOf .SeedError}}</span>{{end}}</div>
+<div class="notice-actions">{{if .SeedRun}}<a class="btn btn-small btn-ghost" href="#environment/{{$p}}/runs/{{.SeedRun}}/{{.SeedStep}}" data-key="{{$p}}/seed/log">View log</a>{{end}}<button type="button" class="btn btn-small" data-run="{{.SeedCommand}}" data-key="{{$p}}/seed/retry"{{if .View.Blocked}} disabled title="{{.View.Blocked}}"{{else}} title="{{.SeedCommand}}"{{end}}>Retry seed</button></div>
+{{if and .SeedError (not .SeedRun)}}<pre class="mono-log" tabindex="0" data-key="{{$p}}/seed/text" aria-label="Seed output">{{.SeedError}}</pre>{{end}}</div>{{end}}
+{{with .RunCallout}}<div class="notice notice-{{.Tone}}" data-notice="run" data-run-outcome="{{$inst.LastRun.Outcome}}">{{if eq .Tone "failed"}}{{icon "alert"}}{{else}}{{icon "warning"}}{{end}}<div class="notice-text"><span class="notice-title">{{.Title}}{{if .Step}} <code class="mono">{{.Step}}</code>{{end}}</span>{{if .Tail}}<span class="notice-detail mono" title="{{.Tail}}">{{endOf .Tail}}</span>{{end}}</div>
+<div class="notice-actions"><button type="button" class="btn btn-small btn-ghost" data-dismiss-run="{{.Run}}" data-project="{{$p}}" data-key="{{$p}}/run/dismiss">Dismiss</button>
+{{if .Step}}<a class="btn btn-small btn-ghost" href="#environment/{{$p}}/runs/{{.Run}}/{{.Step}}" data-key="{{$p}}/run/viewlog">View log</a>{{end}}
+{{template "run-retry" (retryOf $inst . "btn btn-small")}}</div></div>{{end}}
+{{with .Cleanup}}{{template "cleanupnotice" .}}{{end}}
+{{if or .OneOffRunning .OneOffLeftover}}<div class="notice notice-attention" data-notice="oneoff">{{icon "warning"}}<div class="notice-text">{{if .OneOffRunning}}<span class="notice-title">{{plural .OneOffRunning "one-off task"}} running</span>{{end}}{{if .OneOffLeftover}}<span class="notice-title">{{plural .OneOffLeftover "leftover one-off container"}}</span>{{if .OneOffCleanup}}<span class="notice-detail mono" title="{{.OneOffCleanup}}">{{.OneOffCleanup}}</span>{{end}}{{end}}</div>
+{{if and .OneOffLeftover .OneOffCleanup}}<div class="notice-actions"><button type="button" class="btn btn-small" data-run="{{.OneOffCleanup}}" data-key="{{$p}}/oneoff/clean" title="{{.OneOffCleanup}}">Clean up</button></div>{{end}}</div>{{end}}
+{{end}}
+
+{{define "cleanupnotice"}}<div class="notice notice-attention" data-notice="cleanup" data-cleanup="{{or .Ask "warning"}}">{{icon "warning"}}<div class="notice-text"><span class="notice-title">{{.Title}}</span><span class="notice-detail"><code class="mono">{{.Branch}}</code>{{if .PR}} &middot; {{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener" data-key="{{.Path}}/cleanup/pr">#{{.PR}}</a>{{else}}#{{.PR}}{{end}}{{end}}</span></div>
+{{if .Ask}}<div class="notice-actions"><button type="button" class="btn btn-small btn-ghost" data-live-op="keep" data-repo="{{.Repo}}" data-path="{{.Path}}" data-key="{{.Path}}/cleanup/keep">Keep</button><button type="button" class="btn btn-small" data-live-op="clean" data-repo="{{.Repo}}" data-path="{{.Path}}" data-key="{{.Path}}/cleanup/clean">{{if eq .Ask "auto"}}Clean up now{{else}}Clean up{{end}}</button></div>{{end}}</div>
+{{end}}
+
+{{define "service-tile"}}{{if eq . "host"}}<span class="tile" data-kind="host">{{icon "laptop"}}</span>{{else}}<span class="tile" data-kind="{{.}}"><span class="service-logo" data-kind="{{.}}"></span></span>{{end}}{{end}}
+
+{{define "service-row"}}
+{{$p := .Project}}{{$s := .Service}}{{$key := print $p "/service/" $s.Name}}{{$name := or $s.Label $s.Name}}{{$c := serviceChip $s}}
+<div class="svc" data-service="{{$s.Name}}">
+<div class="svc-row">
+<div class="svc-name">{{template "service-tile" $s.Kind}}
+<button type="button" class="svc-label" data-toggle-service data-key="{{$key}}/settings" aria-expanded="false" title="Ports, volumes and variables of {{$name}}">{{$name}}</button>
+{{if eq $s.State "optional"}}<span class="svc-image mono">not started (optional)</span>{{else if and $s.Meta (ne $s.State "finished")}}<span class="svc-image mono" title="{{$s.Meta}}">{{$s.Meta}}</span>{{else if and $s.Image (ne $s.Kind "host")}}<span class="svc-image mono" title="{{$s.Image}}">{{$s.Image}}</span>{{end}}
+{{if $s.ReloadLabel}}<span class="tag" title="{{$s.ReloadHint}}">{{$s.ReloadLabel}}</span>{{end}}</div>
+<div class="svc-state"><span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span></div>
+<div class="svc-ports">
+{{range $i, $e := .Ports}}{{if not .Known}}<span class="port-pending" title="Container port {{.Container}}">port assigned on start</span>
+{{else}}<span class="port">{{if isWeb .URL}}<a class="port-link{{if ne $s.State "running"}} port-off{{end}}" data-key="{{$key}}/ep{{$i}}" href="{{.URL}}" target="_blank" rel="noopener" title="{{endpointTitle . $s.State}}">{{portText .}}</a>{{else}}<span class="port-link port-text{{if ne $s.State "running"}} port-off{{end}}" title="{{endpointTitle . $s.State}}">{{portText .}}</span>{{end}}<button type="button" class="mini-btn" data-key="{{$key}}/copy{{$i}}" data-copy="{{.URL}}" aria-label="Copy the address {{.URL}}" title="Copy {{.URL}}">{{icon "copy"}}</button></span>{{end}}{{end}}
+{{if $s.ConnectionURL}}<button type="button" class="mini-btn connection-url" data-key="{{$key}}/conn" data-copy="{{$s.ConnectionURL}}" data-copy-kind="database_url" data-copy-project="{{$p}}" data-copy-service="{{$s.Name}}" aria-label="Copy the connection URL of {{$name}}" title="Copy the connection URL ({{$s.ConnectionURL}})">{{icon "link"}}</button>{{end}}
+</div>
+{{if .Use}}<div class="svc-cpu"><span class="sr-only">CPU </span><span data-use="cpu">&mdash;</span></div><div class="svc-mem"><span class="sr-only">Memory </span><span data-use="mem">&mdash;</span><span data-use="spark" aria-hidden="true"></span></div>{{end}}
+<div class="svc-actions">
+<a class="icon-btn wide-only" href="#environment/{{$p}}/logs/{{$s.Name}}" data-key="{{$key}}/logs" aria-label="Logs of {{$name}}" title="Logs">{{icon "logs"}}</a>
+{{if .Can}}
+{{if .Down}}<button type="button" class="icon-btn wide-only" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/start" aria-label="Start {{$name}}" title="Start">{{icon "play"}}</button>
+{{else}}<button type="button" class="icon-btn wide-only" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/restart" aria-label="Restart {{$name}}" title="Restart">{{icon "restart"}}</button>
+<button type="button" class="icon-btn wide-only" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/stop" aria-label="Stop {{$name}}" title="Stop">{{icon "stop"}}</button>{{end}}
+{{end}}
+<div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
+<a role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/logs" href="#environment/{{$p}}/logs/{{$s.Name}}">{{icon "logs"}}<span class="menu-label">Logs</span></a>
+{{if .Can}}
+{{if .Down}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/start" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "play"}}<span class="menu-label">Start</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>
+{{else}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>
+<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "stop"}}<span class="menu-label">Stop</span></button>{{end}}
+{{end}}
+<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/env" href="#environment/{{$p}}/variables/{{envName $s}}">{{icon "variables"}}<span class="menu-label">Variables</span></a>
+{{range $i, $u := $s.UseCommands}}<button type="button" role="menuitem" class="menu-item use-command" tabindex="-1" data-key="{{$key}}/menu/use{{$i}}" data-copy="{{.Value}}" data-copy-kind="cli" data-copy-project="{{$p}}" data-copy-service="{{$s.Name}}" title="{{.Value}}">{{icon "copy"}}<span class="menu-label">Copy {{.Label}}</span></button>{{end}}
+{{if and (eq $s.Kind "host") (or (eq $s.State "exited") (eq $s.State "finished"))}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/remove" data-action="host-remove" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "close"}}<span class="menu-label">Remove from the list</span></button>{{end}}
+</div></div>
+</div>
+</div>
+<div class="svc-more" hidden>
+{{if $s.Ports}}<div class="setting-row"><span class="setting-label">Ports</span><span class="setting-values">{{range $s.Ports}}<span class="setting-value">{{.Container}}{{if .Host}} &rarr; {{.Host}}{{end}}/{{.Protocol}}</span>{{end}}</span></div>{{end}}
+{{if $s.Volumes}}<div class="setting-row"><span class="setting-label">Volumes</span><span class="setting-values">{{range $s.Volumes}}<span class="setting-value">{{.Name}} &rarr; {{.Path}}{{if .ReadOnly}} (ro){{end}}</span>{{end}}</span></div>{{end}}
+{{if $s.Healthcheck}}<div class="setting-row"><span class="setting-label">Healthcheck</span><code class="setting-value">{{$s.Healthcheck}}</code></div>{{end}}
+{{if $s.DependsOn}}<div class="setting-row"><span class="setting-label">Depends on</span><span class="setting-values">{{range $s.DependsOn}}<span class="setting-value">{{.}}</span>{{end}}</span></div>{{end}}
+{{if $s.Replicas}}<div class="setting-row"><span class="setting-label">Replicas</span><span class="setting-value">{{$s.Replicas}}</span></div>{{end}}
+{{if $s.EnvKeys}}<div class="setting-row"><span class="setting-label">Variables</span><span class="setting-values">{{range $s.EnvKeys}}<span class="setting-value">{{.}}</span>{{end}}</span></div>{{end}}
+{{if .Files}}<div class="setting-row"><span class="setting-label">Source files</span><span class="setting-values">{{range .Files}}<span class="setting-value">{{.}}</span>{{end}}</span></div>{{end}}
+</div>
+</div>
+{{end}}
+
+{{define "engine-face"}}
+<span class="engine-head">{{template "docker-led" .}}<span class="engine-title">Engine</span><span class="engine-docker{{if .Docker.Silent}} text-failed{{end}}">{{if .Docker.Silent}}Not answering{{else}}{{template "docker-word" .}}{{end}}</span></span>
+<span class="engine-line"><span>Environments</span><b>{{if .Loading}}&mdash;{{else if .Total}}{{.Running}} of {{.Total}} running{{else}}none yet{{end}}</b></span>
+<span class="engine-line"><span>Proxy</span><b>{{if .Loading}}&mdash;{{else if .Proxy.Running}}<span class="led led-ok" aria-hidden="true"></span>:{{.Proxy.Port}}{{else}}<span class="led led-attention" aria-hidden="true"></span>Stopped{{end}}</b></span>
+{{if .Docker.Deferred}}<span class="engine-note">Measures are paused. The next start or wake brings them back.</span>{{end}}
+{{end}}
+
+{{define "docker-led"}}<span class="led led-ring led-{{if .Loading}}busy{{else if .Docker.Deferred}}stopped{{else if .Docker.Reachable}}ok{{else}}failed{{end}}" aria-hidden="true"></span>{{end}}
+{{define "docker-word"}}{{if .Loading}}Checking Docker&hellip;{{else if .Docker.Deferred}}Docker idle{{else if .Docker.Reachable}}Docker running{{else}}Docker does not answer{{end}}{{end}}
+
+{{define "engine-body"}}
+<div class="pop-row"><div class="pop-text"><p class="pop-title">Docker</p>{{if .Docker.Deferred}}<p class="pop-note">Every branch sleeps or is stopped, so nothing asks it.</p>{{else if .Docker.Silent}}<p class="pop-note">What you see is the last known state.</p>{{end}}</div>
+{{if .Docker.Silent}}<button type="button" class="btn btn-small" data-docker-retry data-key="engine/retry">Try again</button>{{else}}<span class="state">{{template "docker-led" .}}{{if .Loading}}Checking&hellip;{{else if .Docker.Deferred}}Idle{{else}}Running{{end}}</span>{{end}}</div>
+<div class="pop-row"><div class="pop-text"><p class="pop-title" id="proxy-switch-label">Proxy</p><p class="pop-note" id="proxy-switch-note">Gives each branch an address without a port. Stopping it restarts local apps and turns off wake.</p></div><button type="button" class="switch" role="switch" aria-checked="{{.Proxy.Running}}" aria-labelledby="proxy-switch-label" aria-describedby="proxy-switch-note" data-action="{{if .Proxy.Running}}proxy-down{{else}}proxy-up{{end}}" data-project="" data-key="engine/proxy"{{if .Loading}} disabled{{end}}><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>
+<div class="pop-row"><div class="pop-text"><p class="pop-title" id="resume-switch-label">Resume after a restart</p><p class="pop-note" id="resume-switch-note">Starts what was running when Docker comes back.</p></div><button type="button" class="switch" role="switch" aria-checked="{{.Resume}}" aria-labelledby="resume-switch-label" aria-describedby="resume-switch-note" data-resume="{{if .Resume}}off{{else}}on{{end}}" data-key="engine/resume"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>
+{{end}}
+
+{{define "status-engine"}}
+<span id="docker-status" data-state="{{if .Loading}}busy{{else if .Docker.Deferred}}off{{else if .Docker.Reachable}}ok{{else}}failed{{end}}">{{template "docker-led" .}}{{template "docker-word" .}}</span><span class="status-sep" aria-hidden="true">&middot;</span>
+<span id="proxy-status" data-state="{{if .Loading}}busy{{else if .Proxy.Running}}ok{{else}}off{{end}}"><span class="led led-{{if .Loading}}busy{{else if .Proxy.Running}}ok{{else}}attention{{end}}" aria-hidden="true"></span>{{if .Loading}}Checking the proxy&hellip;{{else if .Proxy.Running}}Proxy :{{.Proxy.Port}}{{else}}Proxy stopped{{end}}</span>
+{{end}}

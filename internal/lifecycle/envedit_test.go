@@ -2,11 +2,14 @@ package lifecycle
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/redact"
@@ -101,6 +104,145 @@ func TestSetEnvOverridesBulkAndUnset(t *testing.T) {
 	}
 }
 
+// Several services in one write, or nothing at all.
+func TestChangeEnvOverridesIsAllOrNothing(t *testing.T) {
+	dir := envInstance(t)
+	change := func(allow bool, changes map[string]EnvChange) error {
+		t.Helper()
+		return ChangeEnvOverrides(dir, changes, allow)
+	}
+	set := func(name string) EnvChange { return EnvChange{Set: map[string]string{name: "1"}} }
+	if err := change(false, map[string]EnvChange{"web": set("A"), "app": set("B"), "db": set("C")}); err != nil {
+		t.Fatal(err)
+	}
+	o, _ := state.ReadEnvOverrides(dir)
+	if err := o.Set("gone", "X", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() string {
+		t.Helper()
+		o, err := state.ReadEnvOverrides(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(o.Services)
+	}
+	before := stored()
+	for what, c := range map[string]struct {
+		changes map[string]EnvChange
+		want    string
+	}{
+		"a secret":                   {map[string]EnvChange{"app": set("OK"), "web": set("API_TOKEN")}, "stackfork secret"},
+		"a reference of the project": {map[string]EnvChange{"app": set("OK"), "web": set("AUTH_LINE")}, "Settings"},
+		"no such service":            {map[string]EnvChange{"app": set("OK"), "nope": set("A")}, `unknown service "nope"`},
+		"one that is gone gets more": {map[string]EnvChange{"app": set("OK"), "gone": set("Y")}, `unknown service "gone"`},
+		"nothing to remove":          {map[string]EnvChange{"app": set("OK"), "db": {Unset: []string{"NO"}}}, "no override NO on db"},
+		"a value for a name":         {map[string]EnvChange{"app": set("pasted_TOKEN=x_TOKEN")}, "invalid variable name"},
+		"one to remove":              {map[string]EnvChange{"app": {Unset: []string{"pasted=x"}}}, "invalid variable name"},
+		"no such service to remove":  {map[string]EnvChange{"app": set("OK"), "nope": {Unset: []string{"NO"}}}, `unknown service "nope"`},
+	} {
+		if err := change(false, c.changes); err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "pasted") {
+			t.Errorf("%s: %v", what, err)
+		}
+		if got := stored(); got != before {
+			t.Fatalf("%s: %s", what, got)
+		}
+	}
+	if err := change(false, map[string]EnvChange{"web": {Set: map[string]string{"A": "2"}, Unset: []string{"A"}}, "gone": {Unset: []string{"X"}}, "db": {Unset: []string{"C"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(); got != "map[app:map[B:1] web:map[A:2]]" {
+		t.Error(got)
+	}
+}
+
+// What a variable may be is decided under the lock, with the project of now: a name can
+// become the one of a secret while the save waits.
+func TestChangeEnvOverridesChecksUnderTheLock(t *testing.T) {
+	dir := envInstance(t)
+	lock, err := state.AcquireLock(filepath.Join(dir, ".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := make(chan error, 1)
+	go func() {
+		saved <- ChangeEnvOverrides(dir, map[string]EnvChange{"web": {Set: map[string]string{"PLAIN": "x"}}, "db": {Set: map[string]string{"A": "1"}}}, false)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	path := filepath.Join(dir, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Secrets["PLAIN"] = "env:PLAIN"
+	if err := state.WritePrivate(path, m); err != nil {
+		t.Fatal(err)
+	}
+	lock.Release()
+	if err := <-saved; !errors.As(err, new(SecretNameError)) {
+		t.Errorf("%v", err)
+	}
+	if o, _ := state.ReadEnvOverrides(dir); o.Count() != 0 {
+		t.Errorf("%+v", o.Services)
+	}
+}
+
+// The page says where the project has a value.
+func TestEnvViewNamesTheSource(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
+	dir := envInstance(t)
+	if err := SetEnvOverrides(dir, "web", map[string]string{"PLAIN": "y", "NEW": "1"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	sources := func() string {
+		t.Helper()
+		svcs, err := EnvView(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, s := range svcs {
+			for _, v := range s.Vars {
+				out = append(out, v.Name+"="+v.Source)
+			}
+		}
+		return strings.Join(out, "; ")
+	}
+	want := "API_KEY=Compose file; AUTH_LINE=secret, env:NPM; DATABASE_URL=project.env; DB_PASSWORD=project.env; ENABLE_GUEST_ACCESS=Compose file; FROM_FILE=project.env; NEW=; NPM_TOKEN=secret, env:NPM; PLAIN=Compose file; QUOTED=project.env"
+	if got := sources(); got != want {
+		t.Errorf("\n got %s\nwant %s", got, want)
+	}
+	path := filepath.Join(dir, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Files = []string{"/r/acme/docker-compose.yml"}
+	if err := state.WritePrivate(path, m); err != nil {
+		t.Fatal(err)
+	}
+	if got := sources(); !strings.Contains(got, "PLAIN=docker-compose.yml;") {
+		t.Error(got)
+	}
+	m.Files = append(m.Files, "/r/acme/dev.yml") // which one has it is not known
+	if err := state.WritePrivate(path, m); err != nil {
+		t.Fatal(err)
+	}
+	if got := sources(); got != want {
+		t.Error(got)
+	}
+	// a variable that comes as it is from the shell has no value to look at
+	if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(`{"services": {"web": {"environment": {"NPM_TOKEN": null}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := sources(); !strings.Contains(got, "NPM_TOKEN=secret, env:NPM") {
+		t.Error(got)
+	}
+}
+
 func TestClearEnvOverrides(t *testing.T) {
 	dir := envInstance(t)
 	SetEnvOverrides(dir, "web", map[string]string{"A": "1"}, nil, false)
@@ -132,7 +274,7 @@ func TestEnvViewListsNamesWithOriginAndMasking(t *testing.T) {
 	if err := SetEnvOverrides(dir, "web", map[string]string{"ENABLE_GUEST_ACCESS": "false", "NEW_FLAG": "1"}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	SetEnvOverrides(dir, "web", map[string]string{"STRIPE_KEY": "sk-live-0123456789"}, nil, true)
+	SetEnvOverrides(dir, "web", map[string]string{"STRIPE_KEY": "sk-live-0123456789", "CACHE_URL": "redis://:hunter3@cache:6379"}, nil, true)
 	o, _ := state.ReadEnvOverrides(dir) // a service a later prepare dropped: only a file edit can leave it
 	o.Set("gone", "X", "1")
 	o.Write(dir)
@@ -181,6 +323,7 @@ func TestEnvViewListsNamesWithOriginAndMasking(t *testing.T) {
 	check("NPM_TOKEN", "vault", true, "")
 	check("STRIPE_KEY", "override", true, "")
 	check("DATABASE_URL", "env_file", false, "postgres://u:****@db:5432/x")
+	check("CACHE_URL", "override", false, "redis://:****@cache:6379")
 	if d := byName(web.Vars, "ENABLE_GUEST_ACCESS"); !d.HasDefault || d.Default == nil || *d.Default != "true" {
 		t.Errorf("default of an override: %+v", d)
 	}

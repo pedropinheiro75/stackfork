@@ -10,6 +10,7 @@ the parts can be built in parallel. Field names are snake_case. Times are RFC 33
 |---|---|---|
 | `GET /api/project?name=NAME` | B | `Project` (below) |
 | `GET /api/project/resources?name=NAME&range=15m\|1h\|6h` | A | `Resources` (below) |
+| `GET /api/project/resources?project=PROJECT&range=…` | A | the same, for the repository of one environment. The page of a branch uses it. Unknown environment: 404 |
 
 `GET /api/project` also takes `checkout=KEY` (a checkout `key`) (default `main`): the checkout whose run history fills `recent_runs`.
 
@@ -45,14 +46,29 @@ The page view is `#project/NAME` (query part after `?`: `mode=container|hybrid`,
 ```json
 {"key": "<main, or the worktree path>", "branch": "feature/invoices", "path": "…", "main": false,
  "changes": true, "ahead": 3, "behind": 12, "upstream": "origin/feature/invoices",
- "mode": "hybrid", "state": "running|partial|starting|stopped|no-stack",
+ "mode": "hybrid", "state": "running|partial|starting|stopped|no-stack", // what runs; view has every state
  "project": "sf-…",                      // instance name, "" when no stack
+ "lane": 2,                               // the colour of the branch, 1 to 4; absent for the branch that the others fork from
+ "view": View,                            // absent when no stack
  "open_url": "http://…",                  // Open App target, "" when none
  "last_run": {"id": 44, "command": "start-env", "outcome": "succeeded|failed|running", "mode": "hybrid",
               "failed_step": "", "started_at": "…", "duration_ms": 52000,
               "steps": {"<step id>": {"state": "succeeded|failed|skipped|running|pending", "ms": 4200, "reason": "",
                           "log_tail": "last 30 lines, failed steps only (logs are redacted when written)"}}}}
 ```
+
+`View` is the server's decision about the instance (`inventory.Decide`). The page shows it and decides nothing:
+```json
+{"state": "running|partial|starting|changing|unconfirmed|unknown|sleeping|stopped|missing-checkout|missing-branch",
+ "tone": "ok|busy|attention|failed|off", "glyph": "◐", "label": "Partial",
+ "reason": "db is down",                 // the second line, "" when the state says it all
+ "detail": "step 3 of 6: migrate",       // tooltip
+ "problem": "Seed failed",               // a failed operation, beside the state
+ "live": true,                           // services run, or may run
+ "blocked": "Docker does not answer",    // only open and run can work now
+ "actions": [{"id": "up|down|restart|wake|open|run|clean", "label": "Start", "url": "wake and open", "service": "host:web, the one app a restart is about", "run": 7}]}
+```
+The first action is the row's button. The rest go in its menu.
 
 `Graph` (one per mode; built by `lifecycle.PlanGraph(plan, mode)` from the same
 rules the runner uses: `Plan.ForMode`, seed decision, host steps, derived plan
@@ -87,16 +103,19 @@ Every step node has `in_mode` (false = shown dimmed on the inactive branch).
  "machine": {"cores": 10, "memory_bytes": 34359738368},
  "totals": {"cpu_pct": 110.5, "mem_bytes": 3758096384, "disk_bytes": 4187593113,
             "volumes_bytes": 2147483648, "images_bytes": 1932735283},
- "series": [ {"checkout": "main", "kind": "app|database|host-app|utility",
+ "series": [ {"project": "sf-acme-web-88aaf640eb6f", "checkout": "main", "kind": "app|database|host-app|utility",
               "service": "app", "where": "docker|host",
               "points": [[unix_seconds, cpu_pct, mem_bytes], …]} ],
- "services": [ {"checkout": "main", "service": "app", "where": "docker|host", "image": "acme-web-app:dev",
+ "services": [ {"project": "sf-acme-web-88aaf640eb6f", "checkout": "main", "service": "app", "where": "docker|host", "image": "acme-web-app:dev",
                 "pid": 0, "state": "running|stopped|starting",
                 "cpu_pct": 6.2, "mem_bytes": 1825361100, "mem_limit_bytes": 2147483648,
                 "disk_bytes": 0, "uptime_s": 7200} ],
- "disk": [ {"checkout": "main", "volumes_bytes": 854589440} ],
+ "disk": [ {"project": "sf-acme-web-88aaf640eb6f", "checkout": "main", "volumes_bytes": 854589440} ],
  "images": [ {"name": "postgres:17", "bytes": 459276288} ]}
 ```
+`checkout` is the name of the branch. Two worktrees can have the same one, such
+as two that are detached at one commit. `project` tells them apart.
+
 A stopped period is a gap: no points for that span (never zeros). An empty
 `points` list means "collecting samples".
 

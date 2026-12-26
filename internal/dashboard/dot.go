@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"fmt"
+	"html/template"
 	"regexp"
 	"strings"
 
@@ -9,7 +10,7 @@ import (
 )
 
 // chipView is one StatusChip: a state tone, a glyph and a word (never colour
-// alone). app.js's stateChip/serviceChip must produce the same values.
+// alone). project.js's viewChip must produce the same values.
 type chipView struct{ Class, Glyph, Label, Title string }
 
 const (
@@ -20,26 +21,6 @@ const (
 	glyphBusy      = "◔" // ◔
 	glyphOff       = "○" // ○
 )
-
-// stateChip is an instance's chip. Stopped is off (grey): failed is only for
-// something broken.
-func stateChip(state string) chipView {
-	switch state {
-	case inventory.StateRunning:
-		return chipView{Class: "ok", Glyph: glyphOK, Label: "Running"}
-	case inventory.StatePartial:
-		return chipView{Class: "attention", Glyph: glyphPartial, Label: "Partial"}
-	case "sleeping":
-		return chipView{Class: "off", Glyph: glyphOff, Label: "Sleeping"}
-	case inventory.StateStopped:
-		return chipView{Class: "off", Glyph: glyphOff, Label: "Stopped"}
-	case inventory.StateMissingCheckout:
-		return chipView{Class: "failed", Glyph: glyphFailed, Label: "Checkout missing"}
-	case inventory.StateMissingBranch:
-		return chipView{Class: "failed", Glyph: glyphFailed, Label: "Branch missing"}
-	}
-	return chipView{Class: "attention", Glyph: "?", Label: "Unknown"}
-}
 
 // serviceChip is a service's chip: health decides a running service's tone.
 func serviceChip(s inventory.Service) chipView {
@@ -69,8 +50,8 @@ func serviceChip(s inventory.Service) chipView {
 		c.Label = "Optional"
 	case s.State == "exited" || s.State == "stopped":
 		c.Label = "Stopped"
-	case s.State == "":
-		c.Label = "Unknown"
+	case s.State == inventory.StateUnknown || s.State == "":
+		c.Glyph, c.Label = "?", "Unknown"
 	default:
 		c.Label = strings.ToUpper(s.State[:1]) + s.State[1:]
 	}
@@ -89,16 +70,34 @@ func dotTitle(s inventory.Service) string {
 		return "running, unhealthy"
 	case s.State == "running" && s.Health == "health: starting":
 		return "running, health check starting"
+	case s.State == inventory.StateUnknown:
+		return "Docker does not answer"
 	}
 	return s.State
 }
 
-// knowledgeTone: a draft or stale setup needs attention; the rest is quiet.
-func knowledgeTone(status string) string {
-	if status == "draft" || status == "stale" {
-		return "attention"
+// icon is one symbol of the icon sheet (templates/icons.html.tmpl). It is
+// decoration: the control around it carries the name. app.js's icon must match.
+func icon(name string) template.HTML {
+	return template.HTML(`<svg class="i" aria-hidden="true" focusable="false"><use href="#i-` + template.HTMLEscapeString(name) + `"/></svg>`)
+}
+
+// glyph is the shape of a state, next to its word: colour is never its only sign.
+func glyph(c chipView) template.HTML {
+	return template.HTML(`<svg class="g g-` + template.HTMLEscapeString(c.Class) + `" aria-hidden="true" focusable="false"><use href="#g-` + glyphName(c) + `"/></svg>`)
+}
+
+// withCode shows the `commands` of a sentence as code.
+func withCode(text string) template.HTML {
+	var b strings.Builder
+	for i, part := range strings.Split(text, "`") {
+		if i%2 == 0 {
+			b.WriteString(template.HTMLEscapeString(part))
+		} else {
+			b.WriteString("<code>" + template.HTMLEscapeString(part) + "</code>")
+		}
 	}
-	return "off"
+	return template.HTML(b.String())
 }
 
 var hashSuffix = regexp.MustCompile(`-[0-9a-f]{12}$`)
@@ -113,9 +112,6 @@ func displayName(project string) string {
 	return project
 }
 
-// lane maps the 0..7 colour index to the lane-1..8 class.
-func lane(i int) int { return i + 1 }
-
 // plural is "1 leftover one-off container" / "2 leftover one-off containers".
 func plural(n int, one string) string {
 	if n == 1 {
@@ -124,22 +120,14 @@ func plural(n int, one string) string {
 	return fmt.Sprintf("%d %ss", n, one)
 }
 
-// runnable mirrors app.js's runnable: the page can run it (the server
-// allowlists again); a placeholder keeps it copy-only.
+// runnable says that the page offers to run a command. A placeholder keeps it
+// copy-only, and the server checks its allowlist again (planRun).
 var (
 	runnableCmd = regexp.MustCompile(`^(stackfork|git|docker) `)
 	placeholder = regexp.MustCompile(`[<>\x{2026}]|\b[A-Z]{3,}\b`)
 )
 
 func runnable(cmd string) bool { return runnableCmd.MatchString(cmd) && !placeholder.MatchString(cmd) }
-
-// openApp is the app the card's Open App button opens: inventory.OpenApp
-// restricted to running chips; nil when there is none. app.js's pickOpenApp
-// must match.
-func openApp(apps []inventory.AppLink, none bool) *inventory.AppLink {
-	a, _ := inventory.OpenApp(apps, none, true)
-	return a
-}
 
 // warningCommands are the commands the warnings name, minus the down
 // command the menu already lists (cliCommands' tail).
@@ -150,19 +138,15 @@ func warningCommands(cmds []string) []string {
 	return nil
 }
 
-// endpointNote is the "(stopped)" / "(not started)" / "(proxy)" suffix of an
-// endpoint. app.js's endpointNote must match.
-func endpointNote(state string, proxied bool) string {
-	var parts []string
-	if state != "running" {
-		if state == inventory.ServiceOptional || state == inventory.StateNotStarted || state == inventory.StateWaiting {
-			parts = append(parts, "(not started)")
-		} else {
-			parts = append(parts, "(stopped)")
-		}
+// endpointTitle is the whole address, with the reason why it does not answer.
+func endpointTitle(e inventory.Endpoint, state string) string {
+	switch state {
+	case "running":
+		return e.URL
+	case inventory.StateUnknown:
+		return e.URL + " (unknown)"
+	case inventory.ServiceOptional, inventory.StateNotStarted, inventory.StateWaiting:
+		return e.URL + " (not started)"
 	}
-	if proxied {
-		parts = append(parts, "(proxy)")
-	}
-	return strings.Join(parts, " ")
+	return e.URL + " (stopped)"
 }

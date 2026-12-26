@@ -54,30 +54,32 @@ type idleFailure struct {
 	action lifecycle.IdleAction
 }
 
-// Keep Docker output out of the card. A manual change to the manifest
-// supersedes any failure from the previous launch.
-func (s *Server) idleWarning(in *inventory.Instance) string {
+// idleProblem is the last sleep or wake that failed: the words beside the
+// state and the sentence on the row. Keep Docker output out of both. A manual
+// change to the manifest supersedes any failure from the previous launch.
+func (s *Server) idleProblem(in *inventory.Instance) (problem, warning string) {
 	v, ok := s.idleFailures.Load(in.Project)
 	if !ok || in.IdleMinutes == 0 || !in.WantRunning {
-		return ""
+		return "", ""
 	}
 	failure := v.(idleFailure)
 	if in.Used.After(failure.at) {
-		return ""
+		return "", ""
 	}
 	if failure.action == lifecycle.IdleObserve {
 		if !in.IdlePending {
-			return ""
+			return "", ""
 		}
-		return "Could not confirm the service state. Check the services or start the branch manually."
+		// The state already says that nothing confirmed the operation.
+		return "", "Could not confirm the service state. Check the services or start the branch manually."
 	}
 	if failure.action == lifecycle.IdleWake {
 		if !in.Sleeping && !in.IdlePending {
-			return ""
+			return "", ""
 		}
-		return "URL wake failed. Check the services and try Start manually."
+		return inventory.WakeFailed, "URL wake failed. Check the services and try Start manually."
 	}
-	return "Auto sleep failed. Check the services and the dashboard log."
+	return "Sleep failed", "Auto sleep failed. Check the services and the dashboard log."
 }
 
 type transition struct {

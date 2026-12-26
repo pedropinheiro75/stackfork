@@ -81,11 +81,11 @@ type cleanupCandidate struct {
 	PR     int    `json:"pr,omitempty"`
 	URL    string `json:"url,omitempty"`
 	Ask    string `json:"ask,omitempty"` // suggest, auto or "" (a warning)
-	// Project is the worktree's instance, for the VersionCard.
+	// Project is the worktree's instance, for its row in Environments.
 	Project string `json:"project,omitempty"`
 }
 
-// note is the card's view of the candidate.
+// note is what the page shows of the candidate.
 func (c cleanupCandidate) note(repo string) *inventory.CleanupNote {
 	url := c.URL
 	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") { // app.js links only these
@@ -106,7 +106,7 @@ func (v liveView) CleanupFor(path string) *cleanupCandidate {
 	return nil
 }
 
-// CleanupNoteFor is the callout of the worktree at path, as the card shows it.
+// CleanupNoteFor is the callout of the worktree at path, as Environments has it.
 func (v liveView) CleanupNoteFor(path string) *inventory.CleanupNote {
 	if c := v.CleanupFor(path); c != nil {
 		return c.note(v.Repo)
@@ -287,8 +287,8 @@ func (s *Server) reposJSON(res repos.Result, cfg *config.Config) []byte {
 	return append(nb, '\n')
 }
 
-// decorateCleanup puts the cleanup callout of each worktree on its
-// instance, for the VersionCard.
+// decorateCleanup puts the cleanup callout of each worktree on its instance, for
+// its row in Environments.
 func (s *Server) decorateCleanup(insts []inventory.Instance) []inventory.Instance {
 	if s.Live == nil || len(insts) == 0 {
 		return insts

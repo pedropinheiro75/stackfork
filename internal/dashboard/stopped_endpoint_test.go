@@ -121,8 +121,8 @@ func TestStoppedServiceWithPublishedPortStillShowsLink(t *testing.T) {
 	if !strings.Contains(body, `href="http://`+project+`.localhost:20099"`) {
 		t.Fatalf("expected a clickable link for the stopped service's HTTP port:\n%s", body)
 	}
-	if !strings.Contains(body, `class="endpoint-link stopped"`) {
-		t.Fatalf("expected the link greyed via the \"stopped\" class:\n%s", body)
+	if !strings.Contains(body, `class="port-link port-off"`) {
+		t.Fatalf("expected the link greyed:\n%s", body)
 	}
 	if !strings.Contains(body, "(stopped)") {
 		t.Fatalf("expected a \"(stopped)\" note on the link:\n%s", body)

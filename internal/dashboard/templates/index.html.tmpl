@@ -3,71 +3,137 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>stackfork dashboard</title>
+<title>stackfork</title>
 <meta name="description" content="Every branch gets its own running stack.">
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <script src="/static/theme-init.js"></script>
 <link rel="stylesheet" href="/static/tokens.css">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/branch.css">
 <link rel="stylesheet" href="/static/project.css">
 <link rel="stylesheet" href="/static/project-workflow.css">
 <link rel="stylesheet" href="/static/project-resources.css">
 <meta name="stackfork-token" content="{{.Token}}">
 </head>
 <body>
+{{template "icons"}}
 <div class="app">
-<nav class="rail" aria-label="Views">
-  <span class="rail-mark" aria-hidden="true" title="stackfork: every branch gets its own running stack">s</span>
-    <button type="button" class="rail-item" data-view="instances" aria-current="page" title="Instances">
-      <svg class="rail-icon" viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="2.5" width="12" height="4" rx="1"/><rect x="2" y="9.5" width="12" height="4" rx="1"/></svg><span class="sr-only">Instances</span><span class="rail-count" id="rail-count-instances">{{if .Loading}}&hellip;{{else}}{{.RunningCount}}/{{.Total}}{{end}}</span>
-    </button>
-    <button type="button" class="rail-item" data-view="repos" title="Repos">
-      <svg class="rail-icon" viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg><span class="sr-only">Repos</span><span class="rail-count" id="rail-count-repos"></span>
-    </button>
-    <button type="button" class="rail-item" data-view="cleanup" title="Clean up">
-      <svg class="rail-icon" viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5"/></svg><span class="sr-only">Clean up</span><span class="rail-count" id="rail-count-cleanup"></span>
-    </button>
-    <button type="button" class="rail-item" data-view="settings" title="Settings">
-      <svg class="rail-icon" viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg><span class="sr-only">Settings</span><span class="rail-count" id="rail-count-settings"></span>
-    </button>
+<header class="topbar">
+  <button type="button" id="side-toggle" class="icon-btn" aria-controls="side" aria-expanded="true" aria-label="Sidebar" title="Show or hide the names in the sidebar">{{icon "sidebar"}}</button>
+  <button type="button" id="nav-back" class="icon-btn" aria-label="Back" title="Back">{{icon "left"}}</button>
+  <button type="button" id="nav-forward" class="icon-btn" aria-label="Forward" title="Forward">{{icon "right"}}</button>
+  <svg class="topbar-mark" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg><span class="topbar-title" id="topbar-title" aria-hidden="true">Environments</span>
+  <span class="topbar-gap"></span>
+  <button type="button" id="activity-toggle" class="icon-btn" aria-controls="activity" aria-expanded="false" aria-label="Activity" title="Activity">{{icon "activity"}}</button>
+  <button type="button" id="theme-toggle" class="icon-btn" data-theme-mode="system" aria-label="Theme: system. Switch to light" title="Theme: system. Switch to light">{{icon "sun"}}</button>
+</header>
+<nav class="side" id="side" aria-label="Views">
+  <div class="side-brand" title="Every branch gets its own running stack"><svg class="side-mark" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg><span class="side-word">stackfork</span></div>
+  <p class="side-label" aria-hidden="true">Workspace</p>
+  <button type="button" class="side-item" data-view="environments" aria-current="page" title="Environments">{{icon "environments"}}<span class="side-name">Environments</span><span class="side-n" id="count-environments">{{if not .Loading}}{{.Total}}{{end}}</span></button>
+  <button type="button" class="side-item" data-view="repos" title="Repositories">{{icon "repo"}}<span class="side-name">Repositories</span><span class="side-n" id="count-repos"></span></button>
+  <p class="side-label" aria-hidden="true">Engine</p>
+  <button type="button" class="side-item" data-view="disk" title="Disk">{{icon "disk"}}<span class="side-name">Disk</span><span class="side-n" id="count-disk"></span></button>
+  <button type="button" class="side-item side-item-last" data-view="settings" title="Settings">{{icon "settings"}}<span class="side-name">Settings</span></button>
+  <div class="engine">
+    <button type="button" class="engine-card" id="engine-card" aria-haspopup="dialog" aria-expanded="false" aria-controls="engine-pop" title="Docker and the proxy"><span id="engine-face">{{template "engine-face" .}}</span></button>
+    <div class="engine-pop" id="engine-pop" role="dialog" aria-label="Engine" tabindex="-1" hidden>
+      <div id="engine-body">{{template "engine-body" .}}</div>
+      <div class="pop-links">
+        <button type="button" class="menu-item" data-goto="disk" data-key="engine/disk">{{icon "disk"}}<span class="menu-label">Open Disk</span></button>
+        <button type="button" class="menu-item" data-goto="settings" data-key="engine/settings">{{icon "settings"}}<span class="menu-label">Open Settings</span></button>
+      </div>
+    </div>
+  </div>
 </nav>
-<div class="shell">
-<header class="toolbar">
-  <h1 id="view-title" class="toolbar-title">Instances</h1>
-  <div class="toolbar-tools" data-for="instances">
-    <input id="filter" type="text" placeholder="Filter instances" aria-label="Filter instances">
-    <label><input id="running-only" type="checkbox"> Running only</label>
+
+<div class="content" id="content" data-view="environments">
+<header class="page-head" id="page-head">
+  <h1 id="view-title" class="page-title">Environments</h1>
+  <div class="page-tools" data-for="environments">
+    <div class="pills" id="tree-pills" role="group" aria-label="Filter by state">{{template "tree-pills" .}}</div>
+    <span class="page-gap"></span>
+    <label class="find"><span class="sr-only">Find a branch</span>{{icon "search"}}<input id="filter" type="search" placeholder="Find a branch" autocomplete="off" spellcheck="false"></label>
+    <div class="menu-anchor"><button type="button" id="tree-sort" class="icon-btn icon-btn-line" data-key="tree/sort" aria-haspopup="menu" aria-expanded="false" aria-label="Sort repositories" title="Sort">{{icon "sort"}}</button><div class="menu menu-narrow" role="menu" hidden>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-tree-sort="rank" aria-checked="true">{{icon "check"}}<span class="menu-label">Running first</span></button>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-tree-sort="used" aria-checked="false">{{icon "check"}}<span class="menu-label">Last activity</span></button>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-tree-sort="name" aria-checked="false">{{icon "check"}}<span class="menu-label">Name</span></button>
+    </div></div>
+    <button type="button" id="start-branch" class="btn btn-primary" data-goto="repos" title="Pick a repository and a branch">{{icon "plus"}}<span class="btn-word">Start a branch</span></button>
   </div>
-  <div class="toolbar-tools" data-for="repos" hidden>
-    <input id="repo-filter" type="text" placeholder="Search repos and branches" aria-label="Search repos and branches">
-    <label><input id="ready-only" type="checkbox"> Ready only</label>
-    <button type="button" id="rescan" class="btn btn-ghost" title="Walk the folders again and re-read every repo">Rescan</button>
-    <span id="scan-state" class="muted"></span>
-  </div>
-  <div class="system-cluster">
-    <span id="docker-status" class="chip status-pill {{if .Loading}}chip-busy{{else if .Docker.Deferred}}chip-off{{else if .Docker.Reachable}}chip-ok{{else}}chip-failed{{end}}" data-state="{{if .Loading}}busy{{else if .Docker.Deferred}}off{{else if .Docker.Reachable}}ok{{else}}failed{{end}}"><span class="status-glyph" aria-hidden="true">{{if .Loading}}&#9684;{{else if .Docker.Deferred}}&#9675;{{else if .Docker.Reachable}}&#9679;{{else}}&#9650;{{end}}</span><span class="status-text">Docker &middot; {{if .Loading}}checking&hellip;{{else if .Docker.Deferred}}idle{{else if .Docker.Reachable}}ok{{else}}unreachable{{end}}</span></span>
-    <span id="proxy-status" class="chip status-pill {{if .Loading}}chip-busy{{else if .Proxy.Running}}chip-ok{{else}}chip-off{{end}}" data-state="{{if .Loading}}busy{{else if .Proxy.Running}}ok{{else}}off{{end}}"><span class="status-glyph" aria-hidden="true">{{if .Loading}}&#9684;{{else if .Proxy.Running}}&#9679;{{else}}&#9675;{{end}}</span><span class="status-text">Proxy &middot; {{if .Loading}}checking&hellip;{{else if .Proxy.Running}}:{{.Proxy.Port}}{{else}}stopped{{end}}</span></span>
-    <button id="proxy-start" class="btn btn-ghost" data-action="proxy-up" title="Start the proxy for portless URLs"{{if or .Loading .Proxy.Running}} hidden{{end}}>Start proxy</button>
-    <button id="proxy-stop" class="btn btn-ghost" data-action="proxy-down" title="Stop the proxy; host apps that use a URL placeholder restart"{{if or .Loading (not .Proxy.Running)}} hidden{{end}}>Stop proxy</button>
-    <button id="theme-toggle" type="button" class="btn btn-ghost" data-theme-mode="system" aria-label="Theme: system. Switch to light">Theme: system</button>
-    <span id="version" class="mono">{{.Version}}</span>
+  <div class="page-tools" data-for="repos" hidden>
+    <span id="scan-state" class="page-note"></span>
+    <span class="page-gap"></span>
+    <label class="check"><input id="ready-only" type="checkbox"> Ready only</label>
+    <label class="find"><span class="sr-only">Search repositories and branches</span>{{icon "search"}}<input id="repo-filter" type="search" placeholder="Search repositories and branches" autocomplete="off" spellcheck="false"></label>
+    <button type="button" id="rescan" class="btn" aria-label="Rescan" title="Walk the folders again and read every repository again">{{icon "refresh"}}<span class="btn-word">Rescan</span></button>
   </div>
 </header>
 
 <div class="banners">
-  <div id="disk-banner" class="banner banner-attention" role="alert" hidden><span class="banner-glyph" aria-hidden="true">&#9650;</span><span class="banner-text"><span id="disk-text"></span>. Builds and installs fail with "no space left on device" when it fills up.</span> <button type="button" class="btn free-space-btn">Free Docker space</button></div>
-  <div id="docker-banner" class="banner banner-failed" role="alert" hidden><span class="banner-glyph" aria-hidden="true">&#9650;</span><span class="banner-text">Docker is unreachable; showing the last known data.</span></div>
-  <div id="proxy-banner" class="banner banner-busy" role="status"{{if not .Proxy.Hint}} hidden{{end}}><span class="banner-glyph" aria-hidden="true">&#9432;</span><span id="proxy-banner-text" class="banner-text">{{.Proxy.Hint}}</span><button type="button" id="proxy-banner-dismiss" class="btn btn-ghost" aria-label="Dismiss">Dismiss</button></div>
+  <div id="stale-banner" class="notice notice-attention" role="status" hidden>{{icon "warning"}}<div class="notice-text"><span class="notice-title">The dashboard does not answer</span><span class="notice-detail">You see the last state that it sent. If it does not come back, run <code>stackfork dashboard</code> again.</span></div></div>
+  <div id="docker-banner" class="notice notice-failed" role="alert"{{if not .Docker.Silent}} hidden{{end}}>{{icon "alert"}}<div class="notice-text"><span class="notice-title">Docker does not answer</span><span class="notice-detail">A branch that may still run shows as Unknown. Start and Wake wait until Docker is back.</span></div><div class="notice-actions"><button type="button" class="btn btn-small" data-docker-retry>Try again</button></div></div>
+  <div id="proxy-banner" class="notice notice-attention" role="status"{{if not .Proxy.Hint}} hidden{{end}}>{{icon "warning"}}<div class="notice-text"><span class="notice-title">The proxy is stopped</span><span class="notice-detail" id="proxy-banner-text" title="{{.Proxy.Hint}}">Addresses that end in .localhost do not open, and sleeping branches do not wake. Ports still work.</span></div><div class="notice-actions"><button type="button" id="proxy-banner-dismiss" class="btn btn-small btn-ghost">Dismiss</button><button type="button" class="btn btn-small" data-action="proxy-up" data-project="" data-key="proxy/start">Start proxy</button></div></div>
+  <div id="disk-banner" class="notice notice-attention" role="alert" hidden>{{icon "warning"}}<div class="notice-text"><span class="notice-title" id="disk-text"></span><span class="notice-detail">A build can fail when it fills up. Freeing space keeps every database.</span></div><div class="notice-actions"><button type="button" class="btn btn-small btn-ghost" data-goto="disk">Open Disk</button><button type="button" class="btn btn-small free-space-btn">Free space</button></div></div>
 </div>
 
-<main id="view-instances" class="view">
-  <div id="instances-empty" class="empty-state"{{if or .Loading (ne .Total 0)}} hidden{{end}}>
-    <h2>No instances yet</h2>
-    <p class="muted">Start one from <a href="#repos">Repos &rarr; Start</a>, or run this in a project folder:</p>
-    <p class="command-row"><span class="mono">stackfork prepare &amp;&amp; stackfork up</span> <button type="button" class="btn btn-ghost" data-copy="stackfork prepare &amp;&amp; stackfork up">Copy</button></p>
+<main id="view-environments" class="view view-wide">
+  <div class="tree-cols" aria-hidden="true"><span>Name</span><span>State</span><span>Services</span><span>Memory</span><span></span></div>
+  <div id="tree-list">{{template "tree-list" .}}</div>
+  <p id="tree-none" class="none" hidden>No branch matches. <button type="button" class="btn btn-small" id="tree-clear">Show all</button></p>
+</main>
+
+<main id="view-environment" class="view view-wide" hidden>
+  <div id="branch-head"></div>
+  <div id="branch-tab-overview"><div id="branch-charts"></div><section id="branch-services" class="bp-services" aria-label="Services"></section><div id="branch-about" class="bp-about"></div></div>
+  <div id="branch-tab-logs" class="logs" hidden>
+    <div id="log-page" class="logs-page">
+      <div class="logs-tools"><div id="branch-logs" class="logs-services"></div>
+        <label class="find"><span class="sr-only">Find in the logs</span>{{icon "search"}}<input id="log-find" type="search" placeholder="Find in logs" autocomplete="off" spellcheck="false"></label>
+        <select id="log-level" aria-label="Level"><option value="all">All levels</option><option value="warn">Warnings and errors</option><option value="error">Errors</option></select>
+        <button type="button" id="log-follow" class="switch" role="switch" aria-checked="true"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>Follow</button>
+        <button type="button" id="log-copy" class="icon-btn icon-btn-line" aria-label="Copy the lines that show" title="Copy the lines that show">{{icon "copy"}}</button></div>
+      <div id="log-box" class="logs-box" tabindex="0" role="region" aria-label="Lines"><p id="log-none" class="none"></p></div>
+      <p class="logs-foot"><span class="state"><svg id="log-dot" class="g g-off" aria-hidden="true" focusable="false"><use href="#g-dot"/></svg><span id="log-word"></span></span><span id="log-count" class="bp-note"></span></p>
+    </div>
+    <div id="log-gate" hidden></div>
   </div>
-  <p id="instances-none" class="muted" hidden>No instances match the filter.</p>
-  <div id="projects" class="project-list">{{if .Loading}}<p class="muted" id="loading-note" role="status">loading...</p><div class="skeleton-card" aria-hidden="true"></div><div class="skeleton-card" aria-hidden="true"></div><div class="skeleton-card" aria-hidden="true"></div>{{end}}{{range .Projects}}{{template "project" .}}{{end}}</div>
+  <div id="branch-tab-variables" class="vars" hidden>
+    <div class="logs-tools"><div id="branch-variables" class="logs-services"></div>
+      <label class="find"><span class="sr-only">Find a variable</span>{{icon "search"}}<input id="var-find" type="search" placeholder="Find a variable" autocomplete="off" spellcheck="false"></label>
+      <button type="button" id="var-add" class="btn" aria-expanded="false" aria-controls="var-new">{{icon "plus"}}Add variable</button></div>
+    <div class="vars-lede"><p id="var-lede"></p><button type="button" id="var-reset" class="btn btn-small btn-ghost" title="Back to the values of the project. Nothing happens before you save" hidden>Reset all</button></div>
+    <form id="var-new" class="vars-new" autocomplete="off" aria-label="Add a variable" hidden>
+      <div class="vars-new-row">
+        <label><span>Variable</span><input type="text" id="var-name" class="mono" list="var-names" placeholder="LOG_LEVEL" spellcheck="false" autocapitalize="off" aria-describedby="var-new-error"></label>
+        <label><span>Value here</span><input type="text" id="var-value" class="mono" spellcheck="false" autocapitalize="off"></label>
+        <label><span>Service</span><select id="var-service"></select></label>
+        <button type="submit" class="btn">Add</button><button type="button" id="var-cancel" class="btn btn-ghost">Cancel</button></div>
+      <p id="var-new-error" class="form-error" role="alert"></p><datalist id="var-names"></datalist>
+    </form>
+    <p id="var-none" class="none" role="status" hidden></p>
+    <table id="var-here-part" class="vars-table" hidden><caption class="sr-only">Variables that differ from the project</caption>
+      <colgroup><col class="col-name"><col class="col-value"><col class="col-value"><col><col class="col-act"></colgroup>
+      <thead><tr><th scope="col">Variable</th><th scope="col">Project value</th><th scope="col">Value here</th><th scope="col">Service</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody id="var-here"></tbody></table>
+    <section id="var-same-part" aria-labelledby="var-same-h" hidden>
+      <h2 id="var-same-h" class="bp-h">Same as the project <span class="bp-note">Secrets stay masked.</span></h2>
+      <table class="vars-table vars-same"><caption class="sr-only">Variables with the value of the project</caption>
+        <colgroup><col class="col-name"><col class="col-value"><col class="col-value"><col><col class="col-act"></colgroup>
+        <thead class="sr-only"><tr><th scope="col">Variable</th><th scope="col">Value</th><th scope="col">From</th><th scope="col">Service</th><th scope="col">Actions</th></tr></thead>
+        <tbody id="var-same"></tbody></table>
+    </section>
+    <p class="bp-note vars-foot">A secret does not belong here. Map it in <a href="#settings">Settings</a>, under Secrets.</p>
+    <div id="var-bar" class="vars-dock" role="group" aria-label="Changes that are not saved" hidden><div class="vars-bar">
+      <span class="led led-attention" aria-hidden="true"></span>
+      <p><b id="var-count" role="status"></b> <span id="var-what" class="bp-note"></span><span id="var-refused" class="form-error" role="alert"></span></p>
+      <button type="button" id="var-discard" class="btn btn-ghost">Discard</button><button type="button" id="var-save" class="btn btn-primary">Save</button>
+    </div></div>
+  </div>
+  <div id="branch-tab-runs" hidden><div id="branch-runs"></div></div>
+  <div id="branch-tab-run" class="run-cols" hidden><div id="branch-steps"></div><aside id="branch-side" class="run-side" aria-label="About this run"></aside></div>
+  <p id="branch-wait" class="none" role="status" hidden></p>
+  <div id="branch-gone" class="empty" hidden><h1 id="branch-gone-title" tabindex="-1"></h1><p id="branch-gone-text"></p><p><a id="branch-gone-link" class="btn" href="#environments">Show Environments</a></p></div>
 </main>
 
 <main id="view-repos" class="view" hidden>
@@ -82,22 +148,21 @@
   <div id="repos-list" aria-live="polite"></div>
 </main>
 
-<main id="view-cleanup" class="view" hidden>
-  <h2 class="sr-only">Clean up</h2>
+<main id="view-disk" class="view" hidden>
   <section class="card disk-card" aria-labelledby="disk-title">
     <div class="disk-head">
-      <div class="disk-id"><h3 id="disk-title">Docker disk</h3><p class="muted">Images, containers, volumes and build cache.</p></div>
+      <div class="disk-id"><h2 id="disk-title">Docker disk</h2><p class="muted">Images, containers, volumes and build cache.</p></div>
       <div class="disk-gauge"><div id="disk-meter" class="disk-bar" role="meter" aria-labelledby="disk-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="not measured yet"><span class="disk-fill"></span></div><span id="cleanup-disk" class="mono disk-text">Measuring&hellip;</span></div>
-      <button type="button" class="btn btn-primary free-space-btn">Free Docker space</button>
+      <button type="button" class="btn btn-primary free-space-btn">Free space</button>
     </div>
-    <p class="muted">Removes build cache, dangling images and anonymous volumes no container uses. Named volumes (your databases) are kept.</p>
+    <p class="muted">Removes build cache, images without a tag and anonymous volumes that no container uses. Named volumes, which hold your databases, are kept.</p>
   </section>
-  <h3 class="micro section-title">Prune instances</h3>
-  <p class="muted prune-note"><strong>Run</strong> first shows what would be removed in a confirmation dialog; nothing is deleted until you confirm. In a terminal, each is a dry run until you add <code>--yes</code>.</p>
+  <h2 class="section-title">Environments you can remove</h2>
+  <p class="muted prune-note"><strong>Preview</strong> shows what would go. Nothing is deleted until you confirm. In a terminal, each command is a dry run until you add <code>--yes</code>.</p>
   <table class="prune-table">
-    <caption class="sr-only">Prune targets</caption>
-    <thead><tr><th scope="col" class="micro">Target</th><th scope="col" class="micro num">Instances</th><th scope="col" class="micro">Command</th><th scope="col" class="micro"><span class="sr-only">Actions</span></th></tr></thead>
-    <tbody id="cleanup-list"><tr><td colspan="4" class="muted">loading...</td></tr></tbody>
+    <caption class="sr-only">Environments you can remove</caption>
+    <thead><tr><th scope="col" class="micro">Which</th><th scope="col" class="micro num">Environments</th><th scope="col" class="micro">Command</th><th scope="col" class="micro"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody id="cleanup-list"><tr><td colspan="4" class="muted">Reading&hellip;</td></tr></tbody>
   </table>
 </main>
 
@@ -110,9 +175,19 @@
   <p id="settings-error" class="form-error" role="alert"></p>
 </main>
 </div>
-</div>
 
-<div id="activity-log"></div>
+<section class="activity" id="activity" aria-labelledby="activity-title" tabindex="-1" hidden>
+  <header class="activity-head"><h2 id="activity-title">Activity</h2><span class="page-note">Since this page opened</span><span class="page-gap"></span>
+    <button type="button" id="activity-copy" class="icon-btn" aria-label="Copy the activity" title="Copy">{{icon "copy"}}</button>
+    <button type="button" id="activity-close" class="icon-btn" aria-label="Close" title="Close (Escape)">{{icon "close"}}</button></header>
+  <ol id="activity-log" class="activity-log" tabindex="0" aria-label="Activity"></ol>
+</section>
+
+<footer class="statusbar">
+  <button type="button" id="status-last" class="status-last" aria-controls="activity" aria-expanded="false" title="Show the activity">{{icon "activity"}}<span id="status-text">Dashboard opened</span><span id="status-when" class="status-when">now</span></button>
+  <span class="status-side"><span id="status-engine" class="status-engine">{{template "status-engine" .}}</span><span class="status-sep" aria-hidden="true">&middot;</span><span id="version">{{.Version}}</span></span>
+</footer>
+</div>
 
 <div id="toasts" class="toasts"><div id="toast-status" role="status" aria-live="polite"></div><div id="toast-alert" role="alert"></div></div>
 
@@ -160,58 +235,12 @@
   <div class="modal-foot"><button type="button" id="ud-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="ud-confirm" class="btn btn-danger">Unmap</button></div>
 </dialog>
 
-<dialog id="env-dialog" class="modal env-modal" aria-labelledby="env-title">
-  <form id="env-form" autocomplete="off">
-    <div class="modal-head"><h2 id="env-title">Environment</h2><button type="button" id="env-close" class="btn btn-ghost btn-icon" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
-    <p class="muted modal-lede" id="env-lede"></p>
-    <ul id="env-rows" class="env-rows"></ul>
-    <div id="env-add-form" class="env-add" role="group" aria-label="Add a variable" hidden>
-      <label class="sr-only" for="env-new-name">Name</label><input type="text" id="env-new-name" placeholder="NAME" list="env-names" spellcheck="false" autocapitalize="off" class="mono">
-      <label class="sr-only" for="env-new-value">Value</label><input type="text" id="env-new-value" placeholder="value" spellcheck="false" autocapitalize="off" class="mono">
-      <button type="button" id="env-add" class="btn">Add</button>
-      <datalist id="env-names"></datalist>
-    </div>
-    <p class="small muted env-hint">Secrets stay out of here: map them under Settings &rarr; Secrets.</p>
-    <p id="env-error" class="form-error" role="alert"></p>
-    <div class="modal-foot"><span id="env-helper" class="small muted env-helper" aria-live="polite">No changes</span><button type="button" id="env-cancel" class="btn btn-ghost">Cancel</button><button type="submit" id="env-save" class="btn btn-primary" aria-describedby="env-helper" disabled>Save</button></div>
-  </form>
-</dialog>
-
-<dialog id="envlist-dialog" class="modal env-modal" aria-labelledby="el-title">
-  <div class="modal-head"><h2 id="el-title">Env overrides</h2><button type="button" id="el-close" class="btn btn-ghost btn-icon" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
-  <p class="muted modal-lede">These replace the project's values for this instance. Secret-like values stay hidden.</p>
-  <div id="el-body" class="env-ov"></div>
-  <p id="el-error" class="form-error" role="alert"></p>
-  <div class="modal-foot"><button type="button" id="el-done" class="btn btn-ghost">Close</button></div>
-</dialog>
-
-<dialog id="envreset-dialog" class="modal" aria-labelledby="er-title">
-  <div class="modal-head"><h2 id="er-title">Reset to project defaults?</h2></div>
-  <p class="muted modal-lede" id="er-text"></p>
-  <p id="er-error" class="form-error" role="alert"></p>
-  <div class="modal-foot"><button type="button" id="er-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="er-confirm" class="btn btn-primary">Reset to project defaults</button></div>
-</dialog>
-
-<aside id="logs-panel" class="log-drawer" role="dialog" aria-modal="false" aria-labelledby="logs-title" tabindex="-1" hidden>
-  <div id="logs-header">
-    <h2 id="logs-title" class="mono"></h2>
-    <button id="logs-close" type="button" class="btn btn-ghost btn-icon" aria-label="Close logs" title="Close (Escape)"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-  </div>
-  <div id="logs-run" hidden>
-    <div id="logs-steps" role="group" aria-label="Steps of this run"></div>
-    <label id="logs-follow-label"><input type="checkbox" id="logs-follow" checked> Follow</label>
-  </div>
-  <div id="logs-gate" class="callout callout-attention" hidden>
-    <span class="callout-glyph" aria-hidden="true">&#9650;</span>
-    <div class="callout-body"><p class="callout-title">Logs stay hidden until stackfork can mask your secrets in them.</p><p class="callout-detail">Checking reads each secret once; 1Password may ask you to unlock it. Values are never shown.</p><p class="callout-detail" id="logs-gate-note" role="status"></p></div>
-    <div class="callout-actions"><button type="button" class="btn" id="logs-gate-check" data-key="logs/gate/check">Check secrets to view logs</button></div>
-  </div>
-  <pre id="logs-body" class="mono-log" tabindex="0" aria-label="Log output"></pre>
-</aside>
-
 <script src="/static/app.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>
 <script src="/static/project.js"></script>
+<script src="/static/logs.js"></script>
+<script src="/static/variables.js"></script>
+<script src="/static/branch.js"></script>
 </body>
 </html>

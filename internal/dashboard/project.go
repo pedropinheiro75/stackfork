@@ -68,6 +68,8 @@ type projectCheckout struct {
 	Mode     string          `json:"mode"`
 	State    string          `json:"state"` // running, partial, starting, stopped, no-stack
 	Project  string          `json:"project"`
+	Lane     int             `json:"lane,omitempty"` // the colour of the branch; 0 for the one the others fork from
+	View     *inventory.View `json:"view,omitempty"` // the decision about its instance, with every state; nil without one
 	OpenURL  string          `json:"open_url"`
 	LastRun  *projectLastRun `json:"last_run"`
 }
@@ -226,12 +228,9 @@ func (s *Server) projectFor(repo repos.Repo, cfg *config.Config, history string)
 		out.Knowledge.State = knowledge.StatusDraft
 	}
 
-	var insts []inventory.Instance
-	if inv, err := s.collect(); err == nil {
-		insts = inv.Instances
-	}
+	inv, _ := s.collect() //nolint:errcheck // an empty inventory shows the scan's instances
 	byProject := map[string]inventory.Instance{}
-	for _, i := range insts {
+	for _, i := range inv.Instances {
 		byProject[i.Project] = i
 	}
 
@@ -255,17 +254,10 @@ func (s *Server) projectFor(repo repos.Repo, cfg *config.Config, history string)
 			c.Key = "main"
 		}
 		if wt.Instance != nil {
-			c.Project, c.State = wt.Instance.Project, projectState(wt.Instance.State)
+			c.Project, c.Lane, c.View, c.State = wt.Instance.Project, wt.Instance.Lane, &wt.Instance.View, projectState(wt.Instance.State)
 			inst, haveInst := byProject[c.Project]
 			if haveInst {
-				c.State = projectState(inst.State)
-				if inst.State == inventory.StatePartial && inst.IdlePending {
-					// Only the gateway can recover the missing services.
-					// Without a wake URL the checkout row offers Logs.
-					c.OpenURL = inst.WakeURL
-				} else if a := openApp(inst.Apps, inst.EntryNone); a != nil {
-					c.OpenURL = a.URL
-				}
+				c.View, c.State = &inst.View, projectState(inst.State)
 			}
 			if dir, _, _, _, err := s.resolveInstance(c.Project); err == nil {
 				if run := runs.Latest(dir); run != nil {
@@ -276,11 +268,22 @@ func (s *Server) projectFor(repo repos.Repo, cfg *config.Config, history string)
 					if run.Outcome == runs.Running {
 						c.State = "starting"
 					}
+					if haveInst && (inst.LastRun == nil || inst.LastRun.ID != run.ID || inst.LastRun.Outcome != run.Outcome) {
+						// It began or ended after the inventory was read.
+						inst.LastRun = inventory.ReadLastRun(dir)
+						inst.View = s.view(inst, inv.Docker, time.Now())
+					}
 				}
 				if c.Key == history {
 					historyDir = dir
 				}
 				out.Config.EnvOverrides = append(out.Config.EnvOverrides, envOverrides(dir, c.Key)...)
+			}
+			if a := c.View.Action(inventory.ActOpen); a != nil {
+				c.OpenURL = a.URL
+			} else if a := c.View.Action(inventory.ActWake); a != nil && c.View.Live {
+				// Only the gateway can recover the missing services.
+				c.OpenURL = a.URL
 			}
 		}
 		if c.Main {

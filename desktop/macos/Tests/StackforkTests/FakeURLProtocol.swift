@@ -63,13 +63,3 @@ final class FakeURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {}
 }
-
-let instancesJSON = """
-{"docker":{"reachable":true},"instances":[
- {"project":"sf-acme-web-main-0123456789ab","root":"/w/acme-web","branch":"main","app":"acme-web","rel_root":"main checkout","is_main":true,"legacy":false,"state":"running","used":"2026-10-20T10:00:00Z"},
- {"project":"sf-acme-web-feature-login-0123456789ab","root":"/w/acme-web/.worktrees/feature-login","branch":"feature-login","app":"acme-web","rel_root":".worktrees/feature-login","legacy":false,"state":"partial","used":"2026-10-20T09:00:00Z"},
- {"project":"sf-acme-web-feature-billing-0123456789ab","root":"/w/acme-web/.worktrees/feature-billing","branch":"feature-billing","app":"acme-web","legacy":false,"state":"stopped","used":"2026-10-19T09:00:00Z"},
- {"project":"acme-api-old-feature-0123456789ab","branch":"old-feature","legacy":true,"state":"waiting"},
- {"project":"sf-acme-api-main-aaaaaaaaaaaa","branch":"main","app":"acme-api","legacy":false,"state":"unknown","used":"2026-10-21T09:00:00.123Z"}
-]}
-"""

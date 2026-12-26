@@ -268,6 +268,38 @@ func TestStepsIsTheDeclaredList(t *testing.T) {
 	}
 }
 
+// The run stops what an up excludes, so the last ups decide.
+func TestStartedServicesAreWhatThePlanLeavesRunning(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(`{"services":{"app":{},"db":{},"ui":{}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		excludes [][]string // one for each up
+		want     string
+	}{
+		{nil, "all"},
+		{[][]string{nil}, "all"},
+		{[][]string{{"app", "ui"}, nil}, "all"},
+		{[][]string{{"app", "ui"}, {"app"}}, "db,ui"},
+		{[][]string{{"app"}, {"ui"}}, "app,db"},
+		{[][]string{nil, {"ui"}}, "app,db"},
+	} {
+		var p knowledge.Plan
+		for i, x := range c.excludes {
+			p.Steps = append(p.Steps, knowledge.Step{ID: fmt.Sprint("up", i), Kind: knowledge.KindComposeUp, Exclude: x})
+		}
+		names, all, err := StartedServices(dir, p, knowledge.ModeContainer)
+		got := strings.Join(names, ",")
+		if all {
+			got += "all"
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%v: %s %v, want %s", c.excludes, got, err, c.want)
+		}
+	}
+}
+
 // In hybrid mode a host step replaces the Compose service of its name: the
 // compose-up leaves it out without an exclude; container mode is unchanged.
 func TestHybridHostStepExcludesTheServiceOfItsName(t *testing.T) {

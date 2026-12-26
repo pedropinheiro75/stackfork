@@ -25,15 +25,18 @@ var lockWait = 2 * time.Second
 func lockPath(dir string) string { return filepath.Join(dir, ".run.lock") }
 
 // Begin takes the instance's run lock (retrying for up to 2 s, or once with
-// Meta.NoWait), marks the runs of dead processes interrupted, assigns the next
+// Meta.NoWait, or the one in Meta.Held), marks the runs of dead processes interrupted, assigns the next
 // id, applies retention and writes the new run. Call Finish to release the lock.
 func Begin(dir string, m Meta) (*Run, error) {
+	lock := m.Held
 	if err := os.MkdirAll(runsDir(dir), 0o700); err != nil {
+		if lock != nil {
+			lock.Release()
+		}
 		return nil, err
 	}
-	var lock *state.Lock
 	deadline := time.Now().Add(lockWait)
-	for {
+	for lock == nil {
 		l, err := state.TryLock(lockPath(dir))
 		if err == nil {
 			lock = l
@@ -62,7 +65,7 @@ func Begin(dir string, m Meta) (*Run, error) {
 			}
 			if r.Outcome == Running {
 				markInterrupted(r)
-				r.EndedAt = now()
+				r.EndedAt = r.lastWrite()
 				r.save()
 			}
 		}
@@ -108,6 +111,23 @@ func busyError(dir string) error {
 		}
 	}
 	return ErrBusy
+}
+
+// lastWrite is the last sign of life of a run whose process died: its file, or the
+// log of the step that it was at. Nobody wrote down when it died, and the next run
+// can come hours later.
+func (r *Run) lastWrite() time.Time {
+	at := r.StartedAt
+	files := []string{itoa(r.ID) + ".json"}
+	for i, s := range r.Steps {
+		files = append(files, filepath.Join(itoa(r.ID), logFileName(s.ID, i+1)))
+	}
+	for _, f := range files {
+		if fi, err := os.Stat(filepath.Join(runsDir(r.dir), f)); err == nil && fi.ModTime().After(at) {
+			at = fi.ModTime()
+		}
+	}
+	return at.UTC()
 }
 
 // markInterrupted applies the D7 result to r in memory.

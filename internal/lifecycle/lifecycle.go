@@ -54,9 +54,10 @@ type Options struct {
 	// effective reference the set lacks or holds with another reference. Nil
 	// (a bare `run`) resolves the references itself.
 	Secrets SecretValues
-	// WholeStack: this up starts what the mode starts even though it names
-	// Services (start-env's own up), so it records want_running.
-	WholeStack bool
+	// Whole is set when this up is a step of a start of the whole stack
+	// (start-env's own up). It records that selection and want_running, even
+	// though the step itself names fewer Services.
+	Whole *Selection
 	// KeepWant: a stop stackfork itself decides (a plan stopping the service
 	// it excludes) leaves want_running alone.
 	KeepWant bool
@@ -419,6 +420,11 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 	if action == "run" || action == "exec" || action == "up" {
 		cmd.Stdin = os.Stdin
 	}
+	if len(resolved) > 0 && action != "run" { // the container of a run has no log to come back to
+		if err := noteSecretsGiven(instanceDir, resolved); err != nil {
+			return 0, err
+		}
+	}
 	runErr := cmd.Run()
 	if runErr != nil && (action == "up" || action == "apply") && RecoverStaleEndpoint(stderr, project, upFailure.String()) {
 		cmd = newCmd()
@@ -588,7 +594,7 @@ func ForgetInstance(stderr io.Writer, instanceDir, newStateBase, legacyStateBase
 func recordWant(action, instanceDir, project, root string, opts Options) error {
 	var want bool
 	switch {
-	case action == "up" && (len(opts.Services) == 0 || opts.WholeStack):
+	case action == "up" && (len(opts.Services) == 0 || opts.Whole != nil):
 		want = true
 	case action == "down":
 	case action == "stop" && !opts.KeepWant && !composeRunning(instanceDir, project, root):
@@ -600,14 +606,17 @@ func recordWant(action, instanceDir, project, root string, opts Options) error {
 	if err != nil || m == nil {
 		return err
 	}
+	services, profiles := opts.Services, opts.Profiles
 	if !want {
-		opts.Services, opts.Profiles = nil, nil
+		services, profiles = nil, nil
+	} else if opts.Whole != nil {
+		services = opts.Whole.Services
 	}
-	if m.Stopped == !want && m.WantRunning == want && slices.Equal(m.UpServices, opts.Services) && slices.Equal(m.UpProfiles, opts.Profiles) {
+	if m.Stopped == !want && m.WantRunning == want && slices.Equal(m.UpServices, services) && slices.Equal(m.UpProfiles, profiles) {
 		return nil
 	}
 	m.Stopped = !want
-	m.WantRunning, m.UpServices, m.UpProfiles = want, opts.Services, opts.Profiles
+	m.WantRunning, m.UpServices, m.UpProfiles = want, services, profiles
 	return state.WritePrivate(path, m)
 }
 

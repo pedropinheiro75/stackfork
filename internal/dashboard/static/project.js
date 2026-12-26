@@ -38,14 +38,8 @@
     return Math.floor(s / 60) + " min " + (s % 60) + " s";
   }
   function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
-  function initials(name) {
-    var w = String(name).split(/[-_.\s]+/).filter(Boolean);
-    return ((w[0] || "?").charAt(0) + (w.length > 1 ? w[1].charAt(0) : "")).toUpperCase();
-  }
-  function lane(name) {
-    var d = window.sfDash;
-    return d && d.stackColorIndex ? d.stackColorIndex(name) + 1 : 1;
-  }
+  // The colour of a checkout's branch, as in Environments. One without a stack has none.
+  function fork(c) { return c && c.view ? " fork-" + (c.lane || 0) : ""; }
   // A quoted CSS attribute value: backslash, quote and newline escaped (a Windows path has backslashes).
   function cssq(v) { return '"' + String(v).replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\a ") + '"'; }
   function relPath(root, p) {
@@ -56,11 +50,16 @@
   function isWeb(u) { return /^https?:\/\//.test(u || ""); }
   function byKey(list, key) { for (var i = 0; i < (list || []).length; i++) if (list[i].key === key) return list[i]; return null; }
 
-  var STATE_CHIP = {
-    running: ["ok", "\u25CF", "Running"], partial: ["attention", "\u25D1", "Partial"], starting: ["busy", "\u25D4", "Starting\u2026"],
-    stopped: ["off", "\u25CB", "Stopped"], "no-stack": ["off", "\u25CB", "No stack"]
-  };
-  function stateChip(s) { var c = STATE_CHIP[s] || STATE_CHIP["no-stack"]; return chip(c[0], c[1], c[2]); }
+  // c.view is the server's decision about a checkout's branch (inventory.Decide): its state, the
+  // reason and the actions. This page shows it and decides nothing. Absent: no stack yet.
+  function viewChip(v) {
+    if (!v) return chip("off", "\u25CB", "No stack");
+    return chip(v.tone, v.glyph, v.label, [v.detail || v.reason, v.problem].filter(Boolean).join(" \u00B7 "));
+  }
+  function actionsOf(c) { return c.view ? c.view.actions || [] : [{ id: "up", label: "Start" }]; }
+  // Start on this page is for a branch where nothing runs; its row has the rest.
+  function startable(c) { return !c.view || (!c.view.live && !c.view.blocked && actionsOf(c).some(function (a) { return a.id === "up"; })); }
+  function inState(p, states) { return (p.checkouts || []).filter(function (c) { return c.view && states.indexOf(c.view.state) >= 0; }).length; }
   function runChip(r) {
     if (r.outcome === "succeeded") return chip("ok", "\u25CF", "Succeeded");
     if (r.outcome === "failed") return chip("failed", "\u2298", "Failed" + (r.failed_step ? " at " + r.failed_step : ""));
@@ -167,10 +166,12 @@
 
   // The checkout's Start / Retry button, shared by the row and the Start... menu.
   function startAttrs(p, c) { return ' data-repo-action="start" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) + '"'; }
+  // up, down and restart do what they do in Environments. Only a stopped checkout starts with its plan.
+  function actAttrs(c, a) { return ' data-act="' + a.id + '" data-project="' + esc(c.project) + '"' + (a.service ? ' data-service="' + esc(a.service) + '"' : ""); }
+  function startsWithPlan(c, a) { return a.id === "up" && (!c.view || c.view.state === "stopped"); }
 
   function header(p) {
-    var run = 0, starting = 0;
-    (p.checkouts || []).forEach(function (c) { if (c.state === "running" || c.state === "partial") run++; else if (c.state === "starting") starting++; });
+    var run = inState(p, ["running", "partial"]), starting = inState(p, ["starting"]), unknown = inState(p, ["unknown"]);
     var draft = 0, g = p.workflow && p.workflow[p.default_mode];
     if (g) (g.nodes || []).forEach(function (n) { if (n.kind === "step" && n.plan_state === "draft" && n.in_mode) draft++; });
     var chips = "";
@@ -178,6 +179,7 @@
     else {
       if (run) chips += chip("ok", "\u25CF", run + " running");
       if (starting) chips += chip("busy", "\u25D4", starting + " starting");
+      if (unknown) chips += chip("attention", "?", unknown + " unknown", "Docker does not answer");
       if (draft) chips += chip("attention", "\u25B2", plural(draft, "draft step"), "Learn proposed a step that is not recorded yet");
       if (p.knowledge.state === "draft") chips += chip("attention", "\u25B2", "Setup draft", "Setup knowledge is not verified yet");
       if (p.knowledge.state === "borrowed") chips += chip("off", "\u25CB", "Setup from " + (p.knowledge.from || "another worktree"));
@@ -191,7 +193,7 @@
     var startItems = "";
     if (isSetUp(p)) {
       (p.checkouts || []).forEach(function (c) {
-        if (c.state === "stopped" || c.state === "no-stack") startItems += menuItem(p.path + "/start/" + c.key, c.branch, "", startAttrs(p, c));
+        if (startable(c)) startItems += menuItem(p.path + "/start/" + c.key, c.branch, "", startsWithPlan(c, { id: "up" }) ? startAttrs(p, c) : actAttrs(c, { id: "up" }));
       });
       (p.branches_not_checked_out || []).forEach(function (b) {
         startItems += menuItem(p.path + "/startbr/" + b.branch, b.branch, "new worktree", ' data-repo-action="start" data-repo="' + esc(p.path) + '" data-branch="' + esc(b.branch) +
@@ -205,7 +207,7 @@
       menuItem(p.path + "/menu/path", "Copy path", p.path, ' data-copy="' + esc(p.path) + '"') +
       menuItem(p.path + "/menu/verify", "Verify setup with your agent", "", " data-learn") +
       menuItem(p.path + "/menu/rescan", "Rescan", "", " data-rescan"));
-    return '<header class="pp-head lane-' + lane(p.name) + '"><span class="avatar" aria-hidden="true">' + esc(initials(p.name)) + "</span>" +
+    return '<header class="pp-head"><span class="tree-tile" aria-hidden="true"><svg class="tree-stack" focusable="false"><use href="#i-stack"/></svg></span>' +
       '<div class="pp-head-id"><div class="pp-title-line"><h1 class="pp-title">' + esc(p.name) + '</h1><div class="pp-chips">' + chips + "</div></div>" +
       '<p class="pp-meta"><span class="mono" title="' + esc(p.path) + '">' + esc(p.path) + '</span><span class="dot" aria-hidden="true">\u00B7</span>' +
       '<span>default <code class="mono">' + esc(p.default_branch) + "</code></span></p></div>" +
@@ -233,22 +235,34 @@
       (a ? '<rect class="ab-ahead" width="' + a + '" height="4" rx="2"/>' : "") + (b ? '<rect class="ab-behind" x="' + a + '" width="' + b + '" height="4" rx="2"/>' : "") +
       '</svg><span class="mono ab-count" aria-hidden="true">' + c.ahead + " \u00B7 " + c.behind + '</span><span class="sr-only">' + abText(c) + " upstream</span></span>";
   }
+  // The first action of the rule is the row's button; the rest are in its menu.
   function rowAction(p, c) {
-    var r = c.last_run, k = esc(p.path + "/co/" + c.key);
-    if (c.state === "running" || c.state === "partial") {
-      if (isWeb(c.open_url)) return '<a class="btn" href="' + esc(c.open_url) + '" target="_blank" rel="noopener" data-key="' + k + '/open" title="' + esc(c.open_url) + '">Open App</a>';
-      return '<button type="button" class="btn" data-logs data-project="' + esc(c.project) + '" data-key="' + k + '/logs">Logs</button>';
+    var v = c.view || {}, a = actionsOf(c)[0] || {}, r = c.last_run, k = esc(p.path + "/co/" + c.key);
+    if (v.blocked && a.id && a.id !== "open" && a.id !== "run") return '<button type="button" class="btn" disabled title="' + esc(v.blocked) + '">' + esc(a.label) + "</button>";
+    if (a.id === "open" || a.id === "wake") {
+      return isWeb(a.url) ? '<a class="btn" href="' + esc(a.url) + '" target="_blank" rel="noopener" data-key="' + k + "/" + a.id + '" title="' + esc(a.url) + '">' + esc(a.label) + "</a>" : "";
     }
-    if (c.state === "starting") return '<button type="button" class="btn" data-logs data-project="' + esc(c.project) + '" data-key="' + k + '/logs">Logs</button>';
+    if (a.id === "run") return '<a class="btn" href="' + esc("#environment/" + encodeURIComponent(c.project) + "/runs/" + a.run) + '" data-key="' + k + '/run">' + esc(a.label) + "</a>";
+    if (a.id === "clean") return '<button type="button" class="btn" data-run="stackfork gc" data-key="' + k + '/clean" title="stackfork gc">' + esc(a.label) + "</button>";
+    if (a.id === "down") return '<a class="btn" href="' + esc("#environment/" + encodeURIComponent(c.project) + "/logs") + '" data-key="' + k + '/logs">Logs</a>';
+    if (!a.id) return "";
+    if (!startsWithPlan(c, a)) return '<button type="button" class="btn"' + actAttrs(c, a) + ' data-key="' + k + "/" + a.id + '">' + esc(a.label) + "</button>";
     if (!isSetUp(p)) return '<button type="button" class="btn" disabled title="Set up this repo first">Start</button>';
     var retry = r && r.outcome === "failed";
-    return '<button type="button" class="btn"' + startAttrs(p, c) + ' data-key="' + k + '/start" title="' + (retry ? "Start again after the failed run" : "Start this checkout") + '">' + (retry ? "Retry" : "Start") + "</button>";
+    return '<button type="button" class="btn"' + startAttrs(p, c) + ' data-key="' + k + '/start" title="' + (retry ? "Start again after the failed run" : "Start this checkout") + '">' + esc(retry ? "Retry" : a.label) + "</button>";
   }
   function rowMenu(p, c) {
-    var items = menuItem(p.path + "/co/" + c.key + "/menu/path", "Copy path", c.path === p.path ? p.path : relPath(p.path, c.path), ' data-copy="' + esc(c.path) + '"');
-    if (c.project && (c.state === "running" || c.state === "partial" || c.state === "starting")) {
-      items += menuItem(p.path + "/co/" + c.key + "/menu/stop", "Stop", "keeps volumes", ' data-stop data-project="' + esc(c.project) + '"');
-    }
+    var v = c.view || {}, k = p.path + "/co/" + c.key + "/menu/";
+    var items = menuItem(k + "path", "Copy path", c.path === p.path ? p.path : relPath(p.path, c.path), ' data-copy="' + esc(c.path) + '"');
+    (v.actions || []).forEach(function (a, i) {
+      if (i === 0 && a.id !== "down") return;
+      if (a.id === "open" || a.id === "wake") {
+        if (isWeb(a.url) && (a.id === "open" || !v.blocked)) items += '<a role="menuitem" class="menu-item" tabindex="-1" data-key="' + esc(k + a.id) + '" href="' + esc(a.url) + '" target="_blank" rel="noopener"><span class="menu-label">' + esc(a.label) + "</span></a>";
+      } else {
+        items += menuItem(k + a.id, a.label, a.id === "down" ? "keeps volumes" : "", actAttrs(c, a) + (v.blocked ? ' disabled title="' + esc(v.blocked) + '"' : ""));
+      }
+    });
+    if (v.live && v.state !== "unknown") items += '<a role="menuitem" class="menu-item" tabindex="-1" data-key="' + esc(k + "logs") + '" href="' + esc("#environment/" + encodeURIComponent(c.project) + "/logs") + '"><span class="menu-label">Logs</span></a>';
     if (c.project && isSetUp(p)) {
       items += menuItem(p.path + "/co/" + c.key + "/menu/reset", "Reset environment\u2026", "", ' data-repo-action="reset" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) +
         '" title="deletes this environment\'s volumes and starts it again from the code in the worktree; asks first"');
@@ -261,13 +275,13 @@
       (c.main ? "" : '<rect class="lane-stub" x="11" y="50%" width="9" height="2"/>') + '<circle class="lane-dot" cx="' + (c.main ? 12 : 20) + '" cy="50%" r="3"/></svg></span>';
     var runCell = r ? '<button type="button" class="pp-run-btn" data-select="' + esc(c.key) + '" data-key="' + esc(p.path + "/co/" + c.key + "/run") + '" aria-pressed="' + !!selected + '" aria-label="Show run ' + r.id + " of " + esc(c.branch) + ' in the workflow">' +
       runChip(r) + '<span class="mono">#' + r.id + '</span><span class="pp-run-when">' + esc(ago(r.started_at)) + "</span></button>" : '<span class="small muted">No runs yet</span>';
-    return '<div class="pp-co-row lane-' + lane(p.name) + (c.main ? " wt-main" : "") + '" data-co="' + esc(c.key) + '" data-selected="' + !!selected + '">' + lane_ +
+    return '<div class="pp-co-row' + fork(c) + (c.main ? " wt-main" : "") + '" data-co="' + esc(c.key) + '" data-selected="' + !!selected + '">' + lane_ +
       '<span class="wt-branch"><span class="branch-pill" title="' + esc(c.branch) + '">' + esc(c.branch) + "</span>" +
       (c.main ? '<span class="chip chip-off">main checkout</span>' : "") + (c.changes ? chip("attention", "\u25CF", "changes", "Uncommitted changes") : "") + "</span>" +
       '<span class="pp-co-path mono" title="' + esc(c.path) + '">' + esc(relPath(p.path, c.path)) + "</span>" +
       '<span class="pp-co-ab">' + abBar(c) + "</span>" +
       '<span class="pp-co-mode"><span class="pp-mode" data-mode="' + esc(c.mode) + '">' + esc(c.mode) + "</span></span>" +
-      '<span class="wt-state">' + stateChip(c.state) + "</span>" +
+      '<span class="wt-state">' + viewChip(c.view) + "</span>" +
       '<span class="pp-co-run">' + runCell + "</span>" +
       '<span class="pp-co-actions">' + rowAction(p, c) + rowMenu(p, c) + "</span>" +
       '<span class="pp-co-meta small mono">' + esc(relPath(p.path, c.path)) + " \u00B7 " + esc(abText(c)) + " \u00B7 " + esc(c.mode) + "</span></div>";
@@ -282,16 +296,14 @@
       brs.map(function (b) {
         return '<div class="wt-row wt-branch-row"><span class="wt-lane" aria-hidden="true"><svg width="24" height="100%" focusable="false"><rect class="lane-trunk lane-dashed" x="11" y="0" width="2" height="100%"/><rect class="lane-stub lane-none lane-dashed" x="11" y="50%" width="9" height="2"/><circle class="lane-dot lane-none lane-hollow" cx="20" cy="50%" r="3"/></svg></span>' +
           '<span class="wt-branch"><span class="branch-pill branch-pill-plain">' + esc(b.branch) + '</span></span><span class="wt-path mono muted">not checked out</span><span class="wt-ab"><span class="ab-none">' + esc(b.upstream || "no upstream") + "</span></span>" +
-          '<span class="wt-state">' + stateChip("no-stack") + '</span><span class="wt-actions">' +
+          '<span class="wt-state">' + viewChip(null) + '</span><span class="wt-actions">' +
           (isSetUp(p) ? '<button type="button" class="btn" data-repo-action="start" data-repo="' + esc(p.path) + '" data-branch="' + esc(b.branch) + '" data-key="' + esc(p.path + "/br/" + b.branch) +
             '/start" data-confirm="' + esc("Create a worktree for " + b.branch + " and start its environment?") + '">Start</button>' : '<button type="button" class="btn" disabled title="Set up this repo first">Start</button>') + "</span></div>";
       }).join("") + "</div></details>" : "";
     return '<div class="pp-co">' + head + rows + "</div>" + br;
   }
   function checkoutsSub(p) {
-    var list = p.checkouts || [], n = 0;
-    list.forEach(function (c) { if (c.state === "running" || c.state === "partial") n++; });
-    return plural(list.length, "checkout") + " \u00B7 " + n + " running";
+    return plural((p.checkouts || []).length, "checkout") + " \u00B7 " + inState(p, ["running", "partial"]) + " running";
   }
 
   // ----- workflow bar -----
@@ -305,7 +317,7 @@
     var withRun = (p.checkouts || []).filter(function (c) { return c.last_run; });
     var overlay = "";
     if (withRun.length) {
-      overlay = '<span class="pp-overlay-tag lane-' + lane(p.name) + '"><label class="small muted" for="pp-run-select">Last run of</label>' +
+      overlay = '<span class="pp-overlay-tag"><label class="small muted" for="pp-run-select">Last run of</label>' +
         '<select id="pp-run-select" data-run-select data-key="' + esc(p.path) + '/runselect"><option value="">none</option>' + withRun.map(function (c) {
           return '<option value="' + esc(c.key) + '"' + (sel && sel.key === c.key ? " selected" : "") + ">" + esc(c.branch) + "</option>";
         }).join("") + "</select>";
@@ -344,11 +356,11 @@
       }).join("") + "</div>" : '<p class="small muted secrets-empty">No secrets. Add one to map a name this project needs to a keychain item or a 1Password reference.</p>';
     sec += '<p class="pp-actions-line"><button type="button" class="btn" data-secret-add data-repo="' + esc(p.path) + '" data-name="' + esc(p.name) + '" data-key="' + esc(p.path) + '/secrets/add">Add secret</button>' +
       (secrets.length ? ' <button type="button" class="btn btn-ghost" data-secrets-check data-repo="' + esc(p.path) + '" data-key="' + esc(p.path) + '/secrets/check" title="Read every reference once; 1Password may ask you to unlock it">Check</button>' : "") + "</p>";
-    var env = envs.length ? '<div class="pp-env lane-' + lane(p.name) + '">' + envs.map(function (o, i) {
-      var co = byKey(p.checkouts, o.checkout), n = envs.filter(function (x) { return x.checkout === o.checkout; }).length;
+    var env = envs.length ? '<div class="pp-env">' + envs.map(function (o, i) {
+      var co = byKey(p.checkouts, o.checkout);
       return '<div class="pp-env-row"><code class="mono">' + esc(o.name) + '</code><code class="mono">' + (o.masked ? "\u2022\u2022\u2022\u2022\u2022\u2022" : esc(o.value)) + '</code><span class="pp-env-where small muted">' + esc(o.service) +
         ' on <span class="branch-pill">' + esc(co ? co.branch : o.checkout) + "</span></span>" +
-        (co && co.project ? '<button type="button" class="btn btn-ghost" data-env-reset data-project="' + esc(co.project) + '" data-count="' + n + '" data-key="' + esc(p.path + "/env/" + i) + '" aria-label="Reset ' + plural(n, "env override") + " of " + esc(co.branch) + '" title="Removes all ' + plural(n, "override") + ' of this checkout">Reset</button>' : "<span></span>") + "</div>";
+        (co && co.project ? '<a class="btn btn-ghost" href="#environment/' + encodeURIComponent(co.project) + "/variables/" + encodeURIComponent(o.service) + '" data-key="' + esc(p.path + "/env/" + i) + '" aria-label="Change the variables of ' + esc(o.service) + " on " + esc(co.branch) + '">Change</a>' : "<span></span>") + "</div>";
     }).join("") + "</div>" : '<p class="small muted">No env overrides. Every service uses the project values.</p>';
     var live = p.live && p.live.state !== "off", cur = c.branch_cleanup || "off";
     var cleanup = '<div><span class="live-cleanup"><label class="plan-mode"><span class="small muted">When a PR merges</span> <select data-cleanup-for="' + esc(p.path) + '" data-key="' + esc(p.path) + '/cleanup" aria-label="Branch cleanup for ' + esc(p.name) + '"' + (live ? "" : " disabled") + ">" +
@@ -366,10 +378,10 @@
     return '<div class="pp-page" aria-busy="true"><p class="muted" role="status">Loading ' + esc(name) + '\u2026</p><div class="pp-skel"></div><div class="pp-skel pp-skel-lg"></div><div class="pp-skel pp-skel-lg"></div></div>';
   }
   function notFound(name) {
-    return '<div class="pp-empty"><h2>No repository named ' + esc(name) + '</h2><p>It may have moved or been removed from the scanned folders.</p><p><a class="btn" href="#repos">Back to Repos</a> <button type="button" class="btn btn-ghost" data-rescan>Rescan</button></p></div>';
+    return '<div class="pp-empty"><h2>No repository named ' + esc(name) + '</h2><p>It may have moved or been removed from the scanned folders.</p><p><a class="btn" href="#repos">Back to Repositories</a> <button type="button" class="btn btn-ghost" data-rescan>Rescan</button></p></div>';
   }
   function failed(name, msg) {
-    return '<div class="pp-empty"><h2>Could not load ' + esc(name) + '</h2><p>' + esc(msg) + '</p><p><button type="button" class="btn" data-retry-load>Try again</button> <a class="btn btn-ghost" href="#repos">Back to Repos</a></p></div>';
+    return '<div class="pp-empty"><h2>Could not load ' + esc(name) + '</h2><p>' + esc(msg) + '</p><p><button type="button" class="btn" data-retry-load>Try again</button> <a class="btn btn-ghost" href="#repos">Back to Repositories</a></p></div>';
   }
   // page(p) is the static frame; the parts below it are repainted by paint().
   function page(p) {
@@ -405,11 +417,11 @@
   function paintCrumbs() {
     var t = document.getElementById("view-title");
     if (!t || !st) return;
-    t.className = "toolbar-title pp-crumbs";
+    t.className = "page-title pp-crumbs";
     t.setAttribute("role", "navigation");
     t.setAttribute("aria-label", "Breadcrumb");
-    t.innerHTML = '<a href="#repos">Repos</a><span class="pp-crumb-sep" aria-hidden="true">/</span><span aria-current="page">' + esc(st.name) + "</span>";
-    document.title = st.name + " \u00B7 Repos \u00B7 stackfork";
+    t.innerHTML = '<a href="#repos">Repositories</a><span class="pp-crumb-sep" aria-hidden="true">/</span><span aria-current="page">' + esc(st.name) + "</span>";
+    document.title = st.name + " \u00B7 stackfork";
   }
   function paintWorkflow() {
     var el = part("workflow"), p = st.data;
@@ -582,8 +594,7 @@
       track(d.runRepoAction(el));
       return;
     }
-    if ((el = t.closest("[data-logs]"))) { d.showLogs(el.dataset.project, "", el); return; }
-    if ((el = t.closest("[data-stop]"))) { track(d.runAction("down", el.dataset.project)); return; }
+    if ((el = t.closest("[data-act]"))) { track(d.runAction(el.dataset.act, el.dataset.project, el.dataset.service)); return; }
     if ((el = t.closest("[data-secrets-check]"))) { track(d.checkSecrets(el)); return; }
     if ((el = t.closest("[data-learn]"))) { learn(el); return; }
     if ((el = t.closest("[data-rescan]"))) {
@@ -628,7 +639,7 @@
   function leave() {
     stop();
     var t = document.getElementById("view-title");
-    if (t) { t.removeAttribute("role"); t.removeAttribute("aria-label"); t.className = "toolbar-title"; }
+    if (t) { t.removeAttribute("role"); t.removeAttribute("aria-label"); t.className = "page-title"; }
     document.title = "stackfork";
   }
 

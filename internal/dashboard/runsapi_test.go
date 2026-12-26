@@ -7,11 +7,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 const runsAPIHost = "127.0.0.1:55511"
@@ -107,5 +109,50 @@ func TestRunsAPIRefusals(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != 421 {
 		t.Errorf("foreign host: %d", rec.Code)
+	}
+}
+
+// The page of a branch comes in the parts of its tab.
+func TestBranchFragment(t *testing.T) {
+	newBase, legacyBase, project := preparedFixture(t)
+	recordRun(t, newBase, project)
+	path := filepath.Join(newBase, project, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.HostProcs = map[string]state.HostProc{"web": {PID: 1}}
+	if err := state.WritePrivate(path, m); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := dashboard.New(newBase, legacyBase, "test", 55511)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := getRuns(srv, "GET", "/fragments/environment?tab=variables&project="+project).Body.String(); !regexp.MustCompile(`(?s)data-var-of="db"[^>]*>db .*data-var-of="web"[^>]*><svg.*?</svg>web .*?data-kind="host"`).MatchString(body) {
+		t.Errorf("the container and the local app that a save acts on:\n%s", body)
+	}
+	for query, want := range map[string]string{
+		"tab=overview":  "branch-head branch-services branch-about",
+		"tab=logs":      "branch-head branch-logs",
+		"tab=variables": "branch-head branch-variables",
+		"tab=runs":      "branch-head branch-runs",
+		"tab=run&run=1": "branch-head branch-steps branch-side",
+	} {
+		rec := getRuns(srv, "GET", "/fragments/environment?project="+project+"&"+query)
+		var parts []string
+		for _, m := range regexp.MustCompile(`data-part="([^"]*)"`).FindAllStringSubmatch(rec.Body.String(), -1) {
+			parts = append(parts, m[1])
+		}
+		if rec.Code != 200 || strings.Join(parts, " ") != want || rec.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+			t.Errorf("%s: %d %v %v", query, rec.Code, parts, rec.Header())
+		}
+	}
+	for query, code := range map[string]int{
+		"project=sf-none-0123456789ab&tab=overview": 404, "project=" + project + "&tab=run&run=9": 404, "project=" + project + "&tab=run": 404, "project=" + project + "&tab=files": 400, "tab=overview": 404,
+	} {
+		if rec := getRuns(srv, "GET", "/fragments/environment?"+query); rec.Code != code {
+			t.Errorf("%s: %d, want %d", query, rec.Code, code)
+		}
 	}
 }

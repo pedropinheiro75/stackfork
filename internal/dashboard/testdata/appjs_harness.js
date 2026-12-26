@@ -1,6 +1,22 @@
-// Loads static/app.js in a Node vm with a stub document, then runs a case file
-// with the functions the script exports through window.__sfExport.
+// Loads a script of static/ (app.js, branch.js, logs.js, variables.js) in a Node vm with a stub document,
+// then runs a case file with the functions that the script exports.
 const fs = require("fs"), vm = require("vm"), assert = require("assert");
+
+// equal and deepEqual of node find too much the same: "" and false, 1 and true, or an
+// object and null in a list. deepStrictEqual finds too little: the arrays and objects of
+// a script are of another realm. This one minds only the values.
+assert.equal = assert.strictEqual;
+assert.notEqual = assert.notStrictEqual;
+function same(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || a.length !== b.length) return false; // a list has a length
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => Object.prototype.hasOwnProperty.call(b, k) && same(a[k], b[k]));
+}
+assert.deepEqual = (actual, expected, message) => {
+  if (!same(actual, expected)) throw new assert.AssertionError({ message, actual, expected, operator: "deepStrictEqual" });
+};
+
 let ex = null;
 const doc = {
   querySelector: () => ({ content: "tok" }), getElementById: () => null,
@@ -8,13 +24,13 @@ const doc = {
   readyState: "loading", addEventListener() {}, activeElement: null,
 };
 const ctx = {
-  window: { __sfExport: (e) => { ex = e; }, addEventListener() {} }, document: doc, console,
-  setInterval() {}, setTimeout() {}, fetch() { return Promise.reject(new Error("no network")); },
+  window: { __sfExport: (e) => { ex = e; }, __sfBranchExport: (e) => { ex = e; }, __sfLogsExport: (e) => { ex = e; }, __sfVarsExport: (e) => { ex = e; }, addEventListener() {} }, document: doc, console,
+  setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {}, fetch() { return Promise.reject(new Error("no network")); },
   TextEncoder, location: { hash: "" }, navigator: {},
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
-assert.ok(ex, "app.js did not export");
+assert.ok(ex, process.argv[2] + " did not export");
 
 // el builds a fake element; q maps a selector to what querySelector(All) returns.
 function el(props, q) {

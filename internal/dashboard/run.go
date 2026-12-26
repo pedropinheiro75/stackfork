@@ -21,7 +21,7 @@ import (
 )
 
 // runRequest is POST /api/run's body: a command the page shows (the same
-// text its Copy button copies) and, for a command on an instance card, the
+// text its Copy button copies) and, for a command on the row of a branch, the
 // instance it belongs to.
 type runRequest struct {
 	Command string `json:"command"`
@@ -87,9 +87,9 @@ var worktreeClean = func(path string) bool {
 	return err == nil && len(bytes.TrimSpace(out)) == 0
 }
 
-// planRun allowlists cmd. root is the card's instance root ("" off a card);
-// worktree reports whether REPO/PATH is a scanned, non-main worktree and its
-// instance.
+// planRun allowlists cmd. root is the checkout of the row that sent it, "" when
+// it came from elsewhere. worktree reports whether REPO/PATH is a scanned,
+// non-main worktree and its instance.
 func (s *Server) planRun(cmd, root string, worktree func(repo, path string) (ok bool, project string)) (*runPlan, error) {
 	segs := guard.Segments(cmd, "")
 	if len(segs) != 1 || strings.ContainsAny(cmd, ";&|`$<>\n") {
@@ -183,7 +183,10 @@ func (s *Server) planStackfork(args []string, root string) (*runPlan, error) {
 		}
 	}
 	machineWide := action == "gc" || action == "prune" || action == "proxy"
-	if len(global) == 0 && root != "" && !machineWide && !has("--instance") {
+	if len(global) == 0 && !machineWide && !has("--instance") {
+		if root == "" { // it would run in the folder that the dashboard started in
+			return nil, fmt.Errorf("the page did not say which environment `stackfork %s` is for", action)
+		}
 		global = []string{"--root", root}
 	}
 	p := &runPlan{Name: "stackfork"}

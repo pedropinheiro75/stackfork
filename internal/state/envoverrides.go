@@ -28,6 +28,10 @@ var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 type EnvOverrides struct {
 	Version  int                          `json:"version"`
 	Services map[string]map[string]string `json:"services"`
+	// Replaced names the secret-like variables of a local app that changed after it
+	// started. The app and its log can still have the old values, which are not kept:
+	// only the names are, until the app starts again.
+	Replaced map[string][]string `json:"replaced,omitempty"`
 }
 
 // ValidEnvName reports why name is not a variable name, or nil.
@@ -63,6 +67,13 @@ func (o *EnvOverrides) validate() error {
 			}
 		}
 	}
+	for _, names := range o.Replaced {
+		for _, n := range names {
+			if err := ValidEnvName(n); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -88,14 +99,14 @@ func ReadEnvOverrides(instanceDir string) (*EnvOverrides, error) {
 	return o, nil
 }
 
-// Write stores the overrides (0600, atomic), or removes the file when none
-// are left. The caller holds the instance lock.
+// Write stores the overrides (0600, atomic), or removes the file when it would
+// say nothing. The caller holds the instance lock.
 func (o *EnvOverrides) Write(instanceDir string) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
 	path := filepath.Join(instanceDir, EnvOverridesFile)
-	if o.Count() == 0 {
+	if o.Count() == 0 && len(o.Replaced) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}

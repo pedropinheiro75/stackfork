@@ -1,6 +1,8 @@
 // Project page resources charts (owner E): window.sfProjectResources.render(el, resources, opts).
 // resources: the Resources JSON of docs/design/project-page/api.md.
 // opts: {range: "15m"|"1h"|"6h", onRange(range), kindToggle: "checkout"|"kind"|false, name, now}.
+// With opts.project it draws the three cards of one environment, for the page of its branch.
+// opts.unknown says that nobody knows what runs there.
 // Hand-rolled SVG, no inline styles (CSP): geometry goes through attributes or
 // CSSOM, never a style attribute in the markup.
 (function (root) {
@@ -39,6 +41,13 @@
     return h + " h" + (m ? " " + m + " min" : "");
   }
   function niceMax(max, step) { return Math.max(step, Math.ceil(max / step) * step); }
+  // The branch cards have three grid lines: zero, half and the top.
+  var HALVES = { mem: [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768].map(function (v) { return v * MB; }), cpu: [5, 10, 25, 50, 100, 200, 400, 800, 1600] };
+  function halfOf(max, list) {
+    var half = list[0];
+    for (var i = 1; half * 2 < max; i++) half = list[i] || half * 2;
+    return half;
+  }
   // Docker reports the VM total for a container with no limit: that is "no limit".
   function limitOf(s, machine) {
     var l = s.mem_limit_bytes || 0;
@@ -147,7 +156,7 @@
 
   // ---------- charts ----------
   var L = 46, R = 8, T = 8, B = 22;
-  function chartSvg(m, groups, stacked, W) {
+  function chartSvg(m, groups, stacked, W, halves) {
     W = Math.max(240, W || 560);
     var H = W < 360 ? 150 : 180, pw = W - L - R, ph = H - T - B, n = m.n, i;
     var tops = [], layers = [], maxV = 0;
@@ -158,23 +167,24 @@
       hi.forEach(function (v) { if (v != null && v > maxV) maxV = v; });
       layers.push({ g: g, lo: lo, hi: hi });
     });
-    var step = stacked ? GB : 100, ymax = niceMax(maxV, step), span = m.end - m.start;
+    var step = halves ? halfOf(maxV, halves) : stacked ? GB : 100, ymax = halves ? step * 2 : niceMax(maxV, step), span = m.end - m.start;
+    var axis = function (v) { return !stacked ? v + NB + "%" : halves ? fmtBytes(v) : Math.round(v / GB) + NB + "GB"; };
     var X = function (k) { return L + (m.grid[k] - m.start) / span * pw; };
     var Y = function (v) { return T + ph - v / ymax * ph; };
     var svg = '<svg class="rs-svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '" aria-hidden="true" focusable="false">';
     for (var v = 0; v <= ymax + 1e-6; v += step) {
       svg += '<line class="rs-grid" x1="' + L + '" x2="' + (L + pw) + '" y1="' + Y(v).toFixed(1) + '" y2="' + Y(v).toFixed(1) + '"/>' +
-        '<text class="rs-axis" x="' + (L - 6) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end">' + (stacked ? Math.round(v / GB) + NB + "GB" : v + NB + "%") + "</text>";
+        '<text class="rs-axis" x="' + (L - 6) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end">' + axis(v) + "</text>";
     }
     [0, 0.5, 1].forEach(function (f, k) {
       svg += '<text class="rs-axis" x="' + (L + f * pw).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="' + (k === 0 ? "start" : k === 2 ? "end" : "middle") + '">' +
-        (f === 1 ? "now" : ago(span * (1 - f))) + "</text>";
+        (f === 1 ? "now" : span * (1 - f) < 90 ? dur(span * (1 - f)) + " ago" : ago(span * (1 - f))) + "</text>";
     });
     layers.forEach(function (l) {
       var runs = [], cur = null;
       l.hi.forEach(function (val, k) {
         if (val == null) { cur = null; return; }
-        if (!cur) { cur = []; runs.push(cur); }
+        if (!cur || m.grid[k] - m.grid[k - 1] > m.thr) { cur = []; runs.push(cur); } // nothing at all ran in between
         cur.push(k);
       });
       runs.forEach(function (r) {
@@ -213,7 +223,7 @@
       st.charts[id] = c.geo;
       body = '<div class="rs-chart" data-chart="' + id + '" data-fk="chart:' + id + '" tabindex="0" role="group" aria-roledescription="chart" aria-describedby="rs-live-' + id + '" aria-label="' +
         esc(title + " over the last " + RANGE_LONG[m.range] + ". Use the arrow keys to read values; the table below has every value.") + '">' + c.svg + '<div class="rs-tip" hidden="hidden"></div></div>' +
-        '<p class="rs-sr" id="rs-live-' + id + '" aria-live="polite"></p>';
+        '<p class="rs-sr" id="rs-live-' + id + '" data-live="' + id + '" aria-live="polite"></p>';
     }
     return '<figure class="rs-card" aria-labelledby="rs-t-' + id + '"><div class="rs-card-head"><figcaption><h3 class="rs-title" id="rs-t-' + id + '">' + title + '</h3><p class="rs-sub">' + sub + "</p></figcaption>" + (tools || "") + "</div>" +
       (legendHtml ? '<ul class="rs-legend" aria-label="Legend">' + legendHtml + "</ul>" : "") + body + "</figure>";
@@ -251,18 +261,23 @@
     return diskUnavailable(res) ? "—" : fmtBytes(bytes || 0);
   }
 
+  // imageShare is what one checkout uses of the images, by a field that names it:
+  // an image that others use too counts in equal parts.
+  function imageShare(res, by, name) {
+    var bytes = {}, users = {}, seen = {}, share = 0;
+    (res.images || []).forEach(function (im) { bytes[im.name] = im.bytes; });
+    (res.services || []).forEach(function (s) { if (s.image && bytes[s.image] != null) (users[s.image] = users[s.image] || {})[s[by]] = 1; });
+    (res.services || []).forEach(function (s) {
+      if (s[by] === name && users[s.image] && !seen[s.image]) { seen[s.image] = 1; share += bytes[s.image] / Object.keys(users[s.image]).length; }
+    });
+    return share;
+  }
+
   function diskRows(res, order) {
-    var imgBytes = {}, users = {}, images = res.images || [];
-    images.forEach(function (im) { imgBytes[im.name] = im.bytes; });
-    (res.services || []).forEach(function (s) { if (s.image && imgBytes[s.image] != null) (users[s.image] = users[s.image] || {})[s.checkout] = 1; });
     var vol = {};
     (res.disk || []).forEach(function (d) { vol[d.checkout] = d.volumes_bytes || 0; });
     var rows = order.filter(function (c) { return vol[c] != null; }).map(function (c) {
-      var img = 0, seen = {};
-      (res.services || []).forEach(function (s) {
-        if (s.checkout === c && users[s.image] && !seen[s.image]) { seen[s.image] = 1; img += imgBytes[s.image] / Object.keys(users[s.image]).length; }
-      });
-      return { c: c, vol: vol[c], img: img, slot: slotOf(order, c) };
+      return { c: c, vol: vol[c], img: imageShare(res, "checkout", c), slot: slotOf(order, c) };
     });
     var max = Math.max.apply(null, rows.map(function (r) { return r.vol + r.img; }).concat([1]));
     return rows.map(function (r) {
@@ -368,6 +383,67 @@
       fmtGBWhole(mc.memory_bytes || 0) + " memory and " + disk;
   }
 
+  // ---------- one branch ----------
+  function onlyOf(res, project) {
+    function mine(x) { return x.project === project; }
+    var one = {};
+    Object.keys(res).forEach(function (k) { one[k] = res[k]; });
+    ["series", "services", "disk"].forEach(function (k) { one[k] = (res[k] || []).filter(mine); });
+    return one;
+  }
+  // sumNow adds what the services use now. One that stopped or has no reading is
+  // not in it, also when the chart still has its last samples.
+  function sumNow(res, field) {
+    var on = (res.services || []).filter(function (s) { return s.state !== "stopped" && !s.sample_missing; });
+    return on.length ? on.reduce(function (sum, s) { return sum + s[field]; }, 0) : null;
+  }
+  // trend compares the first reading of the hour with now.
+  function trend(m, g, now) {
+    var first = -1;
+    for (var i = 0; i < m.n && first < 0; i++) if (g.values[i] != null) first = i;
+    if (first < 0 || m.end - m.grid[first] < 60) return "";
+    var d = now - g.values[first], time = dur(m.end - m.grid[first]);
+    return Math.abs(d) < Math.max(8 * MB, now * 0.03) ? "steady for " + time : (d > 0 ? "up " : "down ") + fmtBytes(Math.abs(d)) + " in " + time;
+  }
+  function branchCard(st, id, title, note, value, body) {
+    return '<figure class="rs-card rs-one" aria-labelledby="rs-one-t-' + id + '"><div class="rs-card-head"><h2 class="rs-title" id="rs-one-t-' + id + '">' + title + '</h2><span class="rs-sub">' + note + '</span></div><p class="rs-now">' + value + "</p>" + body + "</figure>";
+  }
+  function branchHtml(st) {
+    var all = st.res, res = onlyOf(all, st.opts.project), m = buildModel(res, st.opts), none = empty(m);
+    st.m = m; st.charts = {};
+    var idle = !(res.services || []).some(function (s) { return s.state !== "stopped"; });
+    var why = st.opts.unknown ? "No measures while its state is unknown." : all.services && idle ? "Nothing runs, so there is nothing to measure." : "Collecting samples… (first point in 10 s)";
+    function chart(id, title, groups) {
+      if (none) return '<p class="rs-empty" role="status">' + why + "</p>";
+      var c = chartSvg(m, groups, id === "mem", st.widths[id], HALVES[id]);
+      st.charts[id] = c.geo;
+      return '<div class="rs-chart" data-chart="' + id + '" data-fk="chart:' + id + '" tabindex="0" role="group" aria-roledescription="chart" aria-describedby="rs-one-live-' + id + '" aria-label="' +
+        title + " over the last " + dur(m.end - m.start) + '. Use the arrow keys to read values.">' + c.svg + '<div class="rs-tip" hidden="hidden"></div></div><p class="rs-sr" id="rs-one-live-' + id + '" data-live="' + id + '" aria-live="polite"></p>';
+    }
+    var mem = sumNow(res, "mem_bytes"), cpu = sumNow(res, "cpu_pct"), absent = (res.services || []).filter(function (s) { return s.sample_missing; });
+    var note = mem == null ? "" : !absent.length ? trend(m, m.mem.checkout[0], mem) :
+      "without " + esc(absent.length > 2 ? absent.length + " services" : absent.map(function (s) { return s.service; }).join(" and "));
+    var vol = (res.disk[0] || {}).volumes_bytes || 0, img = imageShare(all, "project", st.opts.project), sizes = !diskUnavailable(all);
+    var split = !sizes ? '<p class="rs-sub">No sizes while Docker is idle.</p>' :
+      '<div class="rs-split" role="img" aria-label="' + esc(fmtBytes(vol) + " in volumes, " + fmtBytes(img) + " of images") + '">' +
+      (vol ? '<span class="rs-split-vol" data-w="' + (vol / (vol + img) * 100).toFixed(1) + '"></span>' : "") + (img ? '<span class="rs-split-img"></span>' : "") + "</div>" +
+      '<ul class="rs-legend"><li><span class="rs-key rs-key-area rs-s1" aria-hidden="true"></span><span class="rs-legend-name">Volumes</span><span class="rs-legend-val">' + fmtBytes(vol) +
+      '</span></li><li><span class="rs-key rs-key-share" aria-hidden="true"></span><span class="rs-legend-name">Images</span><span class="rs-legend-val">' + fmtBytes(img) + "</span></li></ul>";
+    return '<div class="rs-three">' +
+      branchCard(st, "mem", "Memory", note, mem == null ? "—" : fmtBytes(mem), chart("mem", "Memory", m.mem.checkout)) +
+      branchCard(st, "cpu", "CPU", "of one core", cpu == null ? "—" : fmtPct(cpu), chart("cpu", "CPU", m.cpu)) +
+      branchCard(st, "disk", "Disk", "volumes and its share of images", sizes ? fmtBytes(vol + img) : "—", split) + "</div>" +
+      (all.stats_error ? '<p class="rs-sampled rs-stale">Stats unavailable: ' + esc(all.stats_error) + ". The last values stay.</p>" : "");
+  }
+  // use is what one service of an environment uses now: the cells of its row.
+  function use(all, project, service) {
+    var host = /^host:/.test(service), name = service.replace(/^host:/, ""), res = onlyOf(all, project), m = buildModel(res, { range: all.range });
+    var s = res.services.filter(function (x) { return x.service === name && (x.where === "host") === host; })[0];
+    if (!s || s.state === "stopped" || s.sample_missing) return { cpu: "—", mem: "—", spark: "" };
+    var item = m.items.filter(function (i) { return i.s.service === name && (i.s.where === "host") === host; })[0];
+    return { cpu: fmtPct(s.cpu_pct), mem: fmtBytes(s.mem_bytes), spark: sparkline(m, item, 2, 0, true) };
+  }
+
   // ---------- page ----------
   var states = typeof WeakMap === "function" ? new WeakMap() : null;
   function stateFor(el) {
@@ -377,6 +453,7 @@
   }
 
   function html(st) {
+    if (st.opts.project) return branchHtml(st);
     var res = st.res, o = st.opts, m = buildModel(res, o);
     st.m = m;
     var by = st.by, memGroups = m.mem[by];
@@ -433,14 +510,14 @@
       row.appendChild(mk("span", "", g.label));
       tip.appendChild(row); parts.push(g.label + " " + txt);
     });
-    if (stacked) {
+    if (stacked && parts.length > 1) {
       var tr = mk("p", "rs-tip-row rs-tip-total"); tr.appendChild(mk("strong", "", fmtBytes(total))); tr.appendChild(mk("span", "", "total")); tip.appendChild(tr);
     }
     tip.removeAttribute("hidden");
     var left = x + 12; if (left + 200 > geo.W) left = x - 212;
     tip.style.left = Math.max(0, left) + "px";
     st.hover = { id: id, t: m.grid[i] };
-    if (announce) { var live = el.querySelector("#rs-live-" + id); if (live) live.textContent = head.textContent + ": " + parts.join(", "); }
+    if (announce) { var live = el.querySelector('[data-live="' + id + '"]'); if (live) live.textContent = head.textContent + ": " + parts.join(", "); }
   }
   function hideAt(el, st, id) {
     var box = chartEl(el, id);
@@ -456,7 +533,7 @@
       var w = Math.round(box.clientWidth || 0);
       if (w >= 120 && Math.abs(w - (st.widths[id] || 0)) > 1) {
         st.widths[id] = w;
-        var c = chartSvg(st.m, groupsFor(st, id), id === "mem", w);
+        var c = chartSvg(st.m, groupsFor(st, id), id === "mem", w, st.opts.project ? HALVES[id] : null);
         box.querySelector("svg").outerHTML = c.svg;
         st.charts[id] = c.geo;
       }
@@ -539,5 +616,5 @@
     redraw(el, st);
   }
 
-  root.sfProjectResources = { render: render, _model: buildModel, _fmt: { bytes: fmtBytes, pct: fmtPct }, _esc: esc };
+  root.sfProjectResources = { render: render, use: use, _model: buildModel, _fmt: { bytes: fmtBytes, pct: fmtPct }, _esc: esc };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -5,6 +5,58 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- The dashboard has a new layout, in both themes. **Environments** (before, Instances) draws each repository as a stack: `main` is its trunk, and every other branch forks from it in its own colour. A row has the state, the services, the memory and the actions of a branch, and opens to show each service with its port.
+
+- The sidebar has the names and the counts of the views. Repos is now **Repositories** and Clean up is now **Disk**. Links to `#instances` and `#cleanup` still work.
+
+- A card in the sidebar shows Docker and the proxy. It opens a switch that starts and stops the proxy, and one that resumes environments after a restart.
+
+- A status bar shows the last result. **Activity** lists the results since the page opened.
+
+- An open page says when the dashboard does not answer. After an update of stackfork it loads the new version by itself.
+
+- Environments has a filter for each state and one for **Problems**, in place of **Running only**. More than three stopped branches of a repository share one line that opens.
+
+- A button shows that its action is on its way and takes no second click. After the action, the keyboard focus stays on the row.
+
+- **Reset** and **Retry** in the list now work for a worktree outside `.worktrees`, and two repositories with the same folder name no longer mix. `list --json` and `/api/instances` have the path of the repository in `repo`.
+
+- The macOS menu has the same tree as the dashboard, in both themes, in place of a list with submenus. A branch shows its buttons under the pointer, and a click opens the dashboard at that branch. The arrow keys, Return and Escape work. An amber dot on the icon says that the dashboard cannot run.
+
+- Each branch has a page of its own, with an address (`#environment/PROJECT`). Click the name of a branch in the dashboard, or a branch in the macOS menu. **Overview** has the memory and the CPU of the last hour, the disk, the services and the last start. **Logs** has the lines of every service. **Variables** has what each service gets. **Runs** has the last 20 runs, and each run shows its steps with their logs. The page takes the place of the panel that showed a log. A run that restarts local apps because the proxy changed is a **Restart** there, and no longer a **Start**.
+
+- The logs in the dashboard now follow the containers and the local apps, with the time and the service of each line. They have a search and a filter by service and by level, and mark warnings and errors. Before, they were the last 200 lines, read once. `GET /api/logs` now answers with one JSON object per line.
+
+- The variables of a branch are now a tab of its page, in place of three dialogs. It shows what differs from the project, and under it everything else with the file that it comes from. You can change variables of several services and save them once. The password in an address that you saved shows as `****`, as the ones of the project do. `POST /api/env` now takes `{"project": "NAME", "services": {"app": {"set": {"NAME": "VALUE"}, "unset": ["NAME"]}}}`.
+
+- The logs in the dashboard now also mask the values that a container or a local app still has after its secret changed, and a value that is new since a start in a terminal. Before, such a value could show.
+
+- `stackfork logs --follow` and the log of a run now show a line as soon as it is complete, also when the branch has secrets. Before, the end of the last line waited for the next one.
+
+- The output of a command that you run from the dashboard is now in **Activity**.
+
+- When the process of a run dies, `stackfork runs` and the dashboard now count its time until the last line that it wrote. Before, the time went on until the next run.
+
+- The CPU and memory charts now have a gap for the time when nothing ran. Before, a line joined the two ends when every branch of the repository had stopped.
+
+- Two branches of a repository now have different colours on every page. `list --json` and `/api/instances` have the number of the colour in `lane`. Before, all branches of a repository had one colour.
+
+- One rule on the server now decides the state of a branch, the reason and its actions. The dashboard, the macOS menu, `list` and `list --json` (`view`) all show that decision.
+
+- **Partial** now means that something the branch needs is down or does not answer, and says what: `Partial · db is down`. A finished command, a local app that you stopped and a service that hybrid mode replaces no longer count.
+
+- When Docker does not answer, a branch that may still run shows as **Unknown** with the time when it was last seen running. Before, it showed as **Stopped** with a Start button. `list`, `open` and `env` also say that Docker does not answer. `open` still opens an app that runs outside Docker.
+
+- While a run is in progress, the card offers **View run** in place of Start and Stop. A branch whose checkout is gone offers **Clean up** in place of Start.
+
+- The macOS menu now offers **Wake** and **Open App**.
+
+- **Restart** in the menu of a branch now works. It restarts the services that the branch needs and its local servers. Before, it always failed.
+
+- **Start** in the dashboard, `start-env` and `resume` now enable the Compose profiles of the last `up` again, until `down`. **Retry** of a failed `up` repeats its profiles too. Before, they left those services out.
+
+- When live mode rebuilds one service, or a start fails between two `compose-up` steps, Stackfork no longer forgets the other services of the branch.
+
 - The dashboard now discards old CPU and memory readings when a service disappears from a sample or a host process changes. Docker and host services with the same name have separate readings.
 
 - On Apple silicon Macs, `stackfork doctor --guest-check ROOT STATE_DIR` checks the prepared experimental API files without starting a VM or contacting Docker. The separate `doctor --guest-probe` option can start the diskless API trial with a trusted local build and its SHA-256 digest.

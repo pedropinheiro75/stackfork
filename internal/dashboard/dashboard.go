@@ -5,6 +5,7 @@
 package dashboard
 
 import (
+	"cmp"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
@@ -15,7 +16,6 @@ import (
 	"io/fs"
 	"net/http"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,56 +29,51 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/instances.html.tmpl templates/cleanup.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl
 var indexTemplateSrc embed.FS
 
-// indexFuncs is the small set of view helpers the template needs beyond
-// plain field access - just enough for the stack icon's initial letter
-// (design.md D3a); everything else (escaping, formatting) is either
-// html/template's own job or already done in Go before Execute.
+// indexFuncs are the view helpers that the page needs beyond plain fields.
 var indexFuncs = template.FuncMap{
-	"stateChip":       stateChip,
+	"icon":            icon,
+	"glyph":           glyph,
+	"viewChip":        viewChip,
 	"serviceChip":     serviceChip,
-	"knowledgeTone":   knowledgeTone,
-	"displayName":     displayName,
-	"lane":            lane,
 	"plural":          plural,
 	"runnable":        runnable,
-	"openApp":         openApp,
 	"warningCommands": warningCommands,
-	"endpointNote":    endpointNote,
-	"isLive":          func(state string) bool { return isRunningState(state) },
-	"initial":         initials,
-	"appName":         appName,
 	"domID":           domID,
-	"hostHint":        hostHint,
-	"repoRoot":        repoRoot,
+	"endOf":           endOf,
+	"portText":        portText,
+	"endpointTitle":   endpointTitle,
+	"isWeb":           isWeb,
+	"serviceOf":       serviceOf,
+	"usedBy":          usedBy,
+	"envName":         envName,
+	"buttonOf":        buttonOf,
+	"retryOf":         retryOf,
+	"stamp":           stamp,
+	"withCode":        withCode,
 }
 
 var indexTemplate = parseIndexTemplate()
 
-// parseIndexTemplate parses the page and the project/version cards. The
-// cards' source is written one element per line; app.js renders the same
-// markup with no whitespace between tags, so the line breaks and indents are
-// dropped here and first paint equals the first poll byte for byte.
+// parseIndexTemplate parses the page, its icons, the list and the page of a
+// branch. The source of the last two has one element per line. The line breaks
+// and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
-	t := template.New("index.html.tmpl").Funcs(indexFuncs)
-	page, err := indexTemplateSrc.ReadFile("templates/index.html.tmpl")
-	if err != nil {
-		panic(err)
+	t := template.New("dashboard").Funcs(indexFuncs)
+	for _, name := range []string{"index", "icons", "environments", "branch"} {
+		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
+		if err != nil {
+			panic(err)
+		}
+		text := string(src)
+		if name != "index" {
+			text = leadingBreaks.ReplaceAllString(text, "")
+		}
+		template.Must(t.New(name + ".html.tmpl").Parse(text))
 	}
-	cards, err := indexTemplateSrc.ReadFile("templates/instances.html.tmpl")
-	if err != nil {
-		panic(err)
-	}
-	note, err := indexTemplateSrc.ReadFile("templates/cleanup.html.tmpl")
-	if err != nil {
-		panic(err)
-	}
-	template.Must(t.Parse(string(page)))
-	template.Must(t.New("cleanup.html.tmpl").Parse(string(note)))
-	template.Must(t.New("instances.html.tmpl").Parse(leadingBreaks.ReplaceAllString(string(cards), "")))
-	return t
+	return t.Lookup("index.html.tmpl")
 }
 
 var leadingBreaks = regexp.MustCompile(`\n[ \t]*`)
@@ -193,9 +188,12 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /api/instances", s.handleInstances)
+	mux.HandleFunc("GET /api/environments", s.handleEnvironments)
 	mux.HandleFunc("GET /api/repos", s.handleRepos)
 	mux.HandleFunc("GET /api/project", s.handleProject)
 	mux.HandleFunc("GET /api/project/resources", s.handleProjectResources)
+	mux.HandleFunc("GET /fragments/environments", s.handleEnvironmentsFragment)
+	mux.HandleFunc("GET /fragments/environment", s.handleBranchFragment)
 	mux.HandleFunc("GET /fragments/repos", s.handleReposFragment)
 	mux.HandleFunc("GET /fragments/settings", s.handleSettingsFragment)
 	mux.HandleFunc("POST /api/config", s.handleConfig)
@@ -238,7 +236,7 @@ func (s *Server) inventoryOptions() inventory.Options {
 // at a time - design.md D2), scoped to this server's state directories.
 func (s *Server) collect() (inventory.Inventory, error) {
 	inv, err := s.cache.get(s.inventoryOptions())
-	inv.Instances = s.decorateCleanup(inv.Instances)
+	inv.Instances = s.decorateCleanup(s.decide(inv, time.Now()))
 	return inv, err
 }
 
@@ -256,8 +254,8 @@ func (s *Server) handleInstances(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleCleanup is the read-only dry-run summary behind the header's "Clean
-// up" panel: how many instances each `stackfork prune` scope would remove.
+// handleCleanup is the read-only dry-run summary of the Disk view: how many
+// instances each `stackfork prune` scope would remove.
 // Nothing is deleted here or anywhere in the dashboard; the page only shows
 // the commands to copy.
 func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
@@ -289,25 +287,15 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// cardData is one instance plus the render-only extras the template needs
-// (task 4.4): the exact CLI commands for the operations the dashboard never
-// offers a button for (design.md D4's "destructive or input-heavy commands
-// stay in the CLI; the page shows the exact command to copy").
-type cardData struct {
-	inventory.Instance
-	Commands   []string
-	ColorIndex int
-}
-
-// cliCommands lists the copyable commands for one card: `down --volumes`
-// always (a card never gets a button for it), plus whatever a warning's own
+// cliCommands are the commands in the menu of a branch: `down --volumes`
+// always (it never gets a button of its own), plus whatever a warning's own
 // text already names (gc for an orphaned/branchless instance,
 // --reassign-ports for a busy port) - read back off the warning strings
 // rather than re-deriving the same conditions inventory.Collect already
 // computed, so the two can't drift apart.
 func cliCommands(inst inventory.Instance) []string {
 	cmds := []string{fmt.Sprintf("stackfork down --instance %s --volumes", inst.Project)}
-	seen := map[string]bool{cmds[0]: true} // a warning repeating `down` adds nothing (app.js commandsOf)
+	seen := map[string]bool{cmds[0]: true} // a warning repeating `down` adds nothing
 	for _, w := range inst.Warnings {
 		start := strings.IndexByte(w, '`')
 		if start < 0 {
@@ -326,18 +314,8 @@ func cliCommands(inst inventory.Instance) []string {
 	return cmds
 }
 
-// stackPalette is the fixed set of stack-icon colors (design.md D3a: "a
-// stack icon colored from a hash of the project name"), applied as a CSS
-// class (app.css's .stack-color-0..7) rather than an inline color, so the
-// same small integer hash - computed identically in Go and in app.js's
-// re-render - is the only thing that has to match between them.
-const stackPaletteSize = 8
-
-// projectSlug strips the sf-/idv- instance prefix off a project name, so the
-// stack icon's initial letter and color are taken from the meaningful part
-// of the name instead of always reading the same prefix (every legacy
-// instance otherwise shows "R", maintainer feedback: the app name, not the prefix, should
-// give "C").
+// projectSlug strips the sf-/idv- instance prefix off a project name: what is
+// left is the part that a person recognizes.
 func projectSlug(project string) string {
 	for _, p := range []string{identity.Prefix + "-", identity.LegacyPrefix + "-"} {
 		if strings.HasPrefix(project, p) {
@@ -356,91 +334,25 @@ func appName(inst inventory.Instance) string {
 	return displayName(inst.Project)
 }
 
-// initials is the avatar text of an app name: the first letter of its first
-// two words (split on - _ . space and camelCase), or its first two letters
-// when it is one word. app.js's initials must match.
-func initials(name string) string {
-	var words [][]rune
-	var cur []rune
-	var prev rune
-	for _, r := range name {
-		switch {
-		case r == '-' || r == '_' || r == '.' || unicode.IsSpace(r):
-			if cur != nil {
-				words, cur = append(words, cur), nil
-			}
-		case unicode.IsUpper(r) && unicode.IsLower(prev) && cur != nil:
-			words, cur = append(words, cur), []rune{r}
-		default:
-			cur = append(cur, r)
-		}
-		prev = r
-	}
-	if cur != nil {
-		words = append(words, cur)
-	}
-	var out []rune
-	switch {
-	case len(words) == 0:
-		return "?"
-	case len(words) == 1:
-		out = words[0]
-		if len(out) > 2 {
-			out = out[:2]
-		}
-	default:
-		out = []rune{words[0][0], words[1][0]}
-	}
-	return strings.ToUpper(string(out))
-}
-
-// stackColorIndex hashes an app name (a simple byte sum, deliberately not a
-// real hash function: it only needs to be cheap and identical on both
-// sides, not collision-resistant) into 0..stackPaletteSize-1.
-func stackColorIndex(app string) int {
-	sum := 0
-	for i := 0; i < len(app); i++ {
-		sum += int(app[i])
-	}
-	return sum % stackPaletteSize
-}
-
-// isRunningState reports whether an instance counts as "running" for the
-// D3a Running/Stopped split: any service running counts, same as the
-// header's own running count.
+// isRunningState reports whether an instance counts as "running" in the
+// header's count: any service running counts, one that may run does not.
 func isRunningState(state string) bool {
 	return state == inventory.StateRunning || state == inventory.StatePartial
 }
 
-// projectData is one app with every version (instance) of it: a ProjectCard
-// and its VersionCards. app.js's groupProjects must sort the same way.
-type projectData struct {
-	App        string
-	Root       string // the repo's main checkout, for the project menu
-	ColorIndex int
-	Versions   []cardData
-	Chips      []chipView
-}
+// mainOf is the path of the repository that an instance belongs to: its main
+// checkout, or the folder itself when it is no git checkout.
+func mainOf(inst inventory.Instance) string { return cmp.Or(inst.Repo, inst.Root) }
 
-// repoRoot is the main checkout a version belongs to: the part of its root
-// before "/.worktrees/" (or "\.worktrees\" on Windows), else the root
-// itself. app.js's repoRoot must match.
-func repoRoot(root string) string {
-	if i := strings.LastIndex(strings.ReplaceAll(root, `\`, "/"), "/.worktrees/"); i > 0 {
-		return root[:i]
-	}
-	return root
-}
-
-// domID turns free text into an id fragment (anything outside [A-Za-z0-9_-]
-// becomes "-"). app.js's domId must match.
+// domID turns free text into the name of an element. Two texts never give the
+// same one: anything but a letter, a digit or "-" becomes its code.
 func domID(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-') {
+		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-') {
 			b.WriteRune(r)
 		} else {
-			b.WriteByte('-')
+			fmt.Fprintf(&b, "_%x_", r)
 		}
 	}
 	return b.String()
@@ -457,136 +369,9 @@ func hostHint(apps []inventory.AppLink) string {
 	return ""
 }
 
-func buildProjects(instances []inventory.Instance) []projectData {
-	byApp := map[string]*projectData{}
-	var order []*projectData
-	for _, inst := range instances {
-		app := appName(inst)
-		p := byApp[app]
-		if p == nil {
-			p = &projectData{App: app, Root: repoRoot(inst.Root), ColorIndex: stackColorIndex(app)}
-			byApp[app] = p
-			order = append(order, p)
-		}
-		p.Versions = append(p.Versions, cardData{Instance: inst, Commands: cliCommands(inst), ColorIndex: stackColorIndex(app)})
-	}
-	last := map[*projectData]int64{}
-	live := map[*projectData]bool{}
-	for _, p := range order {
-		running, partial, sleeping := 0, 0, 0
-		for _, v := range p.Versions {
-			if v.Sleeping && v.State == inventory.StateStopped {
-				sleeping++
-			}
-			switch v.State {
-			case inventory.StateRunning:
-				running++
-			case inventory.StatePartial:
-				partial++
-			}
-			if ms := v.Used.UnixMilli(); ms > last[p] {
-				last[p] = ms
-			}
-		}
-		live[p] = running+partial > 0
-		if running > 0 {
-			p.Chips = append(p.Chips, chipView{Class: "ok", Glyph: glyphOK, Label: fmt.Sprintf("%d running", running)})
-		}
-		if partial > 0 {
-			p.Chips = append(p.Chips, chipView{Class: "attention", Glyph: glyphPartial, Label: fmt.Sprintf("%d partial", partial)})
-		}
-		if sleeping > 0 {
-			p.Chips = append(p.Chips, chipView{Class: "off", Glyph: glyphOff, Label: fmt.Sprintf("%d sleeping", sleeping)})
-		}
-		if !live[p] && sleeping == 0 {
-			p.Chips = append(p.Chips, chipView{Class: "off", Glyph: glyphOff, Label: "Stopped"})
-		}
-		sort.SliceStable(p.Versions, func(i, j int) bool {
-			a, b := p.Versions[i], p.Versions[j]
-			if al, bl := isRunningState(a.State), isRunningState(b.State); al != bl {
-				return al
-			}
-			if a.IsMain != b.IsMain {
-				return a.IsMain
-			}
-			if a.Branch != b.Branch {
-				return a.Branch < b.Branch
-			}
-			return a.Project < b.Project
-		})
-	}
-	// Projects: any live version first, then the newest activity, then name.
-	sort.SliceStable(order, func(i, j int) bool {
-		a, b := order[i], order[j]
-		if live[a] != live[b] {
-			return live[a]
-		}
-		if last[a] != last[b] {
-			return last[a] > last[b]
-		}
-		return a.App < b.App
-	})
-	out := make([]projectData, len(order))
-	for i, p := range order {
-		out[i] = *p
-	}
-	return out
-}
-
-type pageData struct {
-	Version      string
-	Token        string
-	Docker       inventory.DockerStatus
-	Proxy        inventory.ProxyStatus
-	Projects     []projectData
-	Total        int
-	RunningCount int
-	// Loading: the first inventory collection is still running; the page
-	// renders at once and app.js fills it in from /api/instances.
-	Loading bool
-}
-
 // IndexWait is how long the page waits for a cold inventory before it
 // renders in its "loading" state instead (a var so tests can wait longer).
 var IndexWait = 250 * time.Millisecond
-
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	type collected struct {
-		inv inventory.Inventory
-		err error
-	}
-	ch := make(chan collected, 1)
-	go func() {
-		inv, err := s.collect()
-		ch <- collected{inv, err}
-	}()
-	var data pageData
-	select {
-	case c := <-ch:
-		if c.err != nil {
-			http.Error(w, c.err.Error(), http.StatusInternalServerError)
-			return
-		}
-		running := 0
-		for _, inst := range c.inv.Instances {
-			if isRunningState(inst.State) {
-				running++
-			}
-		}
-		data = pageData{
-			Version: s.Version, Token: s.Token, Docker: c.inv.Docker, Proxy: c.inv.Proxy,
-			Projects: buildProjects(c.inv.Instances), Total: len(c.inv.Instances), RunningCount: running,
-		}
-	case <-time.After(IndexWait):
-		// Docker is slow: show the shell now (the collection keeps running
-		// and warms the cache for the poll that app.js makes at once).
-		data = pageData{Version: s.Version, Token: s.Token, Docker: inventory.DockerStatus{Reachable: true}, Loading: true}
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := indexTemplate.Execute(w, data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
-}
 
 // --- inventory cache -------------------------------------------------------
 
@@ -604,6 +389,13 @@ type inventoryCache struct {
 	lastErr error
 	lastAt  time.Time
 	pending chan struct{}
+	seen    map[string]sighting // by project
+}
+
+func (c *inventoryCache) sighting(project string) sighting {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seen[project]
 }
 
 func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error) {
@@ -630,6 +422,7 @@ func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error
 
 	c.mu.Lock()
 	c.last, c.lastErr, c.lastAt = inv, err, time.Now()
+	c.seen = sightings(c.seen, inv, c.lastAt)
 	c.pending = nil
 	c.mu.Unlock()
 	close(ch)

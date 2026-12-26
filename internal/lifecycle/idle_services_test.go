@@ -45,9 +45,12 @@ func TestIdleSelection(t *testing.T) {
 	defaultSet := []string{"web", "db", "worker"}
 	check(Options{}, defaultSet, []string{"web", "worker"})
 	check(Options{Profiles: []string{"dev"}}, append(defaultSet, "debug"), defaultSet)
-	check(Options{WholeStack: true, Services: []string{"web"}}, []string{"web", "db"}, []string{"web"})
+	whole := func(names ...string) *Selection { return &Selection{Services: names} }
+	check(Options{Whole: whole("web"), Services: []string{"web"}}, []string{"web", "db"}, []string{"web"})
 	check(Options{Services: []string{"worker"}}, []string{"web", "db"}, []string{"worker"})
-	check(Options{WholeStack: true, Services: []string{"seed"}}, nil, []string{"setup", "seed"})
+	check(Options{Whole: whole("web", "worker"), Services: []string{"web"}}, defaultSet, []string{"web", "db"}) // one up of several
+	check(Options{Whole: whole(), Services: []string{"db"}}, defaultSet, []string{"db"})
+	check(Options{Whole: whole("seed"), Services: []string{"seed"}}, nil, []string{"setup", "seed"})
 	check(Options{}, defaultSet, []string{"web", "db"})
 }
 

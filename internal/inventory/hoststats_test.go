@@ -98,8 +98,8 @@ func TestHostServiceShowsPidResourcesAndOneJobPerPoll(t *testing.T) {
 	if api.State != "exited" || api.Host == nil || api.Host.Listening {
 		t.Errorf("api: %+v", api)
 	}
-	if inst.State != StatePartial {
-		t.Errorf("a host app not running makes the instance partial, got %s", inst.State)
+	if inst.State != StateRunning {
+		t.Errorf("an app that left no record is not known to be a server, got %s", inst.State)
 	}
 }
 
@@ -110,7 +110,7 @@ func TestExitedHostAppMakesInstancePartialWithWarning(t *testing.T) {
 	code := 1
 	exited := time.Date(2026, 10, 23, 17, 12, 0, 0, time.Local)
 	if err := state.WriteHostRecord(dir, state.HostRecord{Name: "api", PID: 999999, SupervisorPID: 999999, StartedAt: "1970-01-01T00:00:00Z",
-		ExitedAt: exited.UTC().Format(time.RFC3339), ExitCode: &code}); err != nil {
+		ExitedAt: exited.UTC().Format(time.RFC3339), ExitCode: &code, Listened: true}); err != nil {
 		t.Fatal(err)
 	}
 	inst := collectOne(t, base)
@@ -277,13 +277,17 @@ func TestOneoffHostAppThatExitedZeroIsFinishedWithoutWarning(t *testing.T) {
 	}
 }
 
-func TestServerOrFailedHostAppKeepsExitedWarning(t *testing.T) {
+// A server that ended is missing, whatever its exit code. A command that
+// failed is not: its row says how it ended.
+func TestOnlyAServerThatEndedIsMissing(t *testing.T) {
 	for _, c := range []struct {
 		code     int
 		listened bool
-	}{{0, true}, {2, false}} {
+		state    string
+		warnings int
+	}{{0, true, StatePartial, 1}, {2, true, StatePartial, 1}, {2, false, StateRunning, 0}} {
 		inst := finishedInstance(t, c.code, c.listened)
-		if inst.State != StatePartial || len(inst.Warnings) == 0 {
+		if inst.State != c.state || len(inst.Warnings) != c.warnings {
 			t.Errorf("code %d listened %v: state=%s warnings=%q", c.code, c.listened, inst.State, inst.Warnings)
 		}
 	}

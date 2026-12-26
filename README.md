@@ -168,7 +168,7 @@ The macOS menu bar app is the `.dmg` on the Releases page. See [docs/macos-app.m
 </picture>
 </a>
 
-3. **Ask your agent for an environment.** For example: "create a stackfork environment for the invoices feature". You get a full copy of the app for that branch. You can also press **Start** on the Repos page.
+3. **Ask your agent for an environment.** For example: "create a stackfork environment for the invoices feature". You get a full copy of the app for that branch. You can also press **Start** on the Repositories page.
 
 <a href="docs/screenshots/repos-dark.png">
 <picture>
@@ -251,7 +251,7 @@ stackfork has no third-party code. All of it is in this repository.
 | CLI and dashboard server | Go standard library | None. `go.mod` lists no dependency |
 | Dashboard page | HTML, CSS and JavaScript from this repository, built into the binary | None. It loads nothing from a CDN |
 | macOS app | Swift with Apple frameworks | None. `Package.swift` lists no package |
-| Bundled files | Geist Mono font (SIL OFL 1.1) and Simple Icons logos (CC0) | Static files only |
+| Bundled files | Geist and Geist Mono fonts (SIL OFL 1.1), Lucide icons (ISC) and Simple Icons logos (CC0) | Static files only |
 
 - **No telemetry and no update check.** The binary connects only to the loopback address of your own machine. Network traffic comes from the tools it runs for you: `git` talks to your remote and Docker pulls images.
 - **What it runs.** `git` and `docker`, which you installed. For secrets, the credential store of your system (`security` on macOS, `secret-tool` on Linux, Credential Manager on Windows), and `op` only when you map a 1Password reference.

@@ -640,16 +640,12 @@ func cmdList(stdout io.Writer, subArgs []string, newStateBase, legacyStateBase s
 		if i.Legacy {
 			legacy = "legacy"
 		}
-		status := i.State
-		if i.Sleeping && status == inventory.StateStopped {
-			status = "sleeping"
-		} else if i.IdlePending && status == inventory.StateStopped {
-			status = "idle pending"
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", i.Project, status, i.Branch, legacy, i.Root)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", i.Project, i.View.Line(), i.Branch, legacy, i.Root)
 	}
 	if len(inv.Instances) == 0 {
 		fmt.Fprintln(w, "(no instances)")
+	} else if inv.Docker.Silent() {
+		fmt.Fprintln(w, "\nDocker does not answer. An instance that may still run shows as unknown.")
 	}
 	return 0, w.Flush()
 }
@@ -1193,12 +1189,13 @@ func cmdUpDownRunExec(stdout, stderr io.Writer, action string, subArgs []string,
 			inRun = inRun || a == "--in-run"
 			return a == "--in-run"
 		})
-		if inRun && !inRunHere(instanceDir) {
+		whole, here := inRunHere(instanceDir)
+		if inRun && !here {
 			return 2, errors.New("--in-run is internal: only start-env's own up may use it")
 		}
 		if inRun { // the enclosing Start's preflight already resolved them
 			opts.Secrets = startValues(instanceDir)
-			opts.WholeStack = true // the mode's whole stack, even when it names services
+			opts.Whole = whole
 		}
 		if err := fs.Parse(subArgs); err != nil {
 			return parseFailure(fs, err)
@@ -1269,7 +1266,7 @@ func cmdUpDownRunExec(stdout, stderr io.Writer, action string, subArgs []string,
 		if err != nil {
 			return 0, err
 		}
-		rec.SetRetry("stackfork --instance " + project + " up")
+		rec.SetRetry(lifecycle.UpRetry(project, opts.Profiles))
 		defer func() { rec.Finish(runErr) }()
 		if opts.Secrets, runErr = lifecycle.InstancePreflight(rec, stdout, root, instanceDir, envTrigger() == "dashboard"); runErr != nil {
 			return 0, runErr
@@ -1360,10 +1357,11 @@ func cmdUpDownRunExec(stdout, stderr io.Writer, action string, subArgs []string,
 // the seed decision, which the enclosing run does itself.
 var inRunDirs sync.Map
 
-// markInRun marks instanceDir for the duration of StartEnv's inner up.
-func markInRun(instanceDir string) (done func()) {
+// markInRun marks instanceDir for the duration of StartEnv's inner up. whole is
+// what the enclosing run starts as a whole, nil when it starts only a part.
+func markInRun(instanceDir string, whole *lifecycle.Selection) (done func()) {
 	k := inRunKey(instanceDir)
-	inRunDirs.Store(k, true)
+	inRunDirs.Store(k, whole)
 	return func() { inRunDirs.Delete(k) }
 }
 
@@ -1378,9 +1376,10 @@ func startValues(instanceDir string) lifecycle.SecretValues {
 	return vals
 }
 
-func inRunHere(instanceDir string) bool {
-	_, ok := inRunDirs.Load(inRunKey(instanceDir))
-	return ok
+func inRunHere(instanceDir string) (whole *lifecycle.Selection, ok bool) {
+	v, ok := inRunDirs.Load(inRunKey(instanceDir))
+	whole, _ = v.(*lifecycle.Selection)
+	return whole, ok
 }
 
 // inRunKey names an instance directory however the state dir was spelled.

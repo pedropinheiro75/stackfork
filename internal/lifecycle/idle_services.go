@@ -29,6 +29,21 @@ func activeForIdle(service map[string]any, enabled []string) bool {
 	return false
 }
 
+// EnabledServices are the services that an up with these profiles and without
+// service names starts, sorted.
+func EnabledServices(dir string, profiles []string) []string {
+	model, _ := snapshotModel(dir).(map[string]any)
+	services, _ := model["services"].(map[string]any)
+	var out []string
+	for name, raw := range services {
+		if service, _ := raw.(map[string]any); activeForIdle(service, profiles) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Enrollment has no container IDs. At transition time also require every
 // selected service to be present and refuse any unexpected containers.
 func checkIdleServices(model map[string]any, m *state.Manifest, actual map[string]string) error {

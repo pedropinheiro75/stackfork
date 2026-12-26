@@ -11,15 +11,25 @@ import (
 // file from testdata; the case asserts on the functions app.js exports.
 func runAppJS(t *testing.T, caseFile string) {
 	t.Helper()
+	runScript(t, "app.js", caseFile)
+}
+
+func runScript(t *testing.T, script, caseFile string) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
 	abs := func(p string) string { a, _ := filepath.Abs(p); return a }
-	out, err := exec.Command(node, abs("testdata/appjs_harness.js"), abs("static/app.js"), abs(filepath.Join("testdata", caseFile))).CombinedOutput()
+	out, err := exec.Command(node, abs("testdata/appjs_harness.js"), abs(filepath.Join("static", script)), abs(filepath.Join("testdata", caseFile))).CombinedOutput()
 	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "ok") {
 		t.Fatalf("%s: %v\n%s", caseFile, err, out)
 	}
+}
+
+// The assertions of all these cases mind what loose ones do not.
+func TestPageAssertionsAreStrict(t *testing.T) {
+	runAppJS(t, "harness.case.js")
 }
 
 // The live run in the plan list is written onto the rows and written again
@@ -28,26 +38,36 @@ func TestPlanListLiveRunSurvivesARender(t *testing.T) {
 	runAppJS(t, "runs_live.case.js")
 }
 
-// The LogDrawer's Run source opens on the failed step and lists every step
-// with a chip (design D14).
-func TestRunLogDrawerStepSelector(t *testing.T) {
-	runAppJS(t, "runs_drawer.case.js")
+// The page of a branch: its addresses, an answer that is late, a branch that is
+// gone, and the log of a step across renders.
+func TestBranchPageScript(t *testing.T) {
+	runScript(t, "branch.js", "branch.case.js")
 }
 
-// A click inside the run callout (Retry, View log, the body) must not reach
-// the document's [data-run] handler, which posts /api/run.
-func TestRunCalloutIsNotAClickTarget(t *testing.T) {
-	runAppJS(t, "run_callout.case.js")
+// The logs of a branch: the lines to look at, their order, a reader in the middle, a
+// stream that ends, and logs that stay hidden.
+func TestLogsScript(t *testing.T) {
+	runScript(t, "logs.js", "logs.case.js")
 }
 
-// A finished Start removes only its own progress text, and a card's Retry
+// The views and their addresses, with the pages that have a script of their own.
+func TestViewsFollowTheAddress(t *testing.T) {
+	runAppJS(t, "views.case.js")
+}
+
+// Environments on the page: what a filter and a search leave, the order, a poll
+// that changes something under a person, and an action on its way.
+func TestTreeOnThePage(t *testing.T) {
+	runAppJS(t, "tree.case.js")
+}
+
+// A finished Start removes only its own progress text, and the Retry of a branch
 // stays disabled while its Start is in flight.
 func TestStartsKeepOwnProgressAndDisabledRetry(t *testing.T) {
 	runAppJS(t, "starts.case.js")
 }
 
-// A Check or Set value in flight keeps its busy state across a render, and
-// the log gate is recognised by its header only (design D14, D11).
+// A Check or Set value in flight keeps its busy state across a render (design D14).
 func TestSecretsButtonsStayBusyAcrossARender(t *testing.T) {
 	runAppJS(t, "secrets.case.js")
 }
@@ -64,8 +84,8 @@ func TestLiveModeOnThePage(t *testing.T) {
 	runAppJS(t, "live_ui.case.js")
 }
 
-// The Environment panel: toggles for flag-like names, masked rows, the build
-// note and the changes Save sends (add-env-overrides D7).
-func TestEnvPanelRowsAndChanges(t *testing.T) {
-	runAppJS(t, "env_panel.case.js")
+// The variables of a branch: drafts against what the server sends, what Save sends, and
+// a person who types while answers come (add-env-overrides D7).
+func TestVariablesScript(t *testing.T) {
+	runScript(t, "variables.js", "variables.case.js")
 }

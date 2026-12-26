@@ -47,17 +47,16 @@ var reposFuncs = template.FuncMap{
 	"shq":        shq,
 	"prompt":     repos.Prompt,
 	"worktreeAt": repos.WorktreeDir,
-	"isRunning":  func(state string) bool { return isRunningState(state) },
+	"rowAction":  rowAction,
 
 	"relPath":         relPath,
 	"tilde":           tildePath,
 	"ago":             ago,
 	"stamp":           stamp,
 	"repoChip":        repoChip,
-	"stateChip":       stateChip,
+	"rowChip":         rowChip,
 	"aheadBehindText": aheadBehindText,
 	"bar":             bar,
-	"laneOf":          laneOf,
 	"detached":        func(branch string) bool { return strings.HasPrefix(branch, "detached-") },
 	"shortSha":        shortSha,
 	"isLast":          func(i, n int) bool { return i == n-1 },
@@ -123,73 +122,54 @@ func stamp(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04")
 }
 
-// repoStatus is the STATUS column: a state tone (ok, attention, off) and the
-// word. Running beats everything; a repo that is not set up says so before
-// it says Stopped, because Start is refused for it.
-func repoStatus(r repos.Repo) (state, label string) {
-	running, partial, any := 0, 0, false
-	for _, w := range r.Worktrees {
-		if w.Instance == nil {
-			continue
-		}
-		any = true
-		switch w.Instance.State {
-		case inventory.StateRunning:
-			running++
-		case inventory.StatePartial:
-			partial++
-		}
-	}
-	switch {
-	case running > 0:
-		return "ok", fmt.Sprintf("%d running", running)
-	case partial > 0:
-		return "attention", fmt.Sprintf("%d partial", partial)
-	case r.Readiness == repos.NeedsLearn || r.Readiness == repos.Unknown:
-		return "off", "Not set up"
-	case r.Readiness == repos.Draft:
-		return "attention", "Setup unverified"
-	case any:
-		return "off", "Stopped"
-	}
-	return "ok", "Ready"
-}
-
-// repoChip is repoStatus as a StatusChip for the template.
+// repoChip is the STATUS column. What its branches do beats everything; a
+// repo that is not set up says so before it says Sleeping or Stopped, because
+// Start is refused for it. The title counts every state when there are more.
 func repoChip(r repos.Repo) chipView {
-	state, label := repoStatus(r)
-	c := chipView{Class: state, Glyph: statusGlyph(state, label), Label: label}
-	// "2 running" hides instances that are only partly up; say so on hover.
-	running, partial := 0, 0
+	var views []inventory.View
 	for _, w := range r.Worktrees {
-		if w.Instance == nil {
-			continue
-		}
-		switch w.Instance.State {
-		case inventory.StateRunning:
-			running++
-		case inventory.StatePartial:
-			partial++
+		if w.Instance != nil {
+			views = append(views, w.Instance.View)
 		}
 	}
-	if running > 0 && partial > 0 {
-		c.Title = fmt.Sprintf("%d running, %d partial", running, partial)
+	counts := stateCounts(views)
+	switch {
+	case len(counts) > 0 && counts[0].Class != "off":
+		c := counts[0]
+		if len(counts) > 1 {
+			var all []string
+			for _, n := range counts {
+				all = append(all, n.Label)
+			}
+			c.Title = strings.Join(all, ", ")
+		}
+		return c
+	case r.Readiness == repos.NeedsLearn || r.Readiness == repos.Unknown:
+		return chipView{Class: "off", Glyph: glyphOff, Label: "Not set up"}
+	case r.Readiness == repos.Draft:
+		return chipView{Class: "attention", Glyph: glyphBusy, Label: "Setup unverified"}
+	case len(counts) > 0:
+		return counts[0]
+	case len(views) > 0:
+		return chipView{Class: "off", Glyph: glyphOff, Label: "Stopped"}
 	}
-	return c
+	return chipView{Class: "ok", Glyph: "\u2713", Label: "Ready"}
 }
 
-func statusGlyph(state, label string) string {
-	switch {
-	case strings.HasSuffix(label, "partial"):
-		return glyphPartial
-	case state == "ok" && label == "Ready":
-		return "\u2713"
-	case state == "ok":
-		return glyphOK
-	case label == "Setup unverified":
-		return glyphBusy
+// rowAction is what a worktree's row offers instead of Show environment: to
+// start or wake a branch where nothing runs, or to follow its run. The zero
+// Action means that Environments has the rest.
+func rowAction(ref *inventory.InstanceRef) inventory.Action {
+	if ref == nil {
+		return inventory.Action{ID: inventory.ActUp, Label: "Start"}
 	}
-	return glyphOff
+	if len(ref.View.Actions) > 0 {
+		a := ref.View.Actions[0]
+		if a.ID == inventory.ActRun || !ref.View.Live && (a.ID == inventory.ActUp || a.ID == inventory.ActWake) {
+			return a
+		}
+	}
+	return inventory.Action{}
 }
 
 // aheadBehindText is the screen-reader / title text of the AheadBehindBar.
@@ -227,15 +207,6 @@ func bar(ahead, behind int) barView {
 		a = total - min
 	}
 	return barView{Ahead: a, Behind: total - a}
-}
-
-// laneOf is the 1-based lane colour of a worktree (its app's colour, same as the instance card),
-// 0 when it has no instance.
-func laneOf(r repos.Repo, w repos.Worktree) int {
-	if w.Instance == nil {
-		return 0
-	}
-	return stackColorIndex(r.Name) + 1
 }
 
 func shortSha(branch string) string {

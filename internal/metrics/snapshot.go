@@ -41,7 +41,10 @@ type Totals struct {
 	ImagesBytes  int64   `json:"images_bytes"`
 }
 
+// Series, Svc and Disk name the environment twice: Checkout is the branch, for a
+// person, and Project tells apart two worktrees with the same name.
 type Series struct {
+	Project  string       `json:"project"`
 	Checkout string       `json:"checkout"`
 	Kind     string       `json:"kind"`
 	Service  string       `json:"service"`
@@ -50,6 +53,7 @@ type Series struct {
 }
 
 type Svc struct {
+	Project       string  `json:"project"`
 	Checkout      string  `json:"checkout"`
 	Service       string  `json:"service"`
 	Where         string  `json:"where"`
@@ -65,6 +69,7 @@ type Svc struct {
 }
 
 type Disk struct {
+	Project      string `json:"project"`
 	Checkout     string `json:"checkout"`
 	VolumesBytes int64  `json:"volumes_bytes"`
 }
@@ -104,8 +109,8 @@ func (s *Sampler) Snapshot(targets []Target, rng time.Duration) Resources {
 				pts = append(pts, [3]float64{float64(p.T), round1(p.CPU), float64(p.Mem)})
 			}
 		}
-		res.Series = append(res.Series, Series{t.Checkout, t.Kind, t.Service, t.Where, pts})
-		sv := Svc{Checkout: t.Checkout, Service: t.Service, Where: t.Where, Image: t.Image, PID: t.PID, State: t.State}
+		res.Series = append(res.Series, Series{t.Project, t.Checkout, t.Kind, t.Service, t.Where, pts})
+		sv := Svc{Project: t.Project, Checkout: t.Checkout, Service: t.Service, Where: t.Where, Image: t.Image, PID: t.PID, State: t.State}
 		l, ok := s.current(t, now)
 		sv.SampleMissing = !ok && t.State != "stopped"
 		if ok && t.State != "stopped" {
@@ -133,7 +138,7 @@ func (s *Sampler) Snapshot(targets []Target, rng time.Duration) Resources {
 				n += size
 			}
 		}
-		res.Disk = append(res.Disk, Disk{projectCheckout[p], n})
+		res.Disk = append(res.Disk, Disk{p, projectCheckout[p], n})
 		res.Totals.VolumesBytes += n
 	}
 	for name, size := range s.df.images { // each image once, however many checkouts use it

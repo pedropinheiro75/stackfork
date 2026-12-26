@@ -43,10 +43,12 @@ swift build "${SWIFT_ARGS[@]}"
 APP_BIN="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)/Stackfork"
 
 echo "==> Bundle"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources/Fonts"
 cp "$APP_BIN" "$APP/Contents/MacOS/Stackfork"
 cp "$WORK/stackfork" "$APP/Contents/Helpers/stackfork"
 cp desktop/macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# the menu has the typeface of the dashboard; the licence goes with it
+cp internal/dashboard/static/fonts/{Geist-Variable.woff2,GeistMono-Variable.woff2,LICENSE} "$APP/Contents/Resources/Fonts/"
 sed "s/@VERSION@/$VERSION/g" desktop/macos/Info.plist > "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 

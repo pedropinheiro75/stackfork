@@ -62,12 +62,54 @@ func TestRetentionKeepsTwenty(t *testing.T) {
 	}
 }
 
+// A caller that has the run lock already gives it to the run: nothing comes between, and
+// it is free when the run ends, also when no run could begin.
+func TestBeginTakesTheLockOfItsCaller(t *testing.T) {
+	dir := t.TempDir()
+	held, err := Hold(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Begin(dir, Meta{Command: "up", NoWait: true}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("somebody has the lock: %v", err)
+	}
+	r, err := Begin(dir, Meta{Command: "env", Held: held})
+	if err != nil || r.ID != 1 || !Busy(dir) {
+		t.Fatalf("%+v %v", r, err)
+	}
+	r.Finish(nil)
+	if held, err = Hold(dir); err != nil {
+		t.Fatalf("the run is over: %v", err)
+	}
+	if err := os.Chmod(runsDir(dir), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(runsDir(dir), 0o700) })
+	if _, err := Begin(dir, Meta{Command: "env", Held: held}); err == nil {
+		t.Skip("this system writes there all the same")
+	}
+	if Busy(dir) {
+		t.Error("nobody has a run, and the lock stays")
+	}
+}
+
 func TestBeginSweepsDeadRunning(t *testing.T) {
 	dir := t.TempDir()
 	// A run that was never finished and whose lock is free: process died.
 	dead, _ := newRun(dir, Meta{Command: "start-env"}, 1)
 	startAbandoned(t, dead.Step("a", "exec", "x"))
 	dead.Step("b", "exec", "x")
+	// It wrote its last line four hours ago. Nobody knows more about its end.
+	last := time.Now().Add(-4 * time.Hour).Truncate(time.Second)
+	dead.StartedAt = last.Add(-time.Minute)
+	if err := dead.save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"1.json", "1/" + logFileName("a", 1)} {
+		if err := os.Chtimes(filepath.Join(runsDir(dir), f), last, last); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	r, err := Begin(dir, Meta{Command: "up"})
 	if err != nil {
@@ -78,8 +120,8 @@ func TestBeginSweepsDeadRunning(t *testing.T) {
 		t.Fatalf("id = %d", r.ID)
 	}
 	got := readRun(t, dir, 1)
-	if got.Outcome != Interrupted || got.EndedAt.IsZero() {
-		t.Fatalf("outcome = %s ended %v", got.Outcome, got.EndedAt)
+	if got.Outcome != Interrupted || !got.EndedAt.Equal(last) {
+		t.Fatalf("outcome = %s ended %v, want %v", got.Outcome, got.EndedAt, last)
 	}
 	if got.Steps[0].State != Failed || got.Steps[0].Reason != "interrupted" || got.Steps[1].State != Pending {
 		t.Errorf("steps = %+v %+v", got.Steps[0], got.Steps[1])
