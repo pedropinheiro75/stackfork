@@ -12,6 +12,8 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/cli"
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
+	"github.com/pedropinheiro75/stackfork/internal/secretstore"
+	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
 
 const (
@@ -194,6 +196,17 @@ func TestSecretsCheckOpensTheLogGate(t *testing.T) {
 	if rec.Code != 409 || rec.Header().Get("X-Stackfork-Needs") != "secret-check" || strings.Contains(rec.Body.String(), canaryOp) {
 		t.Fatalf("before Check: %d %q", rec.Code, rec.Body.String())
 	}
+	// 1Password was locked: the card says what to do before the next check
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	open := secretstore.Default.OpPaths
+	secretstore.Default.OpPaths = []string{testsupport.FakeExe(t, filepath.Join(dir, "op"), "#!/bin/sh\necho '[ERROR] You are not signed in.' >&2\nexit 1\n")}
+	if rec := e.post("/api/secrets/check", map[string]string{"repo": repo}, reqOpts{}); rec.Code != 200 {
+		t.Fatalf("a check of a locked store: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec = logs(); rec.Code != 409 || !strings.Contains(rec.Body.String(), ">Unlock 1Password, then check again.</span>") || !strings.Contains(rec.Body.String(), "Locked") {
+		t.Fatalf("after a check of a locked store: %d %q", rec.Code, rec.Body.String())
+	}
+	secretstore.Default.OpPaths = open
 	if rec := e.post("/api/secrets/check", map[string]string{"repo": repo}, reqOpts{}); rec.Code != 200 {
 		t.Fatalf("check: %d %s", rec.Code, rec.Body.String())
 	}

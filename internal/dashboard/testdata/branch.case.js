@@ -4,12 +4,14 @@ module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
 
   // --- the address
-  const at = (hash) => { const r = ex.parse(hash); return r && [r.project, r.tab, r.run, r.step].join(" "); };
+  const at = (hash) => { const r = ex.parse(hash); return r && [r.project, r.tab, r.run, r.step + r.service].join(" "); };
   assert.equal(at("#environment/sf-a"), "sf-a overview 0 ");
   assert.equal(at("#environment/sf-a/runs"), "sf-a runs 0 ");
   assert.equal(at("#environment/sf-a/runs/12"), "sf-a run 12 ");
   assert.equal(at("#environment/sf-a/runs/12/host%3Aweb"), "sf-a run 12 host:web");
-  for (const no of ["#environment/", "#environments", "#environment/sf-a/files", "#environment/sf-a/runs/x", "#environment/%E0%A4%A"]) assert.equal(ex.parse(no), null, no);
+  assert.equal(at("#environment/sf-a/logs"), "sf-a logs 0 ");
+  assert.equal(at("#environment/sf-a/logs/a%2fb%20c"), "sf-a logs 0 a/b c");
+  for (const no of ["#environment/", "#environments", "#environment/sf-a/files", "#environment/sf-a/runs/x", "#environment/sf-a/runs/0", "#environment/sf-a/logs/web/x", "#environment/sf-a/runs/1/a/b", "#environment/%E0%A4%A"]) assert.equal(ex.parse(no), null, no);
 
   // --- which runs a filter leaves, and which steps show their log
   assert.deepEqual(["all", "start", "live", "bad"].map((f) => ex.runShown({ kind: "start", bad: "1" }, f)), [true, true, false, true]);
@@ -33,8 +35,9 @@ module.exports = function (ex, t) {
   ctx.setTimeout = (f, ms) => timers.push([f, ms]);
   ctx.clearTimeout = (id) => { if (id) stopped.push(id); };
   ctx.window.sfDash = { writePart(id, html) { wrote.push(id + "=" + html); }, writeParts(html) { wrote.push(html); write(); }, fmtDur: (ms) => ms / 1000 + " s" };
-  let held = [];
-  const said = () => ["tab-overview", "tab-runs", "tab-run", "wait", "gone"].filter((id) => !el("branch-" + id).hidden).join();
+  let held = [], logs = [];
+  ctx.window.sfLogs = { open: (project, service) => logs.push("open " + project + " " + service), close: () => logs.push("close"), poll: (quiet) => logs.push("poll " + quiet), written: () => logs.push("written"), write: (pre, text) => { pre.textContent = pre.log = text; } };
+  const said = () => ["tab-overview", "tab-logs", "tab-runs", "tab-run", "wait", "gone"].filter((id) => !el("branch-" + id).hidden).join();
   ctx.fetch = (url) => new Promise((ok, no) => held.push({ url, fail: () => no(new Error("network")), answer: (status, text) => ok({ ok: status === 200, status, text: () => Promise.resolve(text), json: () => Promise.resolve({}) }) }));
   ex.wire();
   const next = () => new Promise((r) => setImmediate(() => setImmediate(() => setImmediate(r))));
@@ -72,6 +75,20 @@ module.exports = function (ex, t) {
     assert.equal(wrote.pop(), "after the action");
     assert.equal(held.length, 0);
     assert.deepEqual(focused, ["name"], "a poll leaves the focus alone");
+
+    // --- the logs have a script of their own
+    logs = [];
+    go("#environment/sf-b/logs/web");
+    assert.deepEqual([said(), logs.join(), el("content").dataset.tab], ["tab-logs", "open sf-b web", "logs"], "they do not wait for the page");
+    return answer(200, "logs");
+  }).then(() => {
+    ex.written("branch-logs");
+    go("#environment/sf-b/logs");
+    assert.deepEqual(logs, ["open sf-b web", "poll false", "written", "open sf-b "]);
+    logs = [];
+    go("#environment/sf-b");
+    ex.leave();
+    assert.deepEqual(logs, ["close", "close"]);
 
     // --- a run that comes late, or not at all
     go("#environment/sf-b/runs/12");
@@ -142,7 +159,7 @@ module.exports = function (ex, t) {
     assert.deepEqual(focused, ["at seed", "name"], "the step to look at is in view, and the page has the focus");
     assert.equal(doc.title, "Run 4 \u00b7 fix/login \u00b7 stackfork");
     assert.equal(timers.length, 0, "a run that ended waits for the next poll");
-    write = () => { steps.forEach((s) => { s.pre.textContent = ""; s.pre.scrollTop = 0; s.box.hidden = true; }); ex.written("branch-steps"); };
+    write = () => { steps.forEach((s) => { s.pre.textContent = s.pre.log = ""; s.pre.scrollTop = 0; s.box.hidden = true; }); ex.written("branch-steps"); };
     write();
     assert.deepEqual([steps[1].pre.textContent, steps[1].box.hidden], ["npm: not found", false], "a page that is written again has the log at once");
     // the person closes it, and it stays closed

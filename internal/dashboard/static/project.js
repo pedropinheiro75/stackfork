@@ -244,7 +244,7 @@
     }
     if (a.id === "run") return '<a class="btn" href="' + esc("#environment/" + encodeURIComponent(c.project) + "/runs/" + a.run) + '" data-key="' + k + '/run">' + esc(a.label) + "</a>";
     if (a.id === "clean") return '<button type="button" class="btn" data-run="stackfork gc" data-key="' + k + '/clean" title="stackfork gc">' + esc(a.label) + "</button>";
-    if (a.id === "down") return '<button type="button" class="btn" data-logs data-project="' + esc(c.project) + '" data-key="' + k + '/logs">Logs</button>';
+    if (a.id === "down") return '<a class="btn" href="' + esc("#environment/" + encodeURIComponent(c.project) + "/logs") + '" data-key="' + k + '/logs">Logs</a>';
     if (!a.id) return "";
     if (!startsWithPlan(c, a)) return '<button type="button" class="btn"' + actAttrs(c, a) + ' data-key="' + k + "/" + a.id + '">' + esc(a.label) + "</button>";
     if (!isSetUp(p)) return '<button type="button" class="btn" disabled title="Set up this repo first">Start</button>';
@@ -262,7 +262,7 @@
         items += menuItem(k + a.id, a.label, a.id === "down" ? "keeps volumes" : "", actAttrs(c, a) + (v.blocked ? ' disabled title="' + esc(v.blocked) + '"' : ""));
       }
     });
-    if (v.live && v.state !== "unknown") items += menuItem(k + "logs", "Logs", "", ' data-logs data-project="' + esc(c.project) + '"');
+    if (v.live && v.state !== "unknown") items += '<a role="menuitem" class="menu-item" tabindex="-1" data-key="' + esc(k + "logs") + '" href="' + esc("#environment/" + encodeURIComponent(c.project) + "/logs") + '"><span class="menu-label">Logs</span></a>';
     if (c.project && isSetUp(p)) {
       items += menuItem(p.path + "/co/" + c.key + "/menu/reset", "Reset environment\u2026", "", ' data-repo-action="reset" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) +
         '" title="deletes this environment\'s volumes and starts it again from the code in the worktree; asks first"');
@@ -594,7 +594,6 @@
       track(d.runRepoAction(el));
       return;
     }
-    if ((el = t.closest("[data-logs]"))) { d.showLogs(el.dataset.project, "", el); return; }
     if ((el = t.closest("[data-act]"))) { track(d.runAction(el.dataset.act, el.dataset.project, el.dataset.service)); return; }
     if ((el = t.closest("[data-secrets-check]"))) { track(d.checkSecrets(el)); return; }
     if ((el = t.closest("[data-learn]"))) { learn(el); return; }

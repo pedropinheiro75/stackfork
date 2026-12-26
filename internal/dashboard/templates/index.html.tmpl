@@ -47,7 +47,7 @@
   </div>
 </nav>
 
-<div class="content" id="content">
+<div class="content" id="content" data-view="environments">
 <header class="page-head" id="page-head">
   <h1 id="view-title" class="page-title">Environments</h1>
   <div class="page-tools" data-for="environments">
@@ -86,6 +86,18 @@
 <main id="view-environment" class="view view-wide" hidden>
   <div id="branch-head"></div>
   <div id="branch-tab-overview"><div id="branch-charts"></div><section id="branch-services" class="bp-services" aria-label="Services"></section><div id="branch-about" class="bp-about"></div></div>
+  <div id="branch-tab-logs" class="logs" hidden>
+    <div id="log-page" class="logs-page">
+      <div class="logs-tools"><div id="branch-logs" class="logs-services"></div>
+        <label class="find"><span class="sr-only">Find in the logs</span>{{icon "search"}}<input id="log-find" type="search" placeholder="Find in logs" autocomplete="off" spellcheck="false"></label>
+        <select id="log-level" aria-label="Level"><option value="all">All levels</option><option value="warn">Warnings and errors</option><option value="error">Errors</option></select>
+        <button type="button" id="log-follow" class="switch" role="switch" aria-checked="true"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>Follow</button>
+        <button type="button" id="log-copy" class="icon-btn icon-btn-line" aria-label="Copy the lines that show" title="Copy the lines that show">{{icon "copy"}}</button></div>
+      <div id="log-box" class="logs-box" tabindex="0" role="region" aria-label="Lines"><p id="log-none" class="none"></p></div>
+      <p class="logs-foot"><span class="state"><svg id="log-dot" class="g g-off" aria-hidden="true" focusable="false"><use href="#g-dot"/></svg><span id="log-word"></span></span><span id="log-count" class="bp-note"></span></p>
+    </div>
+    <div id="log-gate" hidden></div>
+  </div>
   <div id="branch-tab-runs" hidden><div id="branch-runs"></div></div>
   <div id="branch-tab-run" class="run-cols" hidden><div id="branch-steps"></div><aside id="branch-side" class="run-side" aria-label="About this run"></aside></div>
   <p id="branch-wait" class="none" role="status" hidden></p>
@@ -223,23 +235,11 @@
   <div class="modal-foot"><button type="button" id="er-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="er-confirm" class="btn btn-primary">Reset to project defaults</button></div>
 </dialog>
 
-<aside id="logs-panel" class="log-drawer" role="dialog" aria-modal="false" aria-labelledby="logs-title" tabindex="-1" hidden>
-  <div id="logs-header">
-    <h2 id="logs-title" class="mono"></h2>
-    <button id="logs-close" type="button" class="btn btn-ghost btn-icon" aria-label="Close logs" title="Close (Escape)"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-  </div>
-  <div id="logs-gate" class="callout callout-attention" hidden>
-    <span class="callout-glyph" aria-hidden="true">&#9650;</span>
-    <div class="callout-body"><p class="callout-title">Logs stay hidden until stackfork can mask your secrets in them.</p><p class="callout-detail">Checking reads each secret once; 1Password may ask you to unlock it. Values are never shown.</p><p class="callout-detail" id="logs-gate-note" role="status"></p></div>
-    <div class="callout-actions"><button type="button" class="btn" id="logs-gate-check" data-key="logs/gate/check">Check secrets to view logs</button></div>
-  </div>
-  <pre id="logs-body" class="mono-log" tabindex="0" aria-label="Log output"></pre>
-</aside>
-
 <script src="/static/app.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>
 <script src="/static/project.js"></script>
+<script src="/static/logs.js"></script>
 <script src="/static/branch.js"></script>
 </body>
 </html>

@@ -91,10 +91,11 @@ func serviceContainerState(project, service string) string {
 	return "none"
 }
 
-// applySecrets are the values Execute's apply runs with: the ones the
-// dashboard remembered for the same reference, else what resolves now. The
-// dashboard has no shell environment, so an env: reference only works from
-// the remembered value (add-env-overrides I4).
+// applySecrets are the values Execute's apply runs with: what resolves now,
+// and the ones the dashboard remembered for the same reference where that
+// would ask the person (op://) or finds nothing. The dashboard has no shell
+// environment, so an env: reference only works from the remembered value
+// (add-env-overrides I4).
 func applySecrets(instanceDir string, info *state.Manifest) (SecretValues, error) {
 	mapped, err := MappedSecrets(info.Root)
 	if err != nil {
@@ -107,6 +108,12 @@ func applySecrets(instanceDir string, info *state.Manifest) (SecretValues, error
 	cached, _ := CachedSecrets(instanceDir)
 	out := SecretValues{}
 	for name, ref := range refs {
+		if !strings.HasPrefix(ref, "op://") {
+			if v, _, _ := compose.CheckSecret(ref); v != "" {
+				out[name] = SecretValue{Ref: ref, Value: v}
+				continue
+			}
+		}
 		if c, ok := cached[name]; ok && c.Ref == ref && c.Value != "" {
 			out[name] = c
 			continue

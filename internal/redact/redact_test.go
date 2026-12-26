@@ -108,3 +108,53 @@ func TestManyChunkedWrites(t *testing.T) {
 		t.Fatalf("unexpected output: %q", got)
 	}
 }
+
+// A reader who follows a log gets a line when it is written and not when the
+// next one comes. Only the start of a value waits for the rest of it.
+func TestALineIsNotHeldBack(t *testing.T) {
+	var out bytes.Buffer
+	w := NewWriter(&out, []Secret{{Name: "token", Value: "supersecret123"}, {Name: "key", Value: "superman-and-more"}})
+	for _, step := range []struct{ write, want string }{
+		{"GET / 200\n", "GET / 200\n"},
+		{"token=supers", "token="},
+		{"onic\n", "supersonic\n"},
+		{"a supersupersecret1", "a super"},
+		{"23 b\n", "[redacted:token] b\n"},
+		{"superman-and-mor", ""},
+		{"e\n", "[redacted:key]\n"},
+	} {
+		out.Reset()
+		if _, err := w.Write([]byte(step.write)); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != step.want {
+			t.Errorf("after %q: %q, want %q", step.write, out.String(), step.want)
+		}
+	}
+}
+
+// Wherever a value is cut, its first part never goes out alone.
+func TestEverySplitPoint(t *testing.T) {
+	secrets := []Secret{{Name: "a", Value: "abababac-12"}, {Name: "b", Value: "babacbab"}}
+	const text = "x abababababac-12 y babacbab z\n"
+	var whole bytes.Buffer
+	w := NewWriter(&whole, secrets)
+	w.Write([]byte(text)) //nolint:errcheck // a buffer cannot fail
+	w.Close()
+	for i := range text {
+		for j := i; j < len(text); j++ {
+			var out bytes.Buffer
+			w := NewWriter(&out, secrets)
+			for _, part := range []string{text[:i], text[i:j], text[j:]} {
+				w.Write([]byte(part)) //nolint:errcheck // a buffer cannot fail
+				if sent := out.String(); !strings.HasPrefix(whole.String(), sent) {
+					t.Fatalf("cut at %d and %d: %q went out, and the whole is %q", i, j, sent, whole.String())
+				}
+			}
+			w.Close()
+			if out.String() != whole.String() {
+				t.Fatalf("cut at %d and %d: %q, want %q", i, j, out.String(), whole.String())
+			}
+		}
+	}
+}

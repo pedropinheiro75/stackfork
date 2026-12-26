@@ -19,6 +19,7 @@ module.exports = function (ex, t) {
     ctx.location.hash = hash;
     ex.setView(ex.viewFromHash(), first);
     const shows = Object.keys(page).filter((id) => id.startsWith("view-") && page[id].hidden === false).map((id) => id.slice(5));
+    assert.equal(el("content").dataset.view, shows.join(), "the styles follow the view");
     return [shows.join(), items.filter((i) => i.attrs["aria-current"]).map((i) => i.dataset.view).join(), calls.join(", "), made.join()].join(" | ");
   };
   assert.equal(go("", true), "environments | environments | leave project, leave environment | replace #environments");

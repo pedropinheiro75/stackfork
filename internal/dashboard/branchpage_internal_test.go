@@ -188,6 +188,22 @@ func TestBranchRuns(t *testing.T) {
 	}
 }
 
+// The logs have a pill for each service, local apps with their own sign. A name can
+// have every letter that an address must not have.
+func TestBranchLogs(t *testing.T) {
+	in := runInst(nil, func(i *inventory.Instance) {
+		i.Services = []inventory.Service{{Name: "db"}, {Name: "host:web", Label: "web", Host: &inventory.HostInfo{}}, {Name: "a/b c"}}
+	})
+	got := branchHTML(t, "logs", in)
+	lacks(t, "logs", got, `<a href="#environment/P/logs" data-key="P/tab/logs" aria-current="page">Logs</a>`,
+		`<a class="pill" href="#environment/P/logs" data-log-of="" data-key="P/logs/all">All <span class="pill-n"></span></a>`,
+		`<a class="pill" href="#environment/P/logs/db" data-log-of="db" data-key="P/logs/of/db">db <span class="pill-n"></span></a>`,
+		`href="#environment/P/logs/host%3aweb" data-log-of="host:web" data-key="P/logs/of/host:web">web <span`, `href="#environment/P/logs/a%2fb%20c"`)
+	if strings.Contains(got, "branch-services") {
+		t.Errorf("only the parts of the tab:\n%s", got)
+	}
+}
+
 // The page of a run has its steps, what to do about it and the runs before it.
 func TestBranchRun(t *testing.T) {
 	seed := func(i *inventory.Instance) {

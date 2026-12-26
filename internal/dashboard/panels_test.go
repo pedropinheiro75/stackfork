@@ -48,18 +48,9 @@ func TestSettingsFragmentOnePrimaryAndGhostRemove(t *testing.T) {
 	}
 }
 
-func TestLogDrawerAndLearnModalMarkup(t *testing.T) {
+func TestLearnModalMarkup(t *testing.T) {
 	srv := newTestServer(t)
 	body := doRequest(srv, "GET", "/", "127.0.0.1:55123", nil).Body.String()
-	d := section(t, body, `id="logs-panel"`, `id="logs-body"`)
-	for _, want := range []string{`role="dialog"`, `aria-modal="false"`, `aria-labelledby="logs-title"`, `id="logs-title"`, `id="logs-close"`} {
-		if !strings.Contains(d, want) {
-			t.Errorf("drawer lacks %s:\n%s", want, d)
-		}
-	}
-	if !regexp.MustCompile(`id="logs-body"[^>]*class="mono-log"|class="mono-log"[^>]*id="logs-body"`).MatchString(body) {
-		t.Error("log body must be .mono-log")
-	}
 	m := section(t, body, `<dialog id="learn-modal"`, "</dialog>")
 	for _, want := range []string{`aria-labelledby="learn-title"`, `id="learn-close"`, `id="learn-start"`, `btn-primary`, `id="learn-agents"`, `id="learn-copy"`} {
 		if !strings.Contains(m, want) {
@@ -74,7 +65,7 @@ func TestLogDrawerAndLearnModalMarkup(t *testing.T) {
 func TestPanelsCSS(t *testing.T) {
 	srv := newTestServer(t)
 	css := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil).Body.String()
-	for _, want := range []string{"var(--shadow-modal)", "var(--surface-3)", "var(--radius-lg)", "#logs-panel", "translateX(100%)", "prefers-reduced-motion"} {
+	for _, want := range []string{"var(--shadow-modal)", "var(--surface-3)", "var(--radius-lg)", "prefers-reduced-motion"} {
 		if !strings.Contains(css, want) {
 			t.Errorf("app.css lacks %q", want)
 		}

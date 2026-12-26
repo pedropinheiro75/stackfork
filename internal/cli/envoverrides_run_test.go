@@ -157,7 +157,7 @@ func TestApplyEnvUsesRememberedSecretValues(t *testing.T) {
 	if _, code, err := lifecycle.ApplyEnvDetailed(io.Discard, "dashboard", root, envBranch, project, dir, stateDir, "", []string{"web"}); code == 0 && err == nil {
 		t.Fatal("without a remembered value the apply must fail on the unresolved reference")
 	}
-	lifecycle.CacheSecrets(dir, lifecycle.SecretValues{"my_cred": {Ref: "env:STACKFORK_TEST_CRED_NOT_SET", Value: "remembered-value-1234"}})
+	lifecycle.CacheSecrets(dir, lifecycle.SecretValues{"my_cred": {Ref: "env:STACKFORK_TEST_CRED_NOT_SET", Value: "remembered-value-1234"}}, lifecycle.SecretsGiven(dir))
 	os.Truncate(log, 0)
 	var out strings.Builder
 	if _, code, err := lifecycle.ApplyEnvDetailed(&out, "dashboard", root, envBranch, project, dir, stateDir, "", []string{"web"}); code != 0 || err != nil {

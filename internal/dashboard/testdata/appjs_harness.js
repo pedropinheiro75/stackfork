@@ -1,4 +1,4 @@
-// Loads a script of static/ (app.js, branch.js) in a Node vm with a stub document,
+// Loads a script of static/ (app.js, branch.js, logs.js) in a Node vm with a stub document,
 // then runs a case file with the functions that the script exports.
 const fs = require("fs"), vm = require("vm"), assert = require("assert");
 let ex = null;
@@ -8,7 +8,7 @@ const doc = {
   readyState: "loading", addEventListener() {}, activeElement: null,
 };
 const ctx = {
-  window: { __sfExport: (e) => { ex = e; }, __sfBranchExport: (e) => { ex = e; }, addEventListener() {} }, document: doc, console,
+  window: { __sfExport: (e) => { ex = e; }, __sfBranchExport: (e) => { ex = e; }, __sfLogsExport: (e) => { ex = e; }, addEventListener() {} }, document: doc, console,
   setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {}, fetch() { return Promise.reject(new Error("no network")); },
   TextEncoder, location: { hash: "" }, navigator: {},
 };

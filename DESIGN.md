@@ -181,7 +181,7 @@ Berth is the design system of the stackfork dashboard: the place where the branc
 |---|---|---|---|
 | `canvas` | `#0F1116` | `#FAFAFC` | The page behind the content. |
 | `chrome` | `#14161D` | `#F1F2F6` | Top bar, sidebar and status bar. |
-| `raised` | `#1A1D26` | `#FFFFFF` | Buttons, inputs, the engine card, Activity, the log drawer. |
+| `raised` | `#1A1D26` | `#FFFFFF` | Buttons, inputs, the engine card, Activity. |
 | `overlay` | `#232733` | `#FFFFFF` | Menus, popovers, dialogs, toasts. |
 | `selected` | `#262B38` | `#FFFFFF` | The current view in the sidebar. |
 | `tile` | `#232733` | `#E7E9F0` | The tile of a repository, tags, value chips. |
@@ -237,7 +237,7 @@ A service has a 22 px tile with its logo in the colour of its technology (`tech-
 
 ### Surfaces and shadows
 
-Depth is mostly hairlines. `shadow-popover` is for menus, popovers, toasts and the log drawer, `shadow-modal` for dialogs. No glow, no gradient, no blur.
+Depth is mostly hairlines. `shadow-popover` is for menus, popovers and toasts, `shadow-modal` for dialogs. No glow, no gradient, no blur.
 
 ## Typography
 
@@ -282,7 +282,7 @@ Numbers are tabular. Text is never below 11 px, and a sentence never below 12 px
 - **Page head**: the name of the view and its tools. It stays in place while the content scrolls.
 - **Notices of the page**: the dashboard does not answer (the page then fades its last state), Docker does not answer (red, no dismiss), the proxy is stopped, the Docker disk is from 85 % full (red from 95 %).
 - **Status bar**: the last thing that happened, how Docker and the proxy are, the version. A click on the left side opens **Activity**.
-- **Activity**: a panel over the lower part of the content with the results since the page opened, the last 500 at most. It lives in the page. The dashboard keeps no record of it.
+- **Activity**: a panel over the lower part of the content with the results since the page opened, the last 500 at most. A command that prints more than a line opens it, with the output under the result. It lives in the page. The dashboard keeps no record of it.
 - **Back and forward** walk through the views. Each view has a hash (`#environments`, `#environment/PROJECT`, `#repos`, `#disk`, `#settings`, `#project/NAME`). `#instances` and `#cleanup` still work.
 
 | Width | What changes |
@@ -364,7 +364,7 @@ Nothing scrolls sideways at 390 px, except the filters.
 ```
 Environments > acme-web > fix/login
 o fix/login   o Running   / Seed failed   fix-login.localhost [copy]       [restart][stop][...] [Open App]
-Overview   Runs 4
+Overview   Logs   Runs 4
 ( ! Database seed failed   npm: not found                                       [View log] [Retry seed] )
 + Memory   up 35 MB ----------+ + CPU   of one core ----------+ + Disk ----------------------------+
 | 214 MB   (the last hour)    | | 5.1 %   (the last hour)     | | 251 MB   (volumes | images)      |
@@ -381,12 +381,21 @@ Services   3 in Docker
 
 - **Head**: the way back, the node in the colour of the branch, the name, the state with its reason and its problem, the address, and the actions of the row. The first action that waits for a person is the filled button, or `Open App` when the branch only runs. The others are icons.
 - **Overview** starts with the notices of the branch and its warnings. Then come memory and CPU of the last hour, in the colour of the branch, and the disk: its volumes and its share of the images. An image that other branches use too counts in equal parts. The services are the rows of Environments, with the CPU and the memory of each one. The last row has the steps of the last start and what the environment is: mode, worktree, other links, and a switch for auto sleep while the branch is awake.
+- **Logs** (`/logs`, or `/logs/app` for one service) has one line per row: time, service, text. A pill for each service has the number of its lines, and a local app has a laptop. `Find in logs` hides the other lines and marks what it found. The level leaves warnings and errors, or errors only. The page keeps the newest 2,000 lines, by their time. The foot says if it follows, how many lines there are, and that secrets stay masked.
 - **Runs** lists the last 20 runs: what a run did, who or what asked for it, its result, its steps and its times. The filters are `Starts`, `Live` and `Failed`. One without a run does not show.
 - **A run** (`/runs/12`, or `/runs/12/seed` for one step) has its steps on a line, each with its command and its time. The log of the step to look at is open: the one that failed, stopped or runs now. One sentence under it explains exit 126, 127 and 137. A step that was skipped says why. The run that a notice of the branch is about has the action of the notice in its head: `Retry`, `Retry seed` or `Resume`.
 
 **A step is a node.** Done is a dot in the colour of the branch, open is a grey ring, and the step that runs now turns. A failed one has a red ring with a stroke through it, an interrupted one an amber ring. A word says the same.
 
 **A run that runs now** is read every 1.5 s, and its log stays at the end. A person who scrolls up or has the focus in a log keeps it open and in place.
+
+**A line to look at** has the tint and the text colour of `attention` or `failed`: its text names a level, it is an answer 5xx, or it belongs to the stack under an error. The page reads that from the text, so it can be wrong, and the words are always there. The log of a step uses the same colours.
+
+**Follow** is the place at the end of the logs. A person who scrolls up pauses it and stays at their line, and the foot counts what came since. The switch or a scroll to the end follows again. The file of a local app has no times: its last line has the time of the file, a new one has the time when it came, and the others have none. A page that nobody sees reads nothing. When it shows again it reads the last lines, and the reader is still at theirs.
+
+**Find** marks at most 4,000 places, and 100 in one line. A line with more shows without the other marks.
+
+**Hidden logs.** While stackfork does not know the value of a secret, a card takes the place of the lines: the names, their references and states, what a check alone does not solve, and `Check secrets`. It stays until the logs are there. When only the log of one service can have a value that nobody knows any more, one line in its place says so, with what to start again.
 
 **Nothing to show.** The two charts say why they are empty: nothing runs, the first sample did not come, or nobody knows the state. The numbers over them count only what runs now, and one that leaves out a service without a reading says so: `without db`. An address of an environment or a run that is not there any more says so, with a link to the list. A page that comes late says `Loading…`, and never keeps the buttons of another run meanwhile.
 
@@ -502,7 +511,7 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 | **Fold** | `fold` | The line of the stopped branches. |
 | **Menu** | `menu`, `menu-item` | Fixed next to its button, under it or above it, and inside the window. A longer one scrolls. Danger items last. |
 | **Toast** | `toast` | Bottom right, at most three. A success goes away after 5 s (`role="status"`). A failure stays until dismissed (`role="alert"`). |
-| **Log drawer** | `#logs-panel` | Right side, not modal. Logs of a branch or a service. Escape closes it and gives the focus back. |
+| **Log line** | `ln` in `logs-box` | A box in `well` that scrolls by itself and takes the height that is left. |
 | **Tabs** | `tabs` | Links under the head of a page, with a count. `aria-current` marks the one that shows. |
 | **Step** | `run-dot` in `run-line`, `run-dots` and `run-steps` | A node of a run: `data-node` is `done`, `failed`, `stopped`, `busy` or `open`. |
 | **Dialog** | `modal` | `<dialog>`: set up with an agent, secrets, variables. |
@@ -512,9 +521,9 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 
 ## Motion
 
-`duration-fast` 120 ms for colour, `duration-base` 180 ms for menus and toasts, `duration-slow` 240 ms for dialogs, the log drawer and Activity. `ease-out` is `cubic-bezier(.23, 1, .32, 1)` for what enters.
+`duration-fast` 120 ms for colour, `duration-base` 180 ms for menus and toasts, `duration-slow` 240 ms for dialogs and Activity. `ease-out` is `cubic-bezier(.23, 1, .32, 1)` for what enters.
 
-What moves: a menu and a popover (scale from 0.97), a dialog, the log drawer (from the right), Activity (from below), a toast, the chevron of a row, and the arc of `busy`. What never moves: a change of view, a row that opens, an update from a poll.
+What moves: a menu and a popover (scale from 0.97), a dialog, Activity (from below), a toast, the chevron of a row, and the arc of `busy`. What never moves: a change of view, a row that opens, an update from a poll.
 
 Only `transform`, `opacity` and colours, never `transition: all`. Hover effects sit behind `@media (hover: hover) and (pointer: fine)`.
 

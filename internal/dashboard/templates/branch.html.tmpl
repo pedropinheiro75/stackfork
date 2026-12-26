@@ -8,6 +8,7 @@ reach the page. */}}
 {{if eq .Tab "overview"}}
 <div data-part="branch-services">{{template "branch-services" .}}</div>
 <div data-part="branch-about">{{template "branch-about" .}}</div>
+{{else if eq .Tab "logs"}}<div data-part="branch-logs">{{template "branch-logs" .}}</div>
 {{else if eq .Tab "runs"}}<div data-part="branch-runs">{{template "branch-runs" .}}</div>
 {{else}}<div data-part="branch-steps">{{template "branch-steps" .}}</div>
 <div data-part="branch-side">{{template "branch-side" .}}</div>
@@ -43,6 +44,7 @@ changes when a step does. */}}
 {{if not .Run}}
 <nav class="tabs" aria-label="Parts of {{$name}}">
 <a href="{{$at}}" data-key="{{$p}}/tab/overview"{{if eq .Tab "overview"}} aria-current="page"{{end}}>Overview</a>
+<a href="{{$at}}/logs" data-key="{{$p}}/tab/logs"{{if eq .Tab "logs"}} aria-current="page"{{end}}>Logs</a>
 <a href="{{$at}}/runs" data-key="{{$p}}/tab/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Runs <span class="tab-n">{{len .Runs}}</span></a>
 </nav>
 {{if eq .Tab "overview"}}{{template "branch-notices" $b}}
@@ -77,6 +79,24 @@ changes when a step does. */}}
 {{if not (or .Sleeping .IdlePending)}}<button type="button" class="switch" role="switch" aria-checked="{{if .IdleMinutes}}true{{else}}false{{end}}" aria-labelledby="branch-sleep-l" aria-describedby="branch-sleep-n" data-action="{{if .IdleMinutes}}idle-off{{else}}idle-on{{end}}" data-project="{{$p}}" data-key="{{$p}}/facts/idle"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>{{end}}</dd></div>{{end}}
 </dl>
 {{if not .Lost}}<p class="bp-note" id="branch-sleep-n">Database clients and direct ports do not count as use.</p>{{end}}
+</section>
+{{end}}
+
+{{/* The pills of the logs. logs.js marks the one of the address and counts the lines. */}}
+{{define "branch-logs"}}
+{{$p := .Project}}
+<nav class="pills" aria-label="Services"><a class="pill" href="#environment/{{$p}}/logs" data-log-of="" data-key="{{$p}}/logs/all">All <span class="pill-n"></span></a>
+{{range .Services}}<a class="pill" href="#environment/{{$p}}/logs/{{.Name}}" data-log-of="{{.Name}}" data-key="{{$p}}/logs/of/{{.Name}}">{{if .Host}}{{icon "laptop"}}{{end}}{{or .Label .Name}} <span class="pill-n"></span></a>{{end}}</nav>
+{{end}}
+
+{{/* In place of the logs, while the value of a secret is not known (logs.go). */}}
+{{define "logs-hidden"}}
+<section class="hidden-logs" aria-labelledby="hidden-logs-h">
+<h2 id="hidden-logs-h">{{icon "lock"}}Logs are hidden</h2>
+<p>stackfork masks your secrets in every log. To do that, it needs to read each one once.</p>
+{{if .Rows}}<ul class="hidden-logs-rows">{{range .Rows}}{{$c := .Chip}}<li><span class="mono">{{.Name}}</span><span class="mono" title="{{.Reference}}">{{or .Reference "not mapped"}}</span><span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span></li>{{end}}</ul>{{end}}
+{{range .Why}}<p>{{.}}</p>{{end}}
+<div class="hidden-logs-foot"><button type="button" class="btn" data-log-check data-repo="{{.Repo}}">Check secrets</button><span class="bp-note" id="log-gate-note" role="status">{{if .Locked}}Unlock 1Password, then check again.{{else if .Vault}}1Password may ask you to unlock it.{{end}}</span></div>
 </section>
 {{end}}
 

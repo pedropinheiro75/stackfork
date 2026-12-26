@@ -420,6 +420,11 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 	if action == "run" || action == "exec" || action == "up" {
 		cmd.Stdin = os.Stdin
 	}
+	if len(resolved) > 0 && action != "run" { // the container of a run has no log to come back to
+		if err := noteSecretsGiven(instanceDir, resolved); err != nil {
+			return 0, err
+		}
+	}
 	runErr := cmd.Run()
 	if runErr != nil && (action == "up" || action == "apply") && RecoverStaleEndpoint(stderr, project, upFailure.String()) {
 		cmd = newCmd()

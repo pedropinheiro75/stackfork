@@ -84,9 +84,14 @@ func (w *Writer) Close() error {
 	return err
 }
 
+// Drop forgets the tail that Write held back: it can be the start of a value whose
+// rest did not come. It is for a source that was given up in the middle, where Close
+// would show that start.
+func (w *Writer) Drop() { w.buf = nil }
+
 // redact scans w.buf for every needle, replacing matches, and returns the
-// safe-to-emit prefix. Unless final, it withholds the last maxLen-1 bytes
-// (a possible partial match straddling the next Write) in w.buf.
+// safe-to-emit prefix. Unless final, it withholds in w.buf the end that could
+// be the start of a value: the next Write may bring the rest of it.
 func (w *Writer) redact(final bool) []byte {
 	if len(w.needles) == 0 {
 		out := w.buf
@@ -109,15 +114,25 @@ func (w *Writer) redact(final bool) []byte {
 		w.buf = nil
 		return out
 	}
-	holdback := w.maxLen - 1
-	if holdback < 0 || holdback > len(buf) {
-		holdback = len(buf)
-	}
-	if len(buf) > holdback {
-		out = append(out, buf[:len(buf)-holdback]...)
-	}
-	w.buf = append([]byte(nil), buf[len(buf)-holdback:]...)
+	safe := len(buf) - w.started(buf)
+	out = append(out, buf[:safe]...)
+	w.buf = append([]byte(nil), buf[safe:]...)
 	return out
+}
+
+// started is how many bytes at the end of buf are the start of a needle. It
+// takes the longest: a needle that starts earlier would make a longer one. A
+// whole line has none, so somebody who follows a log sees it at once.
+func (w *Writer) started(buf []byte) int {
+	for n := min(w.maxLen-1, len(buf)); n > 0; n-- {
+		end := buf[len(buf)-n:]
+		for _, needle := range w.needles {
+			if len(needle) > n && bytes.HasPrefix(needle, end) {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 // firstMatch returns the earliest occurrence, across every needle, in buf.

@@ -150,6 +150,11 @@ func cmdHost(stdout, stderr io.Writer, subArgs []string, root, branch, project, 
 	for _, e := range portEnv {
 		extra = append(extra, e+"="+p)
 	}
+	if supervise { // its log is new too: hostChildEnv reads what the app has from here on
+		if err := lifecycle.HostLogStarts(instanceDir, name); err != nil {
+			fmt.Fprintf(stderr, "stackfork: warning: the dashboard can keep the log of %s hidden: %v\n", name, err)
+		}
+	}
 	env := hostChildEnv(instanceDir, name, block, extra...)
 
 	if err := checkHostArgv(expanded); err != nil {

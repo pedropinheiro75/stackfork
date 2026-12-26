@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -75,6 +76,57 @@ func SetEnvOverrides(instanceDir, service string, set map[string]string, unset [
 			return err
 		}
 	}
+	return writeEnvOverrides(instanceDir, m, o)
+}
+
+// writeEnvOverrides stores a change of the overrides. A secret-like value that it
+// takes from a local app stays in the app and in its log until it starts again, and
+// afterwards nobody knows it: the name says that the log cannot be masked
+// (ReplacedSecrets). A container says itself what it has (ContainerSecrets).
+func writeEnvOverrides(instanceDir string, m *state.Manifest, o *state.EnvOverrides) error {
+	was, err := state.ReadEnvOverrides(instanceDir)
+	if err != nil {
+		return err
+	}
+	if m != nil {
+		for app := range m.HostProcs {
+			for n, v := range was.Services[app] {
+				if v == "" || o.Services[app][n] == v || !SecretLikeEnvName(m, n) || slices.Contains(o.Replaced[app], n) {
+					continue
+				}
+				if o.Replaced == nil {
+					o.Replaced = map[string][]string{}
+				}
+				o.Replaced[app] = append(o.Replaced[app], n)
+				slices.Sort(o.Replaced[app])
+			}
+		}
+	}
+	return o.Write(instanceDir)
+}
+
+// ReplacedSecrets are the variables of a local app whose old value the app and its
+// log can still have.
+func ReplacedSecrets(instanceDir, app string) ([]string, error) {
+	o, err := state.ReadEnvOverrides(instanceDir)
+	if err != nil {
+		return nil, err
+	}
+	return o.Replaced[app], nil
+}
+
+// HostLogStarts forgets them: the app starts, and its log with it.
+func HostLogStarts(instanceDir, app string) error {
+	lock, err := state.AcquireLock(filepath.Join(instanceDir, ".lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	o, err := state.ReadEnvOverrides(instanceDir)
+	if err != nil || len(o.Replaced[app]) == 0 {
+		return err
+	}
+	delete(o.Replaced, app)
 	return o.Write(instanceDir)
 }
 
@@ -96,16 +148,23 @@ func vaultInterpolated(instanceDir string, m *state.Manifest, service string) ma
 	if !ok {
 		return nil
 	}
-	vault := map[string]bool{}
-	for n := range m.ResolvedSecrets() {
-		for _, a := range compose.SecretEnvAliases(n) {
-			vault[a] = true
-		}
-	}
 	out := map[string]bool{}
-	for k, v := range projectEnv(cfg, m.Root, vault) {
+	for k, v := range projectEnv(cfg, m.Root, vaultNames(m)) {
 		if v.vault && v.origin == "project" {
 			out[k] = true
+		}
+	}
+	return out
+}
+
+// vaultNames are the names that the secrets of an instance are set under.
+func vaultNames(m *state.Manifest) map[string]bool {
+	out := map[string]bool{}
+	if m != nil {
+		for n := range m.ResolvedSecrets() {
+			for _, a := range compose.SecretEnvAliases(n) {
+				out[a] = true
+			}
 		}
 	}
 	return out
@@ -120,6 +179,10 @@ func ClearEnvOverrides(instanceDir, service string) (touched []string, removed i
 		return nil, 0, err
 	}
 	defer lock.Release()
+	m, err := state.ReadManifest(filepath.Join(instanceDir, "manifest.json"))
+	if err != nil {
+		return nil, 0, err
+	}
 	o, err := state.ReadEnvOverrides(instanceDir)
 	if err != nil {
 		return nil, 0, err
@@ -132,7 +195,7 @@ func ClearEnvOverrides(instanceDir, service string) (touched []string, removed i
 		o.ClearService(svc)
 	}
 	sort.Strings(touched)
-	return touched, removed, o.Write(instanceDir)
+	return touched, removed, writeEnvOverrides(instanceDir, m, o)
 }
 
 // EnvVar is one variable a service receives, as the dashboard and `env
@@ -195,14 +258,7 @@ func EnvView(instanceDir string) ([]EnvService, error) {
 			snapServices, _ = top["services"].(map[string]any)
 		}
 	}
-	vault := map[string]bool{}
-	if m != nil {
-		for n := range m.ResolvedSecrets() {
-			for _, a := range compose.SecretEnvAliases(n) {
-				vault[a] = true
-			}
-		}
-	}
+	vault := vaultNames(m)
 	root := ""
 	if m != nil {
 		root = m.Root
