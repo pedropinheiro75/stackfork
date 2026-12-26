@@ -84,7 +84,7 @@ var rowCases = []struct {
 		[]string{`data-action="up"`, `data-action="down"`, `data-key="P/service/db/st`, `data-key="P/service/mail/st`, `data-key="P/service/mail/menu/restart"`, `data-key="P/service/db/menu/restart"`, "(stopped)"}},
 	{"Docker is silent and a run is in progress", viewInst(inventory.Facts{}, func(i *inventory.Instance) {
 		i.State, i.LastRun = "unknown", &inventory.LastRun{ID: 9, Command: "start-env", Outcome: "running"}
-	}), []string{`data-run-id="9" data-step="" aria-label="View run of acme-web feature-login"`}, []string{"disabled"}},
+	}), []string{`href="#environment/P/runs/9" data-key="P/run" aria-label="View run of acme-web feature-login"`}, []string{"disabled"}},
 	{"Docker is silent and the branch sleeps", viewInst(inventory.Facts{}, func(i *inventory.Instance) {
 		i.Sleeping, i.IdleMinutes, i.WakeURL = true, 30, "http://branch.localhost"
 		i.Services = []inventory.Service{{Name: "db", State: "stopped"}}
@@ -176,12 +176,12 @@ var rowCases = []struct {
 		Retry: "stackfork --instance P host restart api", Tail: "Error: boom"}, nil),
 		[]string{`Env change failed at step <code class="mono">restart-api</code>`, `data-dismiss-run="14"`, ">Dismiss<"}, []string{"Start failed"}},
 	{"starting", runInst(&inventory.LastRun{ID: 3, Command: "start-env", Trigger: "cli", Outcome: "running", Step: "seed", StepN: 3, StepTotal: 6, StartedAt: ago5()}, nil),
-		[]string{"node-on", `title="step 3 of 6: seed"`, "Starting…", `<span class="state-reason">step 3 of 6</span>`, `data-run-log data-project="P" data-run-id="3" data-step="" aria-label="View run of acme-web feature-login"`},
+		[]string{"node-on", `title="step 3 of 6: seed"`, "Starting…", `<span class="state-reason">step 3 of 6</span>`, `href="#environment/P/runs/3" data-key="P/run" aria-label="View run of acme-web feature-login"`},
 		[]string{">Stopped<", `class="notice`, `data-action="up"`, `data-action="down"`}},
 	{"failed start-env", runInst(&inventory.LastRun{ID: 4, Command: "start-env", Trigger: "dashboard", Outcome: "failed", FailedStep: "app", StartedAt: ago5(), EndedAt: ago5(),
 		Retry: "stackfork --root /src/acme-web/.worktrees/feature-login start-env", Tail: "line 1\nboom <b>"}, nil),
-		[]string{`class="notice notice-failed" data-notice="run" data-run-outcome="failed" data-notice-run="4"`, `Start failed at step <code class="mono">app</code>`, `data-repo-action="start"`,
-			`data-repo="/src/acme-web"`, `data-path="/src/acme-web/.worktrees/feature-login"`, "title=\"line 1\nboom &lt;b&gt;\">boom &lt;b&gt;</span>", `data-run-id="4" data-step="app"`, ">View log<"}, []string{`data-notice="seed"`, "Last start"}},
+		[]string{`class="notice notice-failed" data-notice="run" data-run-outcome="failed"`, `Start failed at step <code class="mono">app</code>`, `data-repo-action="start"`,
+			`data-repo="/src/acme-web"`, `data-path="/src/acme-web/.worktrees/feature-login"`, "title=\"line 1\nboom &lt;b&gt;\">boom &lt;b&gt;</span>", `href="#environment/P/runs/4/app"`, ">View log<"}, []string{`data-notice="seed"`, "Last start"}},
 	{"failed up", runInst(&inventory.LastRun{ID: 5, Command: "up", Trigger: "cli", Outcome: "failed", FailedStep: "up", StartedAt: ago5(), EndedAt: ago5(),
 		Retry: "stackfork --instance P up"}, nil),
 		[]string{`data-run="stackfork --instance P up"`, ">Retry<"}, []string{`data-repo-action="start"`, "notice-detail"}},
@@ -191,12 +191,12 @@ var rowCases = []struct {
 		Retry: "stackfork --root /src/acme-web/.worktrees/feature-login start-env"}, nil),
 		[]string{`class="notice notice-attention" data-notice="run" data-run-outcome="interrupted"`, "Start interrupted at step", ">Retry<"}, []string{"notice-failed"}},
 	{"succeeded", runInst(&inventory.LastRun{ID: 8, Command: "up", Trigger: "cli", Outcome: "succeeded", StartedAt: ago5(), EndedAt: ago5().Add(41 * time.Second)}, nil),
-		[]string{`data-run-id="8" data-step=""><span class="menu-label">Last start</span><span class="menu-hint">41 s, 5 min ago</span>`}, []string{`class="notice`}},
+		[]string{`href="#environment/P/runs/8"><span class="menu-label">Last start</span><span class="menu-hint">41 s, 5 min ago</span>`}, []string{`class="notice`}},
 	{"seed failure reported once", runInst(&inventory.LastRun{ID: 9, Command: "start-env", Trigger: "cli", Outcome: "failed", FailedStep: "seed", StartedAt: ago5(), EndedAt: ago5(),
 		Retry: "stackfork --instance P seed", Tail: "duplicate key"}, func(i *inventory.Instance) {
 		i.SeedCommand, i.SeedForce, i.SeedDone = "stackfork --instance P seed", "stackfork --instance P seed --force", "stackfork --instance P seed --mark-done"
 		i.SeedError, i.SeedRun, i.SeedStep = "duplicate key", 9, "seed"
-	}), []string{`data-notice="seed"`, "Database seed failed", ">duplicate key</span>", `data-run-log data-project="P" data-run-id="9" data-step="seed"`, ">View log<", `data-run="stackfork --instance P seed" data-key="P/seed/retry"`,
+	}), []string{`data-notice="seed"`, "Database seed failed", ">duplicate key</span>", `href="#environment/P/runs/9/seed"`, ">View log<", `data-run="stackfork --instance P seed" data-key="P/seed/retry"`,
 		`data-run="stackfork --instance P seed --mark-done"`, `data-run="stackfork --instance P seed --force"`}, []string{`data-notice="run"`, "Start failed"}},
 	{"interrupted at the seed shows both", runInst(&inventory.LastRun{ID: 11, Command: "start-env", Trigger: "cli", Outcome: "interrupted", FailedStep: "seed", StartedAt: ago5(),
 		Retry: "stackfork --root /src/acme-web/.worktrees/feature-login start-env"}, func(i *inventory.Instance) {
@@ -244,8 +244,15 @@ func rowHTML(t *testing.T, i inventory.Instance) string {
 	if err := indexTemplate.ExecuteTemplate(&buf, "branch-row", buildTrees([]inventory.Instance{i}, nil)[0].Rows[0]); err != nil {
 		t.Fatal(err)
 	}
-	return strings.ReplaceAll(icons.ReplaceAllString(buf.String(), ""), i.Project, "P")
+	got := strings.ReplaceAll(icons.ReplaceAllString(buf.String(), ""), i.Project, "P")
+	// every row links to the page of its branch: "href=" is then an address that it opens
+	if len(pageLink.FindAllString(got, -1)) != 1 {
+		t.Fatalf("the row has no link to its page:\n%s", got)
+	}
+	return pageLink.ReplaceAllString(got, "$1")
 }
+
+var pageLink = regexp.MustCompile(`<a href="#environment/[^"]+" data-key="P/page">([^<]*)</a>`)
 
 // Every state has its words and its actions. A key names one control of a row:
 // the page finds the focus and the open menu again by it.

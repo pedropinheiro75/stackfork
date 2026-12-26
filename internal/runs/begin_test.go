@@ -68,6 +68,17 @@ func TestBeginSweepsDeadRunning(t *testing.T) {
 	dead, _ := newRun(dir, Meta{Command: "start-env"}, 1)
 	startAbandoned(t, dead.Step("a", "exec", "x"))
 	dead.Step("b", "exec", "x")
+	// It wrote its last line four hours ago. Nobody knows more about its end.
+	last := time.Now().Add(-4 * time.Hour).Truncate(time.Second)
+	dead.StartedAt = last.Add(-time.Minute)
+	if err := dead.save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"1.json", "1/" + logFileName("a", 1)} {
+		if err := os.Chtimes(filepath.Join(runsDir(dir), f), last, last); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	r, err := Begin(dir, Meta{Command: "up"})
 	if err != nil {
@@ -78,8 +89,8 @@ func TestBeginSweepsDeadRunning(t *testing.T) {
 		t.Fatalf("id = %d", r.ID)
 	}
 	got := readRun(t, dir, 1)
-	if got.Outcome != Interrupted || got.EndedAt.IsZero() {
-		t.Fatalf("outcome = %s ended %v", got.Outcome, got.EndedAt)
+	if got.Outcome != Interrupted || !got.EndedAt.Equal(last) {
+		t.Fatalf("outcome = %s ended %v, want %v", got.Outcome, got.EndedAt, last)
 	}
 	if got.Steps[0].State != Failed || got.Steps[0].Reason != "interrupted" || got.Steps[1].State != Pending {
 		t.Errorf("steps = %+v %+v", got.Steps[0], got.Steps[1])

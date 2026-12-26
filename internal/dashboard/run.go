@@ -183,7 +183,10 @@ func (s *Server) planStackfork(args []string, root string) (*runPlan, error) {
 		}
 	}
 	machineWide := action == "gc" || action == "prune" || action == "proxy"
-	if len(global) == 0 && root != "" && !machineWide && !has("--instance") {
+	if len(global) == 0 && !machineWide && !has("--instance") {
+		if root == "" { // it would run in the folder that the dashboard started in
+			return nil, fmt.Errorf("the page did not say which environment `stackfork %s` is for", action)
+		}
 		global = []string{"--root", root}
 	}
 	p := &runPlan{Name: "stackfork"}

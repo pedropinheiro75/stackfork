@@ -23,6 +23,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The macOS menu has the same tree as the dashboard, in both themes, in place of a list with submenus. A branch shows its buttons under the pointer, and a click opens the dashboard at that branch. The arrow keys, Return and Escape work. An amber dot on the icon says that the dashboard cannot run.
 
+- Each branch has a page of its own, with an address (`#environment/PROJECT`). Click the name of a branch in the dashboard, or a branch in the macOS menu. **Overview** has the memory and the CPU of the last hour, the disk, the services and the last start. **Runs** has the last 20 runs, and each run shows its steps with their logs. It takes the place of the panel that showed the log of a run. A run that restarts local apps because the proxy changed is a **Restart** there, and no longer a **Start**.
+
+- When the process of a run dies, `stackfork runs` and the dashboard now count its time until the last line that it wrote. Before, the time went on until the next run.
+
+- The CPU and memory charts now have a gap for the time when nothing ran. Before, a line joined the two ends when every branch of the repository had stopped.
+
 - Two branches of a repository now have different colours on every page. `list --json` and `/api/instances` have the number of the colour in `lane`. Before, all branches of a repository had one colour.
 
 - One rule on the server now decides the state of a branch, the reason and its actions. The dashboard, the macOS menu, `list` and `list --json` (`view`) all show that decision.

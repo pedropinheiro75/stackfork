@@ -11,12 +11,17 @@ import (
 // file from testdata; the case asserts on the functions app.js exports.
 func runAppJS(t *testing.T, caseFile string) {
 	t.Helper()
+	runScript(t, "app.js", caseFile)
+}
+
+func runScript(t *testing.T, script, caseFile string) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
 	abs := func(p string) string { a, _ := filepath.Abs(p); return a }
-	out, err := exec.Command(node, abs("testdata/appjs_harness.js"), abs("static/app.js"), abs(filepath.Join("testdata", caseFile))).CombinedOutput()
+	out, err := exec.Command(node, abs("testdata/appjs_harness.js"), abs(filepath.Join("static", script)), abs(filepath.Join("testdata", caseFile))).CombinedOutput()
 	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "ok") {
 		t.Fatalf("%s: %v\n%s", caseFile, err, out)
 	}
@@ -28,10 +33,15 @@ func TestPlanListLiveRunSurvivesARender(t *testing.T) {
 	runAppJS(t, "runs_live.case.js")
 }
 
-// The LogDrawer's Run source opens on the failed step and lists every step
-// with a chip (design D14).
-func TestRunLogDrawerStepSelector(t *testing.T) {
-	runAppJS(t, "runs_drawer.case.js")
+// The page of a branch: its addresses, an answer that is late, a branch that is
+// gone, and the log of a step across renders.
+func TestBranchPageScript(t *testing.T) {
+	runScript(t, "branch.js", "branch.case.js")
+}
+
+// The views and their addresses, with the pages that have a script of their own.
+func TestViewsFollowTheAddress(t *testing.T) {
+	runAppJS(t, "views.case.js")
 }
 
 // Environments on the page: what a filter and a search leave, the order, a poll

@@ -85,7 +85,7 @@ module.exports = function (_ex, t) {
   assert.match(co, /class="pp-co-row" data-co="docs"/, "without a stack it has none");
   assert.match(co, /<a class="btn" href="http:\/\/acme-web-9b21e07d4c3a\.localhost"[^>]*>Open App<\/a>/);
   assert.match(co, /data-repo-action="start"[^>]*>Retry<\/button>/, "a failed run turns Start into Retry");
-  assert.match(co, /data-run-log="45" data-project="sf-acme-web-search"[^>]*>View run<\/button>/, "a run in progress offers only its run");
+  assert.match(co, /href="#environment\/sf-acme-web-search\/runs\/45"[^>]*>View run<\/a>/, "a run in progress offers only its run");
   assert.match(co, /title="Start failed"><span class="chip-glyph" aria-hidden="true">○<\/span>Stopped/, "a problem sits beside the state");
   assert.match(co, /No runs yet/);
   assert.match(co, /Failed at migrate/);
@@ -125,7 +125,7 @@ module.exports = function (_ex, t) {
   r1 = row({ state: "unknown", tone: "attention", glyph: "?", label: "Unknown", reason: "web still runs", live: true, blocked: "Docker does not answer", actions: [{ id: "open", label: "Open App", url: "http://x.localhost" }] });
   assert.match(r1.row, /<a class="btn" href="http:\/\/x\.localhost"[^>]*>Open App<\/a>/, "a local app opens without Docker");
   r1 = row({ state: "starting", tone: "busy", glyph: "◔", label: "Starting…", blocked: "Docker does not answer", actions: [{ id: "run", label: "View run", run: 7 }] });
-  assert.match(r1.row, /data-run-log="7"[^>]*>View run</, "a run can be followed without Docker");
+  assert.match(r1.row, /\/runs\/7"[^>]*>View run</, "a run can be followed without Docker");
   r1 = row({ state: "stopped", tone: "off", glyph: "○", label: "Stopped", blocked: "Docker does not answer", actions: [{ id: "up", label: "Start" }] });
   assert.match(r1.row, /<button type="button" class="btn" disabled title="Docker does not answer">Start</);
 

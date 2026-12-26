@@ -1,0 +1,130 @@
+{{/* The page of one branch, in parts (branchpage.go). GET /fragments/environment
+sends the head and the parts of one tab, and app.js puts the ones that changed
+in the element with that id. As in the list, line breaks and indents do not
+reach the page. */}}
+
+{{define "branch-parts"}}
+<div data-part="branch-head"><div data-project="{{.Project}}">{{template "branch-head" .}}</div></div>
+{{if eq .Tab "overview"}}
+<div data-part="branch-services">{{template "branch-services" .}}</div>
+<div data-part="branch-about">{{template "branch-about" .}}</div>
+{{else if eq .Tab "runs"}}<div data-part="branch-runs">{{template "branch-runs" .}}</div>
+{{else}}<div data-part="branch-steps">{{template "branch-steps" .}}</div>
+<div data-part="branch-side">{{template "branch-side" .}}</div>
+{{end}}
+{{end}}
+
+{{/* What runs now has the time that it started: the browser counts, and the part
+changes when a step does. */}}
+{{define "took"}}{{if .Since}}<span data-since="{{.Since}}"></span>{{else}}{{.Took}}{{end}}{{end}}
+
+{{define "branch-head"}}
+{{$b := .Row}}{{$p := .Project}}{{$v := .View}}{{$name := .Name}}{{$at := print "#environment/" .Project}}{{$addr := .Address}}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="#environments" data-key="{{$p}}/crumb/list">Environments</a>{{icon "right"}}<span>{{.AppName}}</span>{{icon "right"}}
+{{if .Run}}<a class="mono" href="{{$at}}" data-key="{{$p}}/crumb/branch">{{.Branch}}</a>{{icon "right"}}<a href="{{$at}}/runs" data-key="{{$p}}/crumb/runs">Runs</a>{{else}}<span class="mono" aria-current="page">{{.Branch}}</span>{{end}}</nav>
+<div class="bp-title">
+<span class="bp-node fork-{{.Lane}} node-{{.Node}}" data-fork="fork-{{.Lane}}" data-branch="{{.Branch}}" data-state="{{$v.State}}" aria-hidden="true"></span>
+{{with .Run}}
+<h1 class="bp-name" tabindex="-1">Run {{.ID}}</h1>
+{{$c := .Chip}}<span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span>
+<span class="bp-note" title="{{stamp .StartedAt}}">{{.Verb}} {{.From}}, {{.When}}</span>
+<div class="bp-actions">{{template "run-actions" $}}</div>
+{{else}}
+<h1 class="bp-name mono" tabindex="-1" title="{{.Root}}">{{.Branch}}</h1>
+<div class="bp-state">{{$c := viewChip $v}}<span class="state state-{{if eq $v.State "unknown"}}unknown{{else}}{{$c.Class}}{{end}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span>
+{{if $v.Reason}}<span class="bp-note">{{$v.Reason}}</span>{{end}}
+{{if $v.Problem}}<span class="state state-failed"><svg class="g g-failed" aria-hidden="true" focusable="false"><use href="#g-slash"/></svg>{{$v.Problem}}</span>{{end}}</div>
+<span class="bp-address">{{if $addr.URL}}<a class="mono" href="{{$addr.URL}}" target="_blank" rel="noopener" data-key="{{$p}}/address" title="{{$addr.URL}}">{{$addr.Text}}</a><button type="button" class="mini-btn" data-key="{{$p}}/address/copy" data-copy="{{$addr.URL}}" aria-label="Copy the address {{$addr.URL}}" title="Copy {{$addr.URL}}">{{icon "copy"}}</button>{{else}}<span class="mono">{{$addr.Text}}</span>{{end}}</span>
+<div class="bp-actions">{{range .Rest}}{{template "branch-button" (buttonOf $b . "icon-btn icon-btn-line")}}{{end}}
+<div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$p}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>{{template "branch-menu" $b}}</div></div>
+{{with .First}}{{template "branch-button" (buttonOf $b . "btn btn-primary")}}{{end}}</div>
+{{end}}
+</div>
+{{if not .Run}}
+<nav class="tabs" aria-label="Parts of {{$name}}">
+<a href="{{$at}}" data-key="{{$p}}/tab/overview"{{if eq .Tab "overview"}} aria-current="page"{{end}}>Overview</a>
+<a href="{{$at}}/runs" data-key="{{$p}}/tab/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Runs <span class="tab-n">{{len .Runs}}</span></a>
+</nav>
+{{if eq .Tab "overview"}}{{template "branch-notices" $b}}
+{{if .Warnings}}<div class="notice notice-attention" data-notice="warnings">{{icon "warning"}}<ul class="notice-list">{{range .Warnings}}<li>{{withCode .}}</li>{{end}}</ul>{{if .RecipeGap}}<div class="notice-actions"><button type="button" class="btn btn-small" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" data-key="{{$p}}/warnings/resetmain" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">Reset from main&hellip;</button></div>{{end}}</div>{{end}}{{end}}
+{{end}}
+{{end}}
+
+{{define "branch-services"}}
+{{$b := .Row}}
+<h2 class="bp-h">Services{{if .Services}} <span class="bp-note">{{.Where}}</span>{{end}}</h2>
+{{if .Services}}
+<div class="svc-cols" aria-hidden="true"><span>Name</span><span>State</span><span>Address</span><span>CPU</span><span>Memory</span><span></span></div>
+{{range .Services}}{{template "service-row" (usedBy $b .)}}{{end}}
+{{else}}<p class="none">{{if .Lost}}Its services are not known: {{.View.Reason}}.{{else}}Its services show here after the first start.{{end}}</p>{{end}}
+{{end}}
+
+{{define "branch-about"}}
+{{$p := .Project}}{{$at := print "#environment/" .Project}}
+<section class="card bp-last fork-{{.Lane}}" aria-labelledby="branch-last-h">
+{{with .LastStart}}
+{{$c := .Chip}}
+<header class="bp-card-head"><h2 id="branch-last-h">Last start</h2><span class="state state-{{$c.Class}}">{{glyph $c}}{{$c.Label}}</span><span class="bp-note" title="{{stamp .StartedAt}}">run {{.ID}}{{if ne .Verb "Start"}}, {{.Verb}}{{end}}, {{if .Since}}for {{template "took" .}}{{else}}{{.When}}{{with .Took}}, {{.}}{{end}}{{end}}</span><a class="btn btn-small btn-ghost" href="{{$at}}/runs/{{.ID}}" data-key="{{$p}}/last/view">View run</a></header>
+<ol class="run-line">{{range .Line}}<li data-node="{{.Node}}"{{if .Last}} data-last="1"{{end}}><span class="run-dot" aria-hidden="true"></span><span class="mono">{{.ID}}</span> <span class="sr-only">{{.Said}}</span> {{if eq .Node "done"}}<span class="bp-note">{{.Took}}</span>{{else}}<span class="bp-note" aria-hidden="true">{{.Said}}</span>{{end}}</li>{{end}}</ol>
+{{else}}<header class="bp-card-head"><h2 id="branch-last-h">Last start</h2></header><p class="muted">No start is recorded.{{if not .Lost}} The next one shows here with its steps.{{end}}</p>{{end}}
+</section>
+<section class="card bp-facts" aria-labelledby="branch-facts-h"><h2 id="branch-facts-h">This environment</h2>
+<dl>
+<div><dt>Mode</dt><dd>{{.Mode}}</dd></div>
+<div><dt>Worktree</dt><dd class="mono" title="{{.Root}}">{{.RelRoot}}</dd></div>
+{{with .OtherLinks}}<div><dt>Links</dt><dd>{{range $i, $a := .}}{{if .Off}}<span class="muted" title="{{.Off}}">{{.Label}}</span>{{else}}<a href="{{.URL}}" target="_blank" rel="noopener" data-key="{{$p}}/facts/link{{$i}}" title="{{.URL}}">{{.Label}}</a>{{end}}{{end}}</dd></div>{{end}}
+{{if not .Lost}}<div><dt id="branch-sleep-l">Sleep when idle</dt><dd>{{if .IdleMinutes}}after {{.IdleMinutes}} min{{if .Pinned}}, pinned awake{{end}}{{else}}off{{end}}
+{{if not (or .Sleeping .IdlePending)}}<button type="button" class="switch" role="switch" aria-checked="{{if .IdleMinutes}}true{{else}}false{{end}}" aria-labelledby="branch-sleep-l" aria-describedby="branch-sleep-n" data-action="{{if .IdleMinutes}}idle-off{{else}}idle-on{{end}}" data-project="{{$p}}" data-key="{{$p}}/facts/idle"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>{{end}}</dd></div>{{end}}
+</dl>
+{{if not .Lost}}<p class="bp-note" id="branch-sleep-n">Database clients and direct ports do not count as use.</p>{{end}}
+</section>
+{{end}}
+
+{{define "branch-runs"}}
+{{$p := .Project}}{{$at := print "#environment/" .Project "/runs/"}}
+{{if .Runs}}
+<div class="pills" role="group" aria-label="Filter the runs">{{range .RunPills}}<button type="button" class="pill" data-runs-filter="{{.Key}}" data-key="{{$p}}/runs/filter/{{.Key}}" aria-pressed="{{if eq .Key "all"}}true{{else}}false{{end}}">{{.Label}}<span class="pill-n">{{.N}}</span></button>{{end}}</div>
+<div class="runs-scroll"><table class="runs-table fork-{{.Lane}}"><caption class="sr-only">Runs of {{.Name}}</caption>
+<thead><tr><th scope="col">Run</th><th scope="col">What</th><th scope="col">Result</th><th scope="col">Steps</th><th scope="col">Took</th><th scope="col">When</th></tr></thead>
+<tbody>{{range .Runs}}{{$c := .Chip}}<tr data-kind="{{.Kind}}"{{if .Bad}} data-bad="1"{{end}}>
+<th scope="row"><a class="mono" href="{{$at}}{{.ID}}" data-key="{{$p}}/runs/{{.ID}}">#{{.ID}}</a></th>
+<td class="runs-did"><span class="runs-what">{{.Verb}}</span><span class="bp-note">{{.From}}</span></td>
+<td class="runs-result"><span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span></td>
+<td class="runs-steps">{{if .Steps}}<ol class="run-dots" aria-label="{{plural (len .Steps) "step"}}">{{range .Line}}<li data-node="{{.Node}}" title="{{.ID}}: {{.Said}}"><span class="sr-only">{{.ID}}: {{.Said}}</span></li>{{end}}</ol>{{end}}</td>
+<td class="runs-took">{{template "took" .}}</td><td class="runs-when" title="{{stamp .StartedAt}}">{{.When}}</td></tr>{{end}}</tbody></table></div>
+<p class="bp-note">stackfork keeps the last 20 runs of an environment, with the log of each step.</p>
+{{else}}<p class="none">No runs yet. A start from the dashboard or with <code>stackfork start-env</code> shows here with its steps.</p>{{end}}
+{{end}}
+
+{{define "branch-steps"}}
+{{$p := .Project}}{{$lane := .Lane}}
+{{with .Run}}{{$run := .}}
+<ol class="run-steps fork-{{$lane}}">{{range .Line}}{{$key := print $p "/run/" $run.ID "/" .ID}}{{$w := .Word}}
+<li class="run-step" data-node="{{.Node}}" data-step="{{.ID}}"{{if .Last}} data-last="1"{{end}}>
+<span class="run-dot" aria-hidden="true"></span>
+{{if .HasLog}}<button type="button" class="run-row" data-toggle-step data-key="{{$key}}" aria-expanded="false" aria-controls="step-{{domID .ID}}">{{else}}<div class="run-row">{{end}}
+<span class="run-id mono">{{.ID}}</span><span class="run-text mono" title="{{.Text}}">{{.Text}}</span>
+{{if $w.Label}}<span class="state state-{{$w.Class}}"{{if $w.Title}} title="{{$w.Title}}"{{end}}>{{glyph $w}}{{$w.Label}}</span>{{else}}<span class="sr-only">{{.Said}}</span>{{end}}
+<span class="run-took">{{template "took" .}}</span>{{if .HasLog}}<span class="twist" aria-hidden="true">{{icon "right"}}</span></button>
+<div class="run-log" id="step-{{domID .ID}}" hidden><pre class="mono-log" tabindex="0" data-key="{{$key}}/log" aria-label="Log of {{.ID}}"></pre>{{with .Hint}}<p class="bp-note">{{.}}</p>{{end}}</div>
+{{else}}</div>{{with .Why}}<p class="run-why bp-note">{{.}}</p>{{end}}{{end}}
+</li>{{else}}<li class="none">This run has no steps.</li>{{end}}</ol>{{end}}
+{{end}}
+
+{{define "branch-side"}}
+{{$p := .Project}}{{$at := print "#environment/" .Project "/runs/"}}
+{{with .Run}}
+<section class="card bp-facts" aria-labelledby="run-facts-h"><h2 id="run-facts-h" class="micro">This run</h2><dl>
+{{if or .Since .Took}}<div><dt>Took</dt><dd>{{template "took" .}}</dd></div>{{end}}{{if .Mode}}<div><dt>Mode</dt><dd>{{.Mode}}</dd></div>{{end}}<div><dt>Started</dt><dd>{{stamp .StartedAt}}</dd></div>
+{{if .Retry}}<div><dt>In a terminal</dt><dd><code class="mono" title="{{.Retry}}">{{.Retry}}</code></dd></div>{{end}}</dl></section>
+{{if .Before}}<section class="card bp-facts" aria-labelledby="run-before-h"><h2 id="run-before-h" class="micro">Runs before it</h2><ul class="run-before">{{range .Before}}{{$c := .Chip}}
+<li><a class="mono" href="{{$at}}{{.ID}}" data-key="{{$p}}/before/{{.ID}}">run {{.ID}}</a><span class="state state-{{$c.Class}}">{{glyph $c}}{{$c.Label}}</span><span class="bp-note">{{with .Took}}{{.}}, {{end}}{{.When}}</span></li>{{end}}</ul></section>{{end}}{{end}}
+{{end}}
+
+{{/* What to do about a run that failed: the same as in the notice about it. */}}
+{{define "run-actions"}}
+{{$p := .Project}}{{$v := .View}}{{$b := .Row}}{{$run := .Run.ID}}
+{{if and .SeedCommand (eq .SeedRun $run)}}<button type="button" class="btn btn-ghost" data-run="{{.SeedDone}}" data-key="{{$p}}/run/seeddone" title="{{.SeedDone}}">Mark as seeded</button>
+<button type="button" class="btn btn-primary" data-run="{{.SeedCommand}}" data-key="{{$p}}/run/seed"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.SeedCommand}}"{{end}}>{{icon "restart"}}Retry seed</button>
+{{else}}{{with .RunCallout}}{{if eq .Run $run}}{{template "run-retry" (retryOf $b . "btn btn-primary")}}{{end}}{{end}}{{end}}
+{{end}}

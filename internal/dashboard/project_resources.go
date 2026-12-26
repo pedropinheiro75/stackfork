@@ -70,8 +70,8 @@ func resourceState(s string) string {
 	return "stopped"
 }
 
-// handleProjectResources serves the Project page's resource samples
-// (docs/design/project-page/api.md).
+// handleProjectResources serves the resource samples of a repository, by its
+// name or by one of its environments (docs/design/project-page/api.md).
 func (s *Server) handleProjectResources(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	rng := map[string]time.Duration{"15m": 15 * time.Minute, "1h": time.Hour, "6h": 6 * time.Hour}[q.Get("range")]
@@ -79,15 +79,28 @@ func (s *Server) handleProjectResources(w http.ResponseWriter, r *http.Request) 
 		resourcesError(w, http.StatusBadRequest, "range must be 15m, 1h or 6h")
 		return
 	}
-	repo, ok := s.projectRepo(w, r)
-	if !ok {
-		return
-	}
 	inv, _ := s.collect() //nolint:errcheck // partial inventory is still shown
 	mine := map[string]bool{}
-	for _, wt := range repo.Worktrees {
-		if wt.Instance != nil {
-			mine[wt.Instance.Project] = true
+	if project := q.Get("project"); project != "" {
+		// the page of a branch: its repository, whether or not a scan folder has
+		// it, because the branches share the images
+		at := slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == project })
+		if at < 0 {
+			resourcesError(w, http.StatusNotFound, "no such environment")
+			return
+		}
+		for _, in := range inv.Instances {
+			mine[in.Project] = in.Project == project || mainOf(in) != "" && mainOf(in) == mainOf(inv.Instances[at])
+		}
+	} else {
+		repo, ok := s.projectRepo(w, r)
+		if !ok {
+			return
+		}
+		for _, wt := range repo.Worktrees {
+			if wt.Instance != nil {
+				mine[wt.Instance.Project] = true
+			}
 		}
 	}
 	var targets []metrics.Target

@@ -283,7 +283,7 @@ Numbers are tabular. Text is never below 11 px, and a sentence never below 12 px
 - **Notices of the page**: the dashboard does not answer (the page then fades its last state), Docker does not answer (red, no dismiss), the proxy is stopped, the Docker disk is from 85 % full (red from 95 %).
 - **Status bar**: the last thing that happened, how Docker and the proxy are, the version. A click on the left side opens **Activity**.
 - **Activity**: a panel over the lower part of the content with the results since the page opened, the last 500 at most. It lives in the page. The dashboard keeps no record of it.
-- **Back and forward** walk through the views. Each view has a hash (`#environments`, `#repos`, `#disk`, `#settings`, `#project/NAME`). `#instances` and `#cleanup` still work.
+- **Back and forward** walk through the views. Each view has a hash (`#environments`, `#environment/PROJECT`, `#repos`, `#disk`, `#settings`, `#project/NAME`). `#instances` and `#cleanup` still work.
 
 | Width | What changes |
 |---|---|
@@ -313,7 +313,7 @@ Nothing scrolls sideways at 390 px, except the filters.
 
 **Repository** (52 px): the stack tile, the name, how many of its branches run, `Live` when live mode is on, and the path. `+` and the menu open Repositories at this repository.
 
-**Branch** (56 px): the name in `branch`, then the address as a link while its app runs.
+**Branch** (56 px): the name in `branch`, which opens the page of the branch, then the address as a link while its app runs.
 
 - The trunk is a 2 px line from the tile. `main` sits on it. The other branches curve away from it to a 10 px node.
 - A filled node is on. A hollow node on a dashed line sleeps. A grey ring on a grey line is off.
@@ -359,6 +359,39 @@ Nothing scrolls sideways at 390 px, except the filters.
 
 **Keyboard and semantics.** A repository is a `section` labelled by its `h2`, a branch an `article` with an `h3`. Every control has a `data-key` that names one control of the page. After a poll the focus and the open menu go back to the same key. When an action takes its own button away, the focus goes to the button that takes its place. A button with an action on its way shows a turning ring, is `aria-busy` and stays focusable.
 
+### The page of a branch
+
+```
+Environments > acme-web > fix/login
+o fix/login   o Running   / Seed failed   fix-login.localhost [copy]       [restart][stop][...] [Open App]
+Overview   Runs 4
+( ! Database seed failed   npm: not found                                       [View log] [Retry seed] )
++ Memory   up 35 MB ----------+ + CPU   of one core ----------+ + Disk ----------------------------+
+| 214 MB   (the last hour)    | | 5.1 %   (the last hour)     | | 251 MB   (volumes | images)      |
++-----------------------------+ +-----------------------------+ +----------------------------------+
+Services   3 in Docker
+[n] app   node:22       o Running   :29077 [copy]     1.6 %    90 MB  __/    [logs][restart][stop][...]
++ Last start   / Failed at seed   run 12, 4 min ago, 10 s   [View run] + + This environment --------+
+|  o---------o---------o---------/ - - - - o                           | |  mode, worktree, links    |
+|  prepare   up        seed      ...                                   | |  sleep when idle  [switch]|
++----------------------------------------------------------------------+ +---------------------------+
+```
+
+`#environment/PROJECT` opens from the name of a branch in Environments, from Repositories and from the menu of the Mac. It has a head of its own in place of the page head, and Environments stays marked in the sidebar.
+
+- **Head**: the way back, the node in the colour of the branch, the name, the state with its reason and its problem, the address, and the actions of the row. The first action that waits for a person is the filled button, or `Open App` when the branch only runs. The others are icons.
+- **Overview** starts with the notices of the branch and its warnings. Then come memory and CPU of the last hour, in the colour of the branch, and the disk: its volumes and its share of the images. An image that other branches use too counts in equal parts. The services are the rows of Environments, with the CPU and the memory of each one. The last row has the steps of the last start and what the environment is: mode, worktree, other links, and a switch for auto sleep while the branch is awake.
+- **Runs** lists the last 20 runs: what a run did, who or what asked for it, its result, its steps and its times. The filters are `Starts`, `Live` and `Failed`. One without a run does not show.
+- **A run** (`/runs/12`, or `/runs/12/seed` for one step) has its steps on a line, each with its command and its time. The log of the step to look at is open: the one that failed, stopped or runs now. One sentence under it explains exit 126, 127 and 137. A step that was skipped says why. The run that a notice of the branch is about has the action of the notice in its head: `Retry`, `Retry seed` or `Resume`.
+
+**A step is a node.** Done is a dot in the colour of the branch, open is a grey ring, and the step that runs now turns. A failed one has a red ring with a stroke through it, an interrupted one an amber ring. A word says the same.
+
+**A run that runs now** is read every 1.5 s, and its log stays at the end. A person who scrolls up or has the focus in a log keeps it open and in place.
+
+**Nothing to show.** The two charts say why they are empty: nothing runs, the first sample did not come, or nobody knows the state. The numbers over them count only what runs now, and one that leaves out a service without a reading says so: `without db`. An address of an environment or a run that is not there any more says so, with a link to the list. A page that comes late says `Loading…`, and never keeps the buttons of another run meanwhile.
+
+**Up to 940 px** a service and a run have two lines each.
+
 ### Repositories
 
 Still the first layout, in the new shell. The page head has the search, `Ready only` and `Rescan`.
@@ -396,7 +429,7 @@ Still the first layout, in the new shell. The page head has the search, `Ready o
   - **BRANCH** is a neutral `BranchPill`, mono, full name (wraps inside the cell at two lines max; truncation only below 720 px with the full name in `title`). Detached worktrees read `detached @ 07c0f1a` with a mono short SHA. The main checkout gets a `main checkout` `off` chip after the pill; uncommitted changes get `● changes` in `attention`.
   - **PATH** is relative to the repo (`.worktrees/feature-login`); the main checkout says `main checkout`. Full path in `title` and in the overflow.
   - **AHEAD / BEHIND** is an `AheadBehindBar`: a 56 px two-segment bar (ahead `ok`, behind `attention`, proportional to `ahead / (ahead+behind)` with a 4 px minimum segment when non-zero) followed by `3 · 12` in tabular mono. The counts are against the branch's upstream (what git tracks for it), not the default branch. Screen readers get "3 ahead, 12 behind upstream". Zero/zero shows `up to date` and a branch with no upstream shows `no upstream`, both in `fg-subtle`.
-  - **STATE** is the instance's `StatusChip`; `○ No stack` when none. Clicking it opens the branch in Environments.
+  - **STATE** is the instance's `StatusChip`; `○ No stack` when none. Clicking it opens the page of the branch.
   - **Actions**: one secondary button (`Start` or `Wake` when nothing runs, `View run` while a run is in progress, `Show environment` otherwise; Start is disabled with a tooltip when the repo is not set up) + overflow: Stop, Reset environment… (only when the worktree has an environment; native confirmation), Reset from main checkout… (a linked worktree with an environment whose main checkout has a prepared instance; native confirmation), Remove worktree (danger; confirmation; refuses uncommitted changes), Copy path, Open in terminal command. No red button is visible without opening the overflow.
 - **Secrets table** (expanded repo, under the plan list; shown only when the repo has a declared or mapped secret name): micro headers NAME · REFERENCE · STATUS, 40 px rows, name in `mono-strong` with the hint in `small fg-muted` under it, reference in `mono`. STATUS is a `StatusChip` with glyph and word: `● Resolves` ok, `⊘ Missing` failed, `▲ Locked` attention, `▲ Unavailable` attention (no store tool on this system), `⊘ Error` failed, `○ Not checked` off, `○ Shell only` off (an `env:` reference the dashboard cannot see). One secondary **Check** for the section. A `keychain:` row's overflow has **Set value…** where the system has a hidden-answer dialog (macOS, Windows); `secret set` and `secret map`/`unmap` are copy-only `CommandRow`s with no Run slot, by design, because a person must choose the value and the reference. Rows are keyed `repo/secret/NAME` and update in place; there is no value input in the page.
 - **LiveSwitch** (expanded repo, on the line under the setup line): a `role="switch"` button labelled `Live` (`aria-checked`) and a state chip. Turning it on posts `/api/live` and opens a native dialog that states the consent (commits on each upstream are fetched, fast-forwarded and built on this machine); turning it off and **Resume** need no dialog. Where no dialog exists, a popover shows the `stackfork live on REPO` CommandRow. Focus stays on the switch across a render. Chip states:
@@ -429,7 +462,7 @@ A panel under the icon in the menu bar (`desktop/macos/Sources/Stackfork/MenuVie
 - **Tree**: the repositories, the branches, the order, the fold and the words of Environments. `GET /api/environments` sends them and the app decides nothing. A row has 32 px, and 48 px when a second line says what is wrong.
 - **Commands** (30 px each, `raised`): `Open dashboard`, `Start a branch`, `Quit stackfork`.
 
-A row shows its buttons under the pointer or the keyboard: Start or Wake with their word, Open App and Stop as icons. `More actions` shows when the branch has an action without a button, and opens a menu of the system. When the name of the branch needs the space, the word of the state goes away. Its shape stays, in the text colour of the state, because the dot colours have too little contrast alone. A click opens the dashboard at the branch (`#environment/PROJECT`). The secondary click has every action that the menu can do. Restart, a run in progress and a cleanup are in the dashboard only.
+A row shows its buttons under the pointer or the keyboard: Start or Wake with their word, Open App and Stop as icons. `More actions` shows when the branch has an action without a button, and opens a menu of the system. When the name of the branch needs the space, the word of the state goes away. Its shape stays, in the text colour of the state, because the dot colours have too little contrast alone. A click opens the page of the branch in the dashboard (`#environment/PROJECT`). The secondary click has every action that the menu can do. Restart, a run in progress and a cleanup are in the dashboard only.
 
 The arrows go through the lines, and through the buttons of a line. Return chooses, Escape closes, and the place of the keyboard has a 2 px ring in `focus`. The focus belongs to a command and not to a place: when its button goes away, the row has the focus. A tree that is too long for the screen scrolls.
 
@@ -469,7 +502,9 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 | **Fold** | `fold` | The line of the stopped branches. |
 | **Menu** | `menu`, `menu-item` | Fixed next to its button, under it or above it, and inside the window. A longer one scrolls. Danger items last. |
 | **Toast** | `toast` | Bottom right, at most three. A success goes away after 5 s (`role="status"`). A failure stays until dismissed (`role="alert"`). |
-| **Log drawer** | `#logs-panel` | Right side, not modal. Logs of a branch or a service, or the steps of a run. Escape closes it and gives the focus back. |
+| **Log drawer** | `#logs-panel` | Right side, not modal. Logs of a branch or a service. Escape closes it and gives the focus back. |
+| **Tabs** | `tabs` | Links under the head of a page, with a count. `aria-current` marks the one that shows. |
+| **Step** | `run-dot` in `run-line`, `run-dots` and `run-steps` | A node of a run: `data-node` is `done`, `failed`, `stopped`, `busy` or `open`. |
 | **Dialog** | `modal` | `<dialog>`: set up with an agent, secrets, variables. |
 | **Status chip** | `chip` | Shape, word and tint. On the pages that still have their first layout. |
 | **Callout** | `callout` | The older notice, on the same pages. |

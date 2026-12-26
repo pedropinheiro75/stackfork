@@ -78,7 +78,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 <svg class="fork" width="60" height="56" viewBox="0 0 60 56" aria-hidden="true" focusable="false">{{if .Trunk}}<circle class="fork-gap" cx="14" cy="28" r="8"/><circle class="fork-node" cx="14" cy="28" r="5"/>{{else}}<path class="fork-line" d="M14 4C14 20 19 28 32 28"/><circle class="fork-node" cx="38" cy="28" r="5"/>{{end}}</svg>
 <div class="twig-row">
 <div class="twig-name">
-<div class="twig-title"><h3 class="twig-branch" title="{{.Branch}}&#10;{{.Root}}">{{.Branch}}</h3>
+<div class="twig-title"><h3 class="twig-branch" title="{{.Branch}}&#10;{{.Root}}"><a href="#environment/{{$p}}" data-key="{{$p}}/page">{{.Branch}}</a></h3>
 {{if .EnvOverrides}}<button type="button" class="tag tag-attention" data-env-list data-project="{{$p}}" data-key="{{$p}}/envchip" aria-haspopup="dialog" title="These variables replace the project's values until you reset them">{{plural .EnvOverrides "override"}}</button>{{end}}
 {{if .Pinned}}<span class="tag" title="Auto sleep leaves this branch awake">Pinned</span>{{else if .Protected}}<span class="tag" title="Work in progress keeps this branch awake">Active work</span>{{end}}
 {{if .Knowledge}}{{if or (eq .Knowledge.Status "draft") (eq .Knowledge.Status "stale")}}<span class="tag tag-attention" title="Setup knowledge: {{.Knowledge.Status}}">Setup unverified</span>{{end}}{{end}}
@@ -95,12 +95,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{if .MoreTiles}}<span class="tile-more">+{{.MoreTiles}}</span>{{end}}<span class="twist" aria-hidden="true">{{icon "right"}}</span></button>{{end}}</div>
 <div class="twig-memory"><span class="sr-only">Memory </span>{{.MemoryText}}</div>
 <div class="twig-actions">
-{{range $i, $a := .Buttons}}{{$cls := "icon-btn icon-btn-line"}}{{if .Word}}{{$cls = "btn btn-small"}}{{end}}{{if $i}}{{$cls = print $cls " wide-only"}}{{end}}
-{{if or (eq .ID "open") (and (eq .ID "wake") (not $v.Blocked))}}<a class="{{$cls}}" href="{{.URL}}" target="_blank" rel="noopener" data-key="{{$p}}/{{.ID}}"{{if .Word}}{{else}} aria-label="{{.Label}} of {{$name}}" title="{{.Label}}: {{.URL}}"{{end}}>{{icon .Icon}}{{if .Word}}{{.Label}}{{end}}</a>
-{{else if eq .ID "run"}}<button type="button" class="{{$cls}}" data-key="{{$p}}/run" data-run-log data-project="{{$p}}" data-run-id="{{.Run}}" data-step="" aria-label="{{.Label}} of {{$name}}" title="{{.Label}}">{{icon .Icon}}</button>
-{{else if eq .ID "clean"}}<button type="button" class="{{$cls}}" data-key="{{$p}}/clean" data-run="stackfork gc"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="stackfork gc"{{end}}>{{icon .Icon}}{{.Label}}</button>
-{{else}}<button type="button" class="{{$cls}}" data-action="{{.ID}}" data-project="{{$p}}"{{if .Service}} data-service="{{.Service}}"{{end}} data-key="{{$p}}/{{.ID}}{{if .Service}}/service{{end}}"{{if not .Word}} aria-label="{{.Label}} {{$name}}"{{end}}{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else if eq .ID "down"}} title="Stop. Keeps its data"{{else if and .Word $v.Live (eq .ID "up")}} title="Start the stopped services"{{else if not .Word}} title="{{.Label}}"{{end}}>{{icon .Icon}}{{if .Word}}{{.Label}}{{end}}</button>
-{{end}}{{end}}
+{{range $i, $a := .Buttons}}{{$cls := "icon-btn icon-btn-line"}}{{if .Word}}{{$cls = "btn btn-small"}}{{end}}{{if $i}}{{$cls = print $cls " wide-only"}}{{end}}{{template "branch-button" (buttonOf $b . $cls)}}{{end}}
 <div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$p}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>{{template "branch-menu" .}}</div></div>
 </div>
 </div>
@@ -110,6 +105,22 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{range .Services}}{{template "service-row" (serviceOf $b .)}}{{end}}
 </div>
 </article>
+{{end}}
+
+{{define "branch-button"}}
+{{$p := .B.Project}}{{$v := .B.View}}{{$name := .B.Name}}{{$cls := .Class}}{{with .A}}
+{{if or (eq .ID "open") (and (eq .ID "wake") (not $v.Blocked))}}<a class="{{$cls}}" href="{{.URL}}" target="_blank" rel="noopener" data-key="{{$p}}/{{.ID}}"{{if .Word}}{{else}} aria-label="{{.Label}} of {{$name}}" title="{{.Label}}: {{.URL}}"{{end}}>{{icon .Icon}}{{if .Word}}{{.Label}}{{end}}</a>
+{{else if eq .ID "run"}}<a class="{{$cls}}" href="#environment/{{$p}}/runs/{{.Run}}" data-key="{{$p}}/run" aria-label="{{.Label}} of {{$name}}" title="{{.Label}}">{{icon .Icon}}</a>
+{{else if eq .ID "clean"}}<button type="button" class="{{$cls}}" data-key="{{$p}}/clean" data-run="stackfork gc"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="stackfork gc"{{end}}>{{icon .Icon}}{{.Label}}</button>
+{{else}}<button type="button" class="{{$cls}}" data-action="{{.ID}}" data-project="{{$p}}"{{if .Service}} data-service="{{.Service}}"{{end}} data-key="{{$p}}/{{.ID}}{{if .Service}}/service{{end}}"{{if not .Word}} aria-label="{{.Label}} {{$name}}"{{end}}{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else if eq .ID "down"}} title="Stop. Keeps its data"{{else if and .Word $v.Live (eq .ID "up")}} title="Start the stopped services"{{else if not .Word}} title="{{.Label}}"{{end}}>{{icon .Icon}}{{if .Word}}{{.Label}}{{end}}</button>
+{{end}}{{end}}
+{{end}}
+
+{{define "run-retry"}}
+{{$p := .B.Project}}{{$v := .B.View}}{{$root := .B.Root}}{{$cls := .Class}}{{with .Run}}
+{{if .RetryLive}}<button type="button" class="{{$cls}}" data-live-op="resume" data-repo="{{.Repo}}" data-key="{{$p}}/run/retry" title="Resume live mode">Resume</button>
+{{else if .RetryStart}}<button type="button" class="{{$cls}}" data-repo-action="{{.RetryAction}}"{{if .FromMain}} data-from-main="1"{{end}} data-repo="{{.Repo}}" data-path="{{$root}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.RetryTitle}}"{{end}}>Retry</button>
+{{else if .CanRetry}}<button type="button" class="{{$cls}}" data-run="{{.Retry}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.Retry}}"{{end}}>Retry</button>{{end}}{{end}}
 {{end}}
 
 {{define "branch-menu"}}
@@ -123,7 +134,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{if or .MenuActions .OtherLinks}}<hr class="menu-sep{{if and (not .OtherLinks) .OnlyNarrow}} narrow-only{{end}}" role="separator">{{end}}
 <button type="button" role="menuitem" class="menu-item logs-button" tabindex="-1" data-key="{{$p}}/menu/logs" data-project="{{$p}}" data-service="">{{icon "logs"}}<span class="menu-label">Show logs</span></button>
 {{if .EnvOverrides}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/variables" data-env-list data-project="{{$p}}">{{icon "variables"}}<span class="menu-label">Variables</span><span class="menu-hint">{{.EnvOverrides}} changed</span></button>{{end}}
-{{with .LastRunMenu}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/lastrun" data-run-log data-project="{{$p}}" data-run-id="{{.Run}}" data-step="">{{icon "history"}}<span class="menu-label">{{.Label}}</span><span class="menu-hint">{{.Text}}</span></button>{{end}}
+{{with .LastRunMenu}}<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/lastrun" href="#environment/{{$p}}/runs/{{.Run}}">{{icon "history"}}<span class="menu-label">{{.Label}}</span><span class="menu-hint">{{.Text}}</span></a>{{end}}
 {{if or .Sleeping .IdlePending}}{{else if .IdleMinutes}}
 {{if .Pinned}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/idle-unpin" data-action="idle-unpin" data-project="{{$p}}">{{icon "pin"}}<span class="menu-label">Unpin</span></button>
 {{else}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/idle-pin" data-action="idle-pin" data-project="{{$p}}">{{icon "pin"}}<span class="menu-label">Pin to keep awake</span></button>{{end}}
@@ -147,14 +158,12 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{define "branch-notices"}}
 {{$p := .Project}}{{$inst := .}}
 {{if .SeedCommand}}<div class="notice notice-failed" data-notice="seed">{{icon "alert"}}<div class="notice-text"><span class="notice-title">Database seed failed</span>{{if .SeedError}}<span class="notice-detail mono" title="{{.SeedError}}">{{endOf .SeedError}}</span>{{end}}</div>
-<div class="notice-actions">{{if .SeedRun}}<button type="button" class="btn btn-small btn-ghost" data-run-log data-project="{{$p}}" data-run-id="{{.SeedRun}}" data-step="{{.SeedStep}}" data-key="{{$p}}/seed/log">View log</button>{{end}}<button type="button" class="btn btn-small" data-run="{{.SeedCommand}}" data-key="{{$p}}/seed/retry"{{if .View.Blocked}} disabled title="{{.View.Blocked}}"{{else}} title="{{.SeedCommand}}"{{end}}>Retry seed</button></div>
+<div class="notice-actions">{{if .SeedRun}}<a class="btn btn-small btn-ghost" href="#environment/{{$p}}/runs/{{.SeedRun}}/{{.SeedStep}}" data-key="{{$p}}/seed/log">View log</a>{{end}}<button type="button" class="btn btn-small" data-run="{{.SeedCommand}}" data-key="{{$p}}/seed/retry"{{if .View.Blocked}} disabled title="{{.View.Blocked}}"{{else}} title="{{.SeedCommand}}"{{end}}>Retry seed</button></div>
 {{if and .SeedError (not .SeedRun)}}<pre class="mono-log" tabindex="0" data-key="{{$p}}/seed/text" aria-label="Seed output">{{.SeedError}}</pre>{{end}}</div>{{end}}
-{{with .RunCallout}}<div class="notice notice-{{.Tone}}" data-notice="run" data-run-outcome="{{$inst.LastRun.Outcome}}" data-notice-run="{{.Run}}">{{if eq .Tone "failed"}}{{icon "alert"}}{{else}}{{icon "warning"}}{{end}}<div class="notice-text"><span class="notice-title">{{.Title}}{{if .Step}} <code class="mono">{{.Step}}</code>{{end}}</span>{{if .Tail}}<span class="notice-detail mono" title="{{.Tail}}">{{endOf .Tail}}</span>{{end}}</div>
+{{with .RunCallout}}<div class="notice notice-{{.Tone}}" data-notice="run" data-run-outcome="{{$inst.LastRun.Outcome}}">{{if eq .Tone "failed"}}{{icon "alert"}}{{else}}{{icon "warning"}}{{end}}<div class="notice-text"><span class="notice-title">{{.Title}}{{if .Step}} <code class="mono">{{.Step}}</code>{{end}}</span>{{if .Tail}}<span class="notice-detail mono" title="{{.Tail}}">{{endOf .Tail}}</span>{{end}}</div>
 <div class="notice-actions"><button type="button" class="btn btn-small btn-ghost" data-dismiss-run="{{.Run}}" data-project="{{$p}}" data-key="{{$p}}/run/dismiss">Dismiss</button>
-{{if .Step}}<button type="button" class="btn btn-small btn-ghost" data-run-log data-project="{{$p}}" data-run-id="{{.Run}}" data-step="{{.Step}}" data-key="{{$p}}/run/viewlog">View log</button>{{end}}
-{{if .RetryLive}}<button type="button" class="btn btn-small" data-live-op="resume" data-repo="{{.Repo}}" data-key="{{$p}}/run/retry" title="Resume live mode">Resume</button>
-{{else if .RetryStart}}<button type="button" class="btn btn-small" data-repo-action="{{.RetryAction}}"{{if .FromMain}} data-from-main="1"{{end}} data-repo="{{.Repo}}" data-path="{{$inst.Root}}" data-key="{{$p}}/run/retry"{{if $inst.View.Blocked}} disabled title="{{$inst.View.Blocked}}"{{else}} title="{{.RetryTitle}}"{{end}}>Retry</button>
-{{else if .CanRetry}}<button type="button" class="btn btn-small" data-run="{{.Retry}}" data-key="{{$p}}/run/retry"{{if $inst.View.Blocked}} disabled title="{{$inst.View.Blocked}}"{{else}} title="{{.Retry}}"{{end}}>Retry</button>{{end}}</div></div>{{end}}
+{{if .Step}}<a class="btn btn-small btn-ghost" href="#environment/{{$p}}/runs/{{.Run}}/{{.Step}}" data-key="{{$p}}/run/viewlog">View log</a>{{end}}
+{{template "run-retry" (retryOf $inst . "btn btn-small")}}</div></div>{{end}}
 {{with .Cleanup}}{{template "cleanupnotice" .}}{{end}}
 {{if or .OneOffRunning .OneOffLeftover}}<div class="notice notice-attention" data-notice="oneoff">{{icon "warning"}}<div class="notice-text">{{if .OneOffRunning}}<span class="notice-title">{{plural .OneOffRunning "one-off task"}} running</span>{{end}}{{if .OneOffLeftover}}<span class="notice-title">{{plural .OneOffLeftover "leftover one-off container"}}</span>{{if .OneOffCleanup}}<span class="notice-detail mono" title="{{.OneOffCleanup}}">{{.OneOffCleanup}}</span>{{end}}{{end}}</div>
 {{if and .OneOffLeftover .OneOffCleanup}}<div class="notice-actions"><button type="button" class="btn btn-small" data-run="{{.OneOffCleanup}}" data-key="{{$p}}/oneoff/clean" title="{{.OneOffCleanup}}">Clean up</button></div>{{end}}</div>{{end}}
@@ -178,6 +187,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{else}}<span class="port">{{if isWeb .URL}}<a class="port-link{{if ne $s.State "running"}} port-off{{end}}" data-key="{{$key}}/ep{{$i}}" href="{{.URL}}" target="_blank" rel="noopener" title="{{endpointTitle . $s.State}}">{{portText .}}</a>{{else}}<span class="port-link port-text{{if ne $s.State "running"}} port-off{{end}}" title="{{endpointTitle . $s.State}}">{{portText .}}</span>{{end}}<button type="button" class="mini-btn" data-key="{{$key}}/copy{{$i}}" data-copy="{{.URL}}" aria-label="Copy the address {{.URL}}" title="Copy {{.URL}}">{{icon "copy"}}</button></span>{{end}}{{end}}
 {{if $s.ConnectionURL}}<button type="button" class="mini-btn connection-url" data-key="{{$key}}/conn" data-copy="{{$s.ConnectionURL}}" data-copy-kind="database_url" data-copy-project="{{$p}}" data-copy-service="{{$s.Name}}" aria-label="Copy the connection URL of {{$name}}" title="Copy the connection URL ({{$s.ConnectionURL}})">{{icon "link"}}</button>{{end}}
 </div>
+{{if .Use}}<div class="svc-cpu"><span class="sr-only">CPU </span><span data-use="cpu">&mdash;</span></div><div class="svc-mem"><span class="sr-only">Memory </span><span data-use="mem">&mdash;</span><span data-use="spark" aria-hidden="true"></span></div>{{end}}
 <div class="svc-actions">
 <button type="button" class="icon-btn logs-button wide-only" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/logs" aria-label="Logs of {{$name}}" title="Logs">{{icon "logs"}}</button>
 {{if .Can}}

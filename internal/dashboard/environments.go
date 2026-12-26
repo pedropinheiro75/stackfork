@@ -420,6 +420,7 @@ type serviceRow struct {
 	Project string
 	Service inventory.Service
 	Files   []string
+	Use     bool   // the page of a branch has a place for the CPU and the memory
 	Address string // of the branch
 	Can     bool   // it can start and stop now: a container needs Docker, a local app does not
 }

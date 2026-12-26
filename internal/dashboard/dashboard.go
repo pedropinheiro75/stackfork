@@ -29,7 +29,7 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl
 var indexTemplateSrc embed.FS
 
 // indexFuncs are the view helpers that the page needs beyond plain fields.
@@ -47,17 +47,21 @@ var indexFuncs = template.FuncMap{
 	"endpointTitle":   endpointTitle,
 	"isWeb":           isWeb,
 	"serviceOf":       serviceOf,
+	"usedBy":          usedBy,
+	"buttonOf":        buttonOf,
+	"retryOf":         retryOf,
+	"stamp":           stamp,
 	"withCode":        withCode,
 }
 
 var indexTemplate = parseIndexTemplate()
 
-// parseIndexTemplate parses the page, its icons and the list. The source of the
-// list has one element per line. The line breaks and indents are dropped: a
-// page with many branches carries many of them.
+// parseIndexTemplate parses the page, its icons, the list and the page of a
+// branch. The source of the last two has one element per line. The line breaks
+// and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
 	t := template.New("dashboard").Funcs(indexFuncs)
-	for _, name := range []string{"index", "icons", "environments"} {
+	for _, name := range []string{"index", "icons", "environments", "branch"} {
 		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
 		if err != nil {
 			panic(err)
@@ -188,6 +192,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/project", s.handleProject)
 	mux.HandleFunc("GET /api/project/resources", s.handleProjectResources)
 	mux.HandleFunc("GET /fragments/environments", s.handleEnvironmentsFragment)
+	mux.HandleFunc("GET /fragments/environment", s.handleBranchFragment)
 	mux.HandleFunc("GET /fragments/repos", s.handleReposFragment)
 	mux.HandleFunc("GET /fragments/settings", s.handleSettingsFragment)
 	mux.HandleFunc("POST /api/config", s.handleConfig)
