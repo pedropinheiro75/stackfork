@@ -75,11 +75,13 @@ again after binding. A changed input aborts the launch. No write is retried.
   foreground owner. After the explicit last read, it requires a clean
   stop before returning to Docker.
 - `foreground-checkpoint` lets the owner exit after three sessions.
-  A new owner must read the original value on a fresh URL before
-  the test returns to Docker.
-- `foreground-cancel` cancels the checkpoint while a test listener
-  holds the service port. It checks the stopped record, unchanged
-  disk and refusal of both commands on replay before returning to Docker.
+  The test verifies the checkpoint before and after a busy port
+  prevents resume. Once the port is free, a new owner must read the
+  original value on a fresh URL before the test returns to Docker.
+- `foreground-cancel` runs the same checks but cancels the checkpoint
+  while the test listener still holds the port. It checks the stopped
+  record and unchanged disk. Verification, cancellation and resume must
+  all refuse the spent receipt before the test returns to Docker.
 - `foreground-session` requests extra reads. It checks nine distinct
   replies on the first wake and the same sample on the next wake.
 - `foreground-recover` uses `handoff -recoverable`. After the second
@@ -652,6 +654,12 @@ for a write, idle shutdown and a read on demand. Its `repeat` cases also
 exercise another shutdown and wake, with and without a warm read. The `shared-wake`, `stopped-retry`
 and `in-place-retry` cases use one boot each. The `interrupted-wake` case
 uses two.
+
+The `cycle/handoff-reads-checkpoint` and `cycle/handoff-reads-cancel`
+cases use a synthetic handoff value in place of a live Docker transfer.
+Both check that verification preserves the proof file and its contents.
+One resumes the guest after the port becomes available. The other must
+cancel the checkpoint while the port is still busy.
 
 The `paired` case runs without a VM. It clones and learns two local
 copies in sequence, then runs both `prepare` commands concurrently

@@ -37,7 +37,7 @@ func checkForegroundCycle(t *testing.T) {
 	bundle := buildCycleBundle(t)
 	for _, mode := range []string{
 		"resume", "stop", "changed", "handoff", "handoff-recover", "handoff-reads", "handoff-reads-session", "handoff-reads-session-recover", "handoff-reads-stop", "handoff-reads-recover",
-		"handoff-reads-checkpoint", "handoff-reads-renew", "handoff-reads-renew-stop", "handoff-reads-renew-changed", "loss", "loss-stop",
+		"handoff-reads-checkpoint", "handoff-reads-cancel", "handoff-reads-renew", "handoff-reads-renew-stop", "handoff-reads-renew-changed", "loss", "loss-stop",
 		"repeat", "repeat-warm-stop", "repeat-stop", "repeat-changed",
 		"repeat-idle", "repeat-active", "repeat-idle-stop", "repeat-recover", "repeat-manual", "repeat-failed-stop",
 	} {
@@ -62,7 +62,7 @@ func buildCycleBundle(t *testing.T) string {
 
 func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
 	session := mode == "handoff-reads-session" || mode == "handoff-reads-session-recover" || mode == "foreground-session"
-	cancelInstead := mode == "foreground-cancel"
+	cancelInstead := mode == "foreground-cancel" || mode == "handoff-reads-cancel"
 	checkpoint := cancelInstead || mode == "handoff-reads-checkpoint" || mode == "foreground-checkpoint"
 	renew := checkpoint || strings.HasPrefix(mode, "handoff-reads-renew") || mode == "foreground-renew"
 	readURL := renew || session || mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
@@ -499,6 +499,15 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				t.Fatal("last session did not advance the disk")
 			}
 			saved = after
+			proof := filepath.Join(journal, "checkpoint-proof")
+			original, err := os.Lstat(proof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contents, err := boundedFile(proof, true, 64)
+			if err != nil || len(contents) != 64 {
+				t.Fatal("invalid checkpoint proof", err)
+			}
 			refuse(receipt) // A checkpoint is not a lost-owner receipt.
 			verify := func() {
 				t.Helper()
@@ -509,6 +518,13 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				out, err := c.Output()
 				if err != nil || diagnostic.Len() != 0 || string(out) != "checkpoint verified\n" {
 					t.Fatal("verify retained checkpoint", err)
+				}
+				current, err := os.Lstat(proof)
+				if err != nil || !os.SameFile(original, current) {
+					t.Fatal("verification changed checkpoint proof file")
+				}
+				if got, err := boundedFile(proof, true, 64); err != nil || !bytes.Equal(got, contents) {
+					t.Fatal("verification changed checkpoint proof contents")
 				}
 				checkRecord(generation-1, recovery.Sleeping)
 				if inspect() != saved || p.current(f.root, base) != nil {
@@ -543,8 +559,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			}
 			source := filepath.Join(f.root, "compose.yaml")
 			flipByte(t, source)
-			reopen = "verify-checkpoint"
-			refuse(receipt)
+			refuseCheckpoint(receipt)
 			flipByte(t, source)
 
 			// A listener blocks resume. Verification must still work and
@@ -582,7 +597,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Fatal("checkpoint cancellation", runErr, err)
 				}
 				checkRecord(generation-1, recovery.Stopped)
-				if _, err := os.Lstat(filepath.Join(journal, "checkpoint-proof")); !os.IsNotExist(err) {
+				if _, err := os.Lstat(proof); !os.IsNotExist(err) {
 					t.Fatal("cancelled proof remains")
 				}
 				refuseCheckpoint(receipt)
@@ -828,6 +843,10 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if recoverable || checkpoint {
 		refuse(receipt)
 		reopen = "verify-checkpoint"
+		refuse(receipt)
+	}
+	if checkpoint {
+		reopen = "cancel-checkpoint"
 		refuse(receipt)
 	}
 	final := inspect()
