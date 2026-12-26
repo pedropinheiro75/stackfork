@@ -37,77 +37,124 @@ func ReadStatus(ctx context.Context, root, base, bundle, kernel, entry string) e
 
 // readStatusWith keeps its only copy of the disk in a new directory in temp.
 func readStatusWith(ctx context.Context, root, base, bundle, kernel, entry, temp string, power func() (powerState, error)) (result error) {
-	record, err := buildstatus.ParseRecord(entry)
+	source, err := openStatusSource(ctx, root, base, bundle, kernel, entry)
 	if err != nil {
 		return err
+	}
+	defer func() { result = errors.Join(result, source.close()) }()
+	return source.read(ctx, temp, power)
+}
+
+// statusSource is one finished attempt that matched the caller's record. It
+// holds the journal lock until close and pins the files that it checked.
+type statusSource struct {
+	root, base, journal, bundle, kernel string
+
+	prepared preparedStatus
+	session  statusSession
+	store    *recovery.Store
+	size     int64
+	stored   storedStatus
+}
+
+// openStatusSource checks every input before it returns. It copies nothing
+// and starts no VM.
+func openStatusSource(ctx context.Context, root, base, bundle, kernel, entry string) (_ *statusSource, result error) {
+	record, err := buildstatus.ParseRecord(entry)
+	if err != nil {
+		return nil, err
 	}
 	p, err := readPreparedStatus(root, base)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	session, err := newStatusSession("status:resume", p.owner(), record)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if kernel == "" {
-		return errBootFile
+		return nil, errBootFile
 	}
 	if err := CheckStatusBundle(bundle, kernel); err != nil {
-		return err
+		return nil, err
 	}
 	blank, err := blankTemplate(bundle)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// OpenCommitted keeps a pending update as evidence and refuses it.
 	journal := filepath.Join(base, p.manifest.Project, statusJournal)
 	store, err := recovery.OpenCommitted(journal)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { result = errors.Join(result, store.Close()) }()
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, store.Close())
+		}
+	}()
 	stored, err := p.inspectStored(ctx, store, journal, session, blank.Size)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.current(root, base); err != nil {
+		return nil, err
+	}
+	return &statusSource{
+		root: root, base: base, journal: journal, bundle: bundle, kernel: kernel,
+		prepared: p, session: session, store: store, size: blank.Size, stored: stored,
+	}, nil
+}
+
+func (s *statusSource) close() error { return s.store.Close() }
+
+// current refuses a changed checkout or another preparation.
+func (s *statusSource) current() error { return s.prepared.current(s.root, s.base) }
+
+// check requires the same files, bytes and preparation as at the start.
+func (s *statusSource) check(ctx context.Context) error {
+	now, err := s.prepared.inspectStored(ctx, s.store, s.journal, s.session, s.size)
 	if err != nil {
 		return err
 	}
-	if err := p.current(root, base); err != nil {
+	if now != s.stored {
+		return errStatusEvidence
+	}
+	if err := s.current(); err != nil {
 		return err
 	}
+	return ctx.Err()
+}
 
+// read boots one private copy of the disk in temp with a fresh challenge.
+// It returns nil only after a clean guest exit, an unchanged source and the
+// removal of the copy.
+func (s *statusSource) read(ctx context.Context, temp string, power func() (powerState, error)) (result error) {
 	// The process ID tells a leftover copy apart from one still in use.
 	dir, err := os.MkdirTemp(temp, fmt.Sprintf("sf-read-%d-", os.Getpid()))
 	if err != nil {
 		return err
 	}
 	defer func() { result = errors.Join(result, os.RemoveAll(dir)) }()
-	disk, err := newStatusDisk(ctx, filepath.Join(journal, "volume.img"), dir, stored.disk)
+	disk, err := newStatusDisk(ctx, filepath.Join(s.journal, "volume.img"), dir, s.stored.disk)
 	if err != nil {
 		return err
 	}
 	launch := statusLaunch{
-		session: session, disk: disk, bundle: bundle, kernel: kernel,
+		session: s.session, disk: disk, bundle: s.bundle, kernel: s.kernel,
 		power: power,
 		// The journal describes the original disk, which stays stopped.
-		save:    func(recovery.Phase) error { return nil },
-		current: func() error { return p.current(root, base) },
+		save: func(recovery.Phase) error { return nil },
+		// The launch calls this right before it starts the launcher and
+		// again before the guest gets its challenge.
+		current: func() error { return s.check(ctx) },
 	}
 	// Mounting may change the copy, so its final digest proves nothing.
 	if _, err := launch.run(ctx, filepath.Join(dir, "boot")); err != nil {
 		return err
 	}
-
-	after, err := p.inspectStored(ctx, store, journal, session, blank.Size)
-	if err != nil {
-		return err
-	}
-	if after != stored {
-		return errStatusEvidence
-	}
-	if err := p.current(root, base); err != nil {
-		return err
-	}
-	return ctx.Err()
+	return s.check(ctx)
 }
 
 // storedStatus identifies the files of one finished attempt. The disk

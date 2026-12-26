@@ -304,11 +304,12 @@ directory. The guest mounts it for writing, so its filesystem metadata can
 change. The read uses the relay's resume route and one read slot. It never
 opens the write slot.
 
-The guest must unmount the copy and the launcher must exit without an
-error. The helper then checks the checkout and the three original files
-again. Their bytes, inodes, link counts and modification times must be the
-same. It removes the copy before it reports success. It never writes to the
-preparation.
+The helper checks the checkout and the three original files again right
+before it starts the VM and before the guest gets its challenge. The guest
+must unmount the copy and the launcher must exit without an error. The
+helper then repeats the check. The files must keep their bytes, inodes, link
+counts and modification times. The helper removes the copy before it reports
+success. It never writes to the preparation.
 
 The read opens no listener. It does not check or reserve the saved port,
 and it works while another process uses that port.
@@ -455,6 +456,71 @@ kill of the CLI or the helper, look for `/private/tmp/sf-status-*` and
 exited before you remove them.
 
 No other command starts this read, and Stackfork never does it on its own.
+
+### Verify a stored record on request
+
+`ServeStatus` in `status_demand_darwin_arm64.go` is an internal experiment
+behind the `enginevm` tag. No helper or CLI command calls it yet. It repeats
+the [read trial](#read-a-stored-build-status-record) for two GET requests to
+one private URL, with a new VM and a new copy of the disk each time.
+
+The caller supplies the record, the same paths as `ReadStatus` and a writer
+for the URL. The call runs in the foreground.
+
+1. It makes every check of the read trial and locks `guest-status`.
+2. It takes the saved port on 127.0.0.1, then compares the original files
+   and the checkout with step 1. A busy port is refused.
+3. It writes one line, `http://127.0.0.1:PORT/PATH`, with a new random path.
+   A short or failed write withdraws the URL and ends the call.
+4. It waits without a VM or a copy of the disk.
+5. On a valid GET it makes the same comparison, copies the disk and boots
+   the copy. It repeats the comparison right before the VM starts, before
+   the guest gets its challenge and after the VM exits. It removes the copy
+   and checks for a cancellation. Only then does it reply
+   `status record verified`.
+6. After the second reply it closes the port and then releases the lock.
+
+A valid request is an HTTP/1.1 GET with the exact numeric host, port and
+path. It has no query, body, upgrade or prefetch header. Other complete
+requests get an empty 404, HEAD included. A malformed or oversized request
+gets no reply. A header name with a space, such as `Sec-Purpose :`, is
+malformed. None of them starts a VM or uses up a visit. During a boot,
+another valid GET gets an empty 503. It does not join the boot or wait for
+the next one.
+
+The first failed check ends the call with an error and an empty 500 reply.
+There is no retry. After a cancellation the call starts no reply and admits
+no request. No reply contains the record, a digest, a path or a reason. As
+with the read trial, a verified record does not show that a build ran.
+
+Know these limits before you build on it:
+
+- The whole call has one minute, including the checks, both waits and both
+  boots. The limit also cuts off a boot that is already running. Time during
+  which the Mac sleeps may not count while the call waits.
+- Any local process can connect. The URL is the only credential, so keep it
+  out of logs. The writer must be trusted and must not block, because a
+  cancellation cannot interrupt it.
+- A connection has two seconds to send at most 4096 bytes. The port admits
+  64 connections at a time, so a local process can still crowd out others.
+- A client that disconnects during a boot does not stop it and has used its
+  visit. If the reply cannot be written, the call ends with an error. A
+  written reply does not prove that the client read it.
+- A reply has two seconds, or less when the minute ends first. A
+  cancellation interrupts it. The call then returns an error, even if the
+  client got the whole reply.
+- After a session, macOS can refuse the port for a short time while old
+  connections expire. The call does not wait for it. The one-shot read does
+  not need the port.
+- A forced kill can leave a `/private/tmp/sf-read-PID-*` directory, as in
+  the read trial. The original files stay as they were.
+
+`TestStatusDemandVM` uses the real status files and boots a VM for each
+visit. It needs the VM inputs. The other cases use the stand-in launcher.
+
+```sh
+go test -race -tags enginevm -count=1 -run '^TestStatusDemand' ./internal/engine/apple
+```
 
 ## Live Docker handoff
 
