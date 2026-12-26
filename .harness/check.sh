@@ -91,7 +91,10 @@ case ${1:-} in
       GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./internal/engine/buildstatus/testdata/stdio
       run_cases 'TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner TestRejectOwner/uid TestRejectOwner/gid TestSupervisorSession' \
         -race ./internal/engine/apple/testdata/status
-      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore' \
+      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore
+        TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded
+        TestStatusRelay/series TestStatusRelay/owner TestStatusRelay/generation TestStatusRelay/cancel_create
+        TestStatusBundle TestStatusBundle/init TestStatusBundle/launcher TestStatusBundle/status TestStatusBundle/blank' \
         -race -tags enginevm ./internal/engine/apple
     fi
     exit 0
