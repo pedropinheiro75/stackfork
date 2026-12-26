@@ -86,3 +86,24 @@ It reads standard input and writes frames to standard output. Run it
 only in an isolated test container as UID and GID 1001 with a dedicated
 volume at `/data`. A nonzero exit leaves the outcome of a write unknown.
 The VM and CLI do not launch this fixture.
+
+## Supervisor checks
+
+The supervisor side of the pipe protocol runs in local tests. Give
+`guest.NewStatusProbe` a separate pair of pipe ends for each operation.
+Choose the operation before sending any bytes. For readiness, send a
+fresh 32-character lowercase hex challenge and expect `status:` followed
+by that same challenge. For create and both read operations, supply the
+expected build record from a trusted source. The probe checks the whole
+reply against that record and the request. It refuses to send a different
+record on the create pipe.
+
+Each exchange has a one-second deadline. A single exchange and the
+last read in a series require EOF after the reply. An error closes the
+pipes. Discard the session after an error and check the volume before
+drawing any conclusion about a write.
+
+Run `go test ./internal/engine/guest ./internal/engine/apple/testdata/status`
+on macOS or Linux to exercise the supervisor and program together using
+local pipes and a temporary directory. This does not launch the program
+in a VM.

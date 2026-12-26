@@ -22,7 +22,8 @@ type Probe struct {
 	used              atomic.Bool
 	more              int // Non-final frames remaining, protected by used.
 	peer              bool
-	previous          bool // Only the second pipe after a checkout restart.
+	previous          bool                         // Only the second pipe after a checkout restart.
+	statusReply       func(string) (string, error) // Bound before the first status request.
 }
 
 func (p *Probe) close() {
@@ -32,6 +33,7 @@ func (p *Probe) close() {
 
 // Exchange closes the pipes on failure and after the final frame.
 // Only peer and restored reads can keep the same pipes across successful exchanges.
+// A failed create exchange does not establish whether the write took effect.
 func (p *Probe) Exchange(ctx context.Context, token string) ([]byte, error) {
 	if p.used.Swap(true) {
 		return nil, os.ErrClosed
@@ -54,6 +56,16 @@ func (p *Probe) Exchange(ctx context.Context, token string) ([]byte, error) {
 	if _, err := hex.DecodeString(token); err != nil {
 		return nil, os.ErrInvalid
 	}
+	want := "api:" + token
+	if p.statusReply != nil {
+		reply, err := p.statusReply(token)
+		if err != nil {
+			return nil, err
+		}
+		want = reply
+	} else if p.peer {
+		want = "peer:" + token
+	}
 	deadline := time.Now().Add(time.Second)
 	if err := p.request.SetWriteDeadline(deadline); err != nil {
 		return nil, err
@@ -70,10 +82,6 @@ func (p *Probe) Exchange(ctx context.Context, token string) ([]byte, error) {
 		if err := p.request.Close(); err != nil {
 			return nil, err
 		}
-	}
-	want := "api:" + token
-	if p.peer {
-		want = "peer:" + token
 	}
 	size := len(want)
 	if p.previous {
