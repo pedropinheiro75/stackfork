@@ -33,6 +33,26 @@ The test removes the initramfs as soon as the first status reply arrives.
 A forced termination of the test process can leave its private temporary
 directory behind. This delivery method is suitable for disposable tests only.
 
+## Verify the build status image
+
+The build status program has its own executable and image digests.
+The verifier checks both and discards the staged files. The supervisor
+still launches only the original API fixture. The CLI has no build
+status command.
+
+On Apple silicon with Go 1.26.10, run these checks from the repository
+root. They need no kernel, disk image or Docker daemon.
+
+```sh
+go test -race -count=1 ./internal/engine/apple/testdata/status
+go test -race -tags enginevm -count=1 -run '^TestStatusImage$' ./internal/engine/apple
+```
+
+The first test command exercises the session over local pipes. The
+second builds the Linux arm64 program twice in private directories,
+checks the image and rejects a swap with the API image in either
+direction. Neither command boots the new program.
+
 ## Live Docker handoff
 
 This separate test uses a real local Docker daemon. Use the

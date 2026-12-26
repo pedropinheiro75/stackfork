@@ -57,8 +57,12 @@ func compileAPI(ctx context.Context) (program []byte, err error) {
 }
 
 func apiCompiler(ctx context.Context, dir string) *exec.Cmd {
+	return fixtureCompiler(ctx, dir, "api", apiPackage)
+}
+
+func fixtureCompiler(ctx context.Context, dir, name, pkg string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "build",
-		"-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", "-o", "api", apiPackage)
+		"-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", "-o", name, pkg)
 	cmd.Dir = dir
 	// Let the Go command interrupt its tools before forcing it to exit.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
