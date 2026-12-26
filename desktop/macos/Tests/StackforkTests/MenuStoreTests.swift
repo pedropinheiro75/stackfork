@@ -12,31 +12,46 @@ final class SlowDashboard: MenuSource {
     func perform(_ action: InstanceAction, project: String) async -> ActionOutcome { await withCheckedContinuation { actions.append($0) } }
 }
 
-/// Each test waits for answers that it gives itself. One that never comes is a
-/// failure, not a test that never ends.
 @MainActor
-@Suite(.timeLimit(.minutes(1))) struct MenuStoreTests {
+@Suite struct MenuStoreTests {
     let store: MenuStore
     init() {
         store = MenuStore { _ in }
         store.isOpen = true
     }
 
+    private final class Box<T> { var value: T? }
+
+    /// The value of a task that must end by itself. Nothing can cancel the wait
+    /// for an answer that never comes, so no test waits for the task: it would
+    /// never end.
+    private func ended<T: Sendable>(_ task: Task<T, Never>) async throws -> T {
+        let box = Box<T>()
+        Task { box.value = await task.value }
+        try await until { box.value != nil }
+        return try #require(box.value)
+    }
+
+    private func until(_ condition: @MainActor () -> Bool) async throws {
+        let isTrue = await eventually(timeout: 5, condition)
+        try #require(isTrue)
+    }
+
     private func answer(_ running: Int) throws -> EnvironmentsResponse {
         try Example.decode(#"{"running":\#(running),"total":9,"docker":"running","repos":[]}"#)
     }
 
-    @Test func nothingIsAskedWhileTheMenuIsClosed() async {
+    @Test func nothingIsAskedWhileTheMenuIsClosed() async throws {
         let dashboard = SlowDashboard()
         store.connect(dashboard)
         store.isOpen = false
-        await store.refresh()
+        try await ended(Task { await store.refresh() })
         #expect(dashboard.fetches.isEmpty)
         // an action is asked, and then nothing more
         let action = Task { await store.run(.down, project: "sf-x") }
-        #expect(await eventually(timeout: 5) { dashboard.actions.count == 1 })
+        try await until { dashboard.actions.count == 1 }
         dashboard.actions[0].resume(returning: .done(""))
-        #expect(await action.value == .done(""))
+        #expect(try await ended(action) == .done(""))
         #expect(dashboard.fetches.isEmpty && store.state.pending.isEmpty)
     }
 
@@ -44,13 +59,13 @@ final class SlowDashboard: MenuSource {
         let dashboard = SlowDashboard()
         store.connect(dashboard)
         let first = Task { await store.refresh() }
-        #expect(await eventually(timeout: 5) { dashboard.fetches.count == 1 })
+        try await until { dashboard.fetches.count == 1 }
         let second = Task { await store.refresh() }
-        #expect(await eventually(timeout: 5) { dashboard.fetches.count == 2 })
+        try await until { dashboard.fetches.count == 2 }
         dashboard.fetches[1].resume(returning: try answer(2))
-        await second.value
+        try await ended(second)
         dashboard.fetches[0].resume(returning: try answer(1))
-        await first.value
+        try await ended(first)
         #expect(store.state.answer?.running == 2)
     }
 
@@ -59,15 +74,15 @@ final class SlowDashboard: MenuSource {
         store.connect(dashboard)
         for n in 1...2 {
             let miss = Task { await store.refresh() }
-            #expect(await eventually(timeout: 5) { dashboard.fetches.count == n })
+            try await until { dashboard.fetches.count == n }
             dashboard.fetches[n - 1].resume(throwing: URLError(.timedOut))
-            await miss.value
+            try await ended(miss)
             #expect(store.state.missed == n)
         }
         let hit = Task { await store.refresh() }
-        #expect(await eventually(timeout: 5) { dashboard.fetches.count == 3 })
+        try await until { dashboard.fetches.count == 3 }
         dashboard.fetches[2].resume(returning: try answer(1))
-        await hit.value
+        try await ended(hit)
         #expect(store.state.missed == 0)
     }
 
@@ -75,14 +90,14 @@ final class SlowDashboard: MenuSource {
         let dashboard = SlowDashboard()
         store.connect(dashboard)
         let stop = Task { await store.run(.down, project: "sf-x") }
-        #expect(await eventually(timeout: 5) { dashboard.actions.count == 1 })
+        try await until { dashboard.actions.count == 1 }
         #expect(store.state.pending == ["sf-x": .down])
         #expect(await store.run(.up, project: "sf-x") == nil, "one at a time")
         dashboard.actions[0].resume(returning: .done("stopped"))
-        #expect(await eventually(timeout: 5) { dashboard.fetches.count == 1 })
+        try await until { dashboard.fetches.count == 1 }
         #expect(store.state.pending == ["sf-x": .down], "the row waits for the new state")
         dashboard.fetches[0].resume(returning: try answer(0))
-        #expect(await stop.value == .done("stopped"))
+        #expect(try await ended(stop) == .done("stopped"))
         #expect(store.state.pending.isEmpty)
     }
 
@@ -91,20 +106,20 @@ final class SlowDashboard: MenuSource {
         let old = SlowDashboard(), new = SlowDashboard()
         store.connect(old)
         let first = Task { await store.run(.down, project: "sf-x") }
-        #expect(await eventually(timeout: 5) { old.actions.count == 1 })
+        try await until { old.actions.count == 1 }
         old.actions[0].resume(returning: .failed("compose failed"))
-        #expect(await eventually(timeout: 5) { old.fetches.count == 1 })
+        try await until { old.fetches.count == 1 }
         store.connect(new)
         #expect(store.state.pending.isEmpty)
         let second = Task { await store.run(.up, project: "sf-x") }
-        #expect(await eventually(timeout: 5) { new.actions.count == 1 })
+        try await until { new.actions.count == 1 }
         old.fetches[0].resume(returning: try answer(5))
-        #expect(await first.value == nil)
+        #expect(try await ended(first) == nil)
         #expect(store.state.pending == ["sf-x": .up], "the action of the new dashboard still runs")
         #expect(store.state.answer == nil)
         new.actions[0].resume(returning: .done(""))
-        #expect(await eventually(timeout: 5) { new.fetches.count == 1 })
+        try await until { new.fetches.count == 1 }
         new.fetches[0].resume(returning: try answer(1))
-        #expect(await second.value == .done(""))
+        #expect(try await ended(second) == .done(""))
     }
 }
