@@ -110,7 +110,18 @@ case ${1:-} in
         TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures
         TestStatusReadFailures/cancel TestStatusReadFailures/suspend TestStatusReadFailures/changed_checkout
         TestStatusReadFailures/replaced_source TestStatusReadFailures/lost_reply TestStatusReadFailures/other_record
-        TestStatusReadFailures/extra_job TestStatusReadFailures/unclean_exit TestStatusReadFailures/replaced_copy' \
+        TestStatusReadFailures/extra_job TestStatusReadFailures/unclean_exit TestStatusReadFailures/replaced_copy
+        TestStatusDemand TestStatusDemandRequests TestStatusDemandAdmission TestStatusDemandBusy TestStatusDemandRefusals
+        TestStatusDemandPublication TestStatusDemandPublication/short TestStatusDemandPublication/failed TestStatusDemandPublication/late_error TestStatusDemandTakeover
+        TestStatusDemandFailures TestStatusDemandFailures/deadline TestStatusDemandFailures/cancel_boot TestStatusDemandFailures/lost_port
+        TestStatusDemandFailures/replaced_source TestStatusDemandFailures/changed_between_visits TestStatusDemandFailures/changed_during_boot
+        TestStatusDemandFailures/suspend TestStatusDemandFailures/other_record TestStatusDemandFailures/lost_reply
+        TestStatusDemandReserved TestStatusDemandReserved/disk TestStatusDemandReserved/journal TestStatusDemandCanceled TestStatusDemandCanceled/canceled
+        TestStatusDemandCanceled/expired TestStatusDemandCanceled/failed TestStatusDemandCanceled/written
+        TestStatusDemandReplyDeadline TestStatusDemandReplyDeadline/owner TestStatusDemandReplyDeadline/connection
+        TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed
+        TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot
+        TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM' \
         -race -tags enginevm ./internal/engine/apple
     fi
     exit 0

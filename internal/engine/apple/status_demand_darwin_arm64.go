@@ -1,0 +1,245 @@
+//go:build enginevm
+
+package apple
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+)
+
+const (
+	// statusDemandLimit covers the whole call: the checks, both waits and
+	// both boots.
+	statusDemandLimit = time.Minute
+	statusVisits      = 2
+
+	// Each limit applies to one connection. The port admits 64 at a time.
+	statusRequestLimit = 2 * time.Second
+	statusRequestSize  = 4096
+)
+
+var errStatusPublish = errors.New("build status URL not published")
+
+// ServeStatus verifies the record in entry once for each of two requests to
+// one private URL on the saved port. Every verification is a ReadStatus boot
+// on a new copy of the disk. No VM or copy exists between requests.
+//
+// The call checks everything that ReadStatus checks, takes the port, checks
+// the saved files again and then writes the URL and a newline to out in one
+// Write. The caller must trust out, because the URL is the only credential,
+// and its Write must not block. A short or failed write withdraws the URL.
+//
+// It returns nil only after two verified replies. The first failed check,
+// a cancellation or the one-minute limit ends the call and is never
+// retried. The journal stays locked until the port has closed, and nothing
+// under the preparation changes.
+func ServeStatus(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) error {
+	d := statusDemand{temp: "/private/tmp", limit: statusDemandLimit, power: macPower, reserve: reserveDemand}
+	return d.serve(ctx, root, base, bundle, kernel, entry, out)
+}
+
+// demandPort is a reservation that can also admit connections.
+type demandPort interface {
+	statusPort
+	Address() string
+	Activate(forward.Route, forward.Handler) error
+}
+
+func reserveDemand(service forward.Service, port int) (demandPort, error) {
+	return forward.Reserve(service, port)
+}
+
+type statusDemand struct {
+	temp    string
+	limit   time.Duration
+	power   func() (powerState, error)
+	reserve func(forward.Service, int) (demandPort, error)
+}
+
+// serve owns the source, the port and every boot. Connection handlers only
+// parse requests and hand over an admitted connection.
+func (d statusDemand) serve(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) (result error) {
+	ctx, cancel := context.WithTimeout(ctx, d.limit)
+	defer cancel()
+	source, err := openStatusSource(ctx, root, base, bundle, kernel, entry)
+	if err != nil {
+		return err
+	}
+	// This runs last, after the port has closed.
+	defer func() { result = errors.Join(result, source.close()) }()
+
+	service := forward.Service{Project: source.session.owner, Slot: 1}
+	port, err := d.reserve(service, source.prepared.manifest.Ports[0].Host)
+	if err != nil {
+		return err
+	}
+	// A listener failure frees the port, so it must interrupt the work.
+	work, interrupt := context.WithCancel(ctx)
+	waited := make(chan error, 1)
+	go func() {
+		err := port.Wait()
+		interrupt()
+		waited <- err
+	}()
+	// Close drains the handlers. They return as soon as it cancels them.
+	defer func() { result = errors.Join(result, port.Close(context.Background()), <-waited) }()
+
+	offer := &statusOffer{host: port.Address(), target: "/" + newTrialToken(), admitted: make(chan statusVisit, 1)}
+	if err := port.Activate(forward.Route{Service: service, Generation: 1}, offer.serve); err != nil {
+		return err
+	}
+	// The files may have changed while the port was taken.
+	if err := source.check(work); err != nil {
+		return err
+	}
+	line := "http://" + offer.host + offer.target + "\n"
+	if n, err := io.WriteString(out, line); err != nil || n != len(line) {
+		return errors.Join(errStatusPublish, err)
+	}
+
+	for left := statusVisits; left > 0; left-- {
+		select {
+		case <-work.Done():
+			return work.Err()
+		case visit := <-offer.admitted:
+			// Refuse a changed source before copying or booting it.
+			err := source.check(work)
+			if err == nil {
+				err = source.read(work, d.temp, d.power)
+			}
+			if err := offer.finish(work, visit, err, left > 1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// statusOffer admits one request at a time to one exact URL.
+type statusOffer struct {
+	host, target string
+	busy         atomic.Bool
+	admitted     chan statusVisit
+}
+
+// statusVisit is an admitted connection. The owner replies on it and then
+// closes done. The handler keeps it open until then.
+type statusVisit struct {
+	conn net.Conn
+	done chan struct{}
+}
+
+// serve never waits for anything but its own request, the owner and ctx.
+// It never reports why it refused a connection.
+func (o *statusOffer) serve(ctx context.Context, _ forward.Route, conn net.Conn) {
+	if err := conn.SetDeadline(time.Now().Add(statusRequestLimit)); err != nil {
+		return
+	}
+	in := bufio.NewReader(io.LimitReader(conn, statusRequestSize))
+	req, err := http.ReadRequest(in)
+	if err != nil {
+		return
+	}
+	// ReadRequest keeps a field name with spaces as it is, so the lookups in
+	// admit would miss it. It rejects every other invalid name itself.
+	for name := range req.Header {
+		if strings.Contains(name, " ") {
+			return
+		}
+	}
+	code := http.StatusNotFound
+	// Bytes after the header are a body without a length or another request.
+	if in.Buffered() == 0 {
+		code = o.admit(req)
+	}
+	if code != http.StatusOK {
+		_ = writeStatusReply(ctx, conn, code, "")
+		return
+	}
+	visit := statusVisit{conn: conn, done: make(chan struct{})}
+	// The owner took the previous visit before it cleared busy, so this
+	// buffered send has room.
+	o.admitted <- visit
+	select {
+	case <-visit.done:
+	case <-ctx.Done():
+	}
+}
+
+// admit claims the next boot for one exact GET. Every other request leaves
+// the offer unchanged.
+func (o *statusOffer) admit(req *http.Request) int {
+	if req.Method != http.MethodGet || req.Proto != "HTTP/1.1" || req.Host != o.host ||
+		req.RequestURI != o.target || req.Body != http.NoBody {
+		return http.StatusNotFound
+	}
+	// A browser can load a URL that nobody opened. Neither that nor a
+	// protocol change is a request for a boot.
+	for _, name := range []string{"Upgrade", "Expect", "Purpose", "Sec-Purpose", "X-Purpose", "X-Moz"} {
+		if len(req.Header.Values(name)) != 0 {
+			return http.StatusNotFound
+		}
+	}
+	if !o.busy.CompareAndSwap(false, true) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusOK
+}
+
+// finish answers one visit and releases its handler. The read is over and
+// its copy is gone, so the next request may enter before this client can
+// see the reply and send it. A canceled owner sends nothing and admits
+// nobody. If the cancellation comes during the reply, it still returns an
+// error, even when the client got the whole reply.
+func (o *statusOffer) finish(ctx context.Context, visit statusVisit, failure error, again bool) error {
+	defer close(visit.done)
+	// Removing the copy does not depend on ctx, so check it again here.
+	if err := ctx.Err(); err != nil {
+		return errors.Join(failure, err)
+	}
+	if failure != nil {
+		_ = writeStatusReply(ctx, visit.conn, http.StatusInternalServerError, "")
+		return failure
+	}
+	if again {
+		o.busy.Store(false)
+	}
+	return writeStatusReply(ctx, visit.conn, http.StatusOK, statusVerifiedLine)
+}
+
+// writeStatusReply sends only fixed text. It gives up at the limit of the
+// connection or the deadline of ctx, whichever is earlier. A cancellation
+// interrupts it, and it then returns the error of ctx.
+func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string) error {
+	limit := time.Now().Add(statusRequestLimit)
+	if end, ok := ctx.Deadline(); ok && end.Before(limit) {
+		limit = end
+	}
+	if err := conn.SetWriteDeadline(limit); err != nil {
+		return err
+	}
+	// Register this only now, so that the limit cannot replace the past
+	// deadline that ends the write.
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(interrupted)
+		_ = conn.SetWriteDeadline(time.Unix(1, 0))
+	})
+	_, err := fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		code, http.StatusText(code), len(body), body)
+	if !stop() {
+		// Leave the connection alone once this returns.
+		<-interrupted
+	}
+	return errors.Join(ctx.Err(), err)
+}
