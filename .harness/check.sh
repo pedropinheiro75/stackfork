@@ -89,9 +89,9 @@ case ${1:-} in
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
       GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./internal/engine/buildstatus/testdata/stdio
-      run_cases 'TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner' \
+      run_cases 'TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner TestRejectOwner/uid TestRejectOwner/gid TestSupervisorSession' \
         -race ./internal/engine/apple/testdata/status
-      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api' \
+      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore' \
         -race -tags enginevm ./internal/engine/apple
     fi
     exit 0

@@ -109,7 +109,8 @@ changes and `--live` for disposable proxy integration tests with Compose.
 Run `.harness/check_test.sh` to check the refusal paths in a temporary repo.
 Keep local reports and screenshots under `.harness-run/`.
 
-The engine checks run preflight and their own tagged tests. Run the
+The engine checks run preflight and their own tagged tests. The VM check
+also runs the untagged build status session tests on the host. Run the
 default offline suite separately. Missing or skipped cases fail the check.
 
 - Run `.harness/check.sh --engine-cli` on macOS or Linux with Docker and

@@ -5,6 +5,7 @@ package guest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -31,11 +32,61 @@ func statusPair(t *testing.T, op StatusOperation) (*Probe, *os.File, *os.File) {
 	return s, in, out
 }
 
+func TestStatusSuccess(t *testing.T) {
+	r, err := buildstatus.ParseRecord(statusRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []StatusOperation{StatusChallenge, StatusCreate, StatusRead, StatusSeries} {
+		p, in, out := statusPair(t, op)
+		count := 1
+		if op == StatusSeries {
+			count = RestoredReads
+		}
+		var requests strings.Builder
+		for i := range count {
+			token := fmt.Sprintf("%032x", i+1)
+			if op == StatusCreate {
+				token = statusRecord
+			}
+			requests.WriteString(token)
+			want := "status:" + token
+			if op != StatusChallenge {
+				frame, err := buildstatus.Reply(token, r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = string(frame)
+			}
+			if _, err := out.WriteString(want); err != nil {
+				t.Fatal(err)
+			}
+			if i == count-1 {
+				out.Close()
+			}
+			if got, err := p.Exchange(t.Context(), token); err != nil || string(got) != want {
+				t.Fatal("failed status exchange", op, i, err)
+			}
+		}
+		if _, err := p.Exchange(t.Context(), statusNonce); err != os.ErrClosed {
+			t.Fatal("reused status probe", op, err)
+		}
+		if got, err := io.ReadAll(in); err != nil || string(got) != requests.String() {
+			t.Fatal("unexpected status requests", op, err)
+		}
+	}
+}
+
 func TestStatusInputs(t *testing.T) {
 	p, _, _ := probePair(t)
 	r, err := buildstatus.ParseRecord(statusRecord)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, pair := range [][2]*os.File{{nil, p.response}, {p.request, nil}, {p.request, p.request}} {
+		if s, err := NewStatusProbe(pair[0], pair[1], StatusRead, r); err != os.ErrInvalid || s != nil {
+			t.Fatal("accepted invalid status pipes")
+		}
 	}
 	for _, op := range []StatusOperation{0, 255} {
 		if s, err := NewStatusProbe(p.request, p.response, op, r); err == nil || s != nil {

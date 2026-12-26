@@ -8,14 +8,15 @@ import (
 
 const (
 	apiBase    = "/fixture-api"
+	statusBase = "/fixture-status"
 	lower      = "/fixture-base"
 	jobs       = "/fixture-jobs"
 	mountFlags = syscall.MS_NOSUID | syscall.MS_NODEV
 )
 
-// Create separate immutable bases. Only the API job receives the
-// verified program. No archive path, mode or host mount enters a base.
-func prepareBase(sample []byte, app Application) error {
+// Create a separate immutable base for the selected program. No archive
+// path, mode or host mount enters a base.
+func prepareBase(sample []byte, app Application, status StatusImage) error {
 	if err := syscall.Mount("", "/", "", syscall.MS_PRIVATE|syscall.MS_REC, ""); err != nil {
 		return err
 	}
@@ -34,6 +35,14 @@ func prepareBase(sample []byte, app Application) error {
 		return os.Chmod(lower+"/sample", 0666)
 	}); err != nil {
 		return err
+	}
+	if status.program != nil {
+		return base(statusBase, init, func() error {
+			if err := os.WriteFile(statusBase+"/status", status.program, 0555); err != nil {
+				return err
+			}
+			return os.WriteFile(statusBase+"/label", []byte("status"), 0444)
+		})
 	}
 	if app.program == nil {
 		return nil
@@ -72,7 +81,7 @@ type jobRoot struct {
 
 func (r *jobRoot) path() string { return r.dir + "/root" }
 
-func (r *jobRoot) mount(api, data bool) error {
+func (r *jobRoot) mount(program, status, data bool) error {
 	dir, err := os.MkdirTemp(jobs, "job-")
 	if err != nil {
 		return err
@@ -87,7 +96,7 @@ func (r *jobRoot) mount(api, data bool) error {
 			return err
 		}
 	}
-	// Prepare the mount point before making the API overlay read-only.
+	// Prepare the mount point before making the program overlay read-only.
 	// The immutable base is shared with diskless jobs, so keep it untouched.
 	if data {
 		if err := os.Mkdir(dir+"/upper/data", 0755); err != nil {
@@ -95,8 +104,11 @@ func (r *jobRoot) mount(api, data bool) error {
 		}
 	}
 	source, flags := lower, uintptr(mountFlags)
-	if api {
+	if program {
 		source, flags = apiBase, flags|syscall.MS_RDONLY
+		if status {
+			source = statusBase
+		}
 	}
 	opts := "lowerdir=" + source + ",upperdir=" + dir + "/upper,workdir=" + dir + "/work"
 	if err := syscall.Mount("overlay", r.path(), "overlay", flags, opts); err != nil {

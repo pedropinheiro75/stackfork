@@ -36,9 +36,8 @@ directory behind. This delivery method is suitable for disposable tests only.
 ## Verify the build status image
 
 The build status program has its own executable and image digests.
-The verifier checks both and discards the staged files. The supervisor
-still launches only the original API fixture. The CLI has no build
-status command.
+The loader checks both and discards the staged files. A separate supervisor
+boots this program only in the VM test. The CLI has no build status command.
 
 On Apple silicon with Go 1.26.10, run these checks from the repository
 root. They need no kernel, disk image or Docker daemon.
@@ -55,8 +54,19 @@ direction. Neither command boots the new program.
 
 The full `.harness/check.sh --engine-vm` suite requires the session
 and image checks. It also cross-compiles the Linux arm64 standard
-input and output fixture without running it. The VM boots still use
-the original API.
+input and output fixture without running it.
+
+`TestGuestBuildStatus` boots the pinned program in three disposable VMs.
+The first job stores a synthetic build result on a fresh ext4 disk and
+reads it back. After shutdown the host copies the disk. The second job
+reads the original. The third reads a restored copy 32 times. Each boot
+has one job, a read-only root and a private data mount. Guest init checks
+each reply before accepting the host control connection. The host checks
+the job count and guest memory and requests shutdown. It gets no build
+result through that connection.
+
+This covers clean shutdown and restart. It does not cover a crash during
+a write, a project build or automatic wake of this workload.
 
 ## Live Docker handoff
 

@@ -1,7 +1,7 @@
 # One recorded build result
 
 This package defines the record and reply for an experimental guest
-application. It has no launcher or CLI command. The caller supplies the
+application. Only the VM test launches it. The caller supplies the
 revision, build number and result. The service does not run a build or
 verify the revision.
 
@@ -89,14 +89,16 @@ The VM and CLI do not launch this fixture.
 
 ## Supervisor checks
 
-The supervisor side of the pipe protocol runs in local tests. Give
+The supervisor checks the protocol in local tests and in the VM. Give
 `guest.NewStatusProbe` a separate pair of pipe ends for each operation.
 Choose the operation before sending any bytes. For readiness, send a
 fresh 32-character lowercase hex challenge and expect `status:` followed
 by that same challenge. For create and both read operations, supply the
 expected build record from a trusted source. The probe checks the whole
 reply against that record and the request. It refuses to send a different
-record on the create pipe.
+record on the create pipe. Wait for the create reply before sending
+the first read. On later boots the supervisor closes the write slot
+before launch.
 
 Each exchange has a one-second deadline. A single exchange and the
 last read in a series require EOF after the reply. An error closes the

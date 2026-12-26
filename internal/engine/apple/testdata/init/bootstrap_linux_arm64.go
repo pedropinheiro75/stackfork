@@ -29,10 +29,11 @@ func bootstrap(mode string) {
 		// Simulate a descriptor opened without O_CLOEXEC by the bootstrap.
 		check(syscall.Dup3(3, probeFD, 0))
 	}
-	// The API job alone receives three request and response pairs.
+	// Only the pinned jobs receive three request and response pairs.
 	firstUnused := uintptr(4)
 	api := mode == "api" || mode == "api:peer" || mode == "api:create" || mode == "api:partial" || mode == "api:resume" || mode == "api:restore"
-	if api {
+	status := mode == "status:create" || mode == "status:resume" || mode == "status:restore"
+	if api || status {
 		assertProbePipes()
 		firstUnused = 10
 	}
@@ -44,6 +45,10 @@ func bootstrap(mode string) {
 		panic(errno)
 	}
 	restrictFixture()
+	if status {
+		check(syscall.Exec("/status", []string{"/status", mode}, []string{"GOMAXPROCS=1"}))
+		panic("status exec returned")
+	}
 	if api {
 		args := []string{"/api"}
 		if mode != "api" {

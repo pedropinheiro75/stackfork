@@ -1,6 +1,9 @@
 package guest
 
-import "os"
+import (
+	"os"
+	"syscall"
+)
 
 type probeEnds [3]struct {
 	input, output *os.File
@@ -46,6 +49,15 @@ func (s *Supervisor) StartPartialProbe(budget Budget, ready *os.File) (*Child, *
 	return s.startProbe(budget, ready, "api:partial", VolumeA)
 }
 
+// StartStatusProbe uses the operation and build selected at admission.
+// On a read boot the first pair is closed before the job starts.
+func (s *Supervisor) StartStatusProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
+	if s.statusMode == "" || s.sequence != 0 {
+		return nil, nil, syscall.EINVAL
+	}
+	return s.startProbe(budget, ready, s.statusMode, VolumeA)
+}
+
 func (s *Supervisor) startProbe(budget Budget, ready *os.File, mode string, volume Volume) (*Child, *[3]*Probe, error) {
 	var ends probeEnds
 	var probes [3]*Probe
@@ -75,7 +87,24 @@ func (s *Supervisor) startProbe(budget Budget, ready *os.File, mode string, volu
 			return nil, nil, err
 		}
 		ends[i].output = output
-		probes[i] = &Probe{request: send, response: receive}
+		if s.statusMode == "" {
+			probes[i] = &Probe{request: send, response: receive}
+			continue
+		}
+		op := [...]StatusOperation{StatusCreate, StatusRead, StatusChallenge}[i]
+		if i == 1 && mode == "status:restore" {
+			op = StatusSeries
+		}
+		probes[i], err = NewStatusProbe(send, receive, op, s.expected)
+		if err != nil {
+			send.Close()
+			receive.Close()
+			return nil, nil, err
+		}
+		if i == 0 && mode != "status:create" {
+			probes[i].used.Store(true)
+			probes[i].close()
+		}
 	}
 	probes[1].previous = mode == "api:resume" || mode == "api:restore"
 	if mode == "api:peer" {

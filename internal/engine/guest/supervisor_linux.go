@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/buildstatus"
 )
 
 const root = "/sys/fs/cgroup"
@@ -18,12 +20,14 @@ const root = "/sys/fs/cgroup"
 // Supervisor is owned by PID 1's event loop. It must be the only process
 // launcher and the only caller of wait in the guest.
 type Supervisor struct {
-	free     Budget
-	sequence uint64
-	children map[int]*Child
-	changed  chan os.Signal
-	stopping bool
-	pending  *Child
+	statusMode string
+	expected   buildstatus.Record
+	free       Budget
+	sequence   uint64
+	children   map[int]*Child
+	changed    chan os.Signal
+	stopping   bool
+	pending    *Child
 }
 
 type Child struct {
@@ -40,6 +44,26 @@ type Child struct {
 // New assumes a fresh cgroup v2 mount in the two-core, 512 MiB guest.
 // The trusted caller supplies a verified, non-executable sample file.
 func New(sample []byte, app Application) (*Supervisor, error) {
+	return newSupervisor(sample, app, StatusImage{})
+}
+
+// NewStatusSupervisor admits only the selected status operation in this boot.
+func NewStatusSupervisor(sample []byte, image StatusImage, mode string, expected buildstatus.Record) (*Supervisor, error) {
+	if len(image.program) == 0 || (mode != "status:create" && mode != "status:resume" && mode != "status:restore") {
+		return nil, syscall.EINVAL
+	}
+	if _, err := expected.Encode(); err != nil {
+		return nil, err
+	}
+	s, err := newSupervisor(sample, Application{}, image)
+	if err != nil {
+		return nil, err
+	}
+	s.statusMode, s.expected = mode, expected
+	return s, nil
+}
+
+func newSupervisor(sample []byte, app Application, image StatusImage) (*Supervisor, error) {
 	if len(sample) == 0 || len(sample) > 4096 {
 		return nil, errors.New("invalid guest sample size")
 	}
@@ -54,7 +78,7 @@ func New(sample []byte, app Application) (*Supervisor, error) {
 	if err := os.WriteFile(root+"/cgroup.subtree_control", []byte("+cpu +memory +pids"), 0); err != nil {
 		return nil, err
 	}
-	if err := prepareBase(sample, app); err != nil {
+	if err := prepareBase(sample, app, image); err != nil {
 		return nil, err
 	}
 	s := &Supervisor{
@@ -78,7 +102,13 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Vo
 func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (*Child, error) {
 	// The fixture splits disk phases at the first colon. Never let a
 	// suffixed mode select the API job without its dedicated pipes.
-	if ends != nil {
+	if s.statusMode != "" {
+		if mode != s.statusMode || ends == nil || volume != VolumeA || secret != nil {
+			return nil, syscall.EINVAL
+		}
+	} else if mode == "status" || strings.HasPrefix(mode, "status:") {
+		return nil, syscall.EINVAL
+	} else if ends != nil {
 		diskless := (mode == "api" || mode == "api:peer") && volume == NoVolume
 		checkout := (mode == "api:create" || mode == "api:partial" || mode == "api:resume" || mode == "api:restore") && volume == VolumeA
 		paired := (mode == "api:create" || mode == "api:resume") && volume == VolumeB
@@ -155,7 +185,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 		return 0, err
 	}
 	defer null.Close()
-	if err := c.fs.mount(ends != nil, volume != NoVolume); err != nil {
+	if err := c.fs.mount(ends != nil, s.statusMode != "", volume != NoVolume); err != nil {
 		return 0, err
 	}
 	if volume != NoVolume {

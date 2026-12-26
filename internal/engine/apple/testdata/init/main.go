@@ -94,6 +94,11 @@ func main() {
 		check(os.MkdirAll(m.dir, 0755))
 		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
 	}
+	switch string(phase) {
+	case "status:create", "status:resume", "status:restore":
+		exerciseStatus(string(phase), control.Key(key))
+		return
+	}
 	var app *service
 	var launch probe.Launch
 	var relayKey [32]byte
