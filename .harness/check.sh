@@ -94,7 +94,13 @@ case ${1:-} in
       run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore
         TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded
         TestStatusRelay/series TestStatusRelay/owner TestStatusRelay/generation TestStatusRelay/cancel_create
-        TestStatusBundle TestStatusBundle/init TestStatusBundle/launcher TestStatusBundle/status TestStatusBundle/blank' \
+        TestStatusBundle TestStatusBundle/init TestStatusBundle/launcher TestStatusBundle/status TestStatusBundle/blank
+        TestStatusCreateRefusals TestStatusCreateIdentity TestStatusCreateOnce TestStatusCreateUnfinished
+        TestStatusCreateUnfinished/cancel TestStatusCreateUnfinished/suspend TestStatusCreateUnfinished/changed
+        TestStatusCreateUnfinished/lost_reply TestStatusCreateUnfinished/other_record TestStatusCreateUnfinished/extra_job
+        TestStatusCreateUnfinished/unclean_exit TestStatusCreateUnfinished/unwritten_disk TestStatusCreateUnfinished/replaced_disk
+        TestStatusCreateHelper TestStatusCreateHelper/refusals TestStatusCreateHelper/interrupted
+        TestStatusCreateHelper/passed TestStatusCreateHelper/failed' \
         -race -tags enginevm ./internal/engine/apple
     fi
     exit 0
