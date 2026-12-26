@@ -341,8 +341,10 @@ func checkCLIInventory(t *testing.T, v *launchInventory, gateway *gatewayView, r
 		t.Fatal("wrong project or API in CLI inventory")
 	}
 	if retired {
-		if inv.Docker.Reachable || inv.Docker.Error == "" || item.State == inventory.StateRunning || item.Services[0].State == inventory.StateRunning {
-			t.Fatal("retired API still available")
+		// Only the supervisor can confirm a stop after the launch retires.
+		if !inv.Docker.Silent() || inv.Docker.Error == "" || item.WakeURL != "" ||
+			item.State != inventory.StateUnknown || item.Services[0].State != inventory.StateUnknown {
+			t.Fatal("expected unknown state while the API refuses inventory", item.State, item.Services[0].State)
 		}
 	} else if !inv.Docker.Reachable || item.State != inventory.StateRunning || item.Services[0].State != inventory.StateRunning {
 		t.Fatal("missing live API in CLI inventory")
@@ -350,7 +352,8 @@ func checkCLIInventory(t *testing.T, v *launchInventory, gateway *gatewayView, r
 	got, err := run("open", "--print")
 	check("open")
 	if retired {
-		if err == nil || strings.Contains(got, "http://") || !strings.Contains(got, "not running") {
+		if err == nil || !strings.Contains(got, "instance state is unknown: Docker does not answer") ||
+			strings.Contains(got, "://") || strings.Contains(got, "stackfork up") {
 			t.Fatal("open did not reject retired service", err, got)
 		}
 	} else if err != nil || strings.TrimSuffix(got, "/") != want {
