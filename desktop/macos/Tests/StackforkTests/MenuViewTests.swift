@@ -147,6 +147,7 @@ import Testing
         panel.place(under: NSRect(x: -4000, y: -4000, width: 24, height: 24), in: NSRect(x: -8000, y: -9000, width: 5000, height: 5000))
         panel.orderFrontRegardless()
         defer { panel.orderOut(nil) }
+        #expect(panel.contentView?.acceptsFirstMouse(for: nil) == true, "a click that gives the panel the keyboard back also counts")
         try press(125, on: panel) // the row under the keyboard shows its buttons
         let app = try #require(URL(string: "http://acme-web.localhost:8088/"))
         let places: [(CGFloat, CGFloat, MenuCommand)] = [
