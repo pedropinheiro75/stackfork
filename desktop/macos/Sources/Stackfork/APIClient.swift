@@ -17,15 +17,11 @@ struct DashboardEndpoint: Equatable, Sendable {
     }
 }
 
-struct InstancesResponse: Decodable, Equatable, Sendable {
-    struct Docker: Decodable, Equatable, Sendable {
-        let reachable: Bool
-        let deferred: Bool?
-        let error: String?
-    }
-
+/// The branches as the page draws them. The dashboard chose the order, the
+/// words, the fold and the colours: the panel shows them and decides nothing.
+struct EnvironmentsResponse: Decodable, Equatable, Sendable {
     /// The dashboard's decision about a branch: its state, the reason and what
-    /// can be done now. The menu shows it and decides nothing.
+    /// can be done now.
     struct View: Decodable, Equatable, Sendable {
         struct Action: Decodable, Equatable, Sendable {
             let id: String
@@ -33,47 +29,48 @@ struct InstancesResponse: Decodable, Equatable, Sendable {
             let url: String?
         }
 
+        let state: String
+        let tone: String
         let glyph: String
         let label: String
         let reason: String?
         let problem: String?
-        let live: Bool?
         let blocked: String?
         let actions: [Action]?
     }
 
-    struct Instance: Decodable, Equatable, Sendable {
+    struct Branch: Decodable, Equatable, Sendable {
         let project: String
-        let root: String?
-        let branch: String?
-        let app: String?
-        let relRoot: String?
-        let isMain: Bool?
-        let legacy: Bool?
-        let view: View?
-        let used: String?
-
-        enum CodingKeys: String, CodingKey {
-            case project, root, branch, app, legacy, view, used
-            case relRoot = "rel_root", isMain = "is_main"
-        }
+        let branch: String
+        /// The colour, 1 to 4. The trunk has none.
+        let lane: Int?
+        /// `on`, `sleep` or `off`.
+        let node: String
+        let view: View
+        /// The ids of the actions that a row shows, in its order.
+        let buttons: [String]?
     }
 
-    let docker: Docker
-    let instances: [Instance]
-
-    init(docker: Docker, instances: [Instance]) {
-        self.docker = docker
-        self.instances = instances
+    struct Repo: Decodable, Equatable, Sendable {
+        let name: String
+        let path: String
+        let summary: String
+        let branches: [Branch]
+        /// Stopped branches that share one line.
+        let folded: [Branch]?
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        docker = try container.decode(Docker.self, forKey: .docker)
-        instances = try container.decodeIfPresent([Instance].self, forKey: .instances) ?? []
-    }
+    let running: Int
+    let total: Int
+    /// `running`, `idle` (nothing asks it, so that it can sleep) or `silent`.
+    let docker: String
+    /// Missing while the proxy is stopped.
+    let proxyPort: Int?
+    let repos: [Repo]
 
-    enum CodingKeys: String, CodingKey { case docker, instances }
+    enum CodingKeys: String, CodingKey {
+        case running, total, docker, repos, proxyPort = "proxy_port"
+    }
 }
 
 enum InstanceAction: String, Sendable {
@@ -114,13 +111,13 @@ final class APIClient: Sendable {
         URL(string: path, relativeTo: endpoint.baseURL)!.absoluteURL
     }
 
-    func fetchInstances() async throws -> InstancesResponse {
-        var request = URLRequest(url: url("/api/instances"))
+    func fetchEnvironments() async throws -> EnvironmentsResponse {
+        var request = URLRequest(url: url("/api/environments"))
         request.httpMethod = "GET"
         request.timeoutInterval = 10
         let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try JSONDecoder().decode(InstancesResponse.self, from: data)
+        return try JSONDecoder().decode(EnvironmentsResponse.self, from: data)
     }
 
     func perform(_ action: InstanceAction, project: String) async -> ActionOutcome {

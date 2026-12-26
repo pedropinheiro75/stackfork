@@ -33,133 +33,173 @@ enum LoginItem {
     static func openSettings() { SMAppService.openSystemSettingsLoginItems() }
 }
 
-/// Draws a `MenuModel` as an `NSMenu`. It is rebuilt when the menu opens and
-/// again when a response arrives while it is open.
+/// The icon in the menu bar. A press on it opens the panel.
 @MainActor
-final class StatusMenu: NSObject, NSMenuDelegate {
+final class StatusMenu: NSObject, NSWindowDelegate {
     struct Handlers {
-        var model: () -> MenuModel
-        var loginState: () -> LoginItemState
         var opened: () -> Void
         var closed: () -> Void
-        /// The shortcut's label, or nil when it could not be registered.
-        var shortcut: () -> String?
-        var openDashboard: () -> Void
-        var run: (InstanceAction, String) -> Void
-        var visit: (URL) -> Void
-        var toggleLogin: () -> Void
-        var approveLogin: () -> Void
-        var restart: () -> Void
-        var showLog: () -> Void
-        var quit: () -> Void
+        var perform: (MenuCommand) -> Void
+        var loginState: () -> LoginItemState
     }
 
-    let statusItem: NSStatusItem
-    let menu = NSMenu()
-    private let handlers: Handlers
+    var model: MenuModel { didSet { show() } }
     private(set) var isOpen = false
 
-    private final class Box: NSObject {
-        let run: () -> Void
-        init(_ run: @escaping () -> Void) { self.run = run }
-    }
+    private let handlers: Handlers
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let dot = Dot(frame: .zero)
+    private lazy var panel = MenuPanel(model: model) { [weak self] in self?.act($0) }
+    private var clicks: Any?
 
-    init(handlers: Handlers) {
+    init(model: MenuModel, handlers: Handlers) {
+        self.model = model
         self.handlers = handlers
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
-        let image = NSImage(systemSymbolName: "square.stack.3d.up", accessibilityDescription: "Stackfork")
-        image?.isTemplate = true // follows the menu bar's light and dark appearance
-        statusItem.button?.image = image
-        menu.delegate = self
-        menu.autoenablesItems = false
-        statusItem.menu = menu
-    }
-
-    func rebuildIfOpen() { if isOpen { rebuild() } }
-
-    func menuNeedsUpdate(_ menu: NSMenu) { rebuild() }
-    func menuWillOpen(_ menu: NSMenu) { isOpen = true; handlers.opened() }
-    func menuDidClose(_ menu: NSMenu) { isOpen = false; handlers.closed() }
-
-    @objc private func fire(_ sender: NSMenuItem) { (sender.representedObject as? Box)?.run() }
-
-    private func item(_ title: String, enabled: Bool = true, state: NSControl.StateValue = .off,
-                      key: String = "", action: (() -> Void)? = nil) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action == nil ? nil : #selector(fire(_:)), keyEquivalent: key)
-        item.target = self
-        item.isEnabled = enabled && action != nil
-        item.state = state
-        if let action { item.representedObject = Box(action) }
-        return item
-    }
-
-    private func rebuild() {
-        let model = handlers.model()
-        menu.removeAllItems()
-        menu.addItem(item(model.statusText))
-        let shortcut = handlers.shortcut()
-        let open = item("Open Dashboard", key: shortcut == nil ? "" : "s", action: handlers.openDashboard)
-        open.keyEquivalentModifierMask = [.control, .option, .command]
-        menu.addItem(open)
-        if let shortcut { menu.addItem(item("Shortcut: \(shortcut)")) }
-        menu.addItem(.separator())
-
-        if model.dockerSilent {
-            menu.addItem(item(MenuModel.dockerSilentText))
-            menu.addItem(.separator())
-        }
-        switch model.list {
-        case .none:
-            break
-        case .groups(let groups, let more):
-            for group in groups {
-                let header = item(group.app)
-                header.attributedTitle = NSAttributedString(string: group.app, attributes: [.font: NSFont.boldSystemFont(ofSize: 13)])
-                menu.addItem(header)
-                for row in group.rows { menu.addItem(rowItem(row)) }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(changedSpace), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        guard let button = statusItem.button else { return }
+        button.image = StackGlyph.image()
+        button.target = self
+        button.action = #selector(toggle)
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(dot)
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 6), dot.heightAnchor.constraint(equalToConstant: 6),
+            dot.centerXAnchor.constraint(equalTo: button.centerXAnchor, constant: 8), dot.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: -7),
+        ])
+        // The press opens the panel, like a menu. The button does not get it: at
+        // the release it would take its highlight back. Its own action is for
+        // VoiceOver, and for a system that does not send the press here.
+        _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            let isTaken = MainActor.assumeIsolated {
+                guard let self, let window = self.statusItem.button?.window, event.window === window, !event.modifierFlags.contains(.command) else { return false }
+                self.toggle()
+                return true
             }
-            if more > 0 { menu.addItem(item("\(more) more in the dashboard…", action: handlers.openDashboard)) }
-            if !groups.isEmpty || more > 0 { menu.addItem(.separator()) }
+            return isTaken ? nil : event
         }
+        show()
+    }
 
+    private func show() {
+        dot.isHidden = !model.needsYou
+        statusItem.button?.setAccessibilityLabel(model.needsYou ? "Stackfork, \(model.notice?.title ?? "")" : "Stackfork")
+        if isOpen { panel.model = model }
+    }
+
+    // MARK: Open and close
+
+    @objc private func toggle() { isOpen ? close() : open() }
+
+    private func open() {
+        isOpen = true
+        handlers.opened()
+        panel.model = model
+        panel.delegate = self
+        panel.place(under: icon, in: (statusItem.button?.window?.screen ?? NSScreen.main)?.visibleFrame ?? .zero)
+        panel.makeKeyAndOrderFront(nil)
+        statusItem.button?.highlight(true)
+        clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.leave() }
+        }
+    }
+
+    private func close() {
+        guard isOpen else { return }
+        isOpen = false
+        if let clicks { NSEvent.removeMonitor(clicks) }
+        clicks = nil
+        panel.orderOut(nil)
+        statusItem.button?.highlight(false)
+        handlers.closed()
+    }
+
+    /// The person went elsewhere. A press on the icon is not elsewhere: it closes
+    /// the panel by itself, and after this it would open it again.
+    private func leave() {
+        if NSEvent.pressedMouseButtons != 0, icon.contains(NSEvent.mouseLocation) { return }
+        close()
+    }
+
+    func windowDidResignKey(_ notification: Notification) { leave() }
+
+    @objc private func changedSpace() { close() }
+
+    /// Where the icon is on the screen. The pointer that pressed it is there too.
+    private var icon: NSRect {
+        guard let button = statusItem.button, let window = button.window else { return NSRect(origin: NSEvent.mouseLocation, size: .zero) }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    // MARK: Commands
+
+    private func act(_ command: MenuCommand) {
+        switch command {
+        case .settings: showSettings()
+        case .more(let project): showActions(of: project)
+        case .close: close()
+        case .run, .fold, .restartDashboard, .toggleLogin: handlers.perform(command) // the panel shows what happens
+        default:
+            close()
+            handlers.perform(command)
+        }
+    }
+
+    /// The settings and the actions without a button are in menus of the system.
+    private func showSettings() {
+        let menu = CommandMenu { [weak self] in self?.act($0) }
         switch handlers.loginState() {
-        case .on:
-            menu.addItem(item("Open at Login", state: .on, action: handlers.toggleLogin))
-        case .off:
-            menu.addItem(item("Open at Login", action: handlers.toggleLogin))
+        case .on: menu.add("Open at Login", .toggleLogin, isOn: true)
+        case .off: menu.add("Open at Login", .toggleLogin)
         case .requiresApproval:
-            menu.addItem(item("Open at Login", state: .on, action: handlers.toggleLogin))
-            menu.addItem(item("Approve in System Settings…", action: handlers.approveLogin))
-        case .wrongLocation:
-            menu.addItem(item("Move Stackfork to Applications to open it at login", enabled: false))
+            menu.add("Open at Login", .toggleLogin, isOn: true)
+            menu.add("Approve in System Settings…", .approveLogin)
+        case .wrongLocation: menu.add("Move Stackfork to Applications to open it at login", nil)
         }
-        if model.showRestart { menu.addItem(item("Restart Dashboard", action: handlers.restart)) }
-        if model.showLog { menu.addItem(item("Show Dashboard Log…", action: handlers.showLog)) }
-        menu.addItem(item("Quit Stackfork", key: "q", action: handlers.quit))
+        menu.addItem(.separator())
+        menu.add("Show Dashboard Log…", .showLog)
+        panel.popUp(menu, under: .settings)
     }
 
-    private func rowItem(_ row: MenuModel.Row) -> NSMenuItem {
-        let parent = item(row.title)
-        parent.isEnabled = true
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-        for note in row.notes { submenu.addItem(item(note)) }
-        if !row.notes.isEmpty { submenu.addItem(.separator()) }
-        for action in row.actions {
-            let entry: NSMenuItem
-            switch action {
-            case .run(let what, let label):
-                entry = item(label, enabled: row.isEnabled(action)) { [handlers] in handlers.run(what, row.project) }
-            case .wake(let url, let label), .visit(let url, let label):
-                entry = item(label, enabled: row.isEnabled(action)) { [handlers] in handlers.visit(url) }
-            case .openDashboard:
-                entry = item("Open Dashboard", action: handlers.openDashboard)
-            }
-            if !row.isEnabled(action) { entry.toolTip = row.blocked }
-            submenu.addItem(entry)
-        }
-        parent.submenu = submenu
-        return parent
+    private func showActions(of project: String) {
+        let menu = CommandMenu { [weak self] in self?.act($0) }
+        for action in model.actions(of: project) { menu.add(action.title, action.enabled ? action.command : nil) }
+        menu.addItem(.separator())
+        menu.add("Show in the dashboard", .show(project: project))
+        panel.popUp(menu, under: .more(project: project))
+    }
+}
+
+/// A menu of the system whose items are commands. An item without one is dimmed.
+final class CommandMenu: NSMenu {
+    private let act: (MenuCommand) -> Void
+
+    init(act: @escaping (MenuCommand) -> Void) {
+        self.act = act
+        super.init(title: "")
+        autoenablesItems = false
+    }
+
+    required init(coder: NSCoder) { fatalError("made in code") }
+
+    func add(_ title: String, _ command: MenuCommand?, isOn: Bool = false) {
+        let item = NSMenuItem(title: title, action: #selector(choose), keyEquivalent: "")
+        item.target = self
+        item.representedObject = command
+        item.isEnabled = command != nil
+        item.state = isOn ? .on : .off
+        addItem(item)
+    }
+
+    @objc private func choose(_ item: NSMenuItem) {
+        if let command = item.representedObject as? MenuCommand { act(command) }
+    }
+}
+
+/// The mark on the icon that says that the dashboard gave up.
+private final class Dot: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        Swatch.dotAttention.nsColor.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
     }
 }

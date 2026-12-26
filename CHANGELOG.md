@@ -21,6 +21,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Reset** and **Retry** in the list now work for a worktree outside `.worktrees`, and two repositories with the same folder name no longer mix. `list --json` and `/api/instances` have the path of the repository in `repo`.
 
+- The macOS menu has the same tree as the dashboard, in both themes, in place of a list with submenus. A branch shows its buttons under the pointer, and a click opens the dashboard at that branch. The arrow keys, Return and Escape work. An amber dot on the icon says that the dashboard cannot run.
+
 - Two branches of a repository now have different colours on every page. `list --json` and `/api/instances` have the number of the colour in `lane`. Before, all branches of a repository had one colour.
 
 - One rule on the server now decides the state of a branch, the reason and its actions. The dashboard, the macOS menu, `list` and `list --json` (`view`) all show that decision.

@@ -1,0 +1,320 @@
+{
+ "running": 3,
+ "total": 11,
+ "docker": "running",
+ "proxy_port": 8088,
+ "repos": [
+  {
+   "name": "acme-web",
+   "path": "/src/acme-web",
+   "summary": "2 of 5 running",
+   "branches": [
+    {
+     "project": "sf-acme-web-main",
+     "branch": "main",
+     "node": "on",
+     "view": {
+      "state": "running",
+      "tone": "ok",
+      "glyph": "●",
+      "label": "Running",
+      "live": true,
+      "actions": [
+       {
+        "id": "open",
+        "label": "Open App",
+        "url": "http://acme-web.localhost:8088/"
+       },
+       {
+        "id": "down",
+        "label": "Stop"
+       },
+       {
+        "id": "restart",
+        "label": "Restart"
+       }
+      ]
+     },
+     "buttons": [
+      "open",
+      "restart",
+      "down"
+     ]
+    },
+    {
+     "project": "sf-acme-web-feature-checkout-with-a-very-long-branch-name",
+     "branch": "feature/checkout-with-a-very-long-branch-name",
+     "lane": 1,
+     "node": "on",
+     "view": {
+      "state": "partial",
+      "tone": "attention",
+      "glyph": "◐",
+      "label": "Partial",
+      "reason": "db is down",
+      "live": true,
+      "actions": [
+       {
+        "id": "up",
+        "label": "Start"
+       },
+       {
+        "id": "down",
+        "label": "Stop"
+       },
+       {
+        "id": "restart",
+        "label": "Restart"
+       }
+      ]
+     },
+     "buttons": [
+      "up",
+      "down"
+     ]
+    },
+    {
+     "project": "sf-acme-web-fix-login",
+     "branch": "fix/login",
+     "lane": 2,
+     "node": "on",
+     "view": {
+      "state": "running",
+      "tone": "ok",
+      "glyph": "●",
+      "label": "Running",
+      "problem": "Seed failed",
+      "live": true,
+      "actions": [
+       {
+        "id": "open",
+        "label": "Open App",
+        "url": "http://acme-web.localhost:8088/"
+       },
+       {
+        "id": "down",
+        "label": "Stop"
+       },
+       {
+        "id": "restart",
+        "label": "Restart"
+       }
+      ]
+     },
+     "buttons": [
+      "open",
+      "restart",
+      "down"
+     ]
+    },
+    {
+     "project": "sf-acme-web-fix-upload",
+     "branch": "fix/upload",
+     "lane": 3,
+     "node": "on",
+     "view": {
+      "state": "starting",
+      "tone": "busy",
+      "glyph": "◔",
+      "label": "Starting…",
+      "reason": "step 3 of 5",
+      "detail": "step 3 of 5: migrate",
+      "live": true,
+      "actions": [
+       {
+        "id": "run",
+        "label": "View run",
+        "run": 7
+       }
+      ]
+     },
+     "buttons": [
+      "run"
+     ]
+    },
+    {
+     "project": "sf-acme-web-spike-search",
+     "branch": "spike/search",
+     "lane": 4,
+     "node": "sleep",
+     "view": {
+      "state": "sleeping",
+      "tone": "off",
+      "glyph": "○",
+      "label": "Sleeping",
+      "actions": [
+       {
+        "id": "wake",
+        "label": "Wake",
+        "url": "http://acme-web-spike-search.localhost:8088/"
+       },
+       {
+        "id": "up",
+        "label": "Start manually"
+       },
+       {
+        "id": "down",
+        "label": "Stop and disable wake"
+       }
+      ]
+     },
+     "buttons": [
+      "wake"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "acme-api",
+   "path": "/src/acme-api",
+   "summary": "1 of 5 running",
+   "branches": [
+    {
+     "project": "sf-acme-api-main",
+     "branch": "main",
+     "node": "on",
+     "view": {
+      "state": "running",
+      "tone": "ok",
+      "glyph": "●",
+      "label": "Running",
+      "live": true,
+      "actions": [
+       {
+        "id": "open",
+        "label": "Open App",
+        "url": "http://acme-api.localhost:8088/"
+       },
+       {
+        "id": "down",
+        "label": "Stop"
+       },
+       {
+        "id": "restart",
+        "label": "Restart"
+       }
+      ]
+     },
+     "buttons": [
+      "open",
+      "restart",
+      "down"
+     ]
+    }
+   ],
+   "folded": [
+    {
+     "project": "sf-acme-api-chore-upgrade-1",
+     "branch": "chore/upgrade-1",
+     "lane": 1,
+     "node": "off",
+     "view": {
+      "state": "stopped",
+      "tone": "off",
+      "glyph": "○",
+      "label": "Stopped",
+      "actions": [
+       {
+        "id": "up",
+        "label": "Start"
+       }
+      ]
+     },
+     "buttons": [
+      "up"
+     ]
+    },
+    {
+     "project": "sf-acme-api-chore-upgrade-2",
+     "branch": "chore/upgrade-2",
+     "lane": 2,
+     "node": "off",
+     "view": {
+      "state": "stopped",
+      "tone": "off",
+      "glyph": "○",
+      "label": "Stopped",
+      "actions": [
+       {
+        "id": "up",
+        "label": "Start"
+       }
+      ]
+     },
+     "buttons": [
+      "up"
+     ]
+    },
+    {
+     "project": "sf-acme-api-chore-upgrade-3",
+     "branch": "chore/upgrade-3",
+     "lane": 3,
+     "node": "off",
+     "view": {
+      "state": "stopped",
+      "tone": "off",
+      "glyph": "○",
+      "label": "Stopped",
+      "actions": [
+       {
+        "id": "up",
+        "label": "Start"
+       }
+      ]
+     },
+     "buttons": [
+      "up"
+     ]
+    },
+    {
+     "project": "sf-acme-api-chore-upgrade-4",
+     "branch": "chore/upgrade-4",
+     "lane": 4,
+     "node": "off",
+     "view": {
+      "state": "stopped",
+      "tone": "off",
+      "glyph": "○",
+      "label": "Stopped",
+      "actions": [
+       {
+        "id": "up",
+        "label": "Start"
+       }
+      ]
+     },
+     "buttons": [
+      "up"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "notes",
+   "path": "/src/notes",
+   "summary": "Stopped",
+   "branches": [
+    {
+     "project": "sf-notes-main",
+     "branch": "main",
+     "node": "off",
+     "view": {
+      "state": "stopped",
+      "tone": "off",
+      "glyph": "○",
+      "label": "Stopped",
+      "actions": [
+       {
+        "id": "up",
+        "label": "Start"
+       }
+      ]
+     },
+     "buttons": [
+      "up"
+     ]
+    }
+   ]
+  }
+ ]
+}
