@@ -9,6 +9,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/ports"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -76,7 +77,9 @@ func prepare(root string, want sample) (string, error) {
 	}
 	port := state.PortAlloc{Service: service.Name, Target: int(service.Target)}
 	window := ports.Range{Start: ports.DefaultStart, End: stablePortEnd}
-	port.Host, err = ports.Allocate(project, port.Service, port.Target, window, ports.Bound)
+	// A reusable bind can succeed during TIME_WAIT when the guest's
+	// exclusive reservation would fail.
+	port.Host, err = ports.Allocate(project, port.Service, port.Target, window, proxy.LoopbackPortBusy)
 	if err != nil {
 		return "", err
 	}

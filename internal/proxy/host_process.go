@@ -262,10 +262,20 @@ func ListenLoopback(port int) (net.Listener, error) {
 		return nil, errors.New("invalid loopback port")
 	}
 	if port == 0 {
-		lc := net.ListenConfig{Control: exclusiveBind}
-		return lc.Listen(context.Background(), "tcp4", HostTarget("host", 0))
+		return bindLoopback(HostTarget("host", 0))
 	}
 	return listenHost(port, net.DialTimeout)
+}
+
+// LoopbackPortBusy checks whether an exclusive bind would fail without
+// connecting to an existing service. It leaves the port unreserved.
+// ListenLoopback still checks for wildcard listeners at startup.
+func LoopbackPortBusy(port int) bool {
+	ln, err := bindLoopback(HostTarget("host", port))
+	if err != nil {
+		return true
+	}
+	return ln.Close() != nil
 }
 
 // A successful loopback connection also detects an existing wildcard
@@ -276,6 +286,10 @@ func listenHost(port int, dial func(string, string, time.Duration) (net.Conn, er
 		conn.Close()
 		return nil, errors.New("proxy port already in use")
 	}
+	return bindLoopback(addr)
+}
+
+func bindLoopback(addr string) (net.Listener, error) {
 	lc := net.ListenConfig{Control: exclusiveBind}
 	return lc.Listen(context.Background(), "tcp4", addr)
 }
