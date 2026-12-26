@@ -472,6 +472,14 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		}
 		return fresh
 	}
+	checkpointProof := filepath.Join(journal, "checkpoint-proof")
+	checkSpentCheckpoint := func(generation uint64) {
+		t.Helper()
+		checkRecord(generation, recovery.Stopped)
+		if _, err := os.Lstat(checkpointProof); !os.IsNotExist(err) {
+			t.Fatal("expected checkpoint proof to be absent", err)
+		}
+	}
 	var receipt string
 	var cold, warm time.Duration
 	if renew {
@@ -499,12 +507,11 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				t.Fatal("last session did not advance the disk")
 			}
 			saved = after
-			proof := filepath.Join(journal, "checkpoint-proof")
-			original, err := os.Lstat(proof)
+			proofFile, err := os.Lstat(checkpointProof)
 			if err != nil {
 				t.Fatal(err)
 			}
-			contents, err := boundedFile(proof, true, 64)
+			contents, err := boundedFile(checkpointProof, true, 64)
 			if err != nil || len(contents) != 64 {
 				t.Fatal("invalid checkpoint proof", err)
 			}
@@ -519,12 +526,15 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				if err != nil || diagnostic.Len() != 0 || string(out) != "checkpoint verified\n" {
 					t.Fatal("verify retained checkpoint", err)
 				}
-				current, err := os.Lstat(proof)
-				if err != nil || !os.SameFile(original, current) {
+				current, err := os.Lstat(checkpointProof)
+				if err != nil || !os.SameFile(proofFile, current) {
 					t.Fatal("verification changed checkpoint proof file")
 				}
-				if got, err := boundedFile(proof, true, 64); err != nil || !bytes.Equal(got, contents) {
+				if got, err := boundedFile(checkpointProof, true, 64); err != nil || !bytes.Equal(got, contents) {
 					t.Fatal("verification changed checkpoint proof contents")
+				}
+				if !current.ModTime().Equal(proofFile.ModTime()) {
+					t.Fatal("verification changed checkpoint proof modification time")
 				}
 				checkRecord(generation-1, recovery.Sleeping)
 				if inspect() != saved || p.current(f.root, base) != nil {
@@ -562,8 +572,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			refuseCheckpoint(receipt)
 			flipByte(t, source)
 
-			// A listener blocks resume. Verification must still work and
-			// must not even connect to the listener to check the port.
+			// Only resume may probe the occupied port. Drain its connection
+			// before checking verification and cancellation together.
 			ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
 			if err != nil {
 				t.Fatal(err)
@@ -580,35 +590,34 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			}
 			conn.Close()
 			verify()
+			if cancelInstead {
+				reopen = "cancel-checkpoint"
+				if out, err := recoverCmd(receipt).CombinedOutput(); err != nil || string(out) != "stopped\n" {
+					t.Fatal("checkpoint cancellation", err)
+				}
+			}
 			if err := ln.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
 			if conn, err := ln.Accept(); err == nil {
 				conn.Close()
-				t.Fatal("verification contacted the listener")
+				t.Fatal("verification or cancellation contacted the listener")
 			} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal(err)
+			}
+			if err := ln.Close(); err != nil {
 				t.Fatal(err)
 			}
 			t.Log("verified retained checkpoint after refused resume without contacting the listener")
 			if cancelInstead {
-				reopen = "cancel-checkpoint"
-				out, runErr := recoverCmd(receipt).CombinedOutput()
-				if err := ln.Close(); err != nil || runErr != nil || string(out) != "stopped\n" {
-					t.Fatal("checkpoint cancellation", runErr, err)
-				}
-				checkRecord(generation-1, recovery.Stopped)
-				if _, err := os.Lstat(proof); !os.IsNotExist(err) {
-					t.Fatal("cancelled proof remains")
-				}
+				checkSpentCheckpoint(generation - 1)
 				refuseCheckpoint(receipt)
+				checkSpentCheckpoint(generation - 1)
 				if inspect() != saved || p.current(f.root, base) != nil || ports.Listening(port) {
 					t.Fatal("cancellation changed checkpoint disk, preparation or listener")
 				}
-				t.Log("checkpoint cancelled with port occupied, disk unchanged, repeat and resume refused")
+				t.Log("checkpoint cancelled with port occupied and no connection, disk unchanged, stopped without proof after three refused replays")
 				return
-			}
-			if err := ln.Close(); err != nil {
-				t.Fatal(err)
 			}
 			reopen = "resume"
 			next = freshOwner(receipt, generation-1, "checkpoint-proof", write, read, next)
@@ -848,6 +857,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	if checkpoint {
 		reopen = "cancel-checkpoint"
 		refuse(receipt)
+		checkSpentCheckpoint(generation)
 	}
 	final := inspect()
 	if !loss && final == saved {
