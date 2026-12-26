@@ -14,12 +14,15 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
-func statusLinks(t *testing.T, host, job statusBoot) (*relay.Link, *relay.Link) {
+// The encoded form of the synthetic build used in the relay tests.
+const statusRecord = "01011a2b3c4d5e6f0000008000000000"
+
+func statusLinks(t *testing.T, host, job statusSession) (*relay.Link, *relay.Link) {
 	t.Helper()
 	key := relay.NewKey()
 	a, b := net.Pipe()
-	open := func(s statusBoot, wire net.Conn, role relay.Role) *relay.Link {
-		link, err := probe.OpenStatus(s.mode, s.identity(), wire, role, key)
+	open := func(s statusSession, wire net.Conn, role relay.Role) *relay.Link {
+		link, err := probe.OpenStatus(s.phase, s.identity(), wire, role, key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,13 +44,16 @@ func TestStatusRelay(t *testing.T) {
 	}
 
 	want := buildstatus.Record{Revision: "1a2b3c4d5e6f", Build: 128, Result: "passed"}
-	boot := statusBoot{mode: "status:resume", owner: [32]byte{1}}
+	boot, err := newStatusSession("status:resume", [32]byte{1}, want)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"valid", "stale", "different", "truncated", "padded", "series"} {
 		t.Run(name, func(t *testing.T) {
 			s := boot
 			count := 1
 			if name == "series" {
-				s.mode = "status:restore"
+				s.phase = "status:restore"
 				count = buildstatus.SeriesLimit
 			}
 			host, job := statusLinks(t, s, s)
@@ -92,13 +98,16 @@ func TestStatusRelay(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"owner", "generation"} {
+	for _, name := range []string{"owner", "generation", "record"} {
 		t.Run(name, func(t *testing.T) {
 			other := boot
-			if name == "owner" {
+			switch name {
+			case "owner":
 				other.owner[0]++
-			} else {
-				other.mode = "status:create"
+			case "generation":
+				other.phase = "status:create"
+			case "record":
+				other.record.Result = "failed"
 			}
 			host, job := statusLinks(t, boot, other)
 			if boot.exchange(t.Context(), host) == nil {
@@ -116,7 +125,7 @@ func TestStatusRelay(t *testing.T) {
 	}
 	t.Run("cancel_create", func(t *testing.T) {
 		s := boot
-		s.mode = "status:create"
+		s.phase = "status:create"
 		host, job := statusLinks(t, s, s)
 		budget, stop := context.WithTimeout(t.Context(), 5*time.Second)
 		defer stop()
@@ -135,6 +144,9 @@ func TestStatusRelay(t *testing.T) {
 		})
 		if !errors.Is(err, context.Canceled) || !errors.Is(<-result, context.Canceled) {
 			t.Fatal("create cancellation lost", err)
+		}
+		if err := s.exchange(t.Context(), host); !errors.Is(err, relay.ErrProtocol) {
+			t.Fatal("retried the write after cancellation", err)
 		}
 		if _, err := host.Call(t.Context(), 1, []byte(statusRecord)); !errors.Is(err, relay.ErrProtocol) {
 			t.Fatal("write slot available after cancellation", err)
