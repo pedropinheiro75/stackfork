@@ -430,8 +430,8 @@ func (s *Server) withDoing(res repos.Result) repos.Result {
 // rescanAsync forces a refresh now, after a change of the settings.
 func (s *Server) rescanAsync(full bool) { s.rescan(full, 0) }
 
-// acted is for the end of an action. It can have changed what the scan reads, so the next
-// request waits for a new one.
+// acted is for the end of an action, or a change of the folders. It can have changed what
+// the scan reads, so the next request waits for a new one.
 func (s *Server) acted() { s.rescan(false, 1) }
 
 func (s *Server) rescan(full bool, actions int) {
@@ -494,14 +494,33 @@ func (s *Server) handleReposFragment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSettingsFragment(w http.ResponseWriter, r *http.Request) {
 	res, _ := s.currentRepos()
 	path, _ := config.Path()
-	cfg, _ := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		cfg = &config.Config{}
+	}
 	s.renderFragment(w, "settings", struct {
-		repos.Result
+		Roots      []repos.RootInfo
+		Exclude    []string
+		MaxDepth   int
 		ConfigPath string
 		Secrets    []mappingView
 		Resume     bool
 		Addresses  []addressOption
-	}{res, path, s.secretMappings(cfg), cfg == nil || cfg.ResumeEnabled(), addressOptions(cfg)})
+	}{foldersOf(cfg, res), cfg.Exclude, cfg.Depth(), path, s.secretMappings(cfg), cfg.ResumeEnabled(), addressOptions(cfg)})
+}
+
+// foldersOf are the folders that somebody chose, with how many repositories the last scan
+// found in each: -1 for one where it did not look yet.
+func foldersOf(cfg *config.Config, res repos.Result) []repos.RootInfo {
+	var out []repos.RootInfo
+	for _, root := range cfg.ResolvedRoots() {
+		f := repos.RootInfo{Path: root, Repos: -1}
+		if i := slices.IndexFunc(res.Roots, func(r repos.RootInfo) bool { return r.Path == root }); i >= 0 {
+			f = res.Roots[i]
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // addressOption is one entry of the Settings "Addresses" select.
@@ -642,7 +661,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		writeActionResult(w, http.StatusBadRequest, actionResponse{Message: err.Error()})
 		return
 	}
-	s.rescanAsync(false)
+	switch req.Op {
+	case "add-root", "remove-root", "add-exclude", "remove-exclude", "set-max-depth":
+		s.acted() // other folders, other repositories: the next look waits for them
+	default:
+		s.rescanAsync(false)
+	}
 	writeActionResult(w, http.StatusOK, actionResponse{OK: true, Message: msg})
 }
 

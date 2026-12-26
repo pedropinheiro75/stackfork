@@ -1091,16 +1091,38 @@
       .catch(function () { /* keep what is shown */ });
   }
 
+  function readSettings() {
+    return fetch("/fragments/settings", { credentials: "same-origin" })
+      .then(function (r) { if (!r.ok) throw new Error("status " + r.status); return r.text(); });
+  }
+
   function loadSettings(keepFocus) {
-    fetch("/fragments/settings", { credentials: "same-origin" })
-      .then(function (r) { return r.text(); })
-      .then(function (html) {
-        var body = document.getElementById("settings-body");
-        var hadFocus = body.contains(document.activeElement);
-        body.innerHTML = html;
-        // the form was replaced: put focus on the field to add the next folder
-        if (hadFocus && !keepFocus) { var f = body.querySelector('form[data-config-op="add-root"] input'); if (f) f.focus(); }
-      });
+    readSettings().then(function (html) {
+      var body = document.getElementById("settings-body");
+      var hadFocus = body.contains(document.activeElement);
+      body.innerHTML = html;
+      // the form was replaced: put focus on the field to add the next folder
+      if (hadFocus && !keepFocus) { var f = body.querySelector('form[data-config-op="add-root"] input'); if (f) f.focus(); }
+      countFolders(500);
+    }).catch(function () { /* the last page stays, and the banner says when nobody answers */ });
+  }
+
+  // countFolders waits for the scan that has the number of a new folder. A person can be in a
+  // field by then, so it writes only the numbers. It asks until each folder has one, also when
+  // an answer fails.
+  function countFolders(wait) {
+    if (!document.querySelector("#settings-body [data-scanning]")) return;
+    setTimeout(function () {
+      readSettings().then(function (html) {
+        var news = document.createElement("template");
+        news.innerHTML = html;
+        news.content.querySelectorAll(".folder-count").forEach(function (n) {
+          var el = keyedIn("#settings-body", n.dataset.key);
+          if (el) el.replaceWith(n);
+        });
+        countFolders(500);
+      }).catch(function () { countFolders(3000); });
+    }, wait);
   }
 
   function postConfig(op, value) {
@@ -1987,7 +2009,7 @@
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
+      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, loadSettings: loadSettings, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

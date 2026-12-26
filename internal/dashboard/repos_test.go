@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/cli"
+	"github.com/pedropinheiro75/stackfork/internal/config"
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
@@ -157,6 +159,24 @@ func (e *browserEnv) get(path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	e.srv.Handler().ServeHTTP(rec, req)
 	return rec
+}
+
+// list is the row of each repository.
+func (e *browserEnv) list() string { return e.get("/fragments/repos").Body.String() }
+
+// has says what a page lacks, and what it must not have.
+func has(t *testing.T, what, page string, want, not []string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(page, w) {
+			t.Errorf("%s: missing %q in:\n%s", what, w, page)
+		}
+	}
+	for _, n := range not {
+		if strings.Contains(page, n) {
+			t.Errorf("%s: has %q:\n%s", what, n, page)
+		}
+	}
 }
 
 func TestReposAPIIsByteIdenticalToCLI(t *testing.T) {
@@ -386,6 +406,60 @@ func TestFirstRunShowsSettingsHintAndAddFolderField(t *testing.T) {
 	if !strings.Contains(settings, "Add folder") || !strings.Contains(settings, "stackfork config add-root PATH") {
 		t.Fatalf("settings:\n%s", settings)
 	}
+}
+
+// A folder that somebody adds or removes is there at the next look, with what is in it.
+func TestAChangeOfTheFoldersShowsAtOnce(t *testing.T) {
+	e := newBrowserEnv(t)
+	e.srv.RescanAfter = time.Hour // only the change asks for a scan
+	e.readyRepo("svc")
+	other, _ := filepath.EvalSymlinks(t.TempDir())
+	scratchRepoAt(t, filepath.Join(other, "late"))
+	scratchRepoAt(t, filepath.Join(other, "stays"))
+	settings := func() string {
+		rec := e.get("/fragments/settings")
+		if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+			t.Error(rec.Header())
+		}
+		return rec.Body.String()
+	}
+	count := func(dir, more, text string) string {
+		return `<span class="muted folder-count" data-key="settings/folder/` + dir + `"` + more + `>` + text + `</span>`
+	}
+	mine := count(e.root, "", "1 repo")
+	has(t, "before", settings()+e.list(), []string{"svc", mine}, []string{other, "late"})
+	for _, c := range []struct {
+		op, value string
+		want, not []string
+	}{
+		{"add-root", other, []string{mine, count(other, "", "2 repos"), `data-name="late"`}, nil},
+		{"add-exclude", "late", []string{count(other, "", "1 repo")}, []string{`data-name="late"`}},
+		{"remove-exclude", "late", []string{`data-name="late"`}, nil},
+		{"remove-root", other, []string{`data-name="svc"`}, []string{other, `data-name="late"`}},
+	} {
+		if rec := e.post("/api/config", map[string]string{"op": c.op, "value": c.value}, reqOpts{}); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", c.op, rec.Code, rec.Body)
+		}
+		has(t, c.op, settings()+e.list(), c.want, c.not)
+	}
+	// a scan that takes longer than the page waits did not look there yet, and a file that
+	// nobody can read has no folders
+	path, err := config.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Replace(b, []byte(jsonEsc(e.root)), []byte(jsonEsc(other)), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	has(t, "not there yet", settings(), []string{count(other, " data-scanning", "scanning&hellip;")}, []string{e.root})
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	has(t, "a broken file", settings(), []string{"None yet."}, []string{other})
 }
 
 func TestConfigAPIValidationAndSecurity(t *testing.T) {
