@@ -95,6 +95,16 @@ type statusReceipt struct {
 	DiskSHA256 string `json:"disk_sha256"`
 }
 
+// receipt describes one detached disk. A later read builds the same value
+// from the files that it finds.
+func (p preparedStatus) receipt(session statusSession, disk recovery.Disk) statusReceipt {
+	identity := session.identity()
+	return statusReceipt{
+		Version: 1, Manifest: p.manifestHash, Identity: hex.EncodeToString(identity[:]),
+		DiskSize: disk.Size, DiskSHA256: hex.EncodeToString(disk.SHA256[:]),
+	}
+}
+
 // statusPort is the reservation held by one attempt. Wait returns when the
 // listener fails or Close stops it.
 type statusPort interface {
@@ -204,7 +214,7 @@ func createStatusWith(ctx context.Context, root, base, bundle, kernel, entry str
 			result = errors.Join(result, save(recovery.Stopped))
 		}
 	}()
-	disk, err := newStatusDisk(work, bundle, journal, blank)
+	disk, err := newStatusDisk(work, filepath.Join(bundle, "blank.img"), journal, blank)
 	if err != nil {
 		return err
 	}
@@ -220,6 +230,10 @@ func createStatusWith(ctx context.Context, root, base, bundle, kernel, entry str
 	if err != nil {
 		return err
 	}
+	// A guest that replied without a write did not store the record.
+	if stored == blank {
+		return recovery.ErrInvalid
+	}
 	// The launcher has exited. Any listener failure up to here must prevent
 	// the receipt, even one that came too late to interrupt the work.
 	if err := release(); err != nil {
@@ -231,24 +245,21 @@ func createStatusWith(ctx context.Context, root, base, bundle, kernel, entry str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	identity := session.identity()
-	return state.WritePrivate(filepath.Join(journal, statusReceiptFile), statusReceipt{
-		Version: 1, Manifest: p.manifestHash, Identity: hex.EncodeToString(identity[:]),
-		DiskSize: stored.Size, DiskSHA256: hex.EncodeToString(stored.SHA256[:]),
-	})
+	return state.WritePrivate(filepath.Join(journal, statusReceiptFile), p.receipt(session, stored))
 }
 
-// statusDisk follows one private inode from the blank copy to the
+// statusDisk follows one private inode from a verified copy to the
 // detached image.
 type statusDisk struct {
 	path  string
 	file  os.FileInfo
-	blank recovery.Disk
+	start recovery.Disk
 }
 
-func newStatusDisk(ctx context.Context, bundle, journal string, blank recovery.Disk) (statusDisk, error) {
-	d := statusDisk{path: filepath.Join(journal, "volume.img"), blank: blank}
-	if err := recovery.CopyDisk(ctx, filepath.Join(bundle, "blank.img"), d.path, blank); err != nil {
+// newStatusDisk copies source into dir. The guest only ever gets the copy.
+func newStatusDisk(ctx context.Context, source, dir string, start recovery.Disk) (statusDisk, error) {
+	d := statusDisk{path: filepath.Join(dir, "volume.img"), start: start}
+	if err := recovery.CopyDisk(ctx, source, d.path, start); err != nil {
 		return statusDisk{}, err
 	}
 	var err error
@@ -267,22 +278,19 @@ func (d statusDisk) attach(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	if got != d.blank {
+	if got != d.start {
 		return recovery.ErrInvalid
 	}
 	return nil
 }
 
-// freeze identifies the written image after the launcher has exited. It
-// drops the boot link and checks the remaining name again.
+// freeze identifies the image after the launcher has exited. It drops the
+// boot link and checks the remaining name again.
 func (d statusDisk) freeze(ctx context.Context, dir string) (recovery.Disk, error) {
 	path := filepath.Join(dir, "volume.img")
 	written, err := d.inspect(ctx, path, 2)
 	if err != nil {
 		return recovery.Disk{}, err
-	}
-	if written == d.blank {
-		return recovery.Disk{}, recovery.ErrInvalid
 	}
 	if err := os.Remove(path); err != nil {
 		return recovery.Disk{}, err
@@ -311,7 +319,7 @@ func (d statusDisk) inspect(ctx context.Context, path string, links uint16) (rec
 	if err != nil {
 		return recovery.Disk{}, err
 	}
-	if got.Size != d.blank.Size || !original() {
+	if got.Size != d.start.Size || !original() {
 		return recovery.Disk{}, recovery.ErrInvalid
 	}
 	return got, nil
