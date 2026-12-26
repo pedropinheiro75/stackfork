@@ -99,7 +99,15 @@ func TestStatusImage(t *testing.T) {
 			dir := t.TempDir()
 			entries, pin := applicationImage(t, dir, tc.files, tc.entry)
 			want := guest.StatusPin
-			if tc.name == "status as api" {
+			switch tc.name {
+			case "api as status":
+				if pin != guest.ApplicationPin {
+					t.Fatal("swap requires the pinned API image")
+				}
+			case "status as api":
+				if pin != guest.StatusPin {
+					t.Fatal("swap requires the pinned status image")
+				}
 				want = guest.ApplicationPin
 			}
 			if pin != want {

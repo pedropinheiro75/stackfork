@@ -86,7 +86,12 @@ case ${1:-} in
         -race -timeout 15m -tags enginevm,enginecli \
         -run '^(TestDormantView|TestPairDiskAdmission|TestReadSession|TestReadRenewal|TestPreparedCheckouts)$' ./internal/engine/apple
     else
-      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake' \
+      # Go's package wildcards skip testdata. Build the offline Linux control
+      # and check the status pipes on the host before booting the API.
+      GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./internal/engine/buildstatus/testdata/stdio
+      run_cases 'TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner' \
+        -race ./internal/engine/apple/testdata/status
+      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api' \
         -race -tags enginevm ./internal/engine/apple
     fi
     exit 0
