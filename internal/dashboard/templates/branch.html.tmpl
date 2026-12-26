@@ -9,6 +9,7 @@ reach the page. */}}
 <div data-part="branch-services">{{template "branch-services" .}}</div>
 <div data-part="branch-about">{{template "branch-about" .}}</div>
 {{else if eq .Tab "logs"}}<div data-part="branch-logs">{{template "branch-logs" .}}</div>
+{{else if eq .Tab "variables"}}<div data-part="branch-variables">{{template "branch-variables" .}}</div>
 {{else if eq .Tab "runs"}}<div data-part="branch-runs">{{template "branch-runs" .}}</div>
 {{else}}<div data-part="branch-steps">{{template "branch-steps" .}}</div>
 <div data-part="branch-side">{{template "branch-side" .}}</div>
@@ -45,6 +46,7 @@ changes when a step does. */}}
 <nav class="tabs" aria-label="Parts of {{$name}}">
 <a href="{{$at}}" data-key="{{$p}}/tab/overview"{{if eq .Tab "overview"}} aria-current="page"{{end}}>Overview</a>
 <a href="{{$at}}/logs" data-key="{{$p}}/tab/logs"{{if eq .Tab "logs"}} aria-current="page"{{end}}>Logs</a>
+<a href="{{$at}}/variables" data-key="{{$p}}/tab/variables"{{if eq .Tab "variables"}} aria-current="page"{{end}}>Variables{{if .EnvOverrides}} <span class="tab-n">{{.EnvOverrides}}</span>{{end}}<span class="tab-unsaved" data-unsaved="{{$p}}" title="Not saved" hidden><span class="led led-attention" aria-hidden="true"></span><span class="sr-only">, not saved</span></span></a>
 <a href="{{$at}}/runs" data-key="{{$p}}/tab/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Runs <span class="tab-n">{{len .Runs}}</span></a>
 </nav>
 {{if eq .Tab "overview"}}{{template "branch-notices" $b}}
@@ -87,6 +89,14 @@ changes when a step does. */}}
 {{$p := .Project}}
 <nav class="pills" aria-label="Services"><a class="pill" href="#environment/{{$p}}/logs" data-log-of="" data-key="{{$p}}/logs/all">All <span class="pill-n"></span></a>
 {{range .Services}}<a class="pill" href="#environment/{{$p}}/logs/{{.Name}}" data-log-of="{{.Name}}" data-key="{{$p}}/logs/of/{{.Name}}">{{if .Host}}{{icon "laptop"}}{{end}}{{or .Label .Name}} <span class="pill-n"></span></a>{{end}}</nav>
+{{end}}
+
+{{/* The pills of the variables. variables.js counts them and draws the rows, with the
+tiles from here. */}}
+{{define "branch-variables"}}
+{{$p := .Project}}
+<nav class="pills" aria-label="Services"><a class="pill" href="#environment/{{$p}}/variables" data-var-of="" data-key="{{$p}}/variables/all">All <span class="pill-n"></span></a>
+{{range .Vars}}<a class="pill" href="#environment/{{$p}}/variables/{{.Name}}" data-var-of="{{.Name}}"{{if .Runs}} data-runs="1"{{end}} data-key="{{$p}}/variables/of/{{.Name}}">{{if eq .Kind "host"}}{{icon "laptop"}}{{end}}{{.Name}} <span class="pill-n"></span><template>{{template "service-tile" .Kind}}</template></a>{{end}}</nav>
 {{end}}
 
 {{/* In place of the logs, while the value of a secret is not known (logs.go). */}}

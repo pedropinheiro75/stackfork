@@ -13,6 +13,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 const runsAPIHost = "127.0.0.1:55511"
@@ -115,13 +116,26 @@ func TestRunsAPIRefusals(t *testing.T) {
 func TestBranchFragment(t *testing.T) {
 	newBase, legacyBase, project := preparedFixture(t)
 	recordRun(t, newBase, project)
+	path := filepath.Join(newBase, project, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.HostProcs = map[string]state.HostProc{"web": {PID: 1}}
+	if err := state.WritePrivate(path, m); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := dashboard.New(newBase, legacyBase, "test", 55511)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if body := getRuns(srv, "GET", "/fragments/environment?tab=variables&project="+project).Body.String(); !regexp.MustCompile(`(?s)data-var-of="db"[^>]*>db .*data-var-of="web"[^>]*><svg.*?</svg>web .*?data-kind="host"`).MatchString(body) {
+		t.Errorf("the container and the local app that a save acts on:\n%s", body)
+	}
 	for query, want := range map[string]string{
 		"tab=overview":  "branch-head branch-services branch-about",
 		"tab=logs":      "branch-head branch-logs",
+		"tab=variables": "branch-head branch-variables",
 		"tab=runs":      "branch-head branch-runs",
 		"tab=run&run=1": "branch-head branch-steps branch-side",
 	} {

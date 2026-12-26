@@ -46,7 +46,7 @@ func madeRun(id int, trigger, command, outcome string, steps ...string) *runs.Ru
 // "run 1" is the second run of the list.
 func branchHTML(t *testing.T, tab string, in inventory.Instance, list ...*runs.Run) string {
 	t.Helper()
-	p := branchPage{branchRow: branchRow{Instance: in, Commands: cliCommands(in)}, Tab: tab, Mode: "container", Runs: runRows(list)}
+	p := branchPage{branchRow: branchRow{Instance: in, Commands: cliCommands(in)}, Tab: tab, Mode: "container", Runs: runRows(list), Vars: varServices(in, []string{"a/b c", "app", "db"}, []string{"web"})}
 	if at, ok := strings.CutPrefix(tab, "run "); ok {
 		i, _ := strconv.Atoi(at)
 		p.Tab, p.Run = "run", &p.Runs[i]
@@ -201,6 +201,40 @@ func TestBranchLogs(t *testing.T) {
 		`href="#environment/P/logs/host%3aweb" data-log-of="host:web" data-key="P/logs/of/host:web">web <span`, `href="#environment/P/logs/a%2fb%20c"`)
 	if strings.Contains(got, "branch-services") {
 		t.Errorf("only the parts of the tab:\n%s", got)
+	}
+}
+
+// The variables have the services too, by the name that their API has, with the tile that
+// the page draws in each row.
+func TestBranchVariables(t *testing.T) {
+	in := runInst(nil, func(i *inventory.Instance) {
+		i.EnvOverrides = 3
+		i.Services = []inventory.Service{{Name: "app", Kind: "node", State: "running"}, {Name: "db", Kind: "postgres", State: "exited"}, {Name: "web", Kind: "nginx", State: "paused"},
+			{Name: "host:web", Label: "web", Kind: "host", State: "starting", Host: &inventory.HostInfo{}}, {Name: "a/b c", Kind: ""}}
+	})
+	// A container and a local app with one name: a save acts on one of them, by the mode.
+	if got := fmt.Sprint(varServices(in, []string{"app", "db", "web"}, []string{"never-ran"})); got != "[{app node true} {db postgres false} {never-ran host false} {web nginx true}]" {
+		t.Error(got)
+	}
+	in.Services[3].State = "exited"
+	if got := fmt.Sprint(varServices(in, []string{"app"}, []string{"web"})); got != "[{app node true} {web host false}]" {
+		t.Error(got)
+	}
+	in.Services[3].State = "starting"
+	got := branchHTML(t, "variables", in)
+	tile := func(kind string) string {
+		return `<template><span class="tile" data-kind="` + kind + `"><span class="service-logo" data-kind="` + kind + `"></span></span></template>`
+	}
+	lacks(t, "variables", strings.ReplaceAll(got, "data-key", "id"), `<a href="#environment/P/variables" id="P/tab/variables" aria-current="page">Variables <span class="tab-n">3</span><span class="tab-unsaved" data-unsaved="P" title="Not saved" hidden>`,
+		`<a class="pill" href="#environment/P/variables" data-var-of="" id="P/variables/all">All <span class="pill-n"></span></a>`,
+		`<a class="pill" href="#environment/P/variables/app" data-var-of="app" data-runs="1" id="P/variables/of/app">app <span class="pill-n"></span>`+tile("node")+`</a>`,
+		`data-var-of="db" id="P/variables/of/db">db <span class="pill-n"></span>`+tile("postgres"),
+		`data-var-of="web" data-runs="1" id="P/variables/of/web">`, `<template><span class="tile" data-kind="host"></span></template>`, `href="#environment/P/variables/a%2fb%20c"`)
+	if strings.Contains(got, "host:web") || strings.Count(got, `data-var-of="web"`) != 1 || strings.Contains(got, "nginx") {
+		t.Errorf("a local app stands in for the container of its name:\n%s", got)
+	}
+	if got := branchHTML(t, "overview", runInst(nil, nil)); !strings.Contains(got, `data-key="P/tab/variables">Variables<span class="tab-unsaved"`) {
+		t.Errorf("no count without a change:\n%s", got)
 	}
 }
 

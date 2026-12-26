@@ -123,29 +123,29 @@ var rowCases = []struct {
 		i.Services = []inventory.Service{{Name: "host:app", Label: "app", Kind: "host", Image: "host", State: "starting", Meta: "pid 4242 \u00b7 up 3s",
 			Host: &inventory.HostInfo{PID: 4242}}}
 	}), []string{"state-busy", "Starting…", `data-action="service-stop"`}, []string{`data-action="service-start"`, ">Stopped<"}},
-	{"overrides: tag, reset and a Variables item per service", runInst(nil, func(i *inventory.Instance) {
+	{"overrides: tag, and a Variables item for the branch and for each service", runInst(nil, func(i *inventory.Instance) {
 		i.State, i.EnvOverrides = "running", 2
 		i.Services = []inventory.Service{
 			{Name: "web", Kind: "web", Image: "nginx", State: "running"},
 			{Name: "host:app", Label: "app", Kind: "host", Image: "host", State: "running", Host: &inventory.HostInfo{PID: 4242, Listening: true}},
 		}
-	}), []string{`<button type="button" class="tag tag-attention" data-env-list data-project="P" data-key="P/envchip"`, ">2 overrides</button>",
-		`data-key="P/menu/envreset" data-env-reset data-project="P" data-count="2"`, `<span class="menu-label">Variables</span><span class="menu-hint">2 changed</span>`,
-		`data-env-open data-project="P" data-service="web"`, `data-env-open data-project="P" data-service="host:app"`, ">Variables&hellip;<"}, nil},
+	}), []string{`<a class="tag tag-attention" href="#environment/P/variables" data-key="P/envchip"`, ">2 overrides</a>",
+		`<i data-key="P/menu/variables" data-to="environment/P/variables"><span class="menu-label">Variables</span><span class="menu-hint">2 changed</span>`,
+		`<i data-key="P/service/web/menu/env" data-to="environment/P/variables/web">`, `<i data-key="P/service/host:app/menu/env" data-to="environment/P/variables/app">`}, nil},
 	{"a hostile service name is escaped", runInst(nil, func(i *inventory.Instance) {
 		i.State = "running"
 		i.Services = []inventory.Service{{Name: `<"'&`, Kind: "web", Image: "nginx", State: "running"}}
-	}), []string{`data-env-open data-project="P" data-service="&lt;&#34;&#39;&amp;"`}, []string{`data-service="<`, `data-service="<"`}},
+	}), []string{`data-service="&lt;&#34;&#39;&amp;"`, `data-to="environment/P/variables/%3c%22%27%26"`}, []string{`data-service="<`, `data-service="<"`, `variables/<`}},
 	{"a service with the name of a part of the row", runInst(nil, func(i *inventory.Instance) {
 		i.State = "running"
 		i.Services = []inventory.Service{{Name: "menu", State: "running"}, {Name: "run", State: "exited"}, {Name: "toggle", State: "running"}}
 	}), []string{`data-key="P/service/menu/logs"`, `data-key="P/menu/logs"`}, nil},
 	{"one override", runInst(nil, func(i *inventory.Instance) { i.EnvOverrides = 1 }),
-		[]string{">1 override</button>", "data-env-reset"}, []string{"1 overrides"}},
-	{"no overrides, no tag and no reset", runInst(nil, func(i *inventory.Instance) {
+		[]string{">1 override</a>"}, []string{"1 overrides"}},
+	{"no overrides, no tag and no count", runInst(nil, func(i *inventory.Instance) {
 		i.State = "running"
 		i.Services = []inventory.Service{{Name: "web", Kind: "web", Image: "nginx", State: "stopped"}}
-	}), []string{`data-env-open data-project="P" data-service="web"`}, []string{"envchip", "data-env-reset", "override"}},
+	}), []string{`data-to="environment/P/variables"`, `data-to="environment/P/variables/web"`}, []string{"envchip", "changed</span>", "override"}},
 	{"stopped", runInst(nil, nil), []string{"node-off", ">Stopped</span>", `data-action="up" data-project="P" data-key="P/up">Start</button>`,
 		`data-repo-action="reset" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login"`, "Reset environment&hellip;",
 		`data-key="P/menu/remove" data-run="stackfork down --instance P --volumes --forget"`,
@@ -245,16 +245,18 @@ func rowHTML(t *testing.T, i inventory.Instance) string {
 		t.Fatal(err)
 	}
 	got := strings.ReplaceAll(icons.ReplaceAllString(buf.String(), ""), i.Project, "P")
-	// Every row links to the page of its branch and to its logs. Without those two
-	// "href=" is an address that the branch opens.
-	if len(pageLink.FindAllString(got, -1)) != 1 || !logsLink.MatchString(got) {
-		t.Fatalf("the row has no link to its page or to its logs:\n%s", got)
+	// Every row links to the page of its branch, to its logs and to its variables.
+	// Without those "href=" is an address that the branch opens.
+	if len(pageLink.FindAllString(got, -1)) != 1 || !logsLink.MatchString(got) || !varsLink.MatchString(got) {
+		t.Fatalf("the row has no link to its page, to its logs or to its variables:\n%s", got)
 	}
-	return logsLink.ReplaceAllString(pageLink.ReplaceAllString(got, "$1"), `<i data-key="$1$2">`)
+	got = logsLink.ReplaceAllString(pageLink.ReplaceAllString(got, "$1"), `<i data-key="$1$2">`)
+	return varsLink.ReplaceAllString(got, `<i data-key="$1" data-to="$2">`)
 }
 
 var (
 	pageLink = regexp.MustCompile(`<a href="#environment/[^"/]+" data-key="P/page">([^<]*)</a>`)
+	varsLink = regexp.MustCompile(`<a [^>]*data-key="([^"]*/(?:variables|env))" href="#(environment/[^"/]+/variables[^"]*)"[^>]*>`)
 	logsLink = regexp.MustCompile(`<a [^>]*data-key="([^"]*/logs)"[^>]*href="#environment/[^"/]+/logs[^"]*"[^>]*>|<a [^>]*href="#environment/[^"/]+/logs[^"]*" data-key="([^"]*/logs)"[^>]*>`)
 )
 

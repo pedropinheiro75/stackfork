@@ -51,10 +51,11 @@ const schema = 1
 type Meta struct {
 	executionProofs map[string]string
 	RecipeHash      string
-	Command         string // start-env, up, seed, reset or live
-	Trigger         string // cli, dashboard or live
-	Cause           *Cause // live runs only: why the run started
-	NoWait          bool   // Begin tries the run lock once instead of retrying for 2 s
+	Command         string      // start-env, up, seed, reset or live
+	Trigger         string      // cli, dashboard or live
+	Cause           *Cause      // live runs only: why the run started
+	NoWait          bool        // Begin tries the run lock once instead of retrying for 2 s
+	Held            *state.Lock // the run lock from Hold: the run owns it from Begin on
 	Mode            string
 	Project         string
 	Branch          string

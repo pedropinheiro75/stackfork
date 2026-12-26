@@ -1,8 +1,8 @@
-// The page of one branch: #environment/PROJECT, /logs[/SERVICE], /runs and
-// /runs/ID[/STEP]. app.js calls enter() and leave() when the view changes and
+// The page of one branch: #environment/PROJECT, /logs[/SERVICE], /variables[/SERVICE],
+// /runs and /runs/ID[/STEP]. app.js calls enter() and leave() when the view changes and
 // refresh() after every poll. The server writes the parts of the page
 // (branchpage.go). This file asks for them, draws the measures and opens the log of
-// a step. The lines of the logs are in logs.js.
+// a step. The lines of the logs are in logs.js, and the variables in variables.js.
 (function () {
   "use strict";
   // route is what the address names. It also has what belongs to this visit only:
@@ -19,6 +19,7 @@
   function all(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
   function dash() { return window.sfDash; }
   function logs() { return window.sfLogs; }
+  function vars() { return window.sfVars; }
   function get(url) {
     return fetch(url, { credentials: "same-origin" }).then(function (res) {
       if (res.ok || res.status === 404) return res;
@@ -29,11 +30,11 @@
 
   // parse reads the address. The names in it are encoded.
   function parse(hash) {
-    var at = /^#environment\/([^\/]+)(?:\/(logs|runs)(?:\/([^\/]+)(?:\/([^\/]+))?)?)?$/.exec(hash || ""), names;
+    var at = /^#environment\/([^\/]+)(?:\/(logs|variables|runs)(?:\/([^\/]+)(?:\/([^\/]+))?)?)?$/.exec(hash || ""), names;
     try { names = (at || []).slice(1).map(function (n) { return n ? decodeURIComponent(n) : ""; }); } catch (e) { return null; }
     if (!at) return null;
     var r = { project: names[0], tab: names[1] || "overview", run: 0, step: "", service: "", logs: {} };
-    if (r.tab === "logs") { r.service = names[2]; return names[3] ? null : r; }
+    if (r.tab === "logs" || r.tab === "variables") { r.service = names[2]; return names[3] ? null : r; }
     if (!names[2]) return r;
     r.tab = "run";
     r.run = /^\d+$/.test(names[2]) ? Number(names[2]) : 0;
@@ -42,13 +43,13 @@
   }
 
   // Each tab has its own parts. The others are empty while they do not show.
-  var PARTS = { overview: ["branch-services", "branch-about"], logs: ["branch-logs"], runs: ["branch-runs"], run: ["branch-steps", "branch-side"] };
+  var PARTS = { overview: ["branch-services", "branch-about"], logs: ["branch-logs"], variables: ["branch-variables"], runs: ["branch-runs"], run: ["branch-steps", "branch-side"] };
 
   // show leaves one of these on the page: a tab, the words while there is no page
   // yet, or the ones for a page that is not there any more.
   function show(what) {
     $("content").dataset.tab = what.replace("tab-", ""); // for the styles, see branch.css
-    ["tab-overview", "tab-logs", "tab-runs", "tab-run", "wait", "gone"].forEach(function (id) { $("branch-" + id).hidden = id !== what; });
+    ["tab-overview", "tab-logs", "tab-variables", "tab-runs", "tab-run", "wait", "gone"].forEach(function (id) { $("branch-" + id).hidden = id !== what; });
   }
   function wait(text) {
     $("branch-wait").textContent = text;
@@ -99,6 +100,8 @@
     var run = r && r.run;
     show("gone");
     logs().close();
+    vars().close();
+    if (r && !run) vars().drop(r.project);
     clear(); // also for a person who comes back to this address
     document.title = "stackfork";
     $("branch-gone-title").textContent = run ? "Run " + run + " is gone" : r ? "This environment is not in the list any more" : "There is no such page";
@@ -128,6 +131,7 @@
     if (id === "branch-runs") paintFilter();
     if (id === "branch-steps") paintSteps();
     if (id === "branch-logs") logs().written();
+    vars().written(id);
   }
 
   // In these states nothing of the branch runs, so its logs do not grow.
@@ -138,6 +142,7 @@
     if (head) document.title = (route.run ? "Run " + route.run + " \u00B7 " : "") + head.dataset.branch + " \u00B7 stackfork";
     if (route.tab === "overview") paintMeasures();
     if (route.tab === "logs") logs().poll(!!head && QUIET.indexOf(head.dataset.state) >= 0);
+    if (route.tab === "variables") vars().poll();
     if (route.tab === "run") { paintSteps(); readLogs(); }
     tick();
   }
@@ -263,7 +268,7 @@
   // --- lifecycle ------------------------------------------------------------------
 
   function clear() {
-    empty(["branch-head"].concat(PARTS.overview, PARTS.logs, PARTS.runs, PARTS.run));
+    empty(["branch-head"].concat(PARTS.overview, PARTS.logs, PARTS.variables, PARTS.runs, PARTS.run));
     $("branch-charts").innerHTML = "";
     measures = null;
     drawn = "";
@@ -283,12 +288,13 @@
     else if (shown.run !== next.run) { empty(["branch-head"].concat(PARTS.run)); shown = null; }
     if (shown) show("tab-" + next.tab); else wait("Loading\u2026");
     if (next.tab === "logs") logs().open(next.project, next.service); else logs().close();
+    if (next.tab === "variables") vars().open(next.project, next.service); else vars().close();
     refresh();
     measure();
     if (!timers.length) timers = [setInterval(function () { if (visible()) measure(); }, 10000), setInterval(tick, 1000)];
   }
   function leave() {
-    if (route) { clearTimeout(route.soon); logs().close(); document.title = "stackfork"; }
+    if (route) { clearTimeout(route.soon); logs().close(); vars().close(); document.title = "stackfork"; }
     route = null;
     arriving = false;
     timers.forEach(clearInterval);

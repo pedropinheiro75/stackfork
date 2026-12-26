@@ -23,9 +23,11 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The macOS menu has the same tree as the dashboard, in both themes, in place of a list with submenus. A branch shows its buttons under the pointer, and a click opens the dashboard at that branch. The arrow keys, Return and Escape work. An amber dot on the icon says that the dashboard cannot run.
 
-- Each branch has a page of its own, with an address (`#environment/PROJECT`). Click the name of a branch in the dashboard, or a branch in the macOS menu. **Overview** has the memory and the CPU of the last hour, the disk, the services and the last start. **Logs** has the lines of every service. **Runs** has the last 20 runs, and each run shows its steps with their logs. The page takes the place of the panel that showed a log. A run that restarts local apps because the proxy changed is a **Restart** there, and no longer a **Start**.
+- Each branch has a page of its own, with an address (`#environment/PROJECT`). Click the name of a branch in the dashboard, or a branch in the macOS menu. **Overview** has the memory and the CPU of the last hour, the disk, the services and the last start. **Logs** has the lines of every service. **Variables** has what each service gets. **Runs** has the last 20 runs, and each run shows its steps with their logs. The page takes the place of the panel that showed a log. A run that restarts local apps because the proxy changed is a **Restart** there, and no longer a **Start**.
 
 - The logs in the dashboard now follow the containers and the local apps, with the time and the service of each line. They have a search and a filter by service and by level, and mark warnings and errors. Before, they were the last 200 lines, read once. `GET /api/logs` now answers with one JSON object per line.
+
+- The variables of a branch are now a tab of its page, in place of three dialogs. It shows what differs from the project, and under it everything else with the file that it comes from. You can change variables of several services and save them once. The password in an address that you saved shows as `****`, as the ones of the project do. `POST /api/env` now takes `{"project": "NAME", "services": {"app": {"set": {"NAME": "VALUE"}, "unset": ["NAME"]}}}`.
 
 - The logs in the dashboard now also mask the values that a container or a local app still has after its secret changed, and a value that is new since a start in a terminal. Before, such a value could show.
 

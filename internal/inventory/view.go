@@ -137,7 +137,7 @@ func Decide(i Instance, f Facts) View {
 		reason := dockerSilent
 		switch {
 		case len(alive) > 0:
-			reason = nameList(alive) + plural(alive, " still runs", " still run")
+			reason = NameList(alive) + plural(alive, " still runs", " still run")
 		case f.SeenRunning:
 			reason = "running " + when(f.Seen, f.Now)
 		case !f.Seen.IsZero():
@@ -182,7 +182,7 @@ func Decide(i Instance, f Facts) View {
 			}
 		}
 		if len(sick) > 0 {
-			v.Reason = nameList(sick) + plural(sick, " is unhealthy", " are unhealthy")
+			v.Reason = NameList(sick) + plural(sick, " is unhealthy", " are unhealthy")
 		}
 		v.act(open, stop, restart)
 
@@ -377,7 +377,7 @@ func lacking(services []Service) []lack {
 		case s.State == "paused":
 			add(lack{name: s.Name, why: lackPaused})
 		case s.State == StateWaiting:
-			add(lack{name: s.Name, why: lackWaiting, note: " for " + nameList(s.WaitingFor)})
+			add(lack{name: s.Name, why: lackWaiting, note: " for " + NameList(s.WaitingFor)})
 		default:
 			add(lack{name: s.Name, why: lackDown})
 		}
@@ -424,7 +424,7 @@ func lackText(lacks []lack) string {
 		case len(names) == 1:
 			parts = append(parts, names[0]+w.one+note)
 		case len(names) > 1:
-			parts = append(parts, nameList(names)+w.many)
+			parts = append(parts, NameList(names)+w.many)
 		}
 	}
 	return strings.Join(parts[:min(len(parts), 2)], ", ")
@@ -450,9 +450,9 @@ func stillUp(i Instance) string {
 	case all:
 		return "every service runs"
 	case i.PendingTarget == "exited":
-		return nameList(up) + plural(up, " still runs", " still run")
+		return NameList(up) + plural(up, " still runs", " still run")
 	}
-	return "only " + nameList(up) + plural(up, " runs", " run")
+	return "only " + NameList(up) + plural(up, " runs", " run")
 }
 
 // localApps are the names of the local apps that run.
@@ -475,8 +475,8 @@ func when(t, now time.Time) string {
 	return "on " + t.Format("Jan 2 at 15:04")
 }
 
-// nameList is "db", "db and cache" or "db, cache and 2 more".
-func nameList(names []string) string {
+// NameList is "db", "db and cache" or "db, cache and 2 more".
+func NameList(names []string) string {
 	switch n := len(names); n {
 	case 0:
 		return ""
