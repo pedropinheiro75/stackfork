@@ -64,8 +64,8 @@ again after binding. A changed input aborts the launch. No write is retried.
   the first guest value must match Docker's. The test restores a backup
   and checks the guest's later value on a read-only wake.
 - `wrong-owner` checks that the harness refuses a foreign project.
-- `foreground` runs the separate `stackfork-guest handoff` command. The
-  executable owns the disk, listener and two boots without a host proxy.
+- `foreground` runs `stackfork doctor --guest-handoff`. Its verified
+  helper owns the disk, listener and two boots without a host proxy.
   The test sends the PUT and GET, waits for idle shutdown and uses the
   fresh wake URL to read the value acknowledged by Docker.
 - `foreground-reads` uses the same GET address on both wakes and
@@ -86,14 +86,16 @@ again after binding. A changed input aborts the launch. No write is retried.
   replies on the first wake and the same sample on the next wake.
 - `foreground-recover` uses `handoff -recoverable`. After the second
   idle shutdown the test kills only the sleeping foreground owner.
-  It runs `recover` with the receipt and checks that a new GET on the
-  same port returns the original Docker value without another write.
-- `foreground-manual` stops the owner at the same point. The same
-  recovery attempt must fail before Docker returns.
-- `foreground-refusal` sends the wrong project to the same executable.
+  It runs `stackfork doctor --guest-recover` with the receipt and checks
+  that a new GET on the same port returns the original Docker value
+  without another write.
+- `foreground-manual` stops the owner at the same point. Recovery
+  through the standalone helper must fail before Docker returns.
+- `foreground-refusal` sends the wrong project to `doctor --guest-handoff`.
   It must refuse the transfer before creating a journal or starting a VM.
-- `foreground-changed` waits for the guest to save the value and shut
-  down on idle. The test changes one byte on the detached guest disk.
+- `foreground-changed` waits for the guest started by `doctor --guest-handoff`
+  to save the value and shut down on idle. The test changes one byte
+  on the detached guest disk.
   The next GET must fail. The command must leave the journal stopped
   and release the port before the test starts Docker again.
 
@@ -439,15 +441,21 @@ after an unplanned crash.
 
 Use the [live handoff test](#live-docker-handoff) for the full Docker
 round trip. For a disposable transfer without Docker, use the same build
-and request sequence as `cycle` above. Replace the command at the start
-of the pipeline with the following two lines. Set `project` and `port`
-to the recorded project and published port of that exact preparation.
-Use only synthetic data. The response bodies include the sample value.
+and request sequence as `cycle` above. After building the trusted disk
+bundle, record its [helper digest](#allow-an-unused-warm-url-to-expire)
+in `pin`. Replace the `stackfork-guest cycle` invocation with the two lines
+below. Set `project` and `port` to the project and published port of that
+exact preparation. Use only synthetic data. The response bodies include
+the sample value.
 
 ```bash
 printf '%s api %s 18080 %s\n' "$project" "$port" "$value" |
-  "$bundle/stackfork-guest" handoff -boot-inputs "$inputs" "$root" "$state" |
+  stackfork doctor --guest-handoff "$root" "$state" "$bundle" "$pin" "$inputs" |
 ```
+
+Use fresh disposable state. The CLI forwards standard input directly
+to the verified helper. The standalone equivalent is
+`"$bundle/stackfork-guest" handoff -boot-inputs "$inputs" "$root" "$state"`.
 
 Supply one line and EOF within five seconds. The command requires exactly
 32 lowercase hex characters for `value` and accepts at most 256 bytes in
@@ -462,9 +470,9 @@ The PUT URL still has a fresh token. The application saves the supplied
 value instead of the token and the wake reply must end with that value.
 The command has no Docker client and never performs the return itself.
 
-For two idle shutdowns, use `handoff -recoverable` with the same input
-line. This option raises the total limit to 165 seconds and follows the
-`repeat -auto-idle` sequence. Send PUT, GET and GET to the first three
+For two idle shutdowns, pass the same line to the standalone helper
+with `handoff -recoverable`. This option raises the limit to 165 seconds
+and follows the `repeat -auto-idle` sequence. Send PUT, GET and GET to the first three
 URLs, then read and skip the optional fourth URL. Read the receipt line
 before the fifth URL and keep the code separately. If the owner is
 alive, use the fifth URL for the final GET. If it died while waiting

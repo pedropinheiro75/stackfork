@@ -194,12 +194,12 @@ func TestGuestIdleArguments(t *testing.T) {
 	}
 }
 
-func TestGuestRecoveryArguments(t *testing.T) {
+func TestGuestRecoveryAndHandoffArguments(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", "")
 	pin := fmt.Sprintf("%064x", 1)
-	for _, flag := range []string{"--guest-recoverable", "--guest-recover"} {
+	for _, flag := range []string{"--guest-recoverable", "--guest-recover", "--guest-handoff"} {
 		t.Run(flag, func(t *testing.T) {
 			valid := []string{"doctor", flag, dir, dir, dir, pin, dir}
 			for _, args := range [][]string{
@@ -218,6 +218,9 @@ func TestGuestRecoveryArguments(t *testing.T) {
 			want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
 			if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 				want = "stackfork: guest API recovery failed\n"
+				if flag == "--guest-handoff" {
+					want = "stackfork: guest API handoff failed\n"
+				}
 				if flag == "--guest-recoverable" {
 					want = "stackfork: guest API idle trial failed\n"
 				}

@@ -13,6 +13,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-recoverable` issues a single-use receipt at the second sleep of the experimental API. If the helper dies then, `doctor --guest-recover` can serve the saved value on a fresh URL.
 
+- On Apple silicon, `stackfork doctor --guest-handoff` can take one synthetic value on standard input and serve it after the experimental API wakes. The caller supplies the value and controls the return to Docker.
+
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.
