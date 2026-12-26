@@ -394,6 +394,23 @@ func CheckPrepareArgs(args []string) error {
 	return nil
 }
 
+// PrepareHostname is the address that the recorded prepare step asks for, or "".
+func (p Plan) PrepareHostname() string {
+	for _, s := range p.Steps {
+		if s.Kind != KindPrepare || len(s.Args) == 0 {
+			continue
+		}
+		name := ""
+		for i, a := range s.Args[:len(s.Args)-1] {
+			if a == "--hostname" { // the last one wins, as for prepare
+				name = s.Args[i+1]
+			}
+		}
+		return name
+	}
+	return ""
+}
+
 // argLabel names a refused argument without echoing a value: a flag by its
 // name (before any "="), anything else by position.
 func argLabel(a string, pos int) string {

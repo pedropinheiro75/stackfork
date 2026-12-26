@@ -62,7 +62,7 @@
       <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-tree-sort="used" aria-checked="false">{{icon "check"}}<span class="menu-label">Last activity</span></button>
       <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-tree-sort="name" aria-checked="false">{{icon "check"}}<span class="menu-label">Name</span></button>
     </div></div>
-    <button type="button" id="start-branch" class="btn btn-primary" data-goto="repos" title="Pick a repository and a branch">{{icon "plus"}}<span class="btn-word">Start a branch</span></button>
+    <button type="button" id="start-branch" class="btn btn-primary" data-start-branch title="Pick a repository and a branch">{{icon "plus"}}<span class="btn-word">Start a branch</span></button>
   </div>
   <div class="page-tools" data-for="processes" hidden>
     <div class="pills" id="proc-pills" role="group" aria-label="Filter by state">{{template "proc-pills" .}}</div>
@@ -252,10 +252,12 @@
   <div class="modal-foot"><button type="button" id="ud-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="ud-confirm" class="btn btn-danger">Unmap</button></div>
 </dialog>
 
+<dialog id="start" class="modal ask start" aria-labelledby="start-title" aria-describedby="start-text" tabindex="-1"></dialog>
 <dialog id="ask" class="modal ask" aria-labelledby="ask-title" aria-describedby="ask-text" tabindex="-1"></dialog>
 
 <script src="/static/app.js"></script>
 <script src="/static/ask.js"></script>
+<script src="/static/start.js"></script>
 <script src="/static/processes.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>

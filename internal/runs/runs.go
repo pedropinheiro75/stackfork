@@ -69,7 +69,7 @@ type Event struct {
 	Run     int
 	Project string
 	Step    string
-	Kind    string // step kind, set on the pending event that declares the step
+	Kind    string // step kind
 	State   string // step state, or the run outcome when Step is empty
 	Reason  string
 }
@@ -263,7 +263,7 @@ func (s *Step) Start() io.Writer {
 		logf, _ = os.OpenFile(filepath.Join(dir, s.logName()), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	}
 	s.w = newStepWriter(r.meta.Out, logf, secrets)
-	r.update(Event{Run: r.ID, Step: s.ID, State: StepRunning}, func() {
+	r.update(Event{Run: r.ID, Step: s.ID, Kind: s.Kind, State: StepRunning}, func() {
 		s.ExecutedHash = ""
 		s.State, s.StartedAt = StepRunning, now()
 		if logf != nil {
@@ -287,7 +287,7 @@ func (s *Step) End(err error, exitCode int) {
 	if err != nil {
 		st = Failed
 	}
-	s.run.update(Event{Run: s.run.ID, Step: s.ID, State: st}, func() {
+	s.run.update(Event{Run: s.run.ID, Step: s.ID, Kind: s.Kind, State: st}, func() {
 		s.State, s.EndedAt = st, now()
 		if err == nil {
 			s.ExecutedHash = s.DefinitionHash
@@ -305,14 +305,14 @@ func (s *Step) End(err error, exitCode int) {
 }
 
 func (s *Step) SetDefinition(hash, executed string) {
-	s.run.update(Event{Run: s.run.ID, Step: s.ID, State: s.State}, func() {
+	s.run.update(Event{Run: s.run.ID, Step: s.ID, Kind: s.Kind, State: s.State}, func() {
 		s.DefinitionHash, s.ExecutedHash = hash, executed
 	})
 }
 
 // Skip records a step that was reached and not executed.
 func (s *Step) Skip(reason string) {
-	s.run.update(Event{Run: s.run.ID, Step: s.ID, State: Skipped, Reason: reason}, func() {
+	s.run.update(Event{Run: s.run.ID, Step: s.ID, Kind: s.Kind, State: Skipped, Reason: reason}, func() {
 		t := now()
 		s.State, s.Reason, s.StartedAt, s.EndedAt = Skipped, reason, t, t
 	})

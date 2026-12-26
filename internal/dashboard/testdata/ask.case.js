@@ -18,7 +18,7 @@ module.exports = function (ex, t) {
   ctx.clearTimeout = (n) => { if (n) timers[n - 1] = null; };
   const said = [], ran = [];
   let asked = null; // what the action calls back
-  ctx.window.sfDash = { openerOf: (b) => ({ node: b }), focusBack: (o) => said.push("focus " + o.node.dataset.key), branchName: (p) => "acme-web / " + p, keyed: (key) => (live[key] ? live[key] : null), copyText: (text) => said.push("copy " + text),
+  ctx.window.sfDash = { openerOf: (b) => ({ node: b }), focusBack: (o) => said.push("focus " + o.node.dataset.key), branchName: (p) => "acme-web / " + p, keyed: (key) => (live[key] ? live[key] : null), sentence: (text) => "Sentence: " + text, copyText: (text) => said.push("copy " + text),
     log: (m, tone) => said.push(tone + " " + m), toast: (tone, m) => said.push("toast " + tone + " " + m),
     clickAction: (b, also) => { ran.push("click " + b.dataset.key + " " + JSON.stringify(also)); return "stopped"; }, removeBranch: (b, a) => { ran.push("remove " + b.dataset.key); asked = a; return "removed"; }, runRepoAction: (b, a) => { ran.push("reset " + b.dataset.key); asked = a; return "reset"; } };
   const live = {};
@@ -71,7 +71,7 @@ module.exports = function (ex, t) {
     doc.activeElement = null; // a browser takes the focus from a button that goes off
     asked.refused({ ok: false, message: "another action is still running" });
     assert.deepEqual([box.open, byId["ask-error"].textContent, byId["ask-status"].textContent, byId["ask-status"].className, byId["ask-do"].disabled, doc.activeElement.id, take(said)],
-      [true, "another action is still running", "To keep the data, use Stop.", "", false, "ask-cancel", ["failed acme-web / sf-a: another action is still running"]]);
+      [true, "Sentence: another action is still running", "To keep the data, use Stop.", "", false, "ask-cancel", ["failed acme-web / sf-a: another action is still running"]]);
     press("#ask-do");
     assert.equal(byId["ask-error"].textContent, "");
     asked.approved();

@@ -39,6 +39,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Processes** is a new view with every app that runs on this machine and not in Docker, for all branches: its state, port, branch, PID, CPU and memory. A server that ended by itself is under **Problems**, also in a branch that you do not look at. You can stop, start and restart an app there, open its logs, and clear the commands that are done.
 
+- **Start a branch** is now a dialog, in place of a way into Repositories. It finds a branch, and says what the start creates and the address that the app will have. You can choose the mode of this start, and let the branch sleep when it is idle. A hybrid start turns auto sleep off. A start that fails before the branch has a row says why there. The macOS menu opens the same dialog.
+
+- Two branches of one repository can now start at the same time from the dashboard.
+
+- The dashboard now starts a branch whose worktree somebody made in the meantime. When the folder of a worktree is gone, the error names the command that helps.
+
+- A start no longer goes on with another branch when somebody switches the checkout while it fetches the upstream or waits for a secret. It says so and starts nothing, and a reset deletes nothing. A start from the dashboard also refuses a checkout that was switched, emptied or replaced before.
+
+- Two environments that are prepared at the same time no longer get the same address. Before, two names such as `feat.one` and `feat-one` could both get `app-feat-one.localhost`, and the proxy refused them.
+
 - After an action, the dashboard now shows the new state at once. Before, the list could have the old one for some seconds.
 
 - The logs in the dashboard now also mask the values that a container or a local app still has after its secret changed, and a value that is new since a start in a terminal. Before, such a value could show.

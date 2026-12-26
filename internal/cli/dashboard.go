@@ -156,9 +156,9 @@ func runDashboard(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer
 		return 0, err
 	}
 	srv.ProfileDirs = profiles
-	srv.StartEnv = func(out, errOut io.Writer, checkout, trigger string, obs func(runs.Event)) error {
+	srv.StartEnv = func(out, errOut io.Writer, r dashboard.StartRequest) error {
 		return dashboardStartEnv(out, errOut, StartOptions{
-			Checkout: checkout, NewStateBase: newStateBase, LegacyStateBase: legacyStateBase, ProfileDirs: profiles, Trigger: trigger, Observer: obs,
+			Checkout: r.Checkout, Branch: r.Branch, Repo: r.Repo, NewStateBase: newStateBase, LegacyStateBase: legacyStateBase, ProfileDirs: profiles, Mode: r.Mode, Trigger: r.Trigger, Observer: r.Observer,
 		})
 	}
 	srv.DerivePlan = func(checkout string, insts []inventory.Instance) (lifecycle.DerivedPlan, error) {

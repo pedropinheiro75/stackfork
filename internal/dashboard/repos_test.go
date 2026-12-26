@@ -19,7 +19,6 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
-	"github.com/pedropinheiro75/stackfork/internal/runs"
 )
 
 const reposPort = 55301
@@ -94,9 +93,9 @@ func newBrowserEnv(t *testing.T) *browserEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.StartEnv = func(out, errOut io.Writer, checkout, _ string, _ func(runs.Event)) error {
+	srv.StartEnv = func(out, errOut io.Writer, r dashboard.StartRequest) error {
 		e.mu.Lock()
-		e.starts = append(e.starts, checkout)
+		e.starts = append(e.starts, r.Checkout)
 		e.mu.Unlock()
 		io.WriteString(out, "preparing it\nstarting it\n")
 		return nil
@@ -210,6 +209,7 @@ func TestRepoActionsRefuseAnythingNotScanned(t *testing.T) {
 		{"bad ref name", req{"action": "worktree-add", "repo": ready, "branch": "a..b"}, reqOpts{}, 400},
 		{"shell metacharacters", req{"action": "start", "repo": ready, "branch": "$(touch pwned)"}, reqOpts{}, 400},
 		{"branch not in the scan", req{"action": "worktree-add", "repo": ready, "branch": "ghost"}, reqOpts{}, 403},
+		{"start of a branch not in the scan", req{"action": "start", "repo": ready, "branch": "ghost"}, reqOpts{}, 403},
 		{"start on an unknown repo", req{"action": "start", "repo": unknown, "path": unknown}, reqOpts{}, 409},
 		{"empty action fields", req{"action": "start", "repo": ""}, reqOpts{}, 403},
 	}

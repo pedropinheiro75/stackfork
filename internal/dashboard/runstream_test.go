@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pedropinheiro75/stackfork/internal/dashboard"
 	"github.com/pedropinheiro75/stackfork/internal/redact"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 )
@@ -29,8 +30,8 @@ func streamObjects(t *testing.T, body string) []map[string]any {
 func TestStartStreamCarriesTheRun(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
-	e.srv.StartEnv = func(out, errOut io.Writer, checkout, trigger string, obs func(runs.Event)) error {
-		r, err := runs.Begin(t.TempDir(), runs.Meta{Command: "start-env", Trigger: trigger, Project: "acme-web-1", Out: out, Observer: obs,
+	e.srv.StartEnv = func(out, errOut io.Writer, req dashboard.StartRequest) error {
+		r, err := runs.Begin(t.TempDir(), runs.Meta{Command: "start-env", Trigger: req.Trigger, Project: "acme-web-1", Out: out, Observer: req.Observer,
 			Secrets: func() []redact.Secret { return []redact.Secret{{Name: "TOKEN", Value: "s3cr3t-value-123"}} }})
 		if err != nil {
 			return err
@@ -60,15 +61,15 @@ func TestStartStreamCarriesTheRun(t *testing.T) {
 			kinds = append(kinds, "run")
 		case o["step"] != nil && o["line"] == nil:
 			s := o["step"].(map[string]any)
-			kinds = append(kinds, "step:"+s["id"].(string)+":"+s["state"].(string))
+			kinds = append(kinds, "step:"+s["id"].(string)+":"+s["kind"].(string)+":"+s["state"].(string))
 		case o["line"] != nil:
 			kinds = append(kinds, "line:"+o["step"].(string)+":"+o["line"].(string))
 		default:
 			kinds = append(kinds, "final")
 		}
 	}
-	want := "run step:prepare:running line:prepare:preparing step:prepare:succeeded step:seed:running " +
-		"line:seed:using [redacted:TOKEN] now line:seed:boom step:seed:failed final"
+	want := "run step:prepare:prepare:running line:prepare:preparing step:prepare:prepare:succeeded step:seed:exec:running " +
+		"line:seed:using [redacted:TOKEN] now line:seed:boom step:seed:exec:failed final"
 	if got := strings.Join(kinds, " "); got != want {
 		t.Fatalf("got  %s\nwant %s\n%s", got, want, rec.Body.String())
 	}

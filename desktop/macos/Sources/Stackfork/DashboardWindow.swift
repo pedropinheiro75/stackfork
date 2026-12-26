@@ -80,7 +80,7 @@ final class DashboardWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, W
         webView.load(URLRequest(url: url))
     }
 
-    /// Goes to a place of the page: `repos`, or `environment/PROJECT`. Only the
+    /// Goes to a place of the page: `start-a-branch`, or `environment/PROJECT`. Only the
     /// fragment of the address changes, so the page loads again only when it is
     /// there already.
     func go(to place: String) {

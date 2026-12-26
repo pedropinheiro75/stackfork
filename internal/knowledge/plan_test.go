@@ -257,3 +257,24 @@ func TestDependsOnAndStopCascadeRoundTripAndStayOutOfTrust(t *testing.T) {
 		t.Fatal("depends_on must not change the trust hash")
 	}
 }
+
+// A start gives prepare the arguments of the first step that has any, and prepare takes the
+// last address in them.
+func TestPrepareHostname(t *testing.T) {
+	prepare := func(args ...string) Step { return Step{ID: "p", Kind: KindPrepare, Args: args} }
+	for _, c := range []struct {
+		steps []Step
+		want  string
+	}{
+		{nil, ""},
+		{[]Step{prepare("--hostname", "a.localhost", "-f", "c.yaml", "--hostname", "b.localhost")}, "b.localhost"},
+		{[]Step{prepare(), prepare("--hostname", "a.localhost")}, "a.localhost"},
+		{[]Step{prepare("-f", "c.yaml"), prepare("--hostname", "a.localhost")}, ""},
+		{[]Step{prepare("-f", "--hostname")}, ""},
+		{[]Step{{ID: "web", Kind: KindHost, Args: []string{"--hostname", "a.localhost"}}}, ""},
+	} {
+		if got := (Plan{Steps: c.steps}).PrepareHostname(); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.steps, got, c.want)
+		}
+	}
+}

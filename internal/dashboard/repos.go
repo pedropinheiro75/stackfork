@@ -28,6 +28,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/repos"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 //go:embed templates/repos.html.tmpl templates/cleanup.html.tmpl
@@ -253,10 +254,22 @@ var reposTemplate = template.Must(
 
 // StartFunc starts the instance of one checkout, writing progress lines to
 // out. The CLI supplies it (cli.StartEnv), so the page and the command run
-// the same code and the dashboard never imports the CLI. trigger is the
-// label the run records (always TriggerDashboard here).
-// obs receives the run's state changes for the stream (nil: none wanted).
-type StartFunc func(out, errOut io.Writer, checkout, trigger string, obs func(runs.Event)) error
+// the same code and the dashboard never imports the CLI.
+type StartFunc func(out, errOut io.Writer, r StartRequest) error
+
+// StartRequest is what a start from the page is about.
+type StartRequest struct {
+	Checkout string
+	// Branch is the one that the page means, of the repository with its main checkout at
+	// Repo ("" when the page did not say). A checkout can be on another one by the time that
+	// the start looks, or be no checkout any more: then nothing starts.
+	Branch  string
+	Repo    string
+	Mode    string // container, hybrid, or "" for the one of the repository
+	Trigger string // the label that the run records, always TriggerDashboard here
+	// Observer receives the changes of the run for the stream (nil: none wanted).
+	Observer func(runs.Event)
+}
 
 // ResetFunc throws away the environment of one checkout and starts it from zero
 // (cli.StartEnv with Reset). approved is what the person agreed to: the run refuses when
@@ -640,9 +653,8 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 	if req.Action != "fetch" {
 		if req.Path != "" {
 			for _, wt := range repo.Worktrees {
-				if wt.Path == req.Path {
-					checkout = wt.Path
-					branch = wt.Branch
+				if wt.Path == req.Path { // the one that the page shows: by now it can be on another branch
+					checkout, branch = wt.Path, cmp.Or(req.Branch, wt.Branch)
 				}
 			}
 			if checkout == "" || (req.Action != "start" && req.Action != "reset") {
@@ -654,15 +666,24 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 				writeActionResult(w, http.StatusBadRequest, actionResponse{Message: err.Error()})
 				return
 			}
-			found := false
-			for _, b := range repo.Branches {
-				found = found || b.Name == req.Branch
+			// The page has it without a worktree. For a start it can have one by now, from a
+			// start that failed or from a person, but the scan must know the branch.
+			known := slices.ContainsFunc(repo.Branches, func(b repos.Branch) bool { return b.Name == req.Branch })
+			if req.Action == "start" {
+				known = known || slices.ContainsFunc(repo.Worktrees, func(t repos.Worktree) bool { return t.Branch == req.Branch })
+				if at, gone := repos.CheckedOutAt(repo.Path, req.Branch); !gone {
+					checkout = at
+				}
 			}
-			if !found {
+			if !known {
 				writeActionResult(w, http.StatusForbidden, actionResponse{Message: "not a branch without a worktree in this repo"})
 				return
 			}
 			branch = req.Branch
+		}
+		if req.Mode != "" && !s.canRunIn(repo, checkout, req) {
+			writeActionResult(w, http.StatusBadRequest, actionResponse{Message: "the plan of " + repo.Name + " has no mode " + req.Mode})
+			return
 		}
 		if req.Action == "start" && repo.Readiness != repos.Ready {
 			writeActionResult(w, http.StatusConflict, actionResponse{Message: fmt.Sprintf("%s is %s: %s. Use \"Learn with your agent\" instead", repo.Name, repo.Readiness, repo.ReadinessReason)})
@@ -688,7 +709,7 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 		writeActionResult(w, http.StatusConflict, actionResponse{Message: stillRunning})
 		return
 	}
-	defer s.unlockProject(lockKey)
+	defer func() { s.unlockProject(lockKey) }() // streamStart takes another one
 	defer s.rescanAsync(false)
 
 	switch req.Action {
@@ -707,10 +728,19 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 		}
 		writeActionResult(w, http.StatusOK, actionResponse{OK: true, Message: "created " + wt.Path + copiedNote(wt)})
 	case "start":
-		s.streamStart(w, repo, checkout, branch)
+		s.streamStart(w, repo, checkout, branch, req, &lockKey)
 	case "reset":
 		s.streamReset(w, repo, checkout, cmp.Or(req.Project, lockKey), req.FromMain)
 	}
+}
+
+// canRunIn says that the plan of a checkout has the mode that a start asks for.
+func (s *Server) canRunIn(repo *repos.Repo, checkout string, req actionRequest) bool {
+	k, _, err := knowledge.LoadFor(cmp.Or(checkout, repo.Path), repo.Path)
+	if err != nil || req.Action != "start" {
+		return false
+	}
+	return k != nil && k.Plan.SupportsMode(req.Mode) || k == nil && req.Mode == knowledge.ModeContainer
 }
 
 func copiedNote(wt repos.WorktreeResult) string {
@@ -736,7 +766,7 @@ func stream(w http.ResponseWriter, okMessage string) (*lineWriter, func(error)) 
 	lw := &lineWriter{w: w}
 	return lw, func(err error) {
 		lw.flushPartial()
-		resp := actionResponse{OK: err == nil, Message: okMessage, Cancelled: errors.As(err, new(cancelled))}
+		resp := actionResponse{OK: err == nil, Message: okMessage + lw.note, Cancelled: errors.As(err, new(cancelled))}
 		resp.Run, resp.FailedStep = lw.runInfo()
 		if err != nil {
 			resp.Message = err.Error()
@@ -764,17 +794,19 @@ func confirm(text, left string) error {
 
 // approveHostSteps asks for the plan's host and prepare steps nobody approved
 // on this machine, before anything is created or run (design.md D9). verb is
-// the dialog's first word (Start, Reset).
-func (s *Server) approveHostSteps(lw io.Writer, repo *repos.Repo, checkout, verb string) error {
+// the dialog's first word (Start, Reset), and mode "" the one of the repository.
+func (s *Server) approveHostSteps(lw io.Writer, repo *repos.Repo, checkout, mode, verb string) error {
 	// Same lookup as StartEnv: the checkout's own knowledge.json, then the main repo's.
 	k, _, err := knowledge.LoadFor(checkout, repo.Path)
 	if err != nil || k == nil {
 		return err
 	}
 	cfg, _ := config.Load()
-	mode := knowledge.ModeContainer
-	if cfg != nil {
-		mode, _ = cfg.ModeForPlan(repo.Path, k.Plan)
+	if mode == "" {
+		mode = knowledge.ModeContainer
+		if cfg != nil {
+			mode, _ = cfg.ModeForPlan(repo.Path, k.Plan)
+		}
 	}
 	if ok, _ := lifecycle.TrustedHere(s.NewStateBase, repo.Path, k.Plan, mode); ok {
 		return nil
@@ -783,6 +815,9 @@ func (s *Server) approveHostSteps(lw io.Writer, repo *repos.Repo, checkout, verb
 	prompt, err := lifecycle.TrustPrompt(k.Plan, diff)
 	if err != nil { // no dialog: steps that cannot be shown are not approved
 		return err
+	}
+	if system := askSystem(); system != "" {
+		fmt.Fprintf(lw, "waiting for your answer in the window of %s\n", system)
 	}
 	text := verb + " " + repo.Name + "?\n\nIts plan runs host commands nobody approved on this machine.\n\n" + prompt
 	if err := confirm(text, "nothing ran"); err != nil {
@@ -835,7 +870,7 @@ func (s *Server) streamReset(w http.ResponseWriter, repo *repos.Repo, checkout, 
 		err = confirm(p.Describe(), "nothing was changed")
 	}
 	if err == nil {
-		err = s.approveHostSteps(lw, repo, checkout, "Reset")
+		err = s.approveHostSteps(lw, repo, checkout, "", "Reset")
 	}
 	if err != nil {
 		finish(err)
@@ -848,10 +883,11 @@ func (s *Server) streamReset(w http.ResponseWriter, repo *repos.Repo, checkout, 
 }
 
 // streamStart answers with newline-delimited JSON: {"line": "..."} for each
-// progress line as it happens, then one {"ok": bool, "message": "..."}.
-func (s *Server) streamStart(w http.ResponseWriter, repo *repos.Repo, checkout, branch string) {
+// progress line as it happens, then one {"ok": bool, "message": "..."}. lockKey is the
+// lock that the caller holds and gives back.
+func (s *Server) streamStart(w http.ResponseWriter, repo *repos.Repo, checkout, branch string, req actionRequest, lockKey *string) {
 	lw, finish := stream(w, "started "+repo.Name)
-	if err := s.approveHostSteps(lw, repo, checkout, "Start"); err != nil {
+	if err := s.approveHostSteps(lw, repo, checkout, req.Mode, "Start"); err != nil {
 		finish(err)
 		return
 	}
@@ -864,8 +900,38 @@ func (s *Server) streamStart(w http.ResponseWriter, repo *repos.Repo, checkout, 
 		}
 		fmt.Fprintf(lw, "created %s%s\n", wt.Path, copiedNote(wt))
 		checkout = wt.Path
+		// the lock was the one of the repository: from here another branch of it can start
+		key, _, err := lifecycle.CheckoutInstance(checkout, branch, s.NewStateBase, s.LegacyStateBase)
+		if err == nil && !s.tryLockProject(key) { // the branch had an environment before
+			err = errors.New(stillRunning)
+		}
+		if err != nil {
+			finish(err)
+			return
+		}
+		s.unlockProject(*lockKey)
+		*lockKey = key
 	}
-	finish(s.StartEnv(lw, lw, checkout, TriggerDashboard, s.events(lw)))
+	err := s.StartEnv(lw, lw, StartRequest{Checkout: checkout, Branch: branch, Repo: repo.Path, Mode: req.Mode, Trigger: TriggerDashboard, Observer: s.events(lw)})
+	if err == nil && req.Sleep != nil { // only now its ports are known, and with them if it can wake again
+		if err := s.sleepOrNot(lw.project, *req.Sleep); err != nil {
+			lw.note = ". Auto sleep: " + err.Error()
+		}
+	}
+	finish(err)
+}
+
+// sleepOrNot turns the auto sleep of an environment on or off. One that is on already keeps
+// its minutes.
+func (s *Server) sleepOrNot(project string, on bool) error {
+	dir, _, _, _, err := s.resolveInstance(project)
+	if err != nil {
+		return err
+	}
+	if p, err := state.ReadIdle(dir); err != nil || p.Minutes > 0 == on {
+		return err
+	}
+	return s.setIdle(project, map[bool]string{true: "on", false: "off"}[on])
 }
 
 // events hands the steps of a run to the page. The inventory in the cache does not have
@@ -898,6 +964,7 @@ type lineWriter struct {
 	steps    []streamStep
 	announce bool
 	failed   string // first failed step
+	note     string // what a person must know besides, at the end of the answer
 }
 
 type streamStep struct {
@@ -984,7 +1051,7 @@ func (l *lineWriter) observe(ev runs.Event) {
 		l.announce = true
 		l.send(map[string]any{"run": map[string]any{"id": l.run, "project": l.project, "steps": l.steps}})
 	}
-	step := map[string]string{"id": ev.Step, "state": ev.State}
+	step := map[string]string{"id": ev.Step, "kind": ev.Kind, "state": ev.State}
 	if ev.Reason != "" {
 		step["reason"] = ev.Reason
 	}

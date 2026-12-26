@@ -165,7 +165,7 @@
   }
 
   // The checkout's Start / Retry button, shared by the row and the Start... menu.
-  function startAttrs(p, c) { return ' data-repo-action="start" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) + '"'; }
+  function startAttrs(p, c) { return ' data-repo-action="start" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) + '" data-branch="' + esc(c.branch) + '"'; }
   // up, down and restart do what they do in Environments. Only a stopped checkout starts with its plan.
   function actAttrs(c, a) { return ' data-act="' + a.id + '" data-project="' + esc(c.project) + '"' + (a.service ? ' data-service="' + esc(a.service) + '"' : ""); }
   function startsWithPlan(c, a) { return a.id === "up" && (!c.view || c.view.state === "stopped"); }

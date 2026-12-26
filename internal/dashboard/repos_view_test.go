@@ -163,7 +163,7 @@ func TestRepoRowSendsTheRequestOfTheRule(t *testing.T) {
 		mutate func(*inventory.Instance)
 		want   string
 	}{
-		"stopped":                          {func(*inventory.Instance) {}, `data-repo-action="start" data-repo="/r/acme" data-path="/r/acme">Start</button>`},
+		"stopped":                          {func(*inventory.Instance) {}, `data-repo-action="start" data-repo="/r/acme" data-path="/r/acme" data-branch="main">Start</button>`},
 		"sleeping without an address":      {func(i *inventory.Instance) { i.Sleeping = true }, `data-action="up" data-project="sf-a">Start manually</button>`},
 		"sleeping":                         {func(i *inventory.Instance) { i.Sleeping, i.WakeURL = true, "http://a.localhost" }, `href="http://a.localhost" target="_blank" rel="noopener" data-key="/r/acme/wt//r/acme/wake">Wake</a>`},
 		"a run in progress":                {func(i *inventory.Instance) { i.LastRun = &inventory.LastRun{ID: 7, Outcome: "running"} }, `href="#environment/sf-a/runs/7">View run</a>`},

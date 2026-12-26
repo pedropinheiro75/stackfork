@@ -690,17 +690,10 @@ type prepareOutput struct {
 	Result   string   `json:"result"`
 }
 
-// chooseHostname picks an instance's address: --hostname, else the one saved
-// for it, else the configured template (made unique, with a note on stderr).
-// bases are the new and the legacy state dirs.
+// chooseHostname picks an instance's address (identity.Naming), with a note on stderr when
+// the one of the template is taken. bases are the new and the legacy state dirs.
 func chooseHostname(stderr io.Writer, flag, saved, tmpl, root, branch, project string, bases ...string) (string, error) {
-	if flag == "" {
-		flag = saved
-	}
-	if flag != "" {
-		return identity.BrowserHostname(project, flag)
-	}
-	name, hash, err := identity.TemplateHostname(tmpl, root, branch)
+	resolved, err := identity.ResolvePath(root)
 	if err != nil {
 		return "", err
 	}
@@ -709,6 +702,9 @@ func chooseHostname(stderr io.Writer, flag, saved, tmpl, root, branch, project s
 			prefix := identity.Prefix
 			if i == 1 {
 				prefix = identity.LegacyPrefix
+			}
+			if state.ClaimedHostname(base, prefix, project, h) {
+				return true
 			}
 			paths, _ := state.Manifests(base, prefix)
 			for _, p := range paths {
@@ -721,11 +717,11 @@ func chooseHostname(stderr io.Writer, flag, saved, tmpl, root, branch, project s
 		}
 		return false
 	}
-	used, changed := identity.UniqueHostname(name, hash, taken)
-	if changed {
-		fmt.Fprintf(stderr, "Address %s is taken, using %s instead.\n", name, used)
+	name, was, err := identity.Naming{Asked: flag, Saved: saved, Template: tmpl, Main: identity.MainRepoOf(resolved), Root: resolved, Branch: branch, Project: project, Taken: taken}.Hostname()
+	if err == nil && was != "" {
+		fmt.Fprintf(stderr, "Address %s is taken, using %s instead.\n", was, name)
 	}
-	return identity.BrowserHostname(project, used)
+	return name, err
 }
 
 func cmdPrepare(stdout, stderr io.Writer, subArgs []string, root, branch, project, instanceDir, npmrcTop string, secretFlags []string, newStateBase, legacyStateBase string) error {
@@ -827,10 +823,13 @@ func cmdPrepare(stdout, stderr io.Writer, subArgs []string, root, branch, projec
 	if err != nil {
 		return err
 	}
-	hostname, err := chooseHostname(stderr, *hostnameFlag, savedHostname, cfg.Hostname, root, branch, project, newStateBase, legacyStateBase)
+	hostname, release, err := state.ClaimHostname(newStateBase, instanceDir, func() (string, error) {
+		return chooseHostname(stderr, *hostnameFlag, savedHostname, cfg.Hostname, root, branch, project, newStateBase, legacyStateBase)
+	})
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	// Named secrets (task 6.1, design.md D6): start from whatever this
 	// instance already had (so a re-prepare without --secret keeps them,

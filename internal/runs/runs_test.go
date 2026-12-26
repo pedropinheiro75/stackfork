@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -20,6 +21,24 @@ func readRun(t *testing.T, dir string, id int) *Run {
 		t.Fatal(err)
 	}
 	return &r
+}
+
+// Who hears of a step hears its kind with each change, and needs no list of the steps.
+func TestEveryChangeOfAStepHasItsKind(t *testing.T) {
+	var heard []string
+	r, err := newRun(t.TempDir(), Meta{Observer: func(ev Event) { heard = append(heard, ev.Step+" "+ev.Kind+" "+ev.State) }}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, app := r.Step("up", "compose-up", ""), r.Step("app", "host", "")
+	up.SetDefinition("a", "")
+	up.Start()
+	up.End(nil, 0)
+	app.Skip("no")
+	want := []string{"up compose-up pending", "app host pending", "up compose-up pending", "up compose-up running", "up compose-up succeeded", "app host skipped"}
+	if !slices.Equal(heard, want) {
+		t.Errorf("%q", heard)
+	}
 }
 
 func TestRoundTripEveryState(t *testing.T) {

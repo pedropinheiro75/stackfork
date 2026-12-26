@@ -1,0 +1,30 @@
+{{/* The dialog that starts a branch (start.go). start.js puts it on the page, and knows the
+ids. It looks like the question before an action (ask.html.tmpl). */}}
+{{define "start"}}
+<form id="start-form">
+<div class="ask-head"><div><h2 id="start-title">Start a branch</h2><p id="start-text">It gets its own ports, database and address. Nothing else on this machine changes.</p></div><button type="button" class="icon-btn" data-start-cancel aria-label="Close" title="Close">{{icon "close"}}</button></div>
+<div class="ask-body">
+<label class="field"><span>Repository</span><span class="select"><select id="start-repo" name="repo" autocomplete="off">
+{{range .Repos}}<option value="{{.Path}}" data-name="{{.Name}}"{{if .Chosen}} selected{{end}}>{{.Name}}{{if .Folder}} in {{.Folder}}{{end}}{{if not .Ready}} (not set up){{end}}</option>{{end}}
+</select>{{icon "right"}}</span></label>
+{{if not .Ready}}<div class="notice">{{icon "warning"}}<div class="notice-text"><span class="notice-title">stackfork does not know how {{.Repo.Name}} starts</span><span class="notice-detail">{{.Repo.ReadinessReason}}</span></div><div class="notice-actions"><button type="button" class="btn btn-small btn-primary learn-btn" data-repo="{{.Repo.Path}}" data-name="{{.Repo.Name}}" data-prompt="{{prompt .Repo.Name .Repo.Path .Repo.DefaultBranch}}">Set up with your agent</button></div></div>
+{{else if not .Choices}}<p class="start-none">No branch of {{.Repo.Name}} is left to start. {{if .Running}}{{if eq .Running 1}}The one that it has runs{{else}}All {{.Running}} run{{end}} already. {{end}}Make a new one with <code>git branch NAME</code>, then open this again.</p>
+{{else}}
+{{if .Silent}}<div class="notice notice-failed">{{icon "alert"}}<div class="notice-text"><span class="notice-title">Docker does not answer</span><span class="notice-detail">Start Docker, then try again.</span></div></div>{{end}}
+<div class="field" role="radiogroup" aria-labelledby="start-branches"><span id="start-branches">Branch</span>
+<label class="find"><span class="sr-only">Find a branch</span>{{icon "search"}}<input id="start-find" type="search" placeholder="Find a branch" autocomplete="off" spellcheck="false"></label>
+<div class="picks">{{range $i, $c := .Choices}}
+<label class="pick"><input type="radio" name="branch" value="{{.Name}}"{{if not $i}} checked{{end}} data-do="{{.Do}}" data-where="{{.Where}}" data-address="{{.Address}}" data-modes="{{range $i, $m := .Modes}}{{if $i}} {{end}}{{$m}}{{end}}" data-mode="{{.Mode}}"{{if .Sleep}} data-sleep="{{.Sleep}}"{{end}}{{if .Branch}} data-branch="{{.Branch}}"{{end}}{{if .Path}} data-path="{{.Path}}"{{end}}{{if .Project}} data-project="{{.Project}}"{{end}}><span class="pick-node fork-{{.Lane}} node-{{.Node}}" aria-hidden="true"></span><span class="pick-name mono" title="{{.Name}}">{{.Name}}</span><span class="pick-note">{{.Note}}</span><span class="pick-when">{{.When}}</span></label>{{end}}
+<p id="start-none" class="start-none" hidden>No branch matches.</p></div></div>
+<div class="start-how">
+{{if .BothModes}}<div id="start-mode" class="start-mode" role="radiogroup" aria-labelledby="start-modes" aria-describedby="start-hint"><span id="start-modes">Run the app in</span><div class="segmented"><label><input type="radio" name="mode" value="container"><span>Container</span></label><label><input type="radio" name="mode" value="hybrid"><span>Hybrid</span></label></div></div>{{end}}
+<button type="button" id="start-sleep" role="switch" class="switch" aria-checked="false" aria-describedby="start-hint" title="It wakes when you open its address"><span class="switch-label">Sleep after <span id="start-idle">30</span> idle min</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>
+</div>
+<p class="start-hint" id="start-hint" hidden></p>
+<div class="start-address"><span>Will open {{if .NoProxy}}on its own port {{end}}at</span><code id="start-address" class="mono"></code></div>
+{{end}}
+</div>
+<div class="ask-foot"><p id="start-status" role="status"></p><p id="start-error" class="form-error" role="alert"></p>
+<button type="button" id="start-cancel" class="btn btn-ghost" data-start-cancel>Cancel</button>{{if and .Ready .Choices}}<button type="submit" id="start-do" class="btn btn-primary"{{if .Silent}} disabled data-off{{end}}>{{icon "play"}}<span id="start-word">Start</span></button>{{end}}</div>
+</form>
+{{end}}

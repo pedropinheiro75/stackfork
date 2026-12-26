@@ -891,12 +891,58 @@ code.setting-value { display: inline-block; }
 .ask-foot #ask-status.ask-waits { display: inline-flex; align-items: center; gap: 6px; color: var(--busy); }
 .ask-foot .form-error:empty { display: none; }
 .ask-foot .form-error { order: -1; flex: 1 0 100%; min-height: 0; overflow-wrap: anywhere; }
-.ask-foot .form-error::first-letter { text-transform: uppercase; } /* the words of a tool begin small */
 @media (max-width: 719px) {
   .ask-part li { flex-wrap: wrap; gap: 2px var(--space-3); }
   .ask-name:has(+ .ask-what) { flex: 1 1 0; width: auto; }
   .ask-part .ask-what { order: 1; flex: 1 0 100%; padding-left: 27px; }
   .ask-foot #ask-status { flex: 1 0 100%; }
+}
+/* --- Start a branch (start.html.tmpl): the same dialog, with things to choose --- */
+#start-form { display: flex; flex-direction: column; min-height: 0; }
+.start .ask-body { display: flex; flex-direction: column; gap: 14px; }
+.start .ask-body > * { flex: none; }
+.modal.start .field { gap: 6px; margin: 0; }
+.start .field > span, .start-mode > span { color: var(--fg-muted); font-size: 12px; line-height: 16px; font-weight: 500; }
+.select { position: relative; display: flex; align-items: center; }
+.select select { width: 100%; min-height: 32px; padding: 5px 32px 5px 10px; appearance: none; }
+.select .i { position: absolute; right: 9px; width: 14px; height: 14px; color: var(--fg-muted); transform: rotate(90deg); pointer-events: none; }
+.start .find { flex: none; order: 0; width: 100%; margin-bottom: 2px; }
+.start .notice { margin: 0; }
+.start .notice-detail::first-letter { text-transform: uppercase; }
+.picks { display: flex; flex-direction: column; gap: 2px; max-height: 242px; overflow: auto; } /* ends in the middle of a row: there is more */
+.pick { position: relative; flex: none; display: flex; align-items: center; gap: 10px; min-height: 42px; padding: var(--space-2) var(--space-3); border: 1px solid transparent; border-radius: var(--radius-md); cursor: pointer; }
+.pick[hidden] { display: none; }
+.modal .pick input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; } /* over the row, so that the list scrolls to it */
+.pick:has(input:checked) { border-color: var(--accent-text); background: var(--accent-soft); }
+.pick:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) { .pick:not(:has(input:checked)):hover { background: var(--raised); } }
+.pick-node { flex: none; width: 10px; height: 10px; border: 1.8px solid var(--line-control); border-radius: 50%; }
+.pick-node.node-none { border-style: dotted; }
+.pick-node.node-sleep { border-color: var(--fork); }
+.pick-name { flex: 0 1 auto; min-width: 0; font-size: 13px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-note, .pick-when { flex: none; color: var(--fg-muted); font-size: 12px; line-height: 16px; }
+.pick-when { margin-left: auto; padding-left: var(--space-2); }
+.start-none { margin: 0; color: var(--fg-muted); font-size: 13px; line-height: 18px; }
+.picks .start-none { padding: var(--space-3); }
+.start-how { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.start-mode { display: flex; align-items: center; gap: var(--space-3); }
+.start-mode[hidden] { display: none; }
+.start-mode .segmented { border-color: var(--line); }
+.start-mode:has(input:disabled) { opacity: 0.5; }
+.start-how .switch { min-height: 28px; margin-left: auto; padding: 0; color: var(--fg-muted); font-size: 12px; font-weight: 500; }
+.start-hint { margin: -6px 0 0; color: var(--fg-muted); font-size: 12px; line-height: 16px; }
+.start-address { display: flex; flex-direction: column; gap: 4px; padding: 10px var(--space-3); border-radius: var(--radius-md); background: var(--well); color: var(--fg-muted); font-size: 12px; line-height: 16px; }
+.start-address code { min-height: 16px; color: var(--accent-text); font-size: 12px; overflow-wrap: anywhere; }
+.start .ask-foot #start-status { flex: 0 1 auto; min-width: 0; margin-right: auto; color: var(--fg-muted); overflow-wrap: anywhere; }
+.start .ask-foot #start-status.ask-waits { display: inline-flex; align-items: center; gap: 6px; color: var(--busy); }
+#start-status > span { min-width: 0; }
+.start #start-do { min-width: 0; max-width: 60%; }
+#start-word { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 719px) {
+  .start .ask-foot #start-status { flex: 1 0 100%; }
+  .pick { flex-wrap: wrap; gap: 0 10px; }
+  .pick-name { flex: 1 1 0; }
+  .pick-note { order: 1; flex: 1 0 100%; padding-left: 20px; }
 }
 .modal-foot { display: flex; justify-content: flex-end; gap: var(--space-2); }
 @media (prefers-reduced-motion: reduce) {

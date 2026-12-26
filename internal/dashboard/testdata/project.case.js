@@ -74,7 +74,7 @@ module.exports = function (_ex, t) {
   assert.match(head, /1 starting/);
   assert.match(head, /role="switch"[^>]*aria-checked="true"[^>]*data-live-op="off"/);
   assert.match(head, /Start&hellip;/);
-  assert.match(head, /data-repo-action="start"[^>]*data-path="[^"]*fix-login"/, "a stopped checkout can be started from the menu");
+  assert.match(head, /data-repo-action="start"[^>]*data-path="[^"]*fix-login" data-branch="fix\/login"/, "a stopped checkout can be started from the menu");
   assert.match(head, /data-branch="backup\/old-checkout"/, "a branch without a worktree can be started from the menu");
   assert.doesNotMatch(head, /data-path="\/work\/clients\/acme\/acme-web"/, "a running checkout is not offered");
 

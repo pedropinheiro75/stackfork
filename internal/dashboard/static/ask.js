@@ -101,7 +101,7 @@
     dash().log(q.name + ": " + o.message, "failed");
     if (!$("ask").open) { end(q); dash().toast("failed", o.message); return; } // somebody closed it all the same
     wait(q, false);
-    $("ask-error").textContent = o.message;
+    $("ask-error").textContent = dash().sentence(o.message);
     $("ask-cancel").focus();
   }
 
