@@ -930,6 +930,93 @@ func TestWakeURLMatchesReload(t *testing.T) {
 	assert(t, *m, recovering, false)
 	defer lock(filepath.Join(base, "idle-gateway.lock"))()
 	assert(t, *m, sleep, true)
+	t.Run("inventory crosses transition", func(t *testing.T) {
+		bin := t.TempDir()
+		testsupport.FakeExe(t, filepath.Join(bin, "docker"), `#!/bin/sh
+set -eu
+[ "$1" = ps ] || exit 1
+echo ps >> "$CALLS"
+if [ -f "$NEXT" ]; then
+  printf '%s\n' "$OLD"
+  mv "$NEXT" "$IDLE"
+else
+  printf '%s\n' "$NEW"
+  if [ -f "$AGAIN" ]; then mv "$AGAIN" "$IDLE"; fi
+fi
+`)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		idlePath := filepath.Join(dir, "idle.json")
+		t.Setenv("IDLE", idlePath)
+		up := psRow(t, project, "web", "web-1", "running", "Up", false)
+		down := psRow(t, project, "web", "web-1", "exited", "Exited (0)", false)
+		awake := state.Idle{Minutes: 1}
+		asleep := state.Idle{Minutes: 1, Containers: []string{"id-web-1"}}
+		stopping, waking := asleep, asleep
+		stopping.Pending, stopping.PendingTarget = true, "exited"
+		waking.Pending, waking.PendingTarget = true, "running"
+		for _, tc := range []struct {
+			name           string
+			before, after  state.Idle
+			old, fresh     string
+			wantState      string
+			deferred, link bool
+			calls          int
+		}{
+			{"stop confirmed", stopping, asleep, up, down, StateStopped, true, true, 1},
+			{"whole stop", awake, asleep, up, down, StateStopped, true, true, 1},
+			{"missing acknowledgement", stopping, asleep, up, down, StateStopped, true, false, 1},
+			{"wake completed", waking, awake, down, up, StateRunning, false, false, 2},
+			{"unchanged pending", waking, waking, down, up, StateStopped, false, true, 1},
+			{"unchanged awake", awake, awake, up, down, StateRunning, false, false, 1},
+			{"unknown peer", stopping, asleep, up, up, StateRunning, false, false, 2},
+			{"second change", waking, awake, down, up, StateRunning, false, false, 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.name == "missing acknowledgement" {
+					check(t, os.Remove(ackPath))
+					defer func() { check(t, state.WritePrivate(ackPath, "first")) }()
+				}
+				if tc.name == "unknown peer" {
+					writeInstance(t, legacy, "idv-other", root, "main", []string{"db"}, nil)
+					defer os.RemoveAll(filepath.Join(legacy, "idv-other"))
+				}
+				for _, key := range []string{"NEXT", "AGAIN", "CALLS"} {
+					t.Setenv(key, filepath.Join(t.TempDir(), key))
+				}
+				t.Setenv("OLD", tc.old)
+				t.Setenv("NEW", tc.fresh)
+				if tc.name == "second change" {
+					check(t, stopping.Save(dir))
+					check(t, os.Rename(idlePath, os.Getenv("AGAIN")))
+				}
+				check(t, tc.after.Save(dir))
+				check(t, os.Rename(idlePath, os.Getenv("NEXT")))
+				check(t, tc.before.Save(dir))
+				inv, err := Collect(opts)
+				check(t, err)
+				calls, err := os.ReadFile(os.Getenv("CALLS"))
+				check(t, err)
+				if strings.Count(string(calls), "ps") != tc.calls || inv.Docker.Deferred != tc.deferred || inv.Docker.Reachable == tc.deferred {
+					t.Errorf("unexpected Docker reads %q, status %+v", calls, inv.Docker)
+				}
+				for _, item := range inv.Instances {
+					if item.Project != project {
+						continue
+					}
+					wantURL := ""
+					if tc.link {
+						wantURL = knowledge.ProxyURL(m.Hostname, false, proxy.DefaultPort)
+					}
+					if item.State != tc.wantState || item.WakeURL != wantURL || item.Sleeping != tc.after.Sleeping() || item.IdlePending != (tc.after.Pending || tc.name == "second change") {
+						t.Errorf("state %s, link %q, sleeping %t, pending %t", item.State, item.WakeURL, item.Sleeping, item.IdlePending)
+					}
+					return
+				}
+				t.Fatal("missing project")
+			})
+		}
+		check(t, sleep.Save(dir))
+	})
 	t.Run("watcher replacement", func(t *testing.T) {
 		// The dashboard publishes its new port before the host proxy
 		// reads the new route table. Neither file alone means ready.

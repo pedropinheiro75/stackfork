@@ -13,6 +13,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - If the dashboard quits during wake, its replacement now checks the app port before clearing the pending wake. A new visit waits for the port when the services are already running.
 
+- The dashboard and `stackfork list` now refresh the service status once if a branch falls asleep or wakes during a Docker check. This keeps the wake link in sync with the branch.
+
 - Waking a sleeping branch now retries the port check if Docker accepts a connection and closes it before the app starts listening.
 
 - If Docker cannot confirm whether a manually stopped app is running behind a direct host route, `list` now shows `unknown`. `open` and `env` ask you to check Docker.

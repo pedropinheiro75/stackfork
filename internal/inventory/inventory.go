@@ -288,13 +288,16 @@ func AllSleeping(opts Options) bool {
 	return lifecycle.AllSleeping(opts.NewStateBase, opts.LegacyStateBase)
 }
 
-// Collect builds the Inventory (task 1.1): both state directories, one
-// `docker ps --all` call across both label namespaces, git checks for a
-// missing checkout or branch, and each instance's knowledge status. A
-// manifest that fails to parse becomes a StateUnknown instance with a
-// warning rather than failing the whole collection (design.md D6); Docker
-// being unreachable is reported in Docker, not returned as an error.
+// Collect builds the Inventory (task 1.1) from both state directories.
+// Each pass shares one `docker ps --all` across both label namespaces.
+// It checks for a missing checkout or branch and reads each instance's
+// knowledge status. An unreadable manifest yields a StateUnknown instance
+// with a warning (design.md D6). Docker reports daemon errors separately.
 func Collect(opts Options) (Inventory, error) {
+	return collect(opts, true)
+}
+
+func collect(opts Options, retry bool) (Inventory, error) {
 	inv := Inventory{Version: opts.Version}
 
 	proxyInfo, err := proxy.Status(opts.NewStateBase)
@@ -302,6 +305,35 @@ func Collect(opts Options) (Inventory, error) {
 		return Inventory{}, err
 	}
 	inv.Proxy = ProxyStatus{Running: proxyInfo.Running, Port: proxyInfo.Port}
+
+	type entry struct {
+		path              string
+		legacy            bool
+		pending, sleeping bool
+	}
+	var entries []entry
+	for _, e := range []struct {
+		base, prefix string
+		legacy       bool
+	}{
+		{opts.NewStateBase, identity.Prefix, false},
+		{opts.LegacyStateBase, identity.LegacyPrefix, true},
+	} {
+		matches, err := state.Manifests(e.base, e.prefix)
+		if err != nil {
+			return Inventory{}, err
+		}
+		for _, m := range matches {
+			item := entry{path: m, legacy: e.legacy}
+			if retry {
+				p, err := state.ReadIdle(filepath.Dir(m))
+				if err == nil {
+					item.pending, item.sleeping = p.Pending, p.Sleeping()
+				}
+			}
+			entries = append(entries, item)
+		}
+	}
 
 	var containers []containerRow
 	var dockerErr error
@@ -321,27 +353,6 @@ func Collect(opts Options) (Inventory, error) {
 	byProject := map[string][]containerRow{}
 	for _, c := range containers {
 		byProject[c.Project] = append(byProject[c.Project], c)
-	}
-
-	type entry struct {
-		base, prefix, path string
-		legacy             bool
-	}
-	var entries []entry
-	for _, e := range []struct {
-		base, prefix string
-		legacy       bool
-	}{
-		{opts.NewStateBase, identity.Prefix, false},
-		{opts.LegacyStateBase, identity.LegacyPrefix, true},
-	} {
-		matches, err := state.Manifests(e.base, e.prefix)
-		if err != nil {
-			return Inventory{}, err
-		}
-		for _, m := range matches {
-			entries = append(entries, entry{base: e.base, prefix: e.prefix, path: m, legacy: e.legacy})
-		}
 	}
 
 	snap := &psSnapshot{}
@@ -368,6 +379,12 @@ func Collect(opts Options) (Inventory, error) {
 	for _, e := range entries {
 		inst := buildInstance(e.path, e.legacy, byProject[filepath.Base(filepath.Dir(e.path))], inv.Proxy, snap, canWake, routesOnError)
 		inv.Instances = append(inv.Instances, inst)
+		// Docker can report running services just before sleep is confirmed,
+		// or stopped services just before wake completes. If the idle state
+		// changed across the query, take one fresh snapshot before caching it.
+		if retry && dockerErr == nil && inst.State != StateUnknown && (e.pending != inst.IdlePending || e.sleeping != inst.Sleeping) {
+			return collect(opts, false)
+		}
 	}
 
 	// A linked worktree prepared without a Compose file the main checkout's
