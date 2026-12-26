@@ -66,10 +66,45 @@ func proxyTargets(m *state.Manifest, k *knowledge.Knowledge, plan knowledge.Plan
 // matches the URL the person opens. Per instance it takes lockProject (nil:
 // none) and a run (trigger "proxy"); an instance with a run in progress or
 // a project another action holds is skipped, and so is one whose plan is not
-// trusted here, which gets a warning on its card instead. The returned error
-// joins what failed; the proxy change itself already happened.
-func RestartHostAppsForProxy(out io.Writer, what, newBase, legacyBase string, lockProject func(project string) (unlock func(), ok bool)) error {
+// trusted here, which gets a warning on its card instead. So does an app that
+// named (nil: every app is) says no to: it can start after a person agreed to
+// the restarts. The returned error joins what failed; the proxy change itself
+// already happened.
+func RestartHostAppsForProxy(out io.Writer, what, newBase, legacyBase string, lockProject func(project string) (unlock func(), ok bool), named func(project, app string) bool) error {
 	var errs []string
+	eachWithProxyApps(newBase, legacyBase, func(m *state.Manifest, instanceDir string, plan knowledge.Plan, mode string, targets []proxyTarget) {
+		if err := restartForProxy(out, what, m, instanceDir, plan, mode, targets, newBase, legacyBase, lockProject, named); err != nil {
+			errs = append(errs, m.Project+": "+err.Error())
+		}
+	})
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// ProxyApps are the local apps that RestartHostAppsForProxy would restart now, by
+// project. One whose plan is not trusted here keeps running as it is, and so do the ones
+// of a branch with a run in progress.
+func ProxyApps(newBase, legacyBase string) map[string][]string {
+	out := map[string][]string{}
+	eachWithProxyApps(newBase, legacyBase, func(m *state.Manifest, instanceDir string, plan knowledge.Plan, mode string, targets []proxyTarget) {
+		if runs.Busy(instanceDir) {
+			return
+		}
+		trusted, _ := TrustedHere(newBase, identity.MainRepoOf(m.Root), plan, mode)
+		for _, t := range targets {
+			if t.Step == nil || trusted {
+				out[m.Project] = append(out[m.Project], t.Name)
+			}
+		}
+	})
+	return out
+}
+
+// eachWithProxyApps calls do for every instance with a running local app that the
+// proxy matters to.
+func eachWithProxyApps(newBase, legacyBase string, do func(m *state.Manifest, instanceDir string, plan knowledge.Plan, mode string, targets []proxyTarget)) {
 	for _, b := range []struct{ base, prefix string }{{newBase, identity.Prefix}, {legacyBase, identity.LegacyPrefix}} {
 		paths, _ := state.Manifests(b.base, b.prefix)
 		for _, p := range paths {
@@ -77,29 +112,21 @@ func RestartHostAppsForProxy(out io.Writer, what, newBase, legacyBase string, lo
 			if err != nil || m == nil || m.Root == "" || len(m.HostProcs) == 0 {
 				continue
 			}
-			if err := restartForProxy(out, what, m, filepath.Dir(p), newBase, legacyBase, lockProject); err != nil {
-				errs = append(errs, m.Project+": "+err.Error())
+			if _, err := os.Stat(m.Root); err != nil {
+				continue
+			}
+			main := identity.MainRepoOf(m.Root)
+			k, _ := knowledge.LoadForCheckout(m.Root)
+			plan, mode := LoadPlan(m.Root, main), PlanMode(m.Root, main)
+			if targets := proxyTargets(m, k, plan, mode, state.HostIdentity); len(targets) > 0 {
+				do(m, filepath.Dir(p), plan, mode, targets)
 			}
 		}
 	}
-	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "; "))
-	}
-	return nil
 }
 
-func restartForProxy(out io.Writer, what string, m *state.Manifest, instanceDir, newBase, legacyBase string, lockProject func(string) (func(), bool)) error {
-	root := m.Root
-	if _, err := os.Stat(root); err != nil {
-		return nil
-	}
-	main := identity.MainRepoOf(root)
-	k, _ := knowledge.LoadForCheckout(root)
-	plan, mode := LoadPlan(root, main), PlanMode(root, main)
-	targets := proxyTargets(m, k, plan, mode, state.HostIdentity)
-	if len(targets) == 0 {
-		return nil
-	}
+func restartForProxy(out io.Writer, what string, m *state.Manifest, instanceDir string, plan knowledge.Plan, mode string, targets []proxyTarget, newBase, legacyBase string, lockProject func(string) (func(), bool), named func(project, app string) bool) error {
+	root, main := m.Root, identity.MainRepoOf(m.Root)
 	if lockProject != nil {
 		unlock, ok := lockProject(m.Project)
 		if !ok {
@@ -128,6 +155,11 @@ func restartForProxy(out io.Writer, what string, m *state.Manifest, instanceDir,
 			stale = append(stale, t.Name)
 			continue
 		}
+		if named != nil && !named(m.Project, t.Name) {
+			step.Skip("the question before the proxy change did not name it; restart it to apply the new URL")
+			stale = append(stale, t.Name)
+			continue
+		}
 		w := step.Start()
 		if t.Step != nil {
 			err = restartPlanStep(w, base, root, instanceDir, *t.Step)
@@ -139,7 +171,7 @@ func restartForProxy(out io.Writer, what string, m *state.Manifest, instanceDir,
 			errs = append(errs, fmt.Errorf("host app %s: %w", t.Name, err))
 		}
 	}
-	state.SetProxyStale(instanceDir, stale)
+	state.SetProxyStale(instanceDir, stale, m.HostProcs)
 	err = errors.Join(errs...)
 	rec.Finish(err)
 	return err

@@ -134,6 +134,11 @@ module.exports = function (ex, t) {
     assert.deepEqual([stop, inMenu].map((b) => b.attrs["aria-busy"]), [undefined, undefined]);
     assert.equal(asked[1], "/api/instances", "the page asks for the new state at once");
     assert.equal(said.pop(), "acme-web / fix/login stopped");
+    asked.length = 0;
+    ex.clickAction(button({ action: "service-stop", project: "sf-1", service: "db", key: "sf-1/db/stop" }), ["host:web"]);
+    assert.deepEqual(asked, ['/api/actions {"action":"service-stop","project":"sf-1","service":"db","also":["host:web"]}'], "what the question named goes along");
+    return after();
+  }).then(() => {
     answer = { ok: false, message: "busy: a run is in progress" };
     ex.clickAction(button({ action: "service-start", project: "sf-1", service: "host:web", key: "sf-1/host:web/start" }));
     return after();

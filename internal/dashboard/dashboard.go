@@ -29,7 +29,7 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl
 var indexTemplateSrc embed.FS
 
 // indexFuncs are the view helpers that the page needs beyond plain fields.
@@ -62,7 +62,7 @@ var indexTemplate = parseIndexTemplate()
 // and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
 	t := template.New("dashboard").Funcs(indexFuncs)
-	for _, name := range []string{"index", "icons", "environments", "branch"} {
+	for _, name := range []string{"index", "icons", "environments", "branch", "ask"} {
 		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
 		if err != nil {
 			panic(err)
@@ -111,6 +111,7 @@ type Server struct {
 	mux          http.Handler
 	cache        *inventoryCache
 	idleFailures sync.Map // project to idleFailure, local to the watching dashboard
+	doing        sync.Map // project to the word for what a yes in the native dialog began
 	disk         diskState
 	repos        reposState
 	configMu     sync.Mutex
@@ -171,9 +172,15 @@ func (s *Server) Warm() {
 func (s *Server) Close() { s.doneOnce.Do(func() { close(s.done) }) }
 
 // Handler returns the full stack: security headers and the Host allowlist
-// wrap every route (design.md D5).
+// wrap every route (design.md D5). What a page did changes what the next read
+// finds, so that read does not come from the cache.
 func (s *Server) Handler() http.Handler {
-	return s.withSecurity(s.mux)
+	return s.withSecurity(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mux.ServeHTTP(w, r)
+		if r.Method == http.MethodPost && s.tokenValid(r) {
+			s.cache.stale() // before the page has the end of the answer
+		}
+	}))
 }
 
 func randomToken() (string, error) {
@@ -194,6 +201,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/project/resources", s.handleProjectResources)
 	mux.HandleFunc("GET /fragments/environments", s.handleEnvironmentsFragment)
 	mux.HandleFunc("GET /fragments/environment", s.handleBranchFragment)
+	mux.HandleFunc("GET /fragments/ask", s.handleAsk)
 	mux.HandleFunc("GET /fragments/repos", s.handleReposFragment)
 	mux.HandleFunc("GET /fragments/settings", s.handleSettingsFragment)
 	mux.HandleFunc("POST /api/config", s.handleConfig)
@@ -389,7 +397,15 @@ type inventoryCache struct {
 	lastErr error
 	lastAt  time.Time
 	pending chan struct{}
+	old     bool                // the pending one began before an action ended
 	seen    map[string]sighting // by project
+}
+
+// stale says that an action changed what is there: the next caller reads again.
+func (c *inventoryCache) stale() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastAt, c.old = time.Time{}, c.pending != nil
 }
 
 func (c *inventoryCache) sighting(project string) sighting {
@@ -400,16 +416,18 @@ func (c *inventoryCache) sighting(project string) sighting {
 
 func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error) {
 	c.mu.Lock()
-	if c.pending == nil && time.Since(c.lastAt) < cacheTTL {
-		inv, err := c.last, c.lastErr
-		c.mu.Unlock()
-		return inv, err
-	}
-	if c.pending != nil {
-		ch := c.pending
+	for c.pending != nil {
+		ch, old := c.pending, c.old
 		c.mu.Unlock()
 		<-ch
 		c.mu.Lock()
+		if !old {
+			inv, err := c.last, c.lastErr
+			c.mu.Unlock()
+			return inv, err
+		}
+	}
+	if time.Since(c.lastAt) < cacheTTL {
 		inv, err := c.last, c.lastErr
 		c.mu.Unlock()
 		return inv, err
@@ -423,7 +441,10 @@ func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error
 	c.mu.Lock()
 	c.last, c.lastErr, c.lastAt = inv, err, time.Now()
 	c.seen = sightings(c.seen, inv, c.lastAt)
-	c.pending = nil
+	if c.old {
+		c.lastAt = time.Time{}
+	}
+	c.pending, c.old = nil, false
 	c.mu.Unlock()
 	close(ch)
 	return inv, err

@@ -101,7 +101,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 </div>
 {{template "branch-notices" .}}
 <div class="twig-more" id="more-{{$id}}">
-{{if .Warnings}}<div class="notice notice-attention" data-notice="warnings">{{icon "warning"}}<ul class="notice-list">{{range .Warnings}}<li>{{withCode .}}</li>{{end}}</ul>{{if .RecipeGap}}<div class="notice-actions"><button type="button" class="btn btn-small" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" data-key="{{$p}}/warnings/resetmain" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">Reset from main&hellip;</button></div>{{end}}</div>{{end}}
+{{if .Warnings}}<div class="notice notice-attention" data-notice="warnings">{{icon "warning"}}<ul class="notice-list">{{range .Warnings}}<li>{{withCode .}}</li>{{end}}</ul>{{if .RecipeGap}}<div class="notice-actions"><button type="button" class="btn btn-small" data-ask="reset-main" data-project="{{.Project}}" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" data-key="{{$p}}/warnings/resetmain" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">Reset from main&hellip;</button></div>{{end}}</div>{{end}}
 {{range .Services}}{{template "service-row" (serviceOf $b .)}}{{end}}
 </div>
 </article>
@@ -119,7 +119,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{define "run-retry"}}
 {{$p := .B.Project}}{{$v := .B.View}}{{$root := .B.Root}}{{$cls := .Class}}{{with .Run}}
 {{if .RetryLive}}<button type="button" class="{{$cls}}" data-live-op="resume" data-repo="{{.Repo}}" data-key="{{$p}}/run/retry" title="Resume live mode">Resume</button>
-{{else if .RetryStart}}<button type="button" class="{{$cls}}" data-repo-action="{{.RetryAction}}"{{if .FromMain}} data-from-main="1"{{end}} data-repo="{{.Repo}}" data-path="{{$root}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.RetryTitle}}"{{end}}>Retry</button>
+{{else if .RetryStart}}<button type="button" class="{{$cls}}"{{if eq .RetryAction "reset"}} data-ask="reset{{if .FromMain}}-main{{end}}" data-project="{{$p}}"{{end}} data-repo-action="{{.RetryAction}}"{{if .FromMain}} data-from-main="1"{{end}} data-repo="{{.Repo}}" data-path="{{$root}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.RetryTitle}}"{{end}}>Retry</button>
 {{else if .CanRetry}}<button type="button" class="{{$cls}}" data-run="{{.Retry}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.Retry}}"{{end}}>Retry</button>{{end}}{{end}}
 {{end}}
 
@@ -146,12 +146,12 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{range $i, $c := warningCommands .Commands}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/cmd{{$i}}" {{if runnable $c}}data-run{{else}}data-copy{{end}}="{{$c}}">{{if runnable $c}}{{icon "play"}}{{else}}{{icon "copy"}}{{end}}<span class="menu-label">{{if runnable $c}}Run command{{else}}Copy command{{end}}</span><span class="menu-cmd mono">{{$c}}</span></button>{{end}}
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/copydown" data-copy="{{$down}}" title="{{$down}}">{{icon "copy"}}<span class="menu-label">Copy down command</span></button>
 <hr class="menu-sep" role="separator">
-<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/reset" data-repo-action="reset" data-repo="{{.Main}}" data-path="{{.Root}}" title="Deletes the data of this environment and starts it again from the code in the worktree. Asks first">{{icon "refresh"}}<span class="menu-label">Reset environment&hellip;</span></button>
-{{if .FromMain}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/resetmain" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">{{icon "refresh"}}<span class="menu-label">Reset from main&hellip;</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/reset" data-ask="reset" data-project="{{$p}}" data-repo-action="reset" data-repo="{{.Main}}" data-path="{{.Root}}" title="Shows what goes away and what stays, and asks">{{icon "refresh"}}<span class="menu-label">Reset environment&hellip;</span></button>
+{{if .FromMain}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/resetmain" data-ask="reset-main" data-project="{{$p}}" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" title="Shows what goes away and what stays, and asks">{{icon "refresh"}}<span class="menu-label">Reset from main&hellip;</span></button>{{end}}
 {{if .SeedCommand}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/seeddone" data-run="{{.SeedDone}}" title="{{.SeedDone}}">{{icon "check"}}<span class="menu-label">Mark as seeded</span></button>
 <button type="button" role="menuitem" class="menu-item menu-item-danger" tabindex="-1" data-key="{{$p}}/menu/seedforce" data-run="{{.SeedForce}}" title="{{.SeedForce}}">{{icon "refresh"}}<span class="menu-label">Seed again, overwriting data</span></button>{{end}}
 <hr class="menu-sep" role="separator">
-<button type="button" role="menuitem" class="menu-item menu-item-danger" tabindex="-1" data-key="{{$p}}/menu/remove" data-run="{{$down}} --forget" title="{{$down}} --forget">{{icon "trash"}}<span class="menu-label">Remove environment and data&hellip;</span></button>
+<button type="button" role="menuitem" class="menu-item menu-item-danger" tabindex="-1" data-key="{{$p}}/menu/remove" data-ask="remove" data-project="{{$p}}" title="Shows what goes away and what stays, and asks">{{icon "trash"}}<span class="menu-label">Remove environment and data&hellip;</span></button>
 {{end}}
 
 {{define "branch-notices"}}
@@ -194,7 +194,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{if .Can}}
 {{if .Down}}<button type="button" class="icon-btn wide-only" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/start" aria-label="Start {{$name}}" title="Start">{{icon "play"}}</button>
 {{else}}<button type="button" class="icon-btn wide-only" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/restart" aria-label="Restart {{$name}}" title="Restart">{{icon "restart"}}</button>
-<button type="button" class="icon-btn wide-only" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/stop" aria-label="Stop {{$name}}" title="Stop">{{icon "stop"}}</button>{{end}}
+<button type="button" class="icon-btn wide-only" data-ask="stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/stop" aria-label="Stop {{$name}}" title="Stop">{{icon "stop"}}</button>{{end}}
 {{end}}
 <div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
 <a role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/logs" href="#environment/{{$p}}/logs/{{$s.Name}}">{{icon "logs"}}<span class="menu-label">Logs</span></a>
@@ -202,7 +202,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{if .Down}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/start" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "play"}}<span class="menu-label">Start</span></button>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>
 {{else}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>
-<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "stop"}}<span class="menu-label">Stop</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/stop" data-ask="stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "stop"}}<span class="menu-label">Stop</span></button>{{end}}
 {{end}}
 <a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/env" href="#environment/{{$p}}/variables/{{envName $s}}">{{icon "variables"}}<span class="menu-label">Variables</span></a>
 {{range $i, $u := $s.UseCommands}}<button type="button" role="menuitem" class="menu-item use-command" tabindex="-1" data-key="{{$key}}/menu/use{{$i}}" data-copy="{{.Value}}" data-copy-kind="cli" data-copy-project="{{$p}}" data-copy-service="{{$s.Name}}" title="{{.Value}}">{{icon "copy"}}<span class="menu-label">Copy {{.Label}}</span></button>{{end}}
@@ -235,7 +235,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{define "engine-body"}}
 <div class="pop-row"><div class="pop-text"><p class="pop-title">Docker</p>{{if .Docker.Deferred}}<p class="pop-note">Every branch sleeps or is stopped, so nothing asks it.</p>{{else if .Docker.Silent}}<p class="pop-note">What you see is the last known state.</p>{{end}}</div>
 {{if .Docker.Silent}}<button type="button" class="btn btn-small" data-docker-retry data-key="engine/retry">Try again</button>{{else}}<span class="state">{{template "docker-led" .}}{{if .Loading}}Checking&hellip;{{else if .Docker.Deferred}}Idle{{else}}Running{{end}}</span>{{end}}</div>
-<div class="pop-row"><div class="pop-text"><p class="pop-title" id="proxy-switch-label">Proxy</p><p class="pop-note" id="proxy-switch-note">Gives each branch an address without a port. Stopping it restarts local apps and turns off wake.</p></div><button type="button" class="switch" role="switch" aria-checked="{{.Proxy.Running}}" aria-labelledby="proxy-switch-label" aria-describedby="proxy-switch-note" data-action="{{if .Proxy.Running}}proxy-down{{else}}proxy-up{{end}}" data-project="" data-key="engine/proxy"{{if .Loading}} disabled{{end}}><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>
+<div class="pop-row"><div class="pop-text"><p class="pop-title" id="proxy-switch-label">Proxy</p><p class="pop-note" id="proxy-switch-note">Gives each branch an address without a port. Stopping it restarts local apps and turns off wake.</p></div><button type="button" class="switch" role="switch" aria-checked="{{.Proxy.Running}}" aria-labelledby="proxy-switch-label" aria-describedby="proxy-switch-note" {{if .Proxy.Running}}data-ask="proxy" data-action="proxy-down"{{else}}data-action="proxy-up"{{end}} data-project="" data-key="engine/proxy"{{if .Loading}} disabled{{end}}><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>
 <div class="pop-row"><div class="pop-text"><p class="pop-title" id="resume-switch-label">Resume after a restart</p><p class="pop-note" id="resume-switch-note">Starts what was running when Docker comes back.</p></div><button type="button" class="switch" role="switch" aria-checked="{{.Resume}}" aria-labelledby="resume-switch-label" aria-describedby="resume-switch-note" data-resume="{{if .Resume}}off{{else}}on{{end}}" data-key="engine/resume"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>
 {{end}}
 

@@ -346,7 +346,7 @@ func cmdHostManage(stdout, stderr io.Writer, sub string, args []string, root, br
 	if sub == "restart" {
 		return 0, lifecycle.HostRestart(stderr, root, instanceDir, name, newBase, legacyBase)
 	}
-	dependents, err := lifecycle.StopHostCascadeLocked(stderr, root, instanceDir, name, newBase, legacyBase)
+	dependents, err := lifecycle.StopHostCascadeLocked(stderr, root, instanceDir, name, newBase, legacyBase, nil)
 	if err != nil {
 		return 0, err
 	}

@@ -62,7 +62,7 @@ const (
 // States that only a View has. The rest are the instance states.
 const (
 	ViewStarting    = "starting"
-	ViewChanging    = "changing"    // a sleep or a wake is in progress
+	ViewChanging    = "changing"    // a sleep, a wake, a removal or a reset is in progress
 	ViewUnconfirmed = "unconfirmed" // it ran out of time and nothing confirmed it
 	ViewSleeping    = "sleeping"
 )
@@ -77,6 +77,9 @@ type Facts struct {
 	SeenRunning bool
 	// IdleProblem is the sleep or wake that the dashboard could not finish.
 	IdleProblem string
+	// Doing is what the dashboard does to the branch since a person agreed:
+	// Removing… or Resetting….
+	Doing string
 }
 
 // Silent reports that Docker was asked and did not answer. When every branch
@@ -104,6 +107,10 @@ func Decide(i Instance, f Facts) View {
 	}
 
 	switch {
+	case f.Doing != "" && (i.LastRun == nil || i.LastRun.Outcome != runs.Running): // the record of a run says more
+		v.State = ViewChanging
+		v.show("busy", "◔", f.Doing, "")
+
 	case i.State == StateMissingCheckout:
 		v.show("failed", "⊘", "Checkout missing", "its folder is gone")
 		v.act(Action{ID: ActClean, Label: "Clean up"})

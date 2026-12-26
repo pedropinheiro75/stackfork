@@ -5,10 +5,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/repos"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
@@ -168,6 +172,113 @@ func behindAndDirty(t *testing.T, repo string) {
 		}
 	}
 	os.WriteFile(filepath.Join(repo, "f"), []byte("local edit"), 0o644)
+}
+
+// A page that only shows what a reset does asks no remote: that takes seconds, and the
+// page has what the last scan knows.
+func TestPreviewWithoutSyncAsksNoRemote(t *testing.T) {
+	repo, state, base, _ := resetFixture(t)
+	behindAndDirty(t, repo)
+	upstream := func() string {
+		out, err := exec.Command("git", "-C", repo, "rev-parse", "origin/main").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	before := upstream()
+	for _, sync := range []bool{false, true} {
+		p, err := PreviewReset(t.Context(), repo, state, base[3], false, sync)
+		if err != nil || p.Blocked != sync || (upstream() != before) != sync {
+			t.Errorf("sync %v: %+v %v, upstream moved: %v", sync, p, err, upstream() != before)
+		}
+	}
+}
+
+// A person agreed to one environment and to some volumes. By the time of the reset the
+// checkout can be on another branch, and a start can have made one more volume.
+func TestResetTakesOnlyWhatWasAgreedTo(t *testing.T) {
+	repo, state, base, log := resetFixture(t)
+	t.Setenv("DOCKER_FAKE_VOLUMES", "sf-x_data\n")
+	approved, err := PreviewReset(t.Context(), repo, state, base[3], false, false)
+	if err != nil || !slices.Equal(approved.Volumes, []string{"sf-x_data"}) {
+		t.Fatalf("%+v %v", approved, err)
+	}
+	reset := func() error {
+		return StartEnv(io.Discard, io.Discard, StartOptions{Checkout: repo, NewStateBase: state, LegacyStateBase: base[3], Reset: true, Current: true, Approved: &approved})
+	}
+	before := destructive(log)
+	t.Setenv("DOCKER_FAKE_VOLUMES", "sf-x_data\nsf-x_later\n")
+	if err := reset(); err == nil || !strings.Contains(err.Error(), "more Docker volumes than you confirmed (sf-x_later)") {
+		t.Errorf("one more volume: %v", err)
+	}
+	t.Setenv("DOCKER_FAKE_VOLUMES", "sf-x_data\n")
+	if out, err := exec.Command("git", "-C", repo, "checkout", "-q", "-b", "other").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if err := reset(); err == nil || err.Error() != "the checkout is on other now, and you agreed to reset main; nothing was changed" {
+		t.Errorf("another branch: %v", err)
+	}
+	if destructive(log) != before {
+		t.Errorf("something was deleted:\n%s", dockerLog(log))
+	}
+	if out, err := exec.Command("git", "-C", repo, "checkout", "-q", "main").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if err := reset(); err != nil || destructive(log) == before {
+		t.Errorf("what was agreed to: %v", err)
+	}
+}
+
+// late answers yes after something changed.
+type late struct {
+	change func()
+	yes    io.Reader
+}
+
+func (l *late) Read(b []byte) (int, error) {
+	if l.change != nil {
+		l.change()
+		l.change = nil
+	}
+	return l.yes.Read(b)
+}
+
+// The question in a terminal binds the reset as the one of the page does. --yes asks
+// nobody, so it takes what is there.
+func TestResetInATerminalTakesOnlyWhatItAskedAbout(t *testing.T) {
+	repo, _, base, log := resetFixture(t)
+	args := append(base, "--root", repo, "reset")
+	oldIn, oldTTY := resetStdin, resetIsTTY
+	t.Cleanup(func() { resetStdin, resetIsTTY = oldIn, oldTTY })
+	resetIsTTY = func() bool { return true }
+	t.Setenv("DOCKER_FAKE_VOLUMES", "sf-x_data\n")
+	resetStdin = &late{func() { os.Setenv("DOCKER_FAKE_VOLUMES", "sf-x_data\nsf-x_later\n") }, strings.NewReader("y\n")}
+	before := destructive(log)
+	out, stderr, code := runCLI(t, args...)
+	if code == 0 || !strings.Contains(out+stderr, "more Docker volumes than you confirmed (sf-x_later)") || destructive(log) != before {
+		t.Errorf("%d %s %s", code, out, stderr)
+	}
+	t.Setenv("DOCKER_FAKE_VOLUMES", "sf-x_data\n")
+	oldSync, looks := syncRepo, 0
+	t.Cleanup(func() { syncRepo = oldSync })
+	syncRepo = func(dir string, timeout time.Duration, forward bool) repos.SyncResult {
+		if looks++; looks == 2 { // the run itself, after the look of the command
+			os.Setenv("DOCKER_FAKE_VOLUMES", "sf-x_data\nsf-x_later\n")
+		}
+		return oldSync(dir, timeout, forward)
+	}
+	if out, stderr, code := runCLI(t, append(args, "--yes")...); code != 0 || destructive(log) == before || looks != 2 {
+		t.Errorf("%d %d %s %s", code, looks, out, stderr)
+	}
+}
+
+func TestApprovedReset(t *testing.T) {
+	p := lifecycle.ResetPreview{Project: "sf-a", Root: "/r", Volumes: []string{"x"}, Blocked: true, FromMain: true, Fingerprint: "fp"}
+	o := approvedReset(p)
+	if !o.Reset || o.Checkout != "/r" || !o.Current || !o.FromMain || o.Fingerprint != "fp" || o.Approved == nil || o.Approved.Project != "sf-a" || !slices.Equal(o.Approved.Volumes, []string{"x"}) {
+		t.Errorf("%+v", o)
+	}
 }
 
 func TestResetBlockedSyncAsksAndNeverTouchesTheCode(t *testing.T) {

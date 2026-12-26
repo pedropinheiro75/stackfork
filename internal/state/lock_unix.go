@@ -34,7 +34,22 @@ func tryLock(path string, mode, how int) (*Lock, error) {
 		}
 		return nil, err
 	}
+	if !isAt(f, path) { // its holder took the file away a moment ago
+		f.Close()
+		return nil, ErrLocked
+	}
 	return &Lock{file: f}, nil
+}
+
+// isAt says that f is still the file at path. The removal of an instance takes the files of
+// its locks away while it holds them, and a lock on such a file keeps nobody out.
+func isAt(f *os.File, path string) bool {
+	mine, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	there, err := os.Stat(path)
+	return err == nil && os.SameFile(mine, there)
 }
 
 // Held reports whether another holder has an exclusive lock on path right
@@ -74,15 +89,20 @@ type Lock struct {
 // AcquireLock mirrors Python's `with (state / '.lock').open('a') as lock:
 // fcntl.flock(lock, fcntl.LOCK_EX)`. Blocks until the lock is available.
 func AcquireLock(path string) (*Lock, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, err
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if isAt(f, path) {
+			return &Lock{file: f}, nil
+		}
+		f.Close() // the one before took the file away: lock the one that is there now
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return &Lock{file: f}, nil
 }
 
 // Release unlocks and closes the lock file.

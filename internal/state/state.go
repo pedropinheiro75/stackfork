@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -325,32 +327,52 @@ func SHA256File(path string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// proxyStalePath lists host apps the proxy toggle could not restart (the
-// plan is not trusted here): their env has the old URL.
+// proxyStalePath lists host apps the proxy toggle did not restart (the plan is
+// not trusted here, or nobody agreed to it): their env has the old URL.
 func proxyStalePath(instanceDir string) string { return filepath.Join(instanceDir, "proxy-stale") }
 
-// SetProxyStale records apps (none: clears the record).
-func SetProxyStale(instanceDir string, apps []string) {
+// SetProxyStale records apps (none: clears the record), one per line: the name, and the pid
+// and start of its process in procs, so the record is about that process and no later one.
+func SetProxyStale(instanceDir string, apps []string, procs map[string]HostProc) {
 	if len(apps) == 0 {
 		os.Remove(proxyStalePath(instanceDir)) //nolint:errcheck // best effort
 		return
 	}
-	os.WriteFile(proxyStalePath(instanceDir), []byte(strings.Join(apps, "\n")+"\n"), 0o600) //nolint:errcheck // a missing warning is not worth failing for
+	var b strings.Builder
+	for _, n := range apps {
+		fmt.Fprintf(&b, "%s %d %s\n", n, procs[n].PID, procs[n].StartedAt)
+	}
+	os.WriteFile(proxyStalePath(instanceDir), []byte(b.String()), 0o600) //nolint:errcheck // a missing warning is not worth failing for
 }
 
 // ProxyStaleApps are the recorded apps still running from before the toggle:
-// started earlier than the record.
+// procs has the same process for them, and it is alive.
 func ProxyStaleApps(instanceDir string, procs map[string]HostProc) []string {
+	return proxyStaleApps(instanceDir, procs, HostIdentity)
+}
+
+func proxyStaleApps(instanceDir string, procs map[string]HostProc, running func(HostProc) bool) []string {
 	data, err := os.ReadFile(proxyStalePath(instanceDir))
 	fi, serr := os.Stat(proxyStalePath(instanceDir))
 	if err != nil || serr != nil {
 		return nil
 	}
 	var out []string
-	for _, n := range strings.Fields(string(data)) {
-		p, ok := procs[n]
-		if t, perr := time.Parse(time.RFC3339, p.StartedAt); ok && perr == nil && t.Before(fi.ModTime()) && HostIdentity(p) {
-			out = append(out, n)
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		p, same := procs[f[0]], false
+		switch len(f) {
+		case 1: // an older version wrote only the name: the process started earlier than the record
+			t, perr := time.Parse(time.RFC3339, p.StartedAt)
+			same = perr == nil && t.Before(fi.ModTime())
+		case 3: // the start is compared as text: its form depends on the system (ProcStart)
+			same = f[1] == strconv.Itoa(p.PID) && f[2] == p.StartedAt
+		}
+		if same && running(p) {
+			out = append(out, f[0])
 		}
 	}
 	return out

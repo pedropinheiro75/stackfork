@@ -29,6 +29,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The variables of a branch are now a tab of its page, in place of three dialogs. It shows what differs from the project, and under it everything else with the file that it comes from. You can change variables of several services and save them once. The password in an address that you saved shows as `****`, as the ones of the project do. `POST /api/env` now takes `{"project": "NAME", "services": {"app": {"set": {"NAME": "VALUE"}, "unset": ["NAME"]}}}`.
 
+- **Reset**, **Reset from main** and **Remove** now show what goes away and what stays, with the names of the volumes, before macOS asks. After the yes, the state of the branch is **Resetting…** or **Removing…**, also in the macOS menu. **Stop** asks first when the plan stops other services too, and so does the switch of the proxy when local apps restart or a sleeping branch no longer wakes from its address.
+
+- The question before a reset, a removal or a cleanup now also names the volumes without a name that a container has. Docker deletes them too, and before nothing said so.
+
+- A reset and a removal now delete only what you agreed to. They stop when Docker has one more volume by then, or when the checkout is on another branch. Before, **Reset** on the row of a branch that its checkout had left deleted the data of the branch that was there.
+
+- `stackfork down --volumes --forget` now refuses while a run of the environment is in progress, and no run can begin before it is done.
+
+- After an action, the dashboard now shows the new state at once. Before, the list could have the old one for some seconds.
+
 - The logs in the dashboard now also mask the values that a container or a local app still has after its secret changed, and a value that is new since a start in a terminal. Before, such a value could show.
 
 - `stackfork logs --follow` and the log of a run now show a line as soon as it is complete, also when the branch has secrets. Before, the end of the last line waited for the next one.
