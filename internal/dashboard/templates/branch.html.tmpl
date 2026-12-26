@@ -22,17 +22,17 @@ changes when a step does. */}}
 
 {{define "branch-head"}}
 {{$b := .Row}}{{$p := .Project}}{{$v := .View}}{{$name := .Name}}{{$at := print "#environment/" .Project}}{{$addr := .Address}}
-<nav class="crumbs" aria-label="Breadcrumb"><a href="#environments" data-key="{{$p}}/crumb/list">Environments</a>{{icon "right"}}<span>{{.AppName}}</span>{{icon "right"}}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="#environments" data-key="{{$p}}/crumb/list">Environments</a>{{icon "right"}}{{if .Main}}<a href="{{repoAt .Main}}" data-key="{{$p}}/crumb/repo">{{.AppName}}</a>{{else}}<span>{{.AppName}}</span>{{end}}{{icon "right"}}
 {{if .Run}}<a class="mono" href="{{$at}}" data-key="{{$p}}/crumb/branch">{{.Branch}}</a>{{icon "right"}}<a href="{{$at}}/runs" data-key="{{$p}}/crumb/runs">Runs</a>{{else}}<span class="mono" aria-current="page">{{.Branch}}</span>{{end}}</nav>
 <div class="bp-title">
 <span class="bp-node fork-{{.Lane}} node-{{.Node}}" data-fork="fork-{{.Lane}}" data-branch="{{.Branch}}" data-state="{{$v.State}}" aria-hidden="true"></span>
 {{with .Run}}
-<h1 class="bp-name" tabindex="-1">Run {{.ID}}</h1>
+<h1 class="bp-name" tabindex="-1" data-key="{{$p}}/name">Run {{.ID}}</h1>
 {{$c := .Chip}}<span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span>
 <span class="bp-note" title="{{stamp .StartedAt}}">{{.Verb}} {{.From}}, {{.When}}</span>
 <div class="bp-actions">{{template "run-actions" $}}</div>
 {{else}}
-<h1 class="bp-name mono" tabindex="-1" title="{{.Root}}">{{.Branch}}</h1>
+<h1 class="bp-name mono" tabindex="-1" data-key="{{$p}}/name" title="{{.Root}}">{{.Branch}}</h1>
 <div class="bp-state">{{$c := viewChip $v}}<span class="state state-{{if eq $v.State "unknown"}}unknown{{else}}{{$c.Class}}{{end}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span>
 {{if $v.Reason}}<span class="bp-note">{{$v.Reason}}</span>{{end}}
 {{if $v.Problem}}<span class="state state-failed"><svg class="g g-failed" aria-hidden="true" focusable="false"><use href="#g-slash"/></svg>{{$v.Problem}}</span>{{end}}</div>

@@ -206,7 +206,7 @@
     var rec = recordCmd(n);
     return '<div class="pw-panel-head"><h3 class="pw-panel-title mono" tabindex="-1" data-fk="panel-title">' + esc(n.title) + "</h3>" + (c ? state(c, c[2]) : p[2] ? state(p, p[2]) : "") +
       '<button type="button" class="icon-btn" data-fk="close" data-close-panel aria-label="Close" title="Close">' + icon("close") + "</button></div>" +
-      '<dl class="pw-panel-dl">' + row("Runs in", esc(whereText(n))) + row("Took", rs && rs.ms ? esc(dur(rs.ms)) : "") + row("Runs", whenText(n)) + row("Trust", esc(p[3])) +
+      '<dl class="pw-panel-dl">' + row("Runs in", esc(whereText(n))) + row("Took", rs && rs.ms ? esc(dur(rs.ms)) : "") + row("Runs", whenText(n)) + row("Trust", esc(p[3])) + row("Comes from", esc(n.source)) +
       row("Skipped", esc(rs && rs.state === "skipped" && rs.reason || n.skip_reason)) + "</dl>" +
       (n.command ? '<h4 class="pw-panel-h">Command</h4><pre class="mono-log pw-panel-cmd">' + esc(n.command) + "</pre>" : "") +
       (n.command_expanded && n.command_expanded !== n.command ? '<h4 class="pw-panel-h">As stackfork runs it</h4><pre class="mono-log pw-panel-cmd">' + esc(n.command_expanded) + "</pre>" : "") +

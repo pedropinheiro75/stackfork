@@ -49,7 +49,6 @@
 .rp-now p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin: 0; }
 .rp-list, .rp-live, .rp-secrets { flex-direction: column; align-items: stretch; flex-wrap: nowrap; }
 .rp-live .switch { min-height: 0; padding: 0; border-radius: var(--radius-full); }
-.rp-live .switch-label:empty { display: none; }
 .live-cleanup label { display: inline-flex; align-items: center; gap: var(--space-2); }
 .rp-live .select select { min-width: 170px; }
 .rp-live input[type="number"] { width: 68px; }

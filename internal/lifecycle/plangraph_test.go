@@ -193,7 +193,7 @@ func TestPlanGraphDerivedWithoutKnowledge(t *testing.T) {
 	for _, s := range d.Steps {
 		plan.Steps = append(plan.Steps, s.Step)
 	}
-	g := PlanGraph(plan, "container", GraphOpts{Root: t.TempDir(), Main: t.TempDir(), Derived: true, HasSecrets: true})
+	g := PlanGraph(plan, "container", GraphOpts{Root: t.TempDir(), Main: t.TempDir(), Derived: true, HasSecrets: true, Sources: map[string]string{"up": "implicit: starts every service"}})
 	var ids []string
 	for _, n := range g.Nodes {
 		ids = append(ids, n.ID)
@@ -203,6 +203,9 @@ func TestPlanGraphDerivedWithoutKnowledge(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ids, []string{"start", "secrets", "prepare", "up", "ready"}) {
 		t.Errorf("nodes %v", ids)
+	}
+	if gnode(t, g, "up").Source != "implicit: starts every service" || gnode(t, g, "prepare").Source != "" {
+		t.Errorf("where the steps come from: %+v", g.Nodes)
 	}
 	// an empty plan still draws the implicit prepare and up the runner adds
 	g = PlanGraph(knowledge.Plan{}, "container", GraphOpts{Root: t.TempDir(), Main: t.TempDir()})

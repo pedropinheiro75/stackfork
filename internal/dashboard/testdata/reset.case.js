@@ -1,13 +1,7 @@
-// Reset environment is a streamed repo action like Start, and its retry command
-// is the CLI's. A reset and a removal come from a question (ask.js): nothing shows on
-// the row before the person agreed in macOS.
+// The actions of a repository, and what comes from a question: a reset and a removal (ask.js)
+// show nothing on the row before the person agreed in macOS.
 module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
-  assert.equal(ex.isStreamAction("start"), true);
-  assert.equal(ex.isStreamAction("reset"), true);
-  assert.equal(ex.isStreamAction("fetch"), false);
-  assert.equal(ex.retryCommand({ repoAction: "reset", repo: "/src/a", path: "/src/a/.worktrees/x" }), "stackfork --root '/src/a/.worktrees/x' reset");
-  assert.equal(ex.retryCommand({ repoAction: "reset", fromMain: "1", repo: "/src/a", path: "/src/a/.worktrees/x" }), "stackfork --root '/src/a/.worktrees/x' reset --from-main");
 
   // --- a page with one button, and answers that come piece by piece
   const said = [], toasts = [], posts = [], reads = [], enc = new TextEncoder();
@@ -52,7 +46,7 @@ module.exports = function (ex, t) {
   last().send('{"ok":false,"message":"cancelled; nothing was changed","cancelled":true}\n');
   last().end();
   return next().then(() => {
-    assert.deepEqual([q.got, busy(btn), progress(btn), said, ex.reposState.errors], [["cancelled cancelled; nothing was changed"], false, "", [], {}], "a no is no failure");
+    assert.deepEqual([q.got, busy(btn), progress(btn), said], [["cancelled cancelled; nothing was changed"], false, "", []], "a no is no failure");
 
     // agreed: the row says what happens, in pieces that end anywhere
     q = asked();
@@ -66,7 +60,7 @@ module.exports = function (ex, t) {
     return next();
   }).then(() => {
     assert.equal(take(reads).length, 1, "the page looks at once");
-    assert.deepEqual([q.got, busy(btn), progress(btn), Object.keys(ex.reposState.starts)], [["approved"], true, "removing sf-a with its volumes", ["k"]]);
+    assert.deepEqual([q.got, busy(btn), progress(btn), Object.keys(ex.state.starts)], [["approved"], true, "removing sf-a with its volumes", ["k"]]);
     last().send('{"run":{"id":7,"project":"sf-a","steps":[]}}\n');
     return next();
   }).then(() => {
@@ -75,8 +69,8 @@ module.exports = function (ex, t) {
     last().end();
     return next();
   }).then(() => {
-    assert.deepEqual([q.got, busy(btn), progress(btn), Object.keys(ex.reposState.starts)], [["approved"], false, "", []], "the question is over: the rest is on the row");
-    assert.deepEqual([ex.reposState.errors["/src/a"].message, ex.reposState.errors["/src/a"].log, take(said).slice(-1), take(toasts)], ["up failed", { project: "sf-a", id: 7, step: "up" }, ["acme-web / fix/login reset: failed - up failed"], ["acme-web / fix/login reset failed at step up"]]);
+    assert.deepEqual([q.got, busy(btn), progress(btn), Object.keys(ex.state.starts)], [["approved"], false, "", []], "the question is over: the rest is on the row");
+    assert.deepEqual([take(said).slice(-1), take(toasts)], [["acme-web / fix/login reset: failed - up failed"], ["acme-web / fix/login reset failed at step up"]], "its page has the step and the log");
 
     // refused at once, a dashboard that stops, and one that does not answer
     q = asked();
@@ -108,6 +102,15 @@ module.exports = function (ex, t) {
     return next();
   }).then(() => {
     assert.deepEqual([busy(btn), take(said), take(toasts)], [false, ["acme-web / fix/login reset: started", "acme-web / fix/login reset: done - reset a"], ["acme-web / fix/login reset is done"]]);
+    // it began, and the dashboard stopped. The page asks what is there now
+    ex.runRepoAction(btn);
+    take(reads);
+    last().stream();
+    last().end();
+    return next();
+  }).then(() => {
+    const text = "acme-web / fix/login reset: the dashboard stopped before it was done";
+    assert.deepEqual([busy(btn), take(said).slice(1), take(toasts), take(reads).length], [false, [text], [text], 1]);
     const fetches = make({ repoAction: "fetch", repo: "/src/a", key: "f" });
     ex.runRepoAction(fetches);
     last().plain(200, { ok: true, message: "fetched a" });
@@ -118,7 +121,7 @@ module.exports = function (ex, t) {
     last().plain(200, { ok: false, message: "no upstream" });
     return next();
   }).then(() => {
-    assert.deepEqual([take(said).pop(), take(toasts), ex.reposState.errors["/src/a"].message], ["a fetch: no upstream", ["a fetch: no upstream"], "no upstream"]);
+    assert.deepEqual([take(said).pop(), take(toasts)], ["a fetch: no upstream", ["a fetch: no upstream"]]);
 
     // --- a removal: the server says in the state of the branch that it goes
     const rm = make({ ask: "remove", project: "sf-a", key: "sf-a/menu/remove" });

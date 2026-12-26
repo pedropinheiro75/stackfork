@@ -94,6 +94,14 @@ func TestBranchPageHead(t *testing.T) {
 	} {
 		lacks(t, name, branchHTML(t, "overview", c.in), c.want...)
 	}
+	// the way to its repository, when its record says which one that is
+	of := func(repo, root string) string {
+		return branchHTML(t, "overview", runInst(nil, func(i *inventory.Instance) { i.App, i.Repo, i.Root = "acme web", repo, root }))
+	}
+	lacks(t, "its repository", of("/src/acme web", "/w/one"), `<a href="#project/acme%20web?path=%2Fsrc%2Facme&#43;web" data-key="P/crumb/repo">acme web</a>`, `tabindex="-1" data-key="P/name" title="/w/one">`)
+	if got := of("", ""); strings.Contains(got, "crumb/repo") || !strings.Contains(got, "<span>acme web</span>") {
+		t.Errorf("a record without a folder:\n%s", got)
+	}
 	// a branch that sleeps must wake before its auto sleep can change
 	if got := branchHTML(t, "overview", runInst(nil, func(i *inventory.Instance) { i.Sleeping, i.IdleMinutes = true, 30 })); strings.Contains(got, `role="switch"`) {
 		t.Errorf("a switch that stackfork refuses:\n%s", got)
@@ -248,7 +256,7 @@ func TestBranchRun(t *testing.T) {
 	older := []*runs.Run{madeRun(8, "cli", "up", runs.Succeeded, "up succeeded"), madeRun(7, "cli", "up", runs.Failed, "up failed 1"), madeRun(6, "cli", "up", runs.Succeeded), madeRun(5, "cli", "up", runs.Succeeded)}
 	list := append([]*runs.Run{failed}, older...)
 	got := branchHTML(t, "run 0", runInst(nil, seed), list...)
-	lacks(t, "a failed run", got, `<h1 class="bp-name" tabindex="-1">Run 9</h1>`, "Failed at seed", "Start from the dashboard, 2 h ago", `<a href="#environment/P/runs" data-key="P/crumb/runs">Runs</a>`,
+	lacks(t, "a failed run", got, `<h1 class="bp-name" tabindex="-1" data-key="P/name">Run 9</h1>`, "Failed at seed", "Start from the dashboard, 2 h ago", `<a href="#environment/P/runs" data-key="P/crumb/runs">Runs</a>`,
 		`data-run="stackfork --instance P seed" data-key="P/run/seed"`, ">Retry seed</button>", ">Mark as seeded</button>",
 		`<li class="run-step" data-node="failed" data-step="seed">`, `data-toggle-step data-key="P/run/9/seed" aria-expanded="false" aria-controls="step-seed"`, ">Exit 127</span>", "Exit 127 means that a command was not found.",
 		`<li class="run-step" data-node="open" data-step="migrate" data-last="1">`, ">Not reached</span>",

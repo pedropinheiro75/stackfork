@@ -218,7 +218,6 @@
     if (!route) return;
     if ((el = on("[data-rp-filter]"))) { filter = el.dataset.rpFilter; paintFilter(); return; }
     if ((el = on("[data-rp-mode]"))) { route.mode = el.dataset.rpMode; keep(); paintStartup(); return; }
-    if (on("[data-rescan]")) { setting("rescan", "", "scanning the folders").then(function () { setTimeout(refresh, 800); }); return; }
     if ((el = on("[data-secrets-check]"))) { dash().checkSecrets(el); return; }
     if ((el = on("[data-secret-set]"))) dash().setSecretValue(el);
   }

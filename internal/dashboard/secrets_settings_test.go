@@ -58,11 +58,11 @@ func TestSettingsSecretsEmptyState(t *testing.T) {
 	}
 }
 
-func TestReposPanelAlwaysShowsASecretsSection(t *testing.T) {
+func TestAPageWithoutSecretsHasTheWayToAddOne(t *testing.T) {
 	e := newBrowserEnv(t)
 	fakeKeychain(t, nil)
 	repo := e.readyRepo("acme-api")
-	_, section := secretsFragment(t, e, repo)
+	_, section := secretsOf(t, e, repo)
 	if section == "" {
 		t.Fatal("a repo without secrets shows no section")
 	}

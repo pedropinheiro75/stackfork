@@ -1,6 +1,9 @@
 package dashboard_test
 
 import (
+	"encoding/json"
+	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,161 +12,142 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/config"
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 )
 
-const derivedLabel = "derived — not recorded; run learn to record it"
-
-// planBlock is the plan section of the first repo in the fragment.
-func planBlock(t *testing.T, frag string) string {
-	t.Helper()
-	i := strings.Index(frag, `class="plan"`)
-	if i < 0 {
-		t.Fatalf("no plan section:\n%s", frag)
-	}
-	j := strings.Index(frag[i:], `class="secrets"`)
-	if j < 0 {
-		j = len(frag) - i
-	}
-	return frag[i : i+j]
+func ofRepo(repo string) string {
+	return "name=" + url.QueryEscape(filepath.Base(repo)) + "&path=" + url.QueryEscape(repo)
 }
 
-func TestReposShowsTheDerivedPlan(t *testing.T) {
-	e := newBrowserEnv(t)
-	repo := e.readyRepo("svc")
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	plan := planBlock(t, frag)
-	for _, want := range []string{derivedLabel, `data-plan="derived"`, `data-step="prepare"`, `data-step="up"`, "Learn with your agent",
-		"adapter .agent-dev/app.compose.yaml", "implicit: starts every service", `chip chip-off`, ">derived<", `data-mode-label`} {
-		if !strings.Contains(plan, want) {
-			t.Errorf("missing %q in:\n%s", want, plan)
-		}
-	}
-	if strings.Contains(plan, "btn-primary") {
-		t.Error("the plan list has no primary button")
-	}
-	if rec := e.post("/api/actions", map[string]string{"action": "recipe-seed", "repo": repo}, reqOpts{}); rec.Code != 400 {
-		t.Errorf("the recipe action is gone: %d", rec.Code)
-	}
-	for _, gone := range []string{"Starts with", "data-recipe", "recipe/copy", "stackfork learn record recipe"} {
-		if strings.Contains(frag, gone) {
-			t.Errorf("the recipe line is gone, found %q", gone)
-		}
-	}
+// page is a tab of the page of a repository, as the server writes it.
+func (e *browserEnv) page(repo, tab string) string {
+	return e.get("/fragments/repository?" + ofRepo(repo) + "&tab=" + tab).Body.String()
 }
 
-func TestReposDerivedPlanEscapesHostileSources(t *testing.T) {
+// steps are what Startup draws of a repository, in the mode that it uses.
+func (e *browserEnv) steps(repo string) map[string]lifecycle.GraphNode {
+	e.t.Helper()
+	var p struct {
+		Mode     string `json:"default_mode"`
+		Workflow map[string]lifecycle.Graph
+	}
+	if err := json.Unmarshal(e.get("/api/project?"+ofRepo(repo)).Body.Bytes(), &p); err != nil {
+		e.t.Fatal(err)
+	}
+	out := map[string]lifecycle.GraphNode{}
+	for _, n := range p.Workflow[p.Mode].Nodes {
+		if n.Kind == "step" {
+			out[n.ID] = n
+		}
+	}
+	return out
+}
+
+// Nobody recorded how it starts. The page shows what a start would run, and where each
+// step comes from.
+func TestRepositoryShowsTheDerivedSteps(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("svc")
 	os.WriteFile(filepath.Join(repo, "package.json"), []byte(`{"scripts":{"db:migrate":"m","db:seed\"><img src=x onerror=alert(1)>":"s"}}`), 0o644)
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	if strings.Contains(frag, "<img src=x") || !strings.Contains(frag, "&lt;img src=x") && !strings.Contains(frag, "&#34;&gt;&lt;img src=x") {
-		t.Fatalf("hostile source not escaped:\n%s", frag)
+	steps := e.steps(repo)
+	for id, source := range map[string]string{"prepare": "adapter .agent-dev/app.compose.yaml", "up": "implicit: starts every service"} {
+		if n := steps[id]; n.PlanState != "derived" || n.Source != source {
+			t.Errorf("%s: %+v", id, n)
+		}
 	}
-	if !strings.Contains(frag, "npm run db:migrate") || !strings.Contains(frag, "auto-detected: ") {
-		t.Errorf("the detected seed is listed:\n%s", planBlock(t, frag))
+	found := false
+	for _, n := range steps {
+		found = found || strings.HasPrefix(n.Command, "npm run db:migrate") && strings.HasPrefix(n.Source, "auto-detected: ")
 	}
+	if !found {
+		t.Errorf("the detected migration: %+v", steps)
+	}
+	has(t, "configuration", e.page(repo, "configuration"), []string{"<span>Container</span>", " steps, read from the files. Nobody recorded them<"}, []string{"data-mode-for", "plan --trust", "<img src=x", "data-notice"})
+
+	setMode(t, repo, "hybrid") // the steps that nobody recorded are for containers
+	has(t, "another mode", e.page(repo, "configuration"), []string{"<span>Container</span>"}, []string{"data-mode-for"})
 }
 
-func TestReposDerivedPlanShowsARefusal(t *testing.T) {
+// Ready (verified knowledge) but with no recipe anywhere: a start would refuse.
+func TestRepositorySaysThatAStartWouldBeRefused(t *testing.T) {
 	e := newBrowserEnv(t)
-	// ready (verified knowledge) but no recipe anywhere
 	repo := scratchRepoAt(t, filepath.Join(e.root, "norecipe"))
 	if err := verifiedFixture(&knowledge.Knowledge{Status: knowledge.StatusVerified}).Save(filepath.Join(repo, ".stackfork", "knowledge.json")); err != nil {
 		t.Fatal(err)
 	}
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	plan := planBlock(t, frag)
-	if !strings.Contains(plan, "data-plan-refusal") || !strings.Contains(plan, "callout-attention") || !strings.Contains(plan, "no recorded prepare recipe") {
-		t.Errorf("refusal callout missing:\n%s", plan)
+	cfg, _ := config.Load()
+	if err := errors.Join(cfg.Map(repo, "NPM_TOKEN", "keychain:npm"), cfg.Save()); err != nil { // it would not come to the secrets either
+		t.Fatal(err)
 	}
-	if strings.Contains(plan, "plan-row") {
-		t.Errorf("a refusal lists no steps:\n%s", plan)
-	}
+	has(t, "a refusal", e.page(repo, "configuration"), []string{`data-notice="refusal"`, "no recorded prepare recipe", "0 steps, "}, nil)
 }
 
-// A repo that is not set up shows only the setup callout, and nothing is derived for it.
-func TestReposNeedsLearnRepoIsNotDerived(t *testing.T) {
+// A repository that is not set up only says how to set it up, and nothing is derived for it.
+func TestRepositoryThatNeedsLearnIsNotDerived(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.needsLearnRepo("svc")
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	if !strings.Contains(frag, "data-setup-callout") || strings.Contains(frag, `data-plan=`) || strings.Contains(frag, "A Start would be refused") {
-		t.Errorf("only the setup callout expected:\n%s", frag)
+	for _, tab := range []string{"startup", "configuration"} {
+		has(t, tab, e.page(repo, tab), []string{`data-notice="setup"`}, []string{`data-notice="refusal"`, "rp-mode-h"})
 	}
+	e.steps(repo)
 	if n := e.derived(repo); n != 0 {
-		t.Errorf("derived %d times for a repo that is not set up", n)
+		t.Errorf("derived %d times for a repository that is not set up", n)
 	}
 }
 
-func TestReposDerivedPlanHasNoModeSelect(t *testing.T) {
-	e := newBrowserEnv(t)
-	repo := e.readyRepo("svc")
-	cfg, _ := config.Load()
-	cfg.SetRepoMode(repo, "hybrid")
-	cfg.Save()
-	e.get("/api/repos")
-	plan := planBlock(t, e.get("/fragments/repos").Body.String())
-	if strings.Contains(plan, `<option value="hybrid"`) {
-		t.Errorf("a select offers hybrid:\n%s", plan)
-	}
-	if strings.Contains(plan, "<select") && !strings.Contains(plan, "not supported by this plan") {
-		t.Errorf("one mode: no select:\n%s", plan)
-	}
-	if !strings.Contains(plan, "<select") && !strings.Contains(plan, "data-mode-label") {
-		t.Errorf("mode label missing:\n%s", plan)
-	}
-}
-
-func TestReposDerivedStepsShowTheirSourceOnHover(t *testing.T) {
-	e := newBrowserEnv(t)
-	e.readyRepo("svc")
-	e.get("/api/repos")
-	plan := planBlock(t, e.get("/fragments/repos").Body.String())
-	if !strings.Contains(plan, `title="adapter .agent-dev/app.compose.yaml"`) || !strings.Contains(plan, `title="implicit: starts every service"`) {
-		t.Errorf("source titles missing:\n%s", plan)
-	}
-}
-
-func TestReposDerivedPlanIsCachedUntilAnEvent(t *testing.T) {
+func TestDerivedStepsAreCachedUntilAnEvent(t *testing.T) {
 	e := newBrowserEnv(t)
 	e.srv.RescanAfter = time.Hour // only an event may drop the cache, never the clock
 	repo := e.readyRepo("svc")
-	e.get("/api/repos")
-	for i := 0; i < 3; i++ {
-		e.get("/fragments/repos")
+	for _, tab := range []string{"branches", "startup", "configuration"} {
+		e.page(repo, tab)
 	}
+	e.steps(repo)
 	if n := e.derived(repo); n != 1 {
-		t.Fatalf("derived %d times in three renders", n)
+		t.Fatalf("derived %d times for one page", n)
 	}
 	rec := e.post("/api/actions", map[string]string{"action": "start", "repo": repo, "path": repo}, reqOpts{})
 	if rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
 	e.srv.Wait()
-	e.get("/fragments/repos")
+	e.page(repo, "branches")
 	if n := e.derived(repo); n != 2 {
 		t.Fatalf("derived %d times after a Start, want 2", n)
 	}
-}
-
-func TestReposWithoutTheHookShowsNoPlanAndNoRecipeLine(t *testing.T) {
-	e := newBrowserEnv(t)
-	e.readyRepo("svc")
-	e.srv.DerivePlan = nil
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	if strings.Contains(frag, `class="plan"`) || strings.Contains(frag, "Starts with") {
-		t.Errorf("no hook, no derived plan:\n%s", frag)
+	setMode(t, repo, "container")
+	if rec := e.post("/api/config", map[string]string{"op": "set-hostname", "value": "{app}-{worktree}"}, reqOpts{}); rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	e.srv.Wait()
+	e.page(repo, "branches")
+	if n := e.derived(repo); n != 3 {
+		t.Fatalf("derived %d times after a change of the settings, want 3", n)
+	}
+	// the list of repositories says nothing about steps: it derives none
+	e.rescan()
+	e.list()
+	if n := e.derived(repo); n != 3 {
+		t.Errorf("the list derived them: %d", n)
 	}
 }
 
-// Knowledge verified in a linked worktree serves the whole repo: the panel
-// shows its recorded plan and where it lives, never "run learn".
-func TestReposShowsKnowledgeVerifiedInAWorktree(t *testing.T) {
+func TestRepositoryWithoutTheHookHasNoSteps(t *testing.T) {
+	e := newBrowserEnv(t)
+	repo := e.readyRepo("svc")
+	e.srv.DerivePlan = nil
+	has(t, "no hook", e.page(repo, "configuration"), []string{`<span class="bp-note">verified</span>`}, []string{"rp-mode-h", " steps, ", "data-notice"})
+	e.srv.DerivePlan = func(string, []inventory.Instance) (lifecycle.DerivedPlan, error) {
+		return lifecycle.DerivedPlan{}, errors.New("no <files>")
+	}
+	has(t, "files that it cannot read", e.page(repo, "configuration"), []string{`data-notice="plan"`, "no &lt;files&gt;"}, []string{"rp-mode-h", " steps, "})
+}
+
+// Knowledge verified in a linked worktree serves the whole repository: the page says where
+// the steps come from, never that nobody recorded them.
+func TestRepositoryShowsKnowledgeVerifiedInAWorktree(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := scratchRepoAt(t, filepath.Join(e.root, "svc"))
 	os.MkdirAll(filepath.Join(repo, ".agent-dev"), 0o755)
@@ -178,9 +162,8 @@ func TestReposShowsKnowledgeVerifiedInAWorktree(t *testing.T) {
 	if err := verifiedFixture(k).Save(filepath.Join(wt, ".stackfork", "knowledge.json")); err != nil {
 		t.Fatal(err)
 	}
-	e.get("/api/repos")
-	plan := planBlock(t, e.get("/fragments/repos").Body.String())
-	if strings.Contains(plan, derivedLabel) || !strings.Contains(plan, `data-step="up"`) || !strings.Contains(plan, "from worktree chore-218 (verified)") {
-		t.Errorf("plan:\n%s", plan)
+	has(t, "borrowed", e.page(repo, "configuration"), []string{"1 step, from worktree chore-218 (verified)"}, nil)
+	if n := e.steps(repo)["up"]; n.PlanState == "" || n.PlanState == "derived" {
+		t.Errorf("a recorded step: %+v", n)
 	}
 }

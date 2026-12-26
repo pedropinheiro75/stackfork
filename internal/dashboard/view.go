@@ -1,10 +1,8 @@
 package dashboard
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
@@ -61,15 +59,6 @@ func (s *Server) view(in inventory.Instance, docker inventory.DockerStatus, now 
 // viewChip is the state of a branch.
 func viewChip(v inventory.View) chipView {
 	return chipView{Class: v.Tone, Glyph: v.Glyph, Label: v.Label, Title: v.Detail}
-}
-
-// rowChip is viewChip for a row with no space for the reason and the problem:
-// they are its title.
-func rowChip(v inventory.View) chipView {
-	c := viewChip(v)
-	parts := []string{cmp.Or(v.Detail, v.Reason), v.Problem}
-	c.Title = strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " \u00b7 ")
-	return c
 }
 
 // viewStates is the order in which a repository says what its branches do: what

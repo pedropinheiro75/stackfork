@@ -98,12 +98,13 @@ func (s *Server) projectFor(repo repos.Repo, cfg *config.Config, checkout string
 	if err != nil {
 		k = nil
 	}
-	plan, derived := knowledge.Plan{}, true
+	plan, derived, sources := knowledge.Plan{}, true, map[string]string{}
 	if k != nil && len(k.Plan.Steps) > 0 {
 		plan, derived = k.Plan, false
-	} else if d, ok := s.derivedSteps(repo); ok {
+	} else if d, ok, _ := s.derivedSteps(repo); ok { // the page says why there are none
 		for _, st := range d.Steps {
 			plan.Steps = append(plan.Steps, st.Step)
+			sources[st.ID] = st.Source
 		}
 	}
 	for _, m := range []string{knowledge.ModeContainer, knowledge.ModeHybrid} {
@@ -143,7 +144,7 @@ func (s *Server) projectFor(repo repos.Repo, cfg *config.Config, checkout string
 		out.Checkouts = append(out.Checkouts, c)
 	}
 
-	opts := lifecycle.GraphOpts{Root: repo.Path, Main: repo.Path, K: k, Derived: derived, StateBase: s.NewStateBase,
+	opts := lifecycle.GraphOpts{Root: repo.Path, Main: repo.Path, K: k, Derived: derived, Sources: sources, StateBase: s.NewStateBase,
 		HasSecrets: hasSecretNames(repo.Path, cfg), EntryURL: opensAt}
 	if e := repoEntry(repo); e != nil {
 		opts.EntryTarget = e.Target
@@ -221,26 +222,4 @@ func attachRecentRuns(g *lifecycle.Graph, dir string) {
 			}
 		}
 	}
-}
-
-// derivedSteps is what a Start of a repo with no recorded steps would run,
-// from the same per-repo cache the Repos list uses.
-func (s *Server) derivedSteps(repo repos.Repo) (lifecycle.DerivedPlan, bool) {
-	if s.DerivePlan == nil || !startable(repo) {
-		return lifecycle.DerivedPlan{}, false
-	}
-	s.repos.mu.Lock()
-	e, ok := s.repos.derived[repo.Path]
-	insts := s.repos.insts
-	s.repos.mu.Unlock()
-	if !ok {
-		e.plan, e.err = s.DerivePlan(repo.Path, insts)
-		s.repos.mu.Lock()
-		if s.repos.derived == nil {
-			s.repos.derived = map[string]derivedEntry{}
-		}
-		s.repos.derived[repo.Path] = e
-		s.repos.mu.Unlock()
-	}
-	return e.plan, e.err == nil
 }

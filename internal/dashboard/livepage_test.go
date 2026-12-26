@@ -215,24 +215,14 @@ func TestReposAPICarriesTheLiveState(t *testing.T) {
 	}
 }
 
-func (e *browserEnv) fragment() string { return e.get("/fragments/repos").Body.String() }
-
-func TestReposFragmentLiveStates(t *testing.T) {
+func TestRepositoryLiveStates(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("acme-web")
 	f, _ := e.withLiveOps(t, true, nil)
 	cfg, _ := config.Load()
 
-	// off: switch unchecked, Off chip, no Live tag
-	html := e.fragment()
-	for _, w := range []string{`role="switch"`, `aria-checked="false"`, `data-live-op="on"`, "Off</span>"} {
-		if !strings.Contains(html, w) {
-			t.Errorf("off: missing %q", w)
-		}
-	}
-	if strings.Contains(html, `class="live-tag`) {
-		t.Error("off: a Live tag")
-	}
+	has(t, "off", e.page(repo, "configuration"), []string{`role="switch"`, `aria-checked="false"`, `data-live-op="on"`, "Off</span>"}, nil)
+	has(t, "off, in the list", e.list(), []string{`aria-checked="false" data-live-op="on" data-repo="` + repo + `" data-key="` + repo + `/live" aria-label="Live mode of acme-web"`}, []string{"aused</span>", `data-repos-filter="live"`})
 
 	cfg.SetLive(repo)
 	cfg.Save()
@@ -242,41 +232,33 @@ func TestReposFragmentLiveStates(t *testing.T) {
 		not  []string
 	}{
 		"on": {live.Status{Repos: []live.RepoStatus{{Main: repo, State: live.StateOK}}},
-			[]string{`aria-checked="true"`, `data-live-op="off"`, "chip chip-ok", "Live</span>", `class="live-tag`}, []string{"Resume"}},
+			[]string{`aria-checked="true"`, `data-live-op="off"`, `<span class="state state-ok">`, "Live</span>"}, []string{"Resume"}},
 		"busy": {live.Status{Repos: []live.RepoStatus{{Main: repo, State: live.StateBusy}}},
-			[]string{"chip chip-busy", "Reconciling…"}, []string{"Resume"}},
+			[]string{`<span class="state state-busy"`, "Reconciling…"}, []string{"Resume"}},
 		"paused": {live.Status{Repos: []live.RepoStatus{{Main: repo, State: live.StatePaused, Pause: &live.Pause{Kind: live.PauseFailed, Reason: "run 23 failed at step rebuild", Run: 23}}}},
-			[]string{"chip chip-attention", "Paused", "run 23 failed at step rebuild", `data-live-op="resume"`, "live-tag live-tag-attention"}, []string{"Trust on this machine"}},
+			[]string{`<span class="state state-attention"`, "Paused", "run 23 failed at step rebuild", `data-live-op="resume"`}, []string{"Trust on this machine"}},
 		"trust": {live.Status{Repos: []live.RepoStatus{{Main: repo, State: live.StatePaused, Pause: &live.Pause{Kind: live.PauseTrust, Reason: "plan needs trust", Diff: []string{"+ host: npm run dev"}}}}},
 			[]string{"Plan changed; host steps need trust", `data-live-op="resume"`, "Trust on this machine", "plan --trust"}, nil},
 		"elsewhere": {live.Status{Elsewhere: true},
 			[]string{"In another dashboard", "disabled title=\"Another dashboard"}, []string{"Resume"}},
 	} {
 		f.st = c.st
-		html := e.fragment()
-		for _, w := range c.want {
-			if !strings.Contains(html, w) {
-				t.Errorf("%s: missing %q", name, w)
-			}
-		}
-		for _, n := range c.not {
-			if strings.Contains(html, n) {
-				t.Errorf("%s: has %q", name, n)
-			}
-		}
+		has(t, name, e.page(repo, "configuration"), c.want, c.not)
 	}
+	f.st = live.Status{Repos: []live.RepoStatus{{Main: repo, State: live.StatePaused, Pause: &live.Pause{Kind: live.PauseFailed, Reason: "run 23 <failed>", Run: 23}}}}
+	has(t, "paused, in the list", e.list(), []string{`aria-checked="true" data-live-op="off"`, `title="run 23 &lt;failed&gt;">Paused</span>`, `data-repos-filter="live"`}, []string{"<failed>"})
 }
 
-func TestReposFragmentWithoutLiveOpsHasNoLiveControls(t *testing.T) {
+func TestWithoutLiveOpsThereAreNoLiveControls(t *testing.T) {
 	e := newBrowserEnv(t)
-	e.readyRepo("acme-web")
-	html := e.fragment()
-	if strings.Contains(html, "data-live-op") || strings.Contains(html, "live-tag") {
-		t.Fatal("live controls without LiveOps")
-	}
+	repo := e.readyRepo("acme-web")
+	has(t, "the list", e.list(), []string{`data-col="live"></span>`}, []string{"data-live-op", ">Live<"})
+	has(t, "the page", e.page(repo, "configuration"), nil, []string{"data-live-op", "rp-live-h"})
+	e.withLiveOps(t, true, nil)
+	has(t, "a build that has it", e.list(), []string{`<span data-col="live">Live</span>`, "data-live-op"}, nil)
 }
 
-func TestReposFragmentLiveEscapesHostileNames(t *testing.T) {
+func TestLiveEscapesHostileNames(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows forbids < > \" in folder and branch names, so these names cannot exist there")
 	}
@@ -287,16 +269,12 @@ func TestReposFragmentLiveEscapesHostileNames(t *testing.T) {
 	cfg.SetLive(repo)
 	cfg.Save()
 	f.st = live.Status{Repos: []live.RepoStatus{{Main: repo, State: live.StatePaused, Pause: &live.Pause{Kind: live.PauseFailed, Reason: `run 1 failed at step <b onclick=x>`}}}}
-	html := e.fragment()
-	if strings.Contains(html, "<img src=x") || strings.Contains(html, "<b onclick") {
-		t.Fatalf("unescaped markup in the live block")
-	}
-	if !strings.Contains(html, "&lt;b onclick=x&gt;") {
-		t.Fatal("the reason is not shown escaped")
+	for what, html := range map[string]string{"the list": e.list(), "the page": e.page(repo, "configuration")} {
+		has(t, what, html, []string{"&lt;b onclick=x&gt;", "&lt;img src=x"}, []string{"<img src=x", "<b onclick"})
 	}
 }
 
-func TestReposFragmentWorktreeLiveWarnings(t *testing.T) {
+func TestWorktreeLiveWarnings(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo, wt := e.liveWorktree(t)
 	f, _ := e.withLiveOps(t, true, nil)
@@ -305,18 +283,18 @@ func TestReposFragmentWorktreeLiveWarnings(t *testing.T) {
 	cfg.Save()
 	f.st = live.Status{Repos: []live.RepoStatus{{Main: repo, State: live.StateOK, Targets: []live.TargetStatus{{Root: wt, Warnings: []string{
 		"warning: feature-login is 2 commits behind origin/feature-login; stackfork did not update it because it has 1 local commit. Update it soon: git -C " + wt + " pull --rebase"}}}}}}
-	html := e.fragment()
-	for _, w := range []string{"Behind, not updated", "wt-note", "pull --rebase", `data-copy="git -C ` + wt + ` pull --rebase"`} {
+	html := e.page(repo, "branches")
+	for _, w := range []string{"Behind, not updated", `data-notice="live-row"`, "pull --rebase", `data-copy="git -C ` + wt + ` pull --rebase"`} {
 		if !strings.Contains(html, w) {
 			t.Errorf("blocked fast-forward: missing %q", w)
 		}
 	}
 	f.st.Repos[0].Targets[0].Warnings = []string{"branch switched"}
-	if html = e.fragment(); !strings.Contains(html, "Branch switched") || strings.Contains(html, "Behind, not updated") {
+	if html = e.page(repo, "branches"); !strings.Contains(html, "Branch switched") || strings.Contains(html, "Behind, not updated") {
 		t.Errorf("branch switched: %s", html)
 	}
 	f.st.Repos[0].Targets[0].Warnings = nil
-	if html = e.fragment(); strings.Contains(html, "wt-note") || strings.Contains(html, "Branch switched") {
+	if html = e.page(repo, "branches"); strings.Contains(html, `data-notice="live-row"`) || strings.Contains(html, "Branch switched") {
 		t.Error("the notes must clear when the condition clears")
 	}
 }
@@ -327,7 +305,7 @@ func cleanupStatus(repo, wt string, mode string, c live.CandidateStatus) live.St
 		Mode: mode, GraceHours: 24, Candidates: []live.CandidateStatus{c}}}}}
 }
 
-func TestReposFragmentCleanupCallouts(t *testing.T) {
+func TestCleanupNotices(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo, wt := e.liveWorktree(t)
 	f, _ := e.withLiveOps(t, true, nil)
@@ -360,7 +338,7 @@ func TestReposFragmentCleanupCallouts(t *testing.T) {
 			nil, []string{"PR merged", "data-live-op=\"clean\""}},
 	} {
 		f.st = c.st
-		html := e.fragment()
+		html := e.page(repo, "branches")
 		for _, w := range c.want {
 			if !strings.Contains(html, w) {
 				t.Errorf("%s: missing %q", name, w)
@@ -374,7 +352,7 @@ func TestReposFragmentCleanupCallouts(t *testing.T) {
 	}
 }
 
-func TestReposFragmentCleanupSelector(t *testing.T) {
+func TestCleanupSelector(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("acme-web")
 	f, _ := e.withLiveOps(t, true, nil)
@@ -383,7 +361,7 @@ func TestReposFragmentCleanupSelector(t *testing.T) {
 	cfg.SetCleanup(repo, config.Cleanup{Mode: "auto", GraceHours: 48, DeleteBranch: true})
 	cfg.Save()
 	f.st = live.Status{Repos: []live.RepoStatus{{Main: repo, State: live.StateOK, Cleanup: &live.CleanupStatus{Mode: "auto", GraceHours: 48, DeleteBranch: true}}}}
-	html := e.fragment()
+	html := e.page(repo, "configuration")
 	for _, w := range []string{`data-cleanup-for="` + repo + `"`, `<option value="auto" selected>`, `value="48"`, `data-cleanup-delete`, "checked"} {
 		if !strings.Contains(html, w) {
 			t.Errorf("selector: missing %q", w)
@@ -393,7 +371,7 @@ func TestReposFragmentCleanupSelector(t *testing.T) {
 	cfg, _ = config.Load()
 	cfg.UnsetLive(repo)
 	cfg.Save()
-	if html = e.fragment(); strings.Contains(html, "data-cleanup-for") {
+	if html = e.page(repo, "configuration"); strings.Contains(html, "data-cleanup-for") {
 		t.Error("the cleanup selector shows with live mode off")
 	}
 }

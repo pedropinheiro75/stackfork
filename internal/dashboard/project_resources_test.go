@@ -120,7 +120,7 @@ func TestProjectResourcesShape(t *testing.T) {
 }
 
 func TestBranchLabel(t *testing.T) {
-	for branch, want := range map[string]string{"fix/one": "fix/one", "detached-07c0f1ab99": "detached @ 07c0f1a", "detached-07": "detached @ 07", "x-detached-07c0f1ab99": "x-detached-07c0f1ab99"} {
+	for branch, want := range map[string]string{"fix/one": "fix/one", "detached-07c0f1ab99": "detached @ 07c0f1a", "detached-07": "detached-07", "detached-feature-payments": "detached-feature-payments", "detached-07c0f1ab-fix": "detached-07c0f1ab-fix", "x-detached-07c0f1ab99": "x-detached-07c0f1ab99"} {
 		if got := branchLabel(branch); got != want {
 			t.Errorf("%s: %q, want %q", branch, got, want)
 		}

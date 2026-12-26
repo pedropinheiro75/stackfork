@@ -23,8 +23,8 @@ import (
 
 // repositoryOf is a page of a repository that is set up, with what a test changes on it.
 func repositoryOf(tab string, set func(*repositoryPage)) repositoryPage {
-	p := repositoryPage{repoView: repoView{Repo: repos.Repo{Name: "acme web", Path: "/src/acme web", DefaultBranch: "main", Readiness: repos.Ready}},
-		Tab: tab, Ready: true, Chip: chipView{Class: "off", Glyph: glyphOff, Label: "No environment yet"}}
+	p := repositoryPage{Repo: repos.Repo{Name: "acme web", Path: "/src/acme web", DefaultBranch: "main", Readiness: repos.Ready},
+		Tab: tab, Ready: true, Chip: chipView{Class: "off", Glyph: glyphOff, Label: "Ready"}}
 	if set != nil {
 		set(&p)
 	}
@@ -178,24 +178,47 @@ func TestRepositoryRowSeesARunThatJustBegan(t *testing.T) {
 	}
 }
 
-// The head says what the environments do together, and each tab has an address.
-func TestRepositoryHead(t *testing.T) {
-	env := func(state string) inventory.Instance {
-		return inst("acme-web", "sf-"+state, state, state, false, time.Now())
-	}
-	for want, envs := range map[string][]inventory.Instance{
-		"off|No environment yet": nil, "ok|1 of 2 running": {env("running"), env("stopped")}, "ok|Running": {env("running")}, "off|Stopped": {env("stopped")},
+// A repository says the same on its page and in the list: what runs or needs a look, else
+// how far its set up is, else what rests.
+func TestRepoState(t *testing.T) {
+	for _, c := range []struct {
+		readiness, states  string
+		class, label, more string
+	}{
+		{repos.Ready, "", "off", "Ready", ""},
+		{repos.Ready, "running", "ok", "Running", ""},
+		{repos.Ready, "running running", "ok", "2 of 2 running", ""},
+		{repos.Ready, "running partial running sleeping stopped", "ok", "2 of 5 running", "2 running, 1 partial, 1 sleeping"},
+		{repos.Ready, "partial", "attention", "Partial", ""},
+		{repos.Ready, "stopped", "off", "Stopped", ""},
+		{repos.Ready, "sleeping stopped", "off", "1 sleeping", ""},
+		{repos.NeedsLearn, "", "off", "Not set up", "why"},
+		{repos.Unknown, "stopped", "off", "Not set up", "why"},
+		{repos.NeedsLearn, "sleeping", "off", "Not set up", "why"},
+		{repos.NeedsLearn, "running", "ok", "Running", ""},
+		{repos.Draft, "stopped", "attention", "Setup unverified", "why"},
+		{repos.Draft, "unknown", "attention", "Unknown", ""},
 	} {
-		if c := repoState(envs); c.Class+"|"+c.Label != want || c.Glyph == "" {
-			t.Errorf("%+v, want %s", c, want)
+		var views []inventory.View
+		for _, s := range strings.Fields(c.states) {
+			views = append(views, stateOf(s))
+		}
+		if got := repoState(repos.Repo{Readiness: c.readiness, ReadinessReason: "why"}, views); got.Class != c.class || got.Label != c.label || got.Title != c.more || got.Glyph == "" {
+			t.Errorf("%s, %q: %+v, want %+v", c.readiness, c.states, got, c)
 		}
 	}
+}
+
+// The head has the name, the state, what to do with the repository, and an address for
+// each tab.
+func TestRepositoryHead(t *testing.T) {
 	html := repositoryHTML(t, repositoryOf("startup", func(p *repositoryPage) {
 		p.Worktrees, p.Branches = make([]repos.Worktree, 2), make([]repos.Branch, 3)
 		p.Live = liveView{Show: true, Enabled: true, State: "ok", Repo: p.Path}
+		p.Chip.Title = "why <so>"
 	}))
-	lacks(t, "the head", html, `<div data-part="rp-head">`, `<a href="#repos" data-key="rp/R/crumb">Repositories</a>`, `<h1 class="bp-name" tabindex="-1" data-name="acme web" data-ready="1">acme web</h1>`,
-		`<span class="state state-off">No environment yet</span>`, `<span class="mono" title="R">R</span>`, `role="switch" class="switch" aria-checked="true" data-live-op="off" data-repo="R" data-key="rp/R/live" aria-label="Live mode"`,
+	lacks(t, "the head", html, `<div data-part="rp-head">`, `<a href="#repos" data-key="rp/R/crumb">Repositories</a>`, `<h1 class="bp-name" tabindex="-1" data-key="rp/R/name" data-name="acme web" data-ready="1">acme web</h1>`,
+		`<div class="bp-state"><span class="state state-off" title="why &lt;so&gt;">Ready</span></div>`, `<span class="mono" title="R">R</span>`, `role="switch" class="switch" aria-checked="true" data-live-op="off" data-repo="R" data-key="rp/R/live" aria-label="Live mode"><span class="switch-label">Live</span>`,
 		`data-repo-action="fetch" data-repo="R"`, `data-copy="R"`, `data-rescan>`, `Verify with your agent&hellip;`, `class="btn btn-primary" data-key="rp/R/start" data-start-branch="R">Start a branch</button>`,
 		`<a href="#project/acme%20web?path=%2Fsrc%2Facme&#43;web" data-key="rp/R/tab/branches">Branches <span class="tab-n">5</span></a>`, `<a href="#project/acme%20web/startup?path=%2Fsrc%2Facme&#43;web" data-key="rp/R/tab/startup" aria-current="page">Startup</a>`)
 	if strings.Contains(html, `data-part="rp-branches"`) || strings.Contains(html, `data-part="rp-config"`) || strings.Count(html, `aria-current="page"`) != 2 {
@@ -237,7 +260,7 @@ func TestRepositoryNotices(t *testing.T) {
 			p.Plan = &planView{Refusal: "no entry", Gap: "b.yaml", NeedsTrust: true, TrustTitle: "2 host steps", Diff: []string{"+ <web>", "+ api"}}
 		}, "refusal gap trust", []string{"A start would be refused", "no entry", "A worktree prepares with fewer Compose files", "b.yaml", "2 host steps", `data-run="stackfork --root &#39;R&#39; plan --trust"`, "&#43; &lt;web&gt;\n&#43; api</pre>"}},
 		"hybrid steps that this mode does not run": {func(p *repositoryPage) { p.Plan = &planView{Diff: []string{"+ web"}} }, "", nil},
-		"host steps that are trusted":              {func(p *repositoryPage) { p.Plan = &planView{NeedsTrust: true, Trusted: true} }, "", nil},
+		"host steps that are trusted":              {func(p *repositoryPage) { p.Plan = &planView{NeedsTrust: true} }, "", nil},
 		"live mode paused": {func(p *repositoryPage) {
 			p.Live = liveView{Show: true, State: "paused", Reason: "it failed", Diff: []string{"no"}}
 		}, "live", []string{"Live mode is paused", "it failed", `data-live-op="resume" data-repo="R" data-key="rp/R/live/resume"`}},
@@ -376,7 +399,7 @@ func TestRepositoryConfiguration(t *testing.T) {
 			p.Plan = &planView{Mode: "container", Modes: []string{"container"}, Diff: []string{"+ web"}}
 		}, "rp-mode-h", []string{"Not trusted on this machine", `data-key="rp/R/mode/trust" data-run="stackfork --root &#39;R&#39; plan --trust"`}, nil},
 		"steps with trust": {func(p *repositoryPage) {
-			p.Plan = &planView{Mode: "hybrid", Modes: []string{"hybrid"}, NeedsTrust: true, Trusted: true}
+			p.Plan = &planView{Mode: "hybrid", Modes: []string{"hybrid"}, NeedsTrust: true}
 		}, "rp-mode-h", []string{`<span class="bp-note">Host steps</span><span class="state state-ok">Trusted on this machine</span>`}, []string{"plan --trust"}},
 		"code changes": {func(p *repositoryPage) {
 			p.Reload = []repoReload{{"app", "node", "hot reload", "it <reloads>", "", "recorded"}, {"api", "service", "rebuild on change", "", "slow & big", "found by the scan, not confirmed"}}
@@ -401,10 +424,10 @@ func TestRepositoryConfiguration(t *testing.T) {
 		}, "rp-secrets-h", []string{`<span class="mono">NPM_&lt;TOKEN&gt;</span><span class="bp-note">for npm</span>`, `title="folder: ~/x">op://a/b</code>`, `<span class="state state-ok">Set</span>`, `data-secret-set data-repo="R" data-name="NPM_&lt;TOKEN&gt;"`, `data-copy="set it"`, `data-copy="map it"`, `data-copy="unmap it"`, "not mapped on this machine", `data-secrets-check data-repo="R" data-key="rp/R/secret/check"`, `data-secret-add data-repo="R" data-name="acme web" data-key="rp/R/secret/add"`}, []string{"No secrets."}},
 		"no secrets": {nil, "rp-secrets-h", []string{"No secrets. Add one", "data-secret-add"}, []string{"data-secrets-check", "<table"}},
 		"steps": {func(p *repositoryPage) {
-			p.SetUp, p.Plan = "verified 3 d ago", &planView{Mode: "container", Steps: make([]stepView, 3)}
+			p.SetUp, p.Plan = "verified 3 d ago", &planView{Mode: "container", Steps: 3}
 		}, "rp-steps-h", []string{"3 steps, verified 3 d ago", `href="#project/acme%20web/startup?path=`, "Verify with your agent"}, nil},
 		"borrowed steps": {func(p *repositoryPage) {
-			p.SetUp, p.Plan = "verified today", &planView{Mode: "container", From: "from worktree one (verified)", Steps: make([]stepView, 1)}
+			p.SetUp, p.Plan = "verified today", &planView{Mode: "container", From: "from worktree one (verified)", Steps: 1}
 		}, "rp-steps-h", []string{"1 step, from worktree one (verified)<"}, []string{"today"}},
 		"no steps": {func(p *repositoryPage) { p.SetUp, p.Ready = "nobody recorded them yet", false }, "rp-steps-h", []string{">nobody recorded them yet<", "Set up with your agent"}, nil},
 	} {

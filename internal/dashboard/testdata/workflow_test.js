@@ -2,7 +2,9 @@
 // fakes: what the script writes becomes controls that take the focus and the events. Prints
 // "ok" when every check passes.
 const fs = require("fs"), vm = require("vm"), assert = require("assert"), path = require("path");
-const win = { sfDash: { fmtDur: (ms) => ms + " ms", agoText: (at) => "ago " + Math.round((Date.now() - Date.parse(at)) / 1000) } }, doc = { activeElement: null };
+// The clock stands still: a second that passes between two drawings writes the panel again.
+const NOW = Date.parse("2026-01-03T12:00:00Z");
+const win = { sfDash: { fmtDur: (ms) => ms + " ms", agoText: (at) => "ago " + Math.round((NOW - Date.parse(at)) / 1000) } }, doc = { activeElement: null };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../static/project-workflow.js"), "utf8"), { window: win, document: doc, Date });
 const wf = win.sfProjectWorkflow;
 const fx = JSON.parse(fs.readFileSync(path.join(__dirname, "workflow.fixture.json"), "utf8"));
@@ -154,7 +156,7 @@ assert.ok(/state-attention[\s\S]*Not trusted<\/span>/.test(panel(el)) && says(ca
 // --- the time that a step took, and when it ran
 const took = (ms) => says(ran({ up: { state: "succeeded", ms } }), "up").split("|")[1];
 same([0, 999, 1000, 1500, 10000, 59900, 59950, 72000].map(took), ["0 ms", "999 ms", "1 s", "1.5 s", "10 s", "59.9 s", "59950 ms", "72000 ms"]);
-const since = (s) => { const q = clone(); q.workflow.container.nodes.find((n) => n.id === "up").recent_runs = [{ id: 1, state: "succeeded", ms: 5, started_at: new Date(Date.now() - s * 1000).toISOString() }]; return /pw-dim">([^<]*)<\/span><\/li>/.exec(panel(draw(q, { node: "up" })))[1]; };
+const since = (s) => { const q = clone(); q.workflow.container.nodes.find((n) => n.id === "up").recent_runs = [{ id: 1, state: "succeeded", ms: 5, started_at: new Date(NOW - s * 1000).toISOString() }]; return /pw-dim">([^<]*)<\/span><\/li>/.exec(panel(draw(q, { node: "up" })))[1]; };
 same([5, 260000].map(since), ["ago 5", "ago 260000"], "the same words as in the rows");
 
 // --- a poll that brings another time for an earlier run writes the panel only. The focus stays
@@ -173,6 +175,10 @@ same(liveIds(canvas(draw(round))), ["up", "ready"]);
 // --- when a step runs
 const runs = (more) => { const q = clone(); Object.assign(q.workflow.container.nodes.find((n) => n.id === "up"), more); return rows(panel(draw(q, { node: "up" }))).find((r) => r.startsWith("Runs: ")).slice(6); };
 same([{}, { once: "data" }, { once: "schema" }, { once: "deps" }, { once: "deps", where: "host" }].map(runs), ["at every start", "when the data volume is new", "when the migrations changed", "when a lock file changed", "when a lock file changed, or its packages are not there"]);
+
+// a step that nobody recorded says where stackfork found it
+const from = (source) => { const q = clone(); q.workflow.container.nodes.find((n) => n.id === "up").source = source; return rows(panel(draw(q, { node: "up" }))).filter((r) => r.startsWith("Comes from")).join(); };
+same(["adapter <app>", undefined].map(from), ["Comes from: adapter &lt;app&gt;", ""]);
 
 // --- the keyboard: the arrows open the panel of each card, Enter moves into it and Escape leaves it
 el = draw(fx, HY);

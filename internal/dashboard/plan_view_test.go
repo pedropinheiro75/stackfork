@@ -31,41 +31,26 @@ func hybridPlan(t *testing.T, repo, hostID string) knowledge.Plan {
 
 func trustFile(e *browserEnv, repo string) string { return knowledge.TrustPath(e.newDir, repo) }
 
-func TestRepoFragmentRendersPlanList(t *testing.T) {
-	e := newBrowserEnv(t)
-	repo := e.readyRepo("svc")
-	hybridPlan(t, repo, "app")
-	cfg, _ := config.Load()
-	cfg.SetRepoMode(repo, "hybrid")
-	cfg.Save()
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	for _, want := range []string{`data-step="app"`, "untrusted", `<select`, `data-mode-for="` + repo + `"`,
-		`>container</option>`, `>hybrid</option>`, "Trust on this machine", "not trusted on this machine yet",
-		`data-run="stackfork --root &#39;` + repo + `&#39; plan --trust"`} {
-		if !strings.Contains(frag, want) {
-			t.Errorf("missing %q in:\n%s", want, frag)
-		}
-	}
-	i := strings.Index(frag, `class="plan-list"`)
-	j := strings.Index(frag[i:], `class="wt-table"`)
-	if i < 0 || strings.Contains(frag[i:i+j], "btn-primary") {
-		t.Errorf("plan list missing or has a primary button")
-	}
-	// the skipped step is dimmed, not hidden
-	if !strings.Contains(frag, `data-step="up"`) || !strings.Contains(frag, "skipped") || !strings.Contains(frag, `plan-row plan-skipped`) {
-		t.Errorf("skipped step not listed")
-	}
-}
-
-func TestPlanListEscapesHostileStepIDs(t *testing.T) {
+// The mode of a repository, and the steps of it that nobody trusts on this machine.
+func TestRepositoryShowsWhatNeedsTrust(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("svc")
 	hybridPlan(t, repo, `<script>alert(1)</script>`)
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	if strings.Contains(frag, "<script>alert(1)") || !strings.Contains(frag, "&lt;script&gt;alert(1)") {
-		t.Fatalf("step id not escaped:\n%s", frag)
+	setMode(t, repo, "hybrid")
+	trust := `data-run="stackfork --root &#39;` + repo + `&#39; plan --trust"`
+	page := e.page(repo, "configuration")
+	has(t, "hybrid", page, []string{`value="container" data-mode-for="` + repo + `"`, `/mode/hybrid" checked>`, `data-notice="trust"`, "Trust on this machine", "not trusted on this machine yet",
+		"&lt;script&gt;alert(1)&lt;/script&gt; [host]", trust}, []string{"<script>alert(1)", "derived"})
+	if strings.Contains(page, "btn-primary") && !strings.Contains(page, `btn btn-primary" data-key="rp/`+repo+`/start"`) {
+		t.Errorf("the one filled button starts a branch:\n%s", page)
+	}
+	// what the other mode runs is in the drawing, and no step of this one
+	steps := e.steps(repo)
+	if n := steps["up"]; n.InMode || n.Kind != "step" {
+		t.Errorf("a step of the other mode: %+v", n)
+	}
+	if n := steps[`<script>alert(1)</script>`]; !n.InMode || n.PlanState != "untrusted" {
+		t.Errorf("a host step: %+v", n)
 	}
 }
 
@@ -163,8 +148,8 @@ func setMode(t *testing.T, repo, mode string) {
 	cfg.Save()
 }
 
-// Container mode runs no host step: Start opens no dialog, and the page shows
-// a quiet note with Trust in the overflow menu, not a failed callout.
+// Container mode runs no host step: Start opens no dialog, and the page has no notice. Its
+// configuration says that they are not trusted, with the way to do it.
 func TestContainerModeStartAsksNothingAndTrustIsQuiet(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("svc")
@@ -175,15 +160,9 @@ func TestContainerModeStartAsksNothingAndTrustIsQuiet(t *testing.T) {
 	if *asked != "" || len(e.started()) != 1 {
 		t.Fatalf("dialog %q, starts %v", *asked, e.started())
 	}
-	frag := e.get("/fragments/repos").Body.String()
-	if strings.Contains(frag, "data-trust-callout") || !strings.Contains(frag, "needed only in hybrid mode") || !strings.Contains(frag, "plan --trust") {
-		t.Fatalf("container mode must show the quiet note:\n%s", frag)
-	}
+	has(t, "container mode", e.page(repo, "configuration"), []string{"Not trusted on this machine", "plan --trust"}, []string{`data-notice="trust"`})
 	setMode(t, repo, "hybrid")
-	frag = e.get("/fragments/repos").Body.String()
-	if !strings.Contains(frag, "data-trust-callout") || strings.Contains(frag, `"id":"app"`) || !strings.Contains(frag, "cmd: npm run dev") {
-		t.Fatalf("hybrid mode: callout with readable lines expected:\n%s", frag)
-	}
+	has(t, "hybrid mode", e.page(repo, "branches"), []string{`data-notice="trust"`, "cmd: npm run dev"}, []string{`"id":"app"`})
 }
 
 func TestConfigSetModeFromPage(t *testing.T) {
@@ -293,21 +272,16 @@ func TestSetModeRefusesUnsupportedAndPageShowsConfiguredMode(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 	setMode(t, repo, "hybrid") // configured before the plan changed
-	frag := e.get("/fragments/repos").Body.String()
-	if !strings.Contains(frag, "hybrid not supported by this plan") {
-		t.Fatalf("unsupported configured mode not shown:\n%s", frag)
-	}
+	has(t, "a mode that it lost", e.page(repo, "configuration"), []string{"hybrid is not a mode of its startup steps"}, nil)
 }
 
-func TestTrustCalloutTitles(t *testing.T) {
+func TestTrustNoticeTitles(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("svc")
 	p := hybridPlan(t, repo, "app")
 	setMode(t, repo, "hybrid")
 	e.get("/api/repos")
-	if frag := e.get("/fragments/repos").Body.String(); !strings.Contains(frag, "not trusted on this machine yet") {
-		t.Fatalf("never trusted title missing")
-	}
+	has(t, "never trusted", e.page(repo, "branches"), []string{"not trusted on this machine yet"}, nil)
 	if _, err := lifecycle.TrustHere(e.newDir, repo, p); err != nil {
 		t.Fatal(err)
 	}
@@ -317,23 +291,16 @@ func TestTrustCalloutTitles(t *testing.T) {
 	if err := verifiedFixture(k).Save(filepath.Join(repo, ".stackfork", "knowledge.json")); err != nil {
 		t.Fatal(err)
 	}
-	frag := e.get("/fragments/repos").Body.String()
-	if !strings.Contains(frag, "changed since you trusted them") || !strings.Contains(frag, "&#43; prep [prepare]") {
-		t.Fatalf("changed title/diff missing:\n%s", frag)
-	}
+	has(t, "changed", e.page(repo, "branches"), []string{"changed since you trusted them", "&#43; prep [prepare]"}, nil)
 }
 
-func TestUnloadableKnowledgeShowsFailedCallout(t *testing.T) {
+func TestUnloadableKnowledgeShowsANotice(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("svc")
 	if err := os.WriteFile(filepath.Join(repo, ".stackfork", "knowledge.json"), []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	if !strings.Contains(frag, "data-plan-error") || !strings.Contains(frag, "callout-failed") || !strings.Contains(frag, "knowledge.json") {
-		t.Fatalf("load error not shown:\n%s", frag)
-	}
+	has(t, "a broken file", e.page(repo, "startup"), []string{`<div class="notice notice-failed" data-notice="plan">`, "knowledge.json"}, nil)
 }
 
 // A plan whose approval text does not fit one dialog is never offered for
@@ -436,22 +403,20 @@ func TestCardStartWithHostExecRunsThePlan(t *testing.T) {
 	}
 }
 
-func TestPlanRowShowsHostExecStepWithTrust(t *testing.T) {
+func TestHostExecStepNeedsTrust(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("svc")
 	p := hostExecPlan(t, repo)
-	e.get("/api/repos")
-	frag := e.get("/fragments/repos").Body.String()
-	for _, want := range []string{`data-step="migrate"`, "bun run db:migrate  on host", "untrusted", "Trust on this machine"} {
-		if !strings.Contains(frag, want) {
-			t.Errorf("missing %q in:\n%s", want, frag)
-		}
+	if n := e.steps(repo)["migrate"]; n.PlanState != "untrusted" || !strings.Contains(n.Command, "bun run db:migrate") {
+		t.Errorf("%+v", n)
 	}
+	has(t, "before", e.page(repo, "configuration"), []string{`data-notice="trust"`, "Trust on this machine", "Not trusted on this machine"}, nil)
 	if _, err := lifecycle.TrustHere(e.newDir, repo, p); err != nil {
 		t.Fatal(err)
 	}
-	if frag := e.get("/fragments/repos").Body.String(); strings.Contains(frag, "untrusted") || !strings.Contains(frag, "trusted") {
-		t.Fatalf("trusted chip missing:\n%s", frag)
+	has(t, "after", e.page(repo, "configuration"), []string{"Trusted on this machine"}, []string{`data-notice="trust"`, "Not trusted on this machine"})
+	if n := e.steps(repo)["migrate"]; n.PlanState != "trusted" {
+		t.Errorf("%+v", n)
 	}
 }
 

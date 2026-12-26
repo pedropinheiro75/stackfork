@@ -1,0 +1,59 @@
+/* --- Repositories: one row for each, with the way to its page (repositories.html.tmpl) --- */
+/* Each cell has a name, and --repos says where the names go. The width of the window
+   chooses it, and so do the names in the sidebar, which take 168 px from the page. */
+#view-repos { --repos: "tile name state live trees other last act" / 28px minmax(0, 1fr) 152px 92px 76px 116px 88px 120px; }
+.repo-cols, .repo { display: grid; align-items: center; align-content: center; gap: 0 var(--space-3); grid-template: var(--repos); }
+#view-repos [data-col="name"] { grid-area: name; }
+#view-repos [data-col="state"] { grid-area: state; }
+#view-repos [data-col="live"] { grid-area: live; }
+#view-repos [data-col="trees"] { grid-area: trees; display: var(--repos-trees, block); }
+#view-repos [data-col="other"] { grid-area: other; display: var(--repos-more, block); }
+#view-repos [data-col="last"] { grid-area: last; display: var(--repos-more, block); }
+.repo > .tree-tile { grid-area: tile; }
+.repo-actions { grid-area: act; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.repo-cols { display: var(--repos-cols, grid); height: 30px; border-bottom: 1px solid var(--line); color: var(--fg-subtle); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; }
+
+/* the whole row leads to the page. The line under it begins at the name. */
+.repo { position: relative; min-height: 56px; margin: 0 calc(var(--space-2) * -1); padding: 0 var(--space-2); border-radius: var(--radius-md); cursor: pointer; }
+.repo::after { content: ""; position: absolute; left: 48px; right: var(--space-2); bottom: 0; height: 1px; background: var(--line); }
+@media (hover: hover) and (pointer: fine) { .repo:hover { background: var(--raised); } }
+.repo > * { min-width: 0; }
+.repo-title { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.view .repo-title h2 { min-width: 0; margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo-hit { flex: 0 1 auto; display: block; min-width: 48px; height: auto; font-family: var(--font-mono); line-height: 18px; overflow: hidden; text-overflow: ellipsis; }
+.repo-hit:empty { display: none; }
+.repo-folder { display: var(--repos-folder, block); margin-top: 2px; color: var(--fg-muted); font-size: 11px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo-live { display: flex; align-items: center; gap: var(--space-2); }
+/* beside the switch is the switch too: a click that misses it goes to the page */
+.repo-live .switch { min-height: 36px; margin: 0 -10px; padding: 0 10px; }
+.repo-live .switch:focus-visible { outline: none; }
+.repo-live .switch:focus-visible .switch-track { outline: 2px solid var(--focus); outline-offset: 2px; }
+.repo-n, .repo-last { color: var(--fg-muted); font-size: 12px; line-height: 16px; }
+.repo-n { color: var(--fg); }
+.repo-in { display: var(--repos-in, none); color: var(--fg-subtle); }
+.repo-actions > :is(.menu-anchor, [data-start-branch]) { display: var(--repos-wide, inline-flex); }
+.repo-group { margin: var(--space-3) 0 0; padding: var(--space-2) 0; border-bottom: 1px solid var(--line); color: var(--fg-muted); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.repo-cols + #repo-rows > .repo-group:first-child { margin-top: 0; }
+#repo-rows[data-by="folder"] .repo-folder { display: none; } /* the heading says it */
+#repos-find { width: 168px; }
+#repos-scan:empty { position: absolute; } /* no gap for no words */
+#repos-wait { animation: branch-wait 120ms linear 300ms both; } /* a list that comes at once shows no word */
+/* no repository yet: nothing to filter, find or sort */
+.content[data-view="repos"]:has(#view-repos .empty) .page-tools > :not(.page-gap, #repos-scan, #rescan), .content:has(#repos-first) #rescan { display: none; }
+
+@media (max-width: 1240px) {
+  :root[data-side="names"] #view-repos { --repos-more: none; --repos: "tile name state live trees act" / 28px minmax(0, 1fr) 152px 92px 76px 120px; }
+}
+@media (max-width: 1100px) {
+  #view-repos { --repos-more: none; --repos: "tile name state live trees act" / 28px minmax(0, 1fr) 152px 92px 76px 120px; }
+}
+@media (max-width: 940px) {
+  #view-repos { --repos-trees: none; --repos: "tile name state live act" / 28px minmax(0, 1fr) 152px 92px 120px; }
+  :root[data-side="names"] #view-repos { --repos-trees: none; --repos-cols: none; --repos-folder: none; --repos: "tile name live act" "tile state live act" / 28px minmax(0, 1fr) auto auto; }
+}
+/* two lines: the state under the name, and an arrow for the way in */
+@media (max-width: 719px) {
+  :root #view-repos#view-repos { --repos-cols: none; --repos-folder: none; --repos-wide: none; --repos-in: inline-flex; --repos: "tile name live act" "tile state live act" / 28px minmax(0, 1fr) auto auto; }
+  .repo { min-height: 60px; }
+  #repos-find { width: 100%; }
+}

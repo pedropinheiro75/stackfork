@@ -57,8 +57,8 @@ func TestResetFromMainValidation(t *testing.T) {
 }
 
 // Reset from main is offered for a linked worktree with an environment whose
-// main checkout has a prepared instance, in its row of Repositories and in its
-// menu of Environments, and nowhere else.
+// main checkout has a prepared instance, in its menu of Environments and on the page of
+// its repository, and nowhere else.
 func TestResetFromMainMenuItems(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
@@ -66,12 +66,12 @@ func TestResetFromMainMenuItems(t *testing.T) {
 	gitIn(t, repo, "worktree", "add", "-q", "-b", "wt", wt)
 	writeFixtureInstance(t, e.newDir, "sf-ready-wt-1", wt, "wt", "web")
 	writeFixtureInstance(t, e.newDir, "sf-ready-1", repo, "main", "web")
-	body, page := e.get("/fragments/repos").Body.String(), e.get("/").Body.String()
+	body, page := e.page(repo, "branches"), e.get("/").Body.String()
 	if n := strings.Count(body, `data-from-main="1"`); n != 1 {
-		t.Fatalf("want one item in the Repos panel (the linked worktree), got %d:\n%s", n, body)
+		t.Fatalf("want one item on the page of the repository (the linked worktree), got %d:\n%s", n, body)
 	}
-	if !strings.Contains(body, `data-ask="reset-main" data-project="sf-ready-wt-1" data-repo-action="reset" data-from-main="1" data-repo="`+repo+`" data-path="`+wt+`"`) || !strings.Contains(body, "Reset from main checkout&hellip;") {
-		t.Error("the Repos item must name its worktree and be labelled")
+	if !strings.Contains(body, `data-ask="reset-main" data-project="sf-ready-wt-1" data-repo-action="reset" data-from-main="1" data-repo="`+repo+`" data-path="`+wt+`"`) || !strings.Contains(body, "Reset from main&hellip;") {
+		t.Error("the item of the page must name its worktree and be labelled")
 	}
 	if n := strings.Count(page, `data-from-main="1"`); n != 1 {
 		t.Fatalf("want one item in the menu of the linked worktree (not the main checkout's), got %d", n)
@@ -87,7 +87,7 @@ func TestResetFromMainMenuItemsNeedAMainInstance(t *testing.T) {
 	wt := filepath.Join(repo, ".worktrees", "wt")
 	gitIn(t, repo, "worktree", "add", "-q", "-b", "wt", wt)
 	writeFixtureInstance(t, e.newDir, "sf-ready-wt-1", wt, "wt", "web")
-	if body, page := e.get("/fragments/repos").Body.String(), e.get("/").Body.String(); strings.Contains(body, "data-from-main") || strings.Contains(page, "data-from-main") {
+	if body, page := e.page(repo, "branches"), e.get("/").Body.String(); strings.Contains(body, "data-from-main") || strings.Contains(page, "data-from-main") {
 		t.Fatal("offered while the main checkout has no prepared instance")
 	}
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/repos"
 )
 
-// entryView is the Repos entry line (entry-links D12): State is recorded,
+// entryView is the entry of a repository (entry-links D12): State is recorded,
 // guessed or none; Target is "service:port[path]", empty when unknown.
 // Service and Port are the known target of a guess, for the copy command.
 type entryView struct {
@@ -53,40 +53,27 @@ func repoEntry(repo repos.Repo) *entryView {
 	return v
 }
 
-// stepView is one row of a repo's plan list.
-type stepView struct {
-	ID, Kind, Text, Port string
-	Source               string // a derived step: where it comes from
-	Skipped              bool
-	Chip                 chipView
-}
-
-// planView is a repo's startup plan for its current mode, built by
-// lifecycle.PlanView (the same code as `stackfork plan --json`).
+// planView is what the page of a repository says about its startup steps, for the mode that
+// it uses. Startup has the steps themselves (project.go).
 type planView struct {
-	LoadError           string // knowledge.json exists but cannot be loaded
-	From                string // the plan is borrowed from another worktree: where
-	Unsupported         bool   // the configured mode is not one this plan supports
-	TrustTitle          string // callout title
-	Mode                string
-	Modes               []string
-	Status              string
-	Trusted, NeedsTrust bool
-	Diff                []string
-	Steps, Skipped      []stepView
-	// Derived: nobody recorded these steps; they are what a Start would run
-	// (add-derived-plan-view). Refusal replaces the list when it would not.
-	Derived bool
-	Refusal string
-	Gap     string
+	LoadError   string // knowledge.json exists but cannot be loaded
+	From        string // where the steps come from, when nobody recorded them here
+	Unsupported bool   // the configured mode is not one this plan supports
+	Mode        string
+	Modes       []string
+	Steps       int
+	NeedsTrust  bool     // the mode runs commands that somebody has to trust
+	Diff        []string // the ones that nobody trusts here yet
+	TrustTitle  string
+	Refusal     string // why a Start would not begin
+	Gap         string // a worktree prepares with fewer Compose files
 }
 
-// repoPlan returns the plan list of the main checkout: the recorded one, or,
-// for a repo whose knowledge has no plan steps, the derived one. nil when
-// there is nothing to show.
+// repoPlan is about the plan of the main checkout: the recorded one or, for a repository
+// whose knowledge has no steps, the one that a Start would run. nil when there is none.
 func (s *Server) repoPlan(repo repos.Repo, cfg *config.Config) *planView {
 	k, from, err := knowledge.LoadFor(repo.Path, repo.Path)
-	if err != nil { // shown as a failed callout, not hidden
+	if err != nil { // the page says it
 		return &planView{LoadError: err.Error()}
 	}
 	if k == nil || len(k.Plan.Steps) == 0 {
@@ -96,7 +83,8 @@ func (s *Server) repoPlan(repo repos.Repo, cfg *config.Config) *planView {
 	if cfg != nil {
 		mode, _ = cfg.ModeForPlan(repo.Path, k.Plan)
 	}
-	v := &planView{Modes: []string{}}
+	out := lifecycle.PlanView(s.NewStateBase, repo.Path, k, mode)
+	v := &planView{Mode: out.Mode, Unsupported: !k.Plan.SupportsMode(mode), Steps: len(out.Steps) + secretsStep(repo, cfg), NeedsTrust: out.TrustNeeded, Diff: out.Diff}
 	if from != repo.Path { // borrowed, read-only
 		v.From = "from worktree " + filepath.Base(from) + " (verified)"
 	}
@@ -105,31 +93,24 @@ func (s *Server) repoPlan(repo repos.Repo, cfg *config.Config) *planView {
 			v.Modes = append(v.Modes, m)
 		}
 	}
-	v.Unsupported = !k.Plan.SupportsMode(mode)
-	out := lifecycle.PlanView(s.NewStateBase, repo.Path, k, mode)
-	v.Mode, v.Status, v.Trusted, v.NeedsTrust, v.Diff = out.Mode, out.Status, out.Trusted, out.TrustNeeded, out.Diff
-	conv := func(in []lifecycle.PlanStep, skipped bool) (l []stepView) {
-		for _, st := range in {
-			l = append(l, stepView{ID: st.ID, Kind: st.Kind, Text: lifecycle.StepText(st.Step), Skipped: skipped, Chip: stepChip(st, skipped)})
-		}
-		return
-	}
 	v.TrustTitle = "Host steps are not trusted on this machine yet"
 	if _, _, ok := knowledge.ReadTrust(knowledge.TrustPath(s.NewStateBase, repo.Path)); ok {
 		v.TrustTitle = "Host steps changed since you trusted them"
 	}
-	v.Steps, v.Skipped = conv(out.Steps, false), conv(out.Skipped, true)
-	// A Start resolves secrets before anything else (preflight, group 4): the
-	// live list needs a row for it so a failure there has somewhere to show.
-	if hasSecretNames(repo.Path, cfg) {
-		v.Steps = append([]stepView{secretsRow("")}, v.Steps...)
-	}
 	return v
 }
 
-// startable: a repo that is not ready and has no prepared instance in its main
-// checkout only shows its setup callout; a Start would be refused and deriving
-// costs git calls for every such repo on every cold render.
+// secretsStep is 1 when a Start resolves secrets before its first step.
+func secretsStep(repo repos.Repo, cfg *config.Config) int {
+	if hasSecretNames(repo.Path, cfg) {
+		return 1
+	}
+	return 0
+}
+
+// startable: a repository that is not ready and has no prepared instance in its main
+// checkout only says how to set it up. A Start would be refused, and to derive its steps
+// costs git calls.
 func startable(repo repos.Repo) bool {
 	if repo.Readiness == repos.Ready {
 		return true
@@ -142,11 +123,27 @@ func startable(repo repos.Repo) bool {
 	return false
 }
 
-// derivedPlan is the plan list of a repo with no recorded steps. The hook's
-// result is cached per repo until a scan or an action drops it.
 func (s *Server) derivedPlan(repo repos.Repo, cfg *config.Config) *planView {
-	if s.DerivePlan == nil || !startable(repo) {
+	d, ok, err := s.derivedSteps(repo)
+	if err != nil {
+		return &planView{LoadError: err.Error()}
+	}
+	if !ok {
 		return nil
+	}
+	v := &planView{Mode: d.Mode, Modes: []string{knowledge.ModeContainer}, Unsupported: d.Mode != knowledge.ModeContainer, Steps: len(d.Steps), Refusal: d.Refusal, Gap: d.Gap,
+		From: "read from the files. Nobody recorded them"}
+	if v.Steps > 0 {
+		v.Steps += secretsStep(repo, cfg)
+	}
+	return v
+}
+
+// derivedSteps is what a Start of a repository with no recorded steps would run. Its result
+// is kept until a scan or an action drops it.
+func (s *Server) derivedSteps(repo repos.Repo) (plan lifecycle.DerivedPlan, ok bool, err error) {
+	if s.DerivePlan == nil || !startable(repo) {
+		return plan, false, nil
 	}
 	s.repos.mu.Lock()
 	e, ok := s.repos.derived[repo.Path]
@@ -161,43 +158,5 @@ func (s *Server) derivedPlan(repo repos.Repo, cfg *config.Config) *planView {
 		s.repos.derived[repo.Path] = e
 		s.repos.mu.Unlock()
 	}
-	if e.err != nil {
-		return &planView{LoadError: e.err.Error()}
-	}
-	d := e.plan
-	v := &planView{Derived: true, Mode: d.Mode, Modes: []string{knowledge.ModeContainer}, Unsupported: d.Mode != knowledge.ModeContainer, Status: lifecycle.StateDerived, Trusted: true,
-		Refusal: d.Refusal, Gap: d.Gap}
-	for _, st := range d.Steps {
-		v.Steps = append(v.Steps, stepView{ID: st.ID, Kind: st.Kind, Text: lifecycle.StepText(st.Step), Source: st.Source,
-			Chip: chipView{Class: "off", Glyph: glyphOff, Label: lifecycle.StateDerived, Title: st.Source}})
-	}
-	if len(v.Steps) > 0 && hasSecretNames(repo.Path, cfg) {
-		v.Steps = append([]stepView{secretsRow("secrets preflight")}, v.Steps...)
-	}
-	return v
-}
-
-// secretsRow is the first row of a plan list: a Start resolves secrets before
-// anything else (preflight), so a failure there needs a row to show in.
-func secretsRow(source string) stepView {
-	return stepView{ID: knowledge.KindSecrets, Kind: knowledge.KindSecrets, Text: lifecycle.PreflightText, Source: source,
-		Chip: chipView{Class: "off", Glyph: glyphOff, Label: "at start", Title: "stackfork resolves the secrets before anything else runs"}}
-}
-
-func stepChip(st lifecycle.PlanStep, skipped bool) chipView {
-	switch {
-	case skipped:
-		return chipView{Class: "off", Glyph: glyphOff, Label: "skipped"}
-	case st.Trust == "untrusted":
-		return chipView{Class: "attention", Glyph: glyphBusy, Label: "untrusted"}
-	case st.Trust == "trusted-here":
-		return chipView{Class: "ok", Glyph: glyphOK, Label: "trusted"}
-	case st.State == knowledge.StatusVerified:
-		return chipView{Class: "ok", Glyph: glyphOK, Label: "verified"}
-	}
-	label := st.State
-	if label == "" {
-		label = "unverified"
-	}
-	return chipView{Class: "attention", Glyph: glyphBusy, Label: label}
+	return e.plan, e.err == nil, e.err
 }

@@ -181,6 +181,6 @@ func TestWhereTheStartDialogOpens(t *testing.T) {
 	}
 	html := icons.ReplaceAllString(b.String(), "")
 	lacks(t, "the page", html, `id="start-branch" class="btn btn-primary" data-start-branch title=`, `data-start-branch="/src/a&lt;b" aria-label="Start a branch of a&lt;b"`,
-		`data-start-branch="/src/a&lt;b"><span class="menu-label">Start a branch&hellip;</span>`, `data-show-repo="/src/a&lt;b"><span class="menu-label">Show in Repositories</span>`,
+		`data-start-branch="/src/a&lt;b"><span class="menu-label">Start a branch&hellip;</span>`, `href="#project/a%3Cb?path=%2Fsrc%2Fa%3Cb"><span class="menu-label">Show repository</span>`,
 		`<dialog id="start" class="modal ask start" aria-labelledby="start-title" aria-describedby="start-text" tabindex="-1"></dialog>`, `<script src="/static/start.js"></script>`)
 }
