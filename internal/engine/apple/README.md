@@ -81,6 +81,29 @@ over local pipes without booting a VM.
 This covers clean shutdown and restart. It does not cover a crash during
 a write, a project build or automatic wake of this workload.
 
+### Build and verify the status files
+
+Use the [local build prerequisites](#verify-the-local-boot-files-too)
+and the trusted formatter from the disk tests. Set `$status` to a new
+private directory path outside the checkout. Use absolute physical paths.
+
+```sh
+scripts/build-guest-trial.sh --status "$status" "$STACKFORK_VM_MKE2FS" || exit 1
+"$status/stackfork-guest" check-status-inputs -boot-inputs "$inputs"
+```
+
+The script builds the status program, Linux init, Swift launcher and a
+helper that only checks status inputs. It also formats a blank 32 MiB
+disk. On success the helper prints `verified local status files`. It
+checks the program against the source pin and the other three files
+against digests recorded at build time. Discard partial output on error.
+
+The second command repeats those checks and verifies the external
+kernel and modules. Expect `verified status boot inputs`. Both checks
+read the files as they are at that moment. Neither starts a VM or
+prepares a checkout. Use a separate build without `--status` for the
+API commands below.
+
 ## Live Docker handoff
 
 This separate test uses a real local Docker daemon. Use the

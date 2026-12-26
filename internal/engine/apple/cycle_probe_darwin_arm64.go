@@ -50,18 +50,26 @@ type cycleDisk struct {
 	expected recovery.Disk
 }
 
-func blankDisk(bundle, project string) (*cycleDisk, error) {
+func blankTemplate(bundle string) (recovery.Disk, error) {
 	pin, err := hex.DecodeString(blankPin)
 	if err != nil || len(pin) != 32 {
-		return nil, errBootFile
+		return recovery.Disk{}, errBootFile
 	}
 	size, err := streamPinned(bundle, "blank.img", blankPin, io.Discard)
 	if err != nil || size != 32<<20 {
-		return nil, errBootFile
+		return recovery.Disk{}, errBootFile
+	}
+	return recovery.Disk{Size: size, SHA256: [32]byte(pin)}, nil
+}
+
+func blankDisk(bundle, project string) (*cycleDisk, error) {
+	expected, err := blankTemplate(bundle)
+	if err != nil {
+		return nil, err
 	}
 	return &cycleDisk{
 		phase: probe.CycleCreate, owner: sha256.Sum256([]byte(project)),
-		expected: recovery.Disk{Size: 32 << 20, SHA256: [32]byte(pin)},
+		expected: expected,
 	}, nil
 }
 

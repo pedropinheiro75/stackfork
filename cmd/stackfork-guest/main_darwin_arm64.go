@@ -19,6 +19,9 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple"
 )
 
+// Only the explicit status build selects the read-only input checker.
+var workload = "api"
+
 func main() {
 	check := flag.NewFlagSet("check", flag.ContinueOnError)
 	check.SetOutput(io.Discard)
@@ -33,6 +36,23 @@ func main() {
 	var command string
 	if len(os.Args) > 1 {
 		command = os.Args[1]
+	}
+	if workload != "api" {
+		if workload != "status" || command != "check-status-inputs" || check.Parse(os.Args[2:]) != nil || check.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "usage: stackfork-guest check-status-inputs [-boot-inputs DIR]")
+			os.Exit(2)
+		}
+		exe, err := os.Executable()
+		if err != nil || apple.CheckStatusBundle(filepath.Dir(exe), kernel) != nil {
+			fmt.Fprintln(os.Stderr, "invalid status trial inputs")
+			os.Exit(1)
+		}
+		if kernel == "" {
+			fmt.Println("verified local status files")
+		} else {
+			fmt.Println("verified status boot inputs")
+		}
+		return
 	}
 	switch command {
 	case "probe", "cycle", "repeat", "handoff", "rehearse-loss", "recover", "resume", "verify-checkpoint", "cancel-checkpoint":
