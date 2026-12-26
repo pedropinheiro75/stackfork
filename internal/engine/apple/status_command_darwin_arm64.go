@@ -17,11 +17,12 @@ import (
 
 var (
 	// ErrStatusUnknown reports that the helper started and gave no exact
-	// answer. The preparation may hold an attempt, so never retry it.
+	// answer. After a create the preparation may hold an attempt, so never
+	// retry it. A read changes nothing there and can run again.
 	ErrStatusUnknown = errors.New("unknown build status outcome")
 
-	// ErrStatusCleanup reports a stored record whose private helper copy
-	// is still on disk.
+	// ErrStatusCleanup reports a stored or verified record whose private
+	// helper copy is still on disk.
 	ErrStatusCleanup = errors.New("build status helper copy not removed")
 
 	errStatusRefused = errors.New("build status helper refused")
@@ -29,8 +30,19 @@ var (
 
 // The helper prints one of these lines when it knows the outcome.
 const (
-	statusStoredLine  = "status record stored and read back\n"
-	statusRefusedLine = "guest status create refused\n"
+	statusStoredLine     = "status record stored and read back\n"
+	statusRefusedLine    = "guest status create refused\n"
+	statusVerifiedLine   = "status record verified\n"
+	statusUnverifiedLine = "status record not verified\n"
+)
+
+// statusOperation is one fixed command of the helper with the only two
+// answers that count for it.
+type statusOperation struct{ command, done, refused string }
+
+var (
+	statusCreate = statusOperation{"create-status", statusStoredLine, statusRefusedLine}
+	statusRead   = statusOperation{"read-status", statusVerifiedLine, statusUnverifiedLine}
 )
 
 const statusInputLimit = 5 * time.Second
@@ -44,13 +56,29 @@ const statusInputLimit = 5 * time.Second
 // other than ErrStatusUnknown and ErrStatusCleanup means that this call
 // did not start an attempt.
 func RunStatusCreate(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, in io.Reader) error {
+	return runStatusHelper(ctx, statusCreate, root, base, bundle, pin, inputs, in)
+}
+
+// RunStatusRead reads one record from in and asks a private copy of the
+// pinned helper to verify it against a finished attempt. The digest rule of
+// RunStatusCreate applies. The child boots a copy of the stored disk. It
+// writes nothing to the preparation and does not use the saved port.
+//
+// A nil error means that the helper verified the record. ErrStatusCleanup
+// means the same, with a private copy left behind. After any other error the
+// record is not verified, and the caller can correct the cause and repeat.
+func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, in io.Reader) error {
+	return runStatusHelper(ctx, statusRead, root, base, bundle, pin, inputs, in)
+}
+
+func runStatusHelper(ctx context.Context, op statusOperation, root, base, bundle string, pin [32]byte, inputs string, in io.Reader) error {
 	entry, err := readStatusEntry(ctx, in, statusInputLimit)
 	if err != nil {
 		return err
 	}
 	// Leave ten seconds beyond the helper's own deadline. Once interrupted,
 	// it has to stop the launcher, detach the disk and close its journal.
-	command := statusCommand{stage: stageStatus, limit: 70 * time.Second, stop: 8 * time.Second}
+	command := statusCommand{op: op, stage: stageStatus, limit: 70 * time.Second, stop: 8 * time.Second}
 	return command.run(ctx, root, base, bundle, pin, inputs, entry)
 }
 
@@ -79,6 +107,7 @@ func readStatusEntry(ctx context.Context, in io.Reader, limit time.Duration) (st
 }
 
 type statusCommand struct {
+	op          statusOperation
 	stage       func(bundle, dir string, pin [32]byte) error
 	limit, stop time.Duration
 }
@@ -114,7 +143,7 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 	ctx, cancel := context.WithTimeout(ctx, c.limit)
 	defer cancel()
 	var stdout, stderr statusOutput
-	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), "create-status", "-boot-inputs", inputs, root, base)
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), c.op.command, "-boot-inputs", inputs, root, base)
 	cmd.Dir, cmd.Env = dir, []string{}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(entry), &stdout, &stderr
 	// A terminal interrupt must reach the helper once, through Cancel. A
@@ -126,13 +155,13 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	// The helper may claim the preparation from here on. Trust only an exact
-	// transcript with its own exit code.
+	// A create may claim the preparation from here on. Trust only an exact
+	// transcript of this operation with its own exit code.
 	err = cmd.Wait()
-	if err == nil && stdout.is(statusStoredLine) && stderr.is("") {
+	if err == nil && stdout.is(c.op.done) && stderr.is("") {
 		return nil
 	}
-	if cmd.ProcessState.ExitCode() == 1 && stdout.is("") && stderr.is(statusRefusedLine) {
+	if cmd.ProcessState.ExitCode() == 1 && stdout.is("") && stderr.is(c.op.refused) {
 		return errStatusRefused
 	}
 	return ErrStatusUnknown
