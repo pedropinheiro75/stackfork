@@ -101,12 +101,12 @@ func stopHost(stderr io.Writer, instanceDir, name string, timeout time.Duration,
 	} else if keep {
 		fmt.Fprintf(stderr, "stackfork: host process %s is not running\n", name)
 	}
-	if byPerson { // a person stopped it: `up` leaves it down (only host start or restart clears this)
+	if keep { // `up` leaves down what a person stopped (only host start or restart clears this)
 		r, _ := state.ReadHostRecord(instanceDir, name)
 		if r == nil || r.SupervisorPID != proc.PID { // what another process left says nothing about this one
 			r = &state.HostRecord{Name: name, SupervisorPID: proc.PID}
 		}
-		r.StoppedByPerson = true
+		r.StoppedByPerson, r.StoppedByCascade = byPerson, !byPerson
 		state.WriteHostRecord(instanceDir, *r) //nolint:errcheck // best effort
 	}
 	m, err = state.ReadManifest(manifestPath)

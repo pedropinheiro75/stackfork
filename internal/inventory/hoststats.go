@@ -26,10 +26,11 @@ type HostInfo struct {
 	Measured   bool    `json:"measured"`
 	RSSBytes   int64   `json:"rss_bytes,omitempty"`
 	CPUPercent float64 `json:"cpu_percent,omitempty"`
-	// Listened and StoppedByPerson come from the record of this process: it
-	// answered on its port at least once, and a person ended it.
-	Listened        bool `json:"-"`
-	StoppedByPerson bool `json:"-"`
+	// These come from the record of this process: it answered on its port at least
+	// once, a person ended it, or it stopped with something that it needs.
+	Listened         bool `json:"-"`
+	StoppedByPerson  bool `json:"-"`
+	StoppedByCascade bool `json:"-"`
 }
 
 // procRow is one line of `ps -A -o pid=,ppid=,rss=,pcpu=`.
@@ -125,7 +126,7 @@ func hostInspect(instanceDir, name string, proc state.HostProc, snap *psSnapshot
 	rec, _ := state.ReadHostRecord(instanceDir, name)
 	info = &HostInfo{StartedAt: proc.StartedAt, Port: proc.Port}
 	if rec != nil && rec.SupervisorPID == proc.PID {
-		info.Listened, info.StoppedByPerson = rec.Listened, rec.StoppedByPerson
+		info.Listened, info.StoppedByPerson, info.StoppedByCascade = rec.Listened, rec.StoppedByPerson, rec.StoppedByCascade
 	}
 	alive := proc.PID != 0 && state.HostIdentity(proc)
 	info.Listening = alive && ports.Listening(proc.Port)
@@ -159,7 +160,7 @@ func hostInspect(instanceDir, name string, proc state.HostProc, snap *psSnapshot
 	}
 	if info.ExitCode != nil {
 		meta = fmt.Sprintf("exited %d", *info.ExitCode) + at
-		if *info.ExitCode == 0 && rec != nil && !rec.Listened && !rec.StoppedByPerson {
+		if *info.ExitCode == 0 && rec != nil && !rec.Listened && !rec.StoppedByPerson && !rec.StoppedByCascade {
 			return "finished", info, fmt.Sprintf("exit 0%s", at)
 		}
 	}
