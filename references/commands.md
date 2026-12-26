@@ -300,6 +300,10 @@ other services. If that URL is unavailable, the command asks you to
 check the dashboard and proxy. You can still request a specific link
 or service by name.
 
+The same rule applies when every container is running. The app may still
+be starting. If `stackfork list --json` shows `idle_pending: true` with
+`running`, `stackfork open` refuses to use the direct port as a fallback.
+
 When at least one branch sleeps and
 the rest are asleep or confirmed stopped, the host proxy keeps the sleeping
 branches' URLs available without a proxy container. A manual stop never

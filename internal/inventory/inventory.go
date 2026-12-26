@@ -524,9 +524,9 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, proxyS
 		}
 	}
 
-	// An interrupted stop or wake can leave only a dependency running.
-	// Keep the partial state visible while the gateway recovers the branch.
-	needsWake := inst.State == StateStopped || (inst.State == StatePartial && idle.Pending)
+	// A wake can still be waiting for the app port after every container
+	// starts. Keep the service state visible while the gateway recovers.
+	needsWake := inst.State == StateStopped || (idle.Pending && (inst.State == StatePartial || inst.State == StateRunning))
 	if needsWake && proxyStatus.Running && idleErr == nil && idle.Reserved() &&
 		lifecycle.IdleHostname(filepath.Dir(manifestPath), info, idle) != "" && canWake(hostname, info.Project) {
 		_, entryPath, err := lifecycle.IdleEntry(filepath.Dir(manifestPath), info)
