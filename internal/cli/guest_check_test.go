@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
@@ -160,6 +161,33 @@ func TestGuestProbeArguments(t *testing.T) {
 	want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 		want = "stackfork: guest API probe failed\n"
+	}
+	if out, stderr, code := runCLI(t, valid...); code == 0 || out != "" || stderr != want {
+		t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
+	}
+}
+
+func TestGuestIdleArguments(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", "")
+	pin := fmt.Sprintf("%064x", 1)
+	valid := []string{"doctor", "--guest-idle", dir, dir, dir, pin, dir}
+	for _, args := range [][]string{
+		valid[:6],
+		append(append([]string{}, valid...), "--free-space"),
+		append(append([]string{}, valid...), "--guest-probe"),
+		append([]string{"--state-dir", dir}, valid...),
+		{"doctor", "--guest-idle", dir, dir, dir, "wrong", dir},
+	} {
+		out, stderr, code := runCLI(t, args...)
+		if code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor --guest-") {
+			t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
+		}
+	}
+	want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		want = "stackfork: guest API idle trial failed\n"
 	}
 	if out, stderr, code := runCLI(t, valid...); code == 0 || out != "" || stderr != want {
 		t.Fatalf("unexpected result: %d %q %q", code, out, stderr)

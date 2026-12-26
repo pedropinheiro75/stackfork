@@ -109,17 +109,21 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	// The guest trial must see the original paths, before state resolution
 	// follows symlinks. Never combine it with the ordinary doctor probes.
-	if action == "doctor" && slices.Contains(args, "--guest-probe") {
-		if len(args) != 7 || args[0] != "doctor" || args[1] != "--guest-probe" ||
+	if action == "doctor" && (slices.Contains(args, "--guest-probe") || slices.Contains(args, "--guest-idle")) {
+		mode := "--guest-probe"
+		if slices.Contains(args, "--guest-idle") {
+			mode = "--guest-idle"
+		}
+		if len(args) != 7 || args[0] != "doctor" || args[1] != mode ||
 			!filepath.IsAbs(args[2]) || !filepath.IsAbs(args[3]) || !filepath.IsAbs(args[4]) ||
 			len(args[5]) != 64 || !filepath.IsAbs(args[6]) {
-			return 2, errors.New("usage: stackfork doctor --guest-probe ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS")
+			return 2, fmt.Errorf("usage: stackfork doctor %s ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS", mode)
 		}
 		pin, err := hex.DecodeString(args[5])
 		if err != nil {
 			return 2, errors.New("invalid guest trial SHA-256")
 		}
-		return probeGuestAPI(stdout, args[2], args[3], args[4], [32]byte(pin), args[6])
+		return probeGuestAPI(stdout, args[2], args[3], args[4], [32]byte(pin), args[6], mode == "--guest-idle")
 	}
 	if action == "doctor" && slices.Contains(args, "--guest-check") {
 		if len(args) != 4 || args[0] != "doctor" || args[1] != "--guest-check" ||

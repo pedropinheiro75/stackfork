@@ -21,10 +21,13 @@ func checkGuestAPI(stdout io.Writer, root, base string) (int, error) {
 	return 0, nil
 }
 
-func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string) (int, error) {
+func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string, idle bool) (int, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 	defer stop()
-	if err := apple.RunGuestProbe(ctx, root, base, bundle, pin, inputs, stdout); err != nil {
+	if err := apple.RunGuestProbe(ctx, root, base, bundle, pin, inputs, idle, stdout); err != nil {
+		if idle {
+			return 1, errors.New("guest API idle trial failed")
+		}
 		return 1, errors.New("guest API probe failed")
 	}
 	return 0, nil

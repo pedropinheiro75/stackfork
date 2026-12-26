@@ -90,3 +90,51 @@ func TestGuestProbeStaging(t *testing.T) {
 		t.Fatal("oversized boot file accepted")
 	}
 }
+
+func TestGuestIdleTemplate(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(tmp, "blank.img")
+	if err := os.WriteFile(file, []byte("short"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stage := func(want bool) {
+		t.Helper()
+		dir, err := os.MkdirTemp(tmp, "copy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = copyProbeFile(tmp, dir, "blank.img", [32]byte{})
+		if (err == nil) != want {
+			t.Fatalf("template acceptance: %v", err)
+		}
+		info, err := os.Stat(filepath.Join(dir, "blank.img"))
+		if !want {
+			if !os.IsNotExist(err) {
+				t.Fatal("left a rejected template")
+			}
+			return
+		}
+		if err != nil || info.Size() != 32<<20 || info.Mode() != 0600 {
+			t.Fatal("wrong private copy")
+		}
+	}
+	stage(false)
+	if err := os.Truncate(file, 32<<20); err != nil {
+		t.Fatal(err)
+	}
+	stage(true)
+	if err := os.Chmod(file, 0700); err != nil {
+		t.Fatal(err)
+	}
+	stage(false)
+	if err := os.Chmod(file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(file, 32<<20+1); err != nil {
+		t.Fatal(err)
+	}
+	stage(false)
+}

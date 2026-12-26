@@ -311,11 +311,23 @@ In either case use the fifth URL for the next wake. An expired URL
 cannot wake the VM. Without `-auto-idle` the fourth request is required
 and a missed read window stops the trial with an error.
 
-To skip the warm read on a fresh preparation, run this in Bash.
+To skip the warm read through the ordinary CLI, use a fresh preparation
+and a new private bundle directory outside the checkout and state.
+The CLI runs the same local helper as the diskless probe. Build it
+from trusted source with the formatter this time. Keep the digest
+separate from the bundle. Never use a digest supplied by the project.
+
+The CLI stages a private copy of the 32 MiB template alongside the
+verified helper. The helper checks the template digest before creating
+the trial disk. Allow space for both copies in addition to the bundle.
+Keep the state on the same filesystem as `/private/tmp`. Run this in Bash.
 
 ```bash
 set -eo pipefail
-"$bundle/stackfork-guest" repeat -auto-idle -boot-inputs "$inputs" "$root" "$state" |
+scripts/build-guest-trial.sh "$bundle" "$STACKFORK_VM_MKE2FS"
+pin=$(/usr/bin/shasum -a 256 < "$bundle/stackfork-guest")
+pin=${pin%% *}
+stackfork doctor --guest-idle "$root" "$state" "$bundle" "$pin" "$inputs" |
   {
     for method in PUT GET GET; do
       read -r url
@@ -330,6 +342,12 @@ set -eo pipefail
     test "$result" = stopped
   }
 ```
+
+Expect the original PUT value at the end of both wake replies. The
+command exits after the second wake. It leaves the disk and journal
+in `guest-cycle` under this disposable preparation. A new run needs a
+fresh preparation. This command has no recovery option and cannot
+change how Docker environments sleep or wake.
 
 ### Recover after losing the sleeping owner
 
