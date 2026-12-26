@@ -128,8 +128,7 @@ func manifestRefsFor(self, repo, newBase, legacyBase string) (own, sibling map[s
 	selfWant, _ := filepath.EvalSymlinks(self)
 	var ownTime, sibTime int64
 	for _, base := range []string{newBase, legacyBase} {
-		files, _ := filepath.Glob(filepath.Join(base, "*", "manifest.json"))
-		for _, f := range files {
+		for _, f := range state.AllManifests(base) {
 			m, err := state.ReadManifest(f)
 			if err != nil || m == nil {
 				continue

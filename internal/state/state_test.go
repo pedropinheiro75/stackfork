@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -67,6 +68,90 @@ func TestReadManifestMissingReturnsNil(t *testing.T) {
 	if m != nil {
 		t.Fatalf("expected nil for a missing manifest, got %+v", m)
 	}
+}
+
+// eachBase runs test on state directories whose names a pattern would read in another way,
+// and on a plain one. neighbour is state1, beside it, which most of those patterns match.
+func eachBase(t *testing.T, test func(t *testing.T, base, neighbour string)) {
+	t.Helper()
+	names := []string{"state", "state[1]", "state["}
+	if runtime.GOOS != "windows" { // these cannot be in a file name there
+		names = append(names, "state*", "state?", `state\[1]`)
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			base, neighbour := filepath.Join(parent, name), filepath.Join(parent, "state1")
+			for _, dir := range []string{base, neighbour} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			test(t, base, neighbour)
+		})
+	}
+}
+
+func writeManifestAt(t *testing.T, base string, dirs ...string) {
+	t.Helper()
+	for _, d := range dirs {
+		dir := filepath.Join(base, d)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := WritePrivate(filepath.Join(dir, "manifest.json"), &Manifest{Project: d}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestManifestsReadTheStateDirectoryLiterally(t *testing.T) {
+	eachBase(t, func(t *testing.T, base, neighbour string) {
+		writeManifestAt(t, base, "sf-a", "sf-a-b", "idv-old", "other", filepath.Join("sf-a", "sf-deep"))
+		writeManifestAt(t, neighbour, "sf-a", "sf-decoy", "idv-decoy", "decoy")
+		if err := os.Mkdir(filepath.Join(base, "sf-empty"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "sf-file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := func(dirs ...string) (paths []string) {
+			for _, d := range dirs {
+				paths = append(paths, filepath.Join(base, d, "manifest.json"))
+			}
+			return paths
+		}
+		for prefix, want := range map[string][]string{
+			"sf":   at("sf-a-b", "sf-a"), // the order of the whole paths: - is before the separator
+			"idv":  at("idv-old"),
+			"none": nil,
+		} {
+			if got, err := Manifests(base, prefix); err != nil || !slices.Equal(got, want) {
+				t.Errorf("%s: got %q, %v, want %q", prefix, got, err, want)
+			}
+		}
+		if got, want := AllManifests(base), at("idv-old", "other", "sf-a", "sf-a-b"); !slices.Equal(got, want) {
+			t.Errorf("all: got %q, want %q", got, want)
+		}
+	})
+}
+
+func TestManifestsOfAMissingStateDirectory(t *testing.T) {
+	eachBase(t, func(t *testing.T, base, neighbour string) {
+		writeManifestAt(t, neighbour, "sf-decoy")
+		if err := os.Remove(base); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Manifests(base, "sf"); err != nil || len(got) != 0 {
+			t.Errorf("got %q, %v", got, err)
+		}
+		if got := AllManifests(base); len(got) != 0 {
+			t.Errorf("all: got %q", got)
+		}
+		if ClaimedHostname(base, "sf", "sf-a", "x.localhost") {
+			t.Error("nobody claims there")
+		}
+	})
 }
 
 func TestSHA256File(t *testing.T) {

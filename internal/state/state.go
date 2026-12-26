@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -303,17 +304,40 @@ func ReadManifestRaw(path string) (map[string]interface{}, error) {
 
 // Manifests returns every manifest.json path under base whose instance
 // directory starts with prefix+"-", sorted. It is the one shared
-// implementation of the glob every caller that walks a whole state
+// implementation of the scan every caller that walks a whole state
 // directory needs (where's prepared-instance list, the stable-port
 // allocator's recorded-port scan, the proxy's route table, the inventory),
-// instead of each repeating the same filepath.Glob call.
+// instead of each repeating it.
 func Manifests(base, prefix string) ([]string, error) {
-	matches, err := filepath.Glob(filepath.Join(base, prefix+"-*", "manifest.json"))
+	matches, err := instanceFiles(base, prefix+"-*", "manifest.json")
 	if err != nil {
 		return nil, err
 	}
 	sort.Strings(matches)
 	return matches, nil
+}
+
+// AllManifests returns the manifest.json path of every directory directly
+// under base, whatever its name, in the order of the directory names.
+func AllManifests(base string) []string {
+	matches, _ := instanceFiles(base, "*", "manifest.json") //nolint:errcheck // the pattern is well formed
+	return matches
+}
+
+// instanceFiles returns the path of name in each directory directly under
+// base that matches dirs and has it, in the order of the directory names.
+// Only dirs is a pattern. base is a path that the person chose, and can have
+// characters such as [ that mean something in a pattern, so it never goes
+// into one. A base that is missing or cannot be read has no files.
+func instanceFiles(base, dirs, name string) ([]string, error) {
+	found, err := fs.Glob(os.DirFS(filepath.Clean(base)), dirs+"/"+name)
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range found {
+		found[i] = filepath.Join(base, filepath.FromSlash(f))
+	}
+	return found, nil
 }
 
 // SHA256File hashes a file's contents, mirroring Python's

@@ -38,7 +38,7 @@ func ClaimHostname(base, instanceDir string, choose func() (string, error)) (nam
 // now. Who also reads the manifests does that after this: a claim ends when the manifest is
 // there.
 func ClaimedHostname(base, prefix, project, name string) bool {
-	claims, _ := filepath.Glob(filepath.Join(base, prefix+"-*", hostnameClaim)) //nolint:errcheck // the pattern is well formed
+	claims, _ := instanceFiles(base, prefix+"-*", hostnameClaim) //nolint:errcheck // the pattern is well formed
 	for _, c := range claims {
 		dir := filepath.Dir(c)
 		if filepath.Base(dir) == project || !Held(filepath.Join(dir, ".lock")) {
