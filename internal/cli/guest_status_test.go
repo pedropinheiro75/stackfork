@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -13,9 +14,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
@@ -26,10 +30,16 @@ import (
 const (
 	guestStatusPrepare = "--guest-status-prepare"
 	guestStatusCheck   = "--guest-status-check"
+	guestStatusCreate  = "--guest-status-create"
 
 	guestStatusCannotPrepare = "stackfork: cannot prepare the guest status trial\n"
 	guestStatusMismatch      = "stackfork: checkout does not match the prepared guest status trial\n"
 	guestAPIMismatch         = "stackfork: checkout does not match the prepared guest API trial\n"
+
+	guestStatusRecord  = "01020f1e2d3c4b5a0001117100000000" // synthetic
+	guestStatusStored  = "status record stored and read back\n"
+	guestStatusRefused = "stackfork: guest status create refused, this call started no attempt\n"
+	guestStatusUnknown = "stackfork: guest status create has an unknown outcome, do not retry this preparation\n"
 
 	guestStatusProcess = "STACKFORK_TEST_GUEST_STATUS"
 )
@@ -602,6 +612,341 @@ func TestGuestStatusCrossWorkload(t *testing.T) {
 			t.Errorf("%s: %d %q %q", tc.name, code, out, stderr)
 		}
 	}
+}
+
+// A malformed call must not read the record or reach the ordinary doctor.
+func TestGuestStatusCreateArguments(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", "")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = stdin
+		r.Close()
+	})
+	_, err = w.WriteString(guestStatusRecord)
+	if err := errors.Join(err, w.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	valid := []string{"doctor", guestStatusCreate, dir, dir, dir, strings.Repeat("a", 64), dir}
+	with := func(i int, value string) []string {
+		args := slices.Clone(valid)
+		args[i] = value
+		return args
+	}
+	extra := func(args ...string) []string { return append(slices.Clone(valid), args...) }
+	refuse := func(want string, args ...string) {
+		t.Helper()
+		out, stderr, code := runCLI(t, args...)
+		if code != 1 || out != "" || stderr != want {
+			t.Errorf("unexpected result for %v: %d %q %q", args, code, out, stderr)
+		}
+	}
+	const usage = "stackfork: usage: stackfork doctor --guest-status-create ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	for _, args := range [][]string{
+		valid[:2], valid[:6],
+		extra(dir), extra("--free-space"), extra("--verbose"), extra(guestStatusCreate),
+		extra("--secret", guestStatusRecord),
+		append([]string{"--root", dir}, valid...),
+		append([]string{"--state-dir", dir}, valid...),
+		slices.Insert(slices.Clone(valid), 1, "--free-space"),
+		{"doctor", dir, dir, dir, valid[5], dir, guestStatusCreate},
+		with(1, guestStatusCreate+"="+dir),
+		with(2, "."), with(3, "."), with(4, "."), with(6, "."),
+		with(5, "aa"), with(5, valid[5]+"aa"),
+	} {
+		refuse(usage, args...)
+	}
+	refuse("stackfork: invalid guest trial SHA-256\n", with(5, strings.Repeat("g", 64))...)
+
+	// Every other guest option keeps its own usage error.
+	for _, other := range []string{
+		"--guest-prepare", "--guest-check", "--guest-probe", "--guest-idle",
+		"--guest-recoverable", "--guest-recover", "--guest-handoff", "--guest-checkpoint",
+		guestStatusPrepare, guestStatusCheck,
+	} {
+		for _, args := range [][]string{extra(other), {"doctor", other, dir, guestStatusCreate}} {
+			out, stderr, code := runCLI(t, args...)
+			if code != 1 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor "+other+" ") {
+				t.Errorf("combined options %v: %d %q %q", args, code, out, stderr)
+			}
+		}
+	}
+
+	supported := runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"
+	if !supported {
+		refuse("stackfork: the guest status trial requires an Apple silicon Mac\n", valid...)
+	}
+	if left, err := io.ReadAll(r); err != nil || string(left) != guestStatusRecord {
+		t.Errorf("a refusal read the record: %q %v", left, err)
+	}
+	if supported {
+		refuse(guestStatusRefused, valid...)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("refusal wrote files: %v %v", entries, err)
+	}
+}
+
+// guestStatusHelperSource stands in for the pinned helper. It starts no VM.
+// The status file beside it selects the outcome.
+const guestStatusHelperSource = `//go:build enginevm
+
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"time"
+)
+
+func main() {
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt)
+	exe, _ := os.Executable()
+	dir := filepath.Dir(exe)
+	outcome, _ := os.ReadFile(filepath.Join(dir, "status"))
+	input, _ := io.ReadAll(os.Stdin)
+	info, _ := os.Stat(dir)
+	call, _ := json.Marshal(map[string]any{
+		"Args": os.Args[1:], "Env": os.Environ(), "Input": string(input), "Dir": dir, "Mode": info.Mode().String(),
+	})
+	seen := filepath.Join(os.Args[3], "seen")
+	os.WriteFile(seen+".new", call, 0600)
+	os.Rename(seen+".new", seen)
+	switch string(outcome) {
+	case "stored":
+		os.Stdout.WriteString("status record stored and read back\n")
+		return
+	case "padded":
+		os.Stdout.WriteString("status record stored and read back\n" + string(input))
+		return
+	case "refused":
+		os.Stderr.WriteString("guest status create refused\n")
+	case "interrupted":
+		select {
+		case <-stop:
+		case <-time.After(30 * time.Second):
+		}
+		os.Stderr.WriteString("guest status create failed, do not retry this preparation\n")
+	default:
+		os.Stderr.WriteString(string(input))
+	}
+	os.Exit(1)
+}
+`
+
+// guestStatusBundle builds the stand-in under the real import path, so that
+// the CLI accepts its build information. Call it before PATH is cleared.
+func guestStatusBundle(t *testing.T) (bundle, pin string) {
+	t.Helper()
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("guest status trial needs an Apple silicon Mac")
+	}
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, bundle := filepath.Join(tmp, "module"), filepath.Join(tmp, "bundle")
+	source := filepath.Join(module, "cmd", "stackfork-guest")
+	for _, dir := range []string{source, bundle} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeGuestFile(t, filepath.Join(module, "go.mod"), []byte("module github.com/pedropinheiro75/stackfork\n\ngo 1.26\n"))
+	writeGuestFile(t, filepath.Join(source, "main.go"), []byte(guestStatusHelperSource))
+	helper := filepath.Join(bundle, "stackfork-guest")
+	build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-tags", "enginevm", "-o", helper, "./cmd/stackfork-guest")
+	build.Dir = module
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	for _, name := range []string{"init", "launcher", "status", "blank.img"} {
+		writeGuestFile(t, filepath.Join(bundle, name), []byte("placeholder"))
+	}
+	if err := os.Truncate(filepath.Join(bundle, "blank.img"), 32<<20); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"stackfork-guest", "init", "launcher", "status"} {
+		if err := os.Chmod(filepath.Join(bundle, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bundle, fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// Run the CLI as a process, with its real standard streams and signals.
+func TestGuestStatusCreate(t *testing.T) {
+	bundle, pin := guestStatusBundle(t)
+	root, home := guestStatusCheckout(t)
+	base := prepareGuestState(t, guestStatusPrepare, root)
+	inputs, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, program := filepath.Join(inputs, "seen"), filepath.Join(bundle, "status")
+	before := guestTree(t, root, base, home)
+	command := func(pin, input string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+		var stdout, stderr bytes.Buffer
+		cmd := exec.Command(os.Args[0], "doctor", guestStatusCreate, root, base, bundle, pin, inputs)
+		cmd.Env = append(os.Environ(), guestStatusProcess+"=1", "STACKFORK_TEST_CANARY=private")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &stdout, &stderr
+		return cmd, &stdout, &stderr
+	}
+	// checkCall reads what the helper saw, if it started at all.
+	checkCall := func(t *testing.T, started bool) {
+		t.Helper()
+		if guestTree(t, root, base, home) != before {
+			t.Error("the CLI changed the checkout, state or home")
+		}
+		data, err := os.ReadFile(seen)
+		if !started {
+			if !os.IsNotExist(err) {
+				t.Error("started the helper", err)
+			}
+			return
+		}
+		var call struct {
+			Args, Env        []string
+			Input, Dir, Mode string
+		}
+		if err != nil || json.Unmarshal(data, &call) != nil {
+			t.Fatal("the helper did not start", err)
+		}
+		if err := os.Remove(seen); err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"create-status", "-boot-inputs", inputs, root, base}; !slices.Equal(call.Args, want) || call.Input != guestStatusRecord {
+			t.Errorf("helper input: %q %q", call.Args, call.Input)
+		}
+		if len(call.Env) != 0 {
+			t.Errorf("helper inherited %d variables", len(call.Env))
+		}
+		if filepath.Dir(call.Dir) != "/private/tmp" || !strings.HasPrefix(filepath.Base(call.Dir), "sf-status-") || call.Mode != "drwx------" {
+			t.Errorf("helper ran in %s with mode %s", call.Dir, call.Mode)
+		}
+		if _, err := os.Lstat(call.Dir); !os.IsNotExist(err) {
+			t.Error("kept the private copy", err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, outcome, pin, input string
+		out, stderr               string
+		started                   bool
+	}{
+		{"stored", "stored", pin, guestStatusRecord, guestStatusStored, "", true},
+		{"padded", "padded", pin, guestStatusRecord, "", guestStatusUnknown, true},
+		{"refused", "refused", pin, guestStatusRecord, "", guestStatusRefused, true},
+		{"other error", "other", pin, guestStatusRecord, "", guestStatusUnknown, true},
+		{"empty input", "stored", pin, "", "", guestStatusRefused, false},
+		{"extra newline", "stored", pin, guestStatusRecord + "\n", "", guestStatusRefused, false},
+		{"wrong digest", "stored", strings.Repeat("0", 64), guestStatusRecord, "", guestStatusRefused, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(program, []byte(tc.outcome), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cmd, stdout, stderr := command(tc.pin, tc.input)
+			err := cmd.Run()
+			code := 1
+			if tc.stderr == "" {
+				code = 0
+			}
+			if cmd.ProcessState.ExitCode() != code || stdout.String() != tc.out || stderr.String() != tc.stderr {
+				t.Errorf("unexpected result: %v %q %q", err, stdout, stderr)
+			}
+			checkCall(t, tc.started)
+		})
+	}
+
+	t.Run("closed output", func(t *testing.T) {
+		if err := os.WriteFile(program, []byte("stored"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Close() // no reader is left before the process starts
+		cmd, _, stderr := command(pin, guestStatusRecord)
+		cmd.Stdout = w
+		err = cmd.Run()
+		w.Close()
+		if cmd.ProcessState.ExitCode() != 1 || stderr.String() != "stackfork: guest status record stored, but the result was not printed\n" {
+			t.Errorf("unexpected result: %v %q", err, stderr)
+		}
+		checkCall(t, true)
+	})
+
+	t.Run("terminated", func(t *testing.T) {
+		if err := os.WriteFile(program, []byte("interrupted"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		cmd, stdout, stderr := command(pin, guestStatusRecord)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		for {
+			if _, err := os.Lstat(seen); err == nil {
+				break
+			}
+			if time.Since(start) > 20*time.Second {
+				cmd.Process.Kill()
+				t.Fatalf("the helper did not start: %v %q", cmd.Wait(), stderr)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		start = time.Now()
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Error(err)
+		}
+		err := cmd.Wait()
+		if cmd.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || stderr.String() != guestStatusUnknown {
+			t.Errorf("unexpected result: %v %q %q", err, stdout, stderr)
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Error("the helper never got the interrupt", elapsed)
+		}
+		checkCall(t, true)
+	})
+
+	// An API build has another program beside its helper.
+	if err := os.Rename(program, filepath.Join(bundle, "api")); err != nil {
+		t.Fatal(err)
+	}
+	cmd, stdout, stderr := command(pin, guestStatusRecord)
+	if err := cmd.Run(); err == nil || stdout.Len() != 0 || stderr.String() != guestStatusRefused {
+		t.Errorf("API bundle: %v %q %q", err, stdout, stderr)
+	}
+	checkCall(t, false)
+	acceptGuestStatus(t, root, base, readGuestPort(t, root, base))
+}
+
+func readGuestPort(t *testing.T, root, base string) int {
+	t.Helper()
+	project, err := identity.ProjectName(root, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := readGuestState(t, filepath.Join(base, project))
+	return m.Ports[0].Host
 }
 
 // guestStatusCheckout returns a synthetic checkout on main and an empty

@@ -39,8 +39,9 @@ The build status program has its own executable and image digests.
 The loader checks both and discards the staged files. A separate supervisor
 boots this program in the VM test and in the local
 [create-status trial](#store-one-build-status-record). The normal CLI can
-[prepare and check a checkout](#prepare-a-build-status-checkout) for it,
-but no normal CLI command starts it.
+[prepare and check a checkout](#prepare-a-build-status-checkout) for it.
+One explicit option can
+[store a record](#store-a-record-with-the-normal-cli) through the helper.
 
 On Apple silicon with Go 1.26.10, run these checks from the repository
 root. They need no kernel, disk image or Docker daemon.
@@ -154,8 +155,8 @@ These commands do not start the build status program.
 
 This experimental trial boots one private VM. It stores one record on a
 new disk, reads it back with a fresh challenge and shuts the VM down.
-Only the helper from the `--status` build has this command. The normal
-CLI has no option for it.
+Only the helper from the `--status` build does this work. The normal CLI
+can [run that helper for you](#store-a-record-with-the-normal-cli).
 
 You need the [status build](#build-and-verify-the-status-files) and an
 unused [preparation](#prepare-a-build-status-checkout). Trust the local
@@ -236,6 +237,78 @@ on Apple silicon with Go 1.26.10.
 
 ```sh
 go test -race -tags enginevm -count=1 -run '^TestStatusCreate(Refusals|Identity|Once|Unfinished|Reservation)$' ./internal/engine/apple
+```
+
+### Store a record with the normal CLI
+
+An ordinary Stackfork build on Apple silicon can run the same trial. It
+starts a private copy of the helper, never the file in your bundle.
+Follow the requirements and record format of the
+[direct command](#store-one-build-status-record).
+
+1. Record the helper digest right after you build the bundle from trusted
+   source. Keep it apart from the bundle and the checkout. Never take it
+   from the project or from a bundle you no longer trust.
+
+   ```sh
+   pin=$(/usr/bin/shasum -a 256 < "$status/stackfork-guest") || exit 1
+   pin=${pin%% *}
+   ```
+
+2. Send exactly 32 bytes and EOF within five seconds. Use absolute
+   physical paths, in this order and with no other flags.
+
+   ```sh
+   record=01020f1e2d3c4b5a0001117100000000 # synthetic failed build
+   printf '%s' "$record" |
+     stackfork doctor --guest-status-create "$root" "$state" "$status" "$pin" "$inputs"
+   ```
+
+3. Expect exit status zero and only `status record stored and read back`.
+
+The CLI checks the record and the preparation, then copies the helper,
+init, launcher, status program and blank disk to a new private directory.
+It checks the helper's digest and Go build information in that copy, and
+checks that the preparation is still the same one. The helper runs with an
+empty environment and gets the record only on standard input. It checks
+the other files and the preparation again. The digest is the only proof
+that the helper is yours. It runs as a normal program with your access.
+
+Success needs exit status zero and exactly the expected line from the
+helper. The CLI never repeats the helper's output, the record or a path.
+On failure the exit status is 1 and the message says what is known.
+
+- `guest status create refused, this call started no attempt`: correct the
+  input, the files or a busy port and run it again. A preparation that
+  already has a `guest-status` directory always gets this answer.
+- `guest status create has an unknown outcome, do not retry this preparation`:
+  the helper started and did not confirm a result. This includes an
+  interrupt that arrives while the helper finishes. Look for
+  `guest-status/stored.json` as described above, and use a new preparation
+  for the next trial.
+- `guest status record stored, but the result was not printed`: the record
+  is stored. Standard output was closed.
+- `guest status record stored, but the private helper copy was not removed`:
+  the record is stored. Remove the copy yourself.
+
+A signal that arrives while the CLI prints can end it without a message.
+Look for `guest-status/stored.json` in that case too.
+
+The CLI interrupts the helper after 70 seconds, or when it receives a
+signal such as Ctrl-C. It kills the helper eight seconds later if it is
+still running. It removes the copy only after the helper exits. If you kill
+the CLI itself, the helper can finish alone and its copy stays in a
+`/private/tmp/sf-status-*` directory. Check that the helper and the
+launcher have exited before you remove it.
+
+The CLI never retries, removes a claim or starts this trial from another
+command. `stackfork up` still uses Docker. No command reads the disk back.
+
+These tests use stand-ins for the helper and start no VM.
+
+```sh
+go test -race -count=1 -run '^TestStatusCommand' ./internal/engine/apple
+go test -race -count=1 -run '^TestGuestStatusCreate' ./internal/cli
 ```
 
 ## Live Docker handoff
