@@ -240,6 +240,10 @@
         var sent = document.createElement("template");
         sent.innerHTML = html;
         Array.prototype.forEach.call(sent.content.children, function (part) { writePart(part.dataset.part, part.innerHTML); });
+        if (!wanted || mine < wanted.from) return;
+        var project = wanted.project;
+        wanted = null;
+        showBranch(project, true);
       });
   }
 
@@ -1052,11 +1056,22 @@
     return views.indexOf(h) >= 0 ? h : "environments";
   }
 
+  // followHash shows what the address names. #environment/PROJECT is a link to one
+  // branch in the list, which the menu of the Mac opens. It keeps its place in the
+  // history.
+  function followHash(first) {
+    var link = /^#environment\/(.+)$/.exec(location.hash);
+    setView(viewFromHash(), first === true);
+    if (!link) return;
+    try { showBranch(decodeURIComponent(link[1])); } catch (e) { /* the address is not a name */ }
+  }
+
   // setView shows a view. Each one is a step in the history, so Back and Forward
   // walk through them; the first one of the page is not.
   function setView(view, first) {
     if (views.indexOf(view) < 0) view = "environments";
     reposState.tab = view;
+    wanted = null;
     closeMenus(false);
     if (view !== "project" && (viewFromHash() !== view || !location.hash)) {
       try { history[first ? "replaceState" : "pushState"](null, "", "#" + view); } catch (e) { /* ignore */ }
@@ -1149,10 +1164,17 @@
     })();
   }
 
+  // wanted is a branch that the list did not have when a link asked for it: the
+  // page still loads, or the branch is new. The request numbered from can bring
+  // it. An older answer, still on its way, says nothing about it.
+  var wanted = null;
+
   // showBranch opens Environments at one branch, whatever hides it there.
-  function showBranch(project) {
+  function showBranch(project, again) {
     setView("environments");
     var twig = Array.prototype.filter.call(document.querySelectorAll("#tree-list .twig"), function (t) { return t.dataset.project === project; })[0];
+    if (!twig && again) toast("failed", "This branch is not in the list any more.");
+    else if (!twig) { wanted = { project: project, from: asked + 1 }; poll(); }
     if (!twig) return;
     if (twig.hidden) document.getElementById("tree-clear").click();
     if (twig.closest(".fold-body")) { setFoldOpen(twig.closest(".tree"), true); remember("stackfork:fold:" + twig.closest(".tree").dataset.repo, "1"); narrowTree(); }
@@ -2079,7 +2101,7 @@
       e.preventDefault();
       items[(i + step + items.length) % items.length].focus();
     });
-    window.addEventListener("hashchange", function () { setView(viewFromHash()); });
+    window.addEventListener("hashchange", function () { followHash(); });
     document.getElementById("repo-filter").addEventListener("input", function (e) {
       reposState.filter = e.target.value; applyRepoFilters();
     });
@@ -2158,7 +2180,7 @@
       var form = e.target.closest("form[data-config-op]");
       if (form) postConfig(form.dataset.configOp, form.elements.value.value);
     });
-    setView(viewFromHash(), true);
+    followHash(true);
     loadRepos(); // fills the count in the sidebar even when another view is open
     setInterval(function () {
       if (document.visibilityState === "visible" && reposState.tab === "repos") loadRepos();
@@ -2412,7 +2434,7 @@
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, pickStep: pickStep, stepsHtml: stepsHtml,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets, needsSecretCheck: needsSecretCheck,
       isStreamAction: isStreamAction, retryCommand: retryCommand, isFlagLike: isFlagLike, flagNext: flagNext, envRowsOf: envRowsOf, envRowHtml: envRowHtml, envOverridesHtml: envOverridesHtml, envEdit: envEdit,
-      envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll });
+      envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, followHash: followHash });
   }
 
   if (document.readyState === "loading") {

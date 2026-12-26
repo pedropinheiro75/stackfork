@@ -420,6 +420,21 @@ Still the first layout, in the new shell. The page head has the search, `Ready o
 
 Both are views of the sidebar. **Disk**: a gauge row with the text `53% used, 16.0 GB free of 34.0 GB`, `Free space` as the primary button, then the list of what `stackfork prune` can remove (WHICH, ENVIRONMENTS, COMMAND) with `Preview` on each row and the confirmation of the dry run. **Settings**: a two-column form, lists of folders as rows with a ghost `Remove`, `Add folder` as the primary button.
 
+### The menu of the Mac
+
+A panel under the icon in the menu bar (`desktop/macos/Sources/Stackfork/MenuView.swift`), 360 px wide, on `overlay` with a `line-strong` border. Its colours are the ones of `tokens.css` (`Swatch.swift`, which a test compares), its typeface is Geist and its icons are SF Symbols.
+
+- **Head** (48 px): the logo, how many environments run, and the settings.
+- **Engine** (30 px, `raised`): Docker and the proxy. A notice shows above it, or in its place, when something is wrong with the whole: `The dashboard stopped` with `Restart dashboard` and `Show log`, or `Docker does not answer` with `Open Docker` when the Mac has only one app for it.
+- **Tree**: the repositories, the branches, the order, the fold and the words of Environments. `GET /api/environments` sends them and the app decides nothing. A row has 32 px, and 48 px when a second line says what is wrong.
+- **Commands** (30 px each, `raised`): `Open dashboard`, `Start a branch`, `Quit stackfork`.
+
+A row shows its buttons under the pointer or the keyboard: Start or Wake with their word, Open App and Stop as icons. `More actions` shows when the branch has an action without a button, and opens a menu of the system. When the name of the branch needs the space, the word of the state goes away. Its shape stays, in the text colour of the state, because the dot colours have too little contrast alone. A click opens the dashboard at the branch (`#environment/PROJECT`). The secondary click has every action that the menu can do. Restart, a run in progress and a cleanup are in the dashboard only.
+
+The arrows go through the lines, and through the buttons of a line. Return chooses, Escape closes, and the place of the keyboard has a 2 px ring in `focus`. The focus belongs to a command and not to a place: when its button goes away, the row has the focus. A tree that is too long for the screen scrolls.
+
+The icon is the stack of a repository. It gets an `attention` dot only when the dashboard does not come back by itself: it gave up, or the app has no helper to start it. The app asks for the branches only while the panel is open, so it cannot say with the dot that a branch failed.
+
 ## Elevation & Depth
 
 Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In Environments a row under the pointer does not change, its buttons do. The backdrop of a dialog is `backdrop`, without blur.

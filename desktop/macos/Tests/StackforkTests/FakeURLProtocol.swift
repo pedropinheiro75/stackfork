@@ -63,17 +63,3 @@ final class FakeURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {}
 }
-
-let instancesJSON = """
-{"docker":{"reachable":true},"instances":[
- {"project":"sf-acme-web-main-0123456789ab","root":"/w/acme-web","branch":"main","app":"acme-web","rel_root":"main checkout","is_main":true,"legacy":false,"state":"running","used":"2026-10-20T10:00:00Z",
-  "view":{"state":"running","tone":"ok","glyph":"●","label":"Running","live":true,"actions":[{"id":"open","label":"Open App","url":"http://main.localhost:8088/"},{"id":"down","label":"Stop"},{"id":"restart","label":"Restart"}]}},
- {"project":"sf-acme-web-feature-login-0123456789ab","root":"/w/acme-web/.worktrees/feature-login","branch":"feature-login","app":"acme-web","rel_root":".worktrees/feature-login","legacy":false,"state":"partial","used":"2026-10-20T09:00:00Z",
-  "view":{"state":"partial","tone":"attention","glyph":"◐","label":"Partial","reason":"db is down","problem":"Seed failed","live":true,"actions":[{"id":"up","label":"Start"},{"id":"down","label":"Stop"},{"id":"restart","label":"Restart"}]}},
- {"project":"sf-acme-web-feature-billing-0123456789ab","root":"/w/acme-web/.worktrees/feature-billing","branch":"feature-billing","app":"acme-web","legacy":false,"state":"stopped","used":"2026-10-19T09:00:00Z",
-  "view":{"state":"stopped","tone":"off","glyph":"○","label":"Stopped","actions":[{"id":"up","label":"Start"}]}},
- {"project":"acme-api-old-feature-0123456789ab","branch":"old-feature","legacy":true,"state":"stopped"},
- {"project":"sf-acme-api-main-aaaaaaaaaaaa","branch":"main","app":"acme-api","legacy":false,"state":"unknown","used":"2026-10-21T09:00:00.123Z",
-  "view":{"state":"unknown","tone":"attention","glyph":"?","label":"Unknown","reason":"its record cannot be read"}}
-]}
-"""

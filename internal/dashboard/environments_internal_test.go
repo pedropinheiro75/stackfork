@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -108,6 +109,24 @@ func TestTreesAreRepositories(t *testing.T) {
 			t.Errorf("two elements are %s", m[1])
 		}
 		seen[m[1]] = true
+	}
+}
+
+// A record that cannot be read has no branch and no folder. It shows with the
+// name of its project, and two of them are not one repository.
+func TestUnreadableRecordsKeepTheirNames(t *testing.T) {
+	var list []inventory.Instance
+	for _, project := range []string{"sf-one-0123456789ab", "sf-two-0123456789ab"} {
+		list = append(list, decided(inventory.Instance{Project: project, State: inventory.StateUnknown}))
+	}
+	var got []string
+	for _, r := range dataOf(pageOf(inventory.Inventory{Instances: list}, nil)).Repos {
+		for _, b := range r.Branches {
+			got = append(got, r.Name+": "+b.Branch+" "+b.View.Label)
+		}
+	}
+	if s := strings.Join(got, ", "); s != "one: sf-one-0123456789ab Unknown, two: sf-two-0123456789ab Unknown" {
+		t.Error(s)
 	}
 }
 
@@ -350,6 +369,59 @@ func TestFragmentHasThePartsOfThePage(t *testing.T) {
 	}
 	if len(ids) != 6 {
 		t.Errorf("parts: %v", ids)
+	}
+}
+
+// The menu of the Mac gets the tree of the page as data. Its tests read the same
+// file (desktop/macos/Tests/StackforkTests), so that the two sides agree.
+func TestTreeAsData(t *testing.T) {
+	var list []inventory.Instance
+	add := func(app, branch, state string, lane int, f func(*inventory.Instance)) {
+		used := time.Unix(int64(100-len(list)), 0) // the first one is the newest
+		list = append(list, with(inst(app, "sf-"+app+"-"+strings.ReplaceAll(branch, "/", "-"), branch, state, lane == 0, used), func(i *inventory.Instance) {
+			i.Lane = lane
+			if state == "running" {
+				i.Apps = []inventory.AppLink{{Label: "App", Source: "entry", Running: true, URL: "http://" + app + ".localhost:8088/"}}
+			}
+			if f != nil {
+				f(i)
+			}
+		}))
+	}
+	add("acme-web", "main", "running", 0, nil)
+	add("acme-web", "feature/checkout-with-a-very-long-branch-name", "partial", 1, func(i *inventory.Instance) {
+		i.Services = []inventory.Service{{Name: "db", State: "exited"}, {Name: "web", State: "running"}}
+	})
+	add("acme-web", "fix/login", "running", 2, func(i *inventory.Instance) { i.SeedCommand = "npm run seed" })
+	add("acme-web", "fix/upload", "partial", 3, func(i *inventory.Instance) {
+		i.LastRun = &inventory.LastRun{ID: 7, Command: "up", Outcome: "running", Step: "migrate", StepN: 3, StepTotal: 5}
+	})
+	add("acme-web", "spike/search", "stopped", 4, func(i *inventory.Instance) {
+		i.Sleeping, i.IdleMinutes, i.WakeURL = true, 30, "http://acme-web-spike-search.localhost:8088/"
+	})
+	add("acme-api", "main", "running", 0, nil)
+	for i := range 4 {
+		add("acme-api", fmt.Sprintf("chore/upgrade-%d", i+1), "stopped", i+1, nil)
+	}
+	add("notes", "main", "stopped", 0, nil)
+	d := dataOf(pageOf(inventory.Inventory{Instances: list, Docker: inventory.DockerStatus{Reachable: true}, Proxy: inventory.ProxyStatus{Running: true, Port: 8088}}, nil))
+	got, err := json.MarshalIndent(d, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, err := os.ReadFile("testdata/environments.fixture.json"); err != nil || string(want) != string(got)+"\n" {
+		t.Errorf("testdata/environments.fixture.json (%v) should be:\n%s", err, got)
+	}
+
+	// no trunk and nothing that runs: the one line of the fold is all there is
+	if r := dataOf(pageOf(inventory.Inventory{Instances: list[6:10]}, nil)).Repos[0]; r.Branches == nil || len(r.Branches) != 0 || len(r.Folded) != 4 {
+		t.Errorf("only folded branches: %+v", r)
+	}
+	if d := dataOf(pageOf(inventory.Inventory{Docker: inventory.DockerStatus{Deferred: true}}, nil)); d.Docker != "idle" || d.ProxyPort != 0 || d.Repos == nil {
+		t.Errorf("nothing runs: %+v", d)
+	}
+	if d := dataOf(pageOf(inventory.Inventory{}, nil)); d.Docker != "silent" {
+		t.Errorf("Docker does not answer: %+v", d)
 	}
 }
 

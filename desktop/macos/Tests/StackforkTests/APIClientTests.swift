@@ -9,22 +9,20 @@ extension FakeNetworkTests {
         return APIClient(endpoint: endpoint, session: FakeURLProtocol.session())
     }
 
-    @Test func instancesIsAGetWithTheDecodedInventory() async throws {
-        FakeURLProtocol.reset { _ in (200, Data(instancesJSON.utf8)) }
-        let response = try await client().fetchInstances()
-        #expect(response.docker.reachable)
-        #expect(response.instances.count == 5)
+    @Test func environmentsIsAGetWithTheDecodedTree() async throws {
+        FakeURLProtocol.reset { _ in (200, Data(Example.json.utf8)) }
+        let response = try await client().fetchEnvironments()
+        #expect(response.running == 3 && response.total == 11 && response.proxyPort == 8088)
+        #expect(response.repos.map(\.name) == ["acme-web", "acme-api", "notes"])
         let request = try #require(FakeURLProtocol.recorded.first)
         #expect(request.method == "GET")
-        #expect(request.path == "/api/instances")
+        #expect(request.path == "/api/environments")
         #expect(FakeURLProtocol.recorded.count == 1)
     }
 
-    @Test func instancesToleratesNullList() async throws {
-        FakeURLProtocol.reset { _ in (200, Data(#"{"docker":{"reachable":false,"error":"x"},"instances":null}"#.utf8)) }
-        let response = try await client().fetchInstances()
-        #expect(!response.docker.reachable)
-        #expect(response.instances.isEmpty)
+    @Test func anErrorIsNoAnswer() async {
+        FakeURLProtocol.reset { _ in (500, Data("docker: boom\n".utf8)) }
+        await #expect(throws: URLError.self) { try await client().fetchEnvironments() }
     }
 
     @Test func startIsAPostWithTheThreeHeaders() async throws {
@@ -75,7 +73,7 @@ extension FakeNetworkTests {
                 found.insert(String(text[Range(match.range, in: text)!]))
             }
         }
-        #expect(found == ["/api/instances", "/api/actions"])
+        #expect(found == ["/api/environments", "/api/actions"])
     }
 
     @Test func noSourceStoresTheTokenOutsideMemory() throws {

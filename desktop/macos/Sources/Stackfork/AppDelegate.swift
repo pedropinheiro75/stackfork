@@ -7,11 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenu: StatusMenu?
     private var poller: MenuPoller?
     private var supervisor: Supervisor?
-    private var api: APIClient?
-    private var inventory: InstancesResponse?
-    private var pending: [String: InstanceAction] = [:]
-    private var usedDefaultPath = false
-    private var startupError: String?
+    private lazy var menu = MenuStore { [unowned self] in statusMenu?.model = MenuModel($0) }
     private let presenter: any AlertPresenting = PanelAlertPresenter()
     private var quit: QuitCoordinator?
     private var logWindow: NSWindow?
@@ -30,21 +26,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMainMenu()
         shortcut = DashboardShortcut(registrar: GlobalHotKey(), show: { [unowned self] in window.show() },
                                      log: { earlyLog.append($0) })
-        poller = MenuPoller(scheduler: scheduler) { [weak self] in self?.refreshInventory() }
-        statusMenu = StatusMenu(handlers: .init(
-            model: { [unowned self] in currentModel() },
-            loginState: { LoginItem.state() },
-            opened: { [unowned self] in poller?.menuOpened() },
-            closed: { [unowned self] in poller?.menuClosed() },
-            shortcut: { [unowned self] in shortcut?.active == true ? GlobalHotKey.label : nil },
-            openDashboard: { [unowned self] in window.show() },
-            run: { [unowned self] action, project in run(action, project: project) },
-            visit: { NSWorkspace.shared.open($0) },
-            toggleLogin: { [unowned self] in toggleLogin() },
-            approveLogin: { LoginItem.openSettings() },
-            restart: { [unowned self] in supervisor?.start() },
-            showLog: { [unowned self] in showLog() },
-            quit: { NSApp.terminate(nil) }))
+        if let resources = Bundle.main.resourceURL { Typeface.register(in: resources.appendingPathComponent("Fonts")) }
+        if shortcut?.active == true { menu.state.shortcut = GlobalHotKey.label }
+        poller = MenuPoller(scheduler: scheduler) { [weak self] in Task { await self?.menu.refresh() } }
+        statusMenu = StatusMenu(model: MenuModel(menu.state), handlers: .init(
+            opened: { [unowned self] in
+                menu.isOpen = true
+                poller?.menuOpened()
+            },
+            closed: { [unowned self] in
+                menu.isOpen = false
+                poller?.menuClosed()
+            },
+            perform: { [unowned self] in perform($0) },
+            loginState: { LoginItem.state() }))
 
         // The login shell read can take up to 5 s: off the main thread.
         Task { [weak self] in
@@ -63,15 +58,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Always the helper inside this bundle, never a stackfork found on PATH (D3).
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/stackfork")
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-            startupError = "the stackfork helper is missing from the app bundle"
-            statusMenu?.rebuildIfOpen()
+            menu.state.incomplete = true
             return
         }
-        usedDefaultPath = environment.usedDefaultPath
+        menu.state.usedDefaultPath = environment.usedDefaultPath
         let launcher = ProcessLauncher(executable: helper, arguments: ["dashboard", "--supervised"],
                                        environment: environment.environment)
         let supervisor = Supervisor(launcher: launcher, scheduler: scheduler)
-        supervisor.onChange = { [weak self] in self?.statusMenu?.rebuildIfOpen() }
+        supervisor.onChange = { [weak self, unowned supervisor] in self?.menu.state.dashboard = supervisor.state }
         supervisor.onReady = { [weak self] ready in self?.dashboardReady(ready) }
         earlyLog.forEach { supervisor.note($0) }
         earlyLog = []
@@ -81,47 +75,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func dashboardReady(_ ready: ReadyLine) {
         guard let endpoint = DashboardEndpoint(ready), let url = URL(string: ready.url) else { return }
-        api = APIClient(endpoint: endpoint) // the token lives here, in memory only
-        inventory = nil
-        pending = [:]
+        menu.connect(APIClient(endpoint: endpoint)) // the token lives here, in memory only
         window.load(url)
         if showOnReady {
             showOnReady = false
             window.show()
         }
-        if statusMenu?.isOpen == true { refreshInventory() }
+        Task { await menu.refresh() }
     }
 
-    private func currentModel() -> MenuModel {
-        let state = supervisor?.state ?? (startupError.map { .stopped(reason: $0) } ?? .idle)
-        return MenuModel.make(state: state, now: scheduler.now(), usedDefaultPath: usedDefaultPath,
-                              inventory: inventory, pending: pending)
-    }
+    // MARK: The menu
 
-    // MARK: Inventory and actions
-
-    /// Only called while the menu is open (and once when a response is due).
-    private func refreshInventory() {
-        guard let api else { return }
-        Task { [weak self] in
-            let response = try? await api.fetchInstances()
-            guard let self, self.api === api else { return }
-            if let response { self.inventory = response }
-            self.statusMenu?.rebuildIfOpen()
+    private func perform(_ command: MenuCommand) {
+        switch command {
+        case .openDashboard: window.show()
+        case .startBranch: show(at: "repos")
+        case .show(let project): show(at: "environment/\(project)")
+        case .run(let action, let project): Task { if let outcome = await menu.run(action, project: project) { report(outcome) } }
+        case .visit(let url): NSWorkspace.shared.open(url)
+        case .fold(let repo): menu.state.unfolded.formSymmetricDifference([repo])
+        case .restartDashboard: supervisor?.start()
+        case .showLog: showLog()
+        case .openDocker(let app): NSWorkspace.shared.openApplication(at: app, configuration: .init())
+        case .toggleLogin: toggleLogin()
+        case .approveLogin: LoginItem.openSettings()
+        case .quit: NSApp.terminate(nil)
+        case .settings, .more, .close: break // the menu does these by itself
         }
     }
 
-    private func run(_ action: InstanceAction, project: String) {
-        guard let api, pending[project] == nil else { return }
-        pending[project] = action
-        statusMenu?.rebuildIfOpen()
-        Task { [weak self] in
-            let outcome = await api.perform(action, project: project)
-            guard let self else { return }
-            self.pending[project] = nil
-            self.report(outcome)
-            if self.statusMenu?.isOpen == true { self.refreshInventory() }
-        }
+    private func show(at place: String) {
+        window.go(to: place)
+        window.show()
     }
 
     private func report(_ outcome: ActionOutcome) {
@@ -129,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .done, .tokenChanged:
             break // a changed token means a new ready line is coming
         case .alreadyRunning:
-            alert("An action is already running for this instance.", offerDashboard: false)
+            alert("An action is already running for this branch.", offerDashboard: false)
         case .refused(let message):
             alert("The dashboard refused the request: \(message)", offerDashboard: true)
         case .failed(let message), .transport(let message):
@@ -146,7 +131,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func toggleLogin() {
         do { try LoginItem.toggle() } catch { alert("Open at Login failed: \(error.localizedDescription)", offerDashboard: false) }
-        statusMenu?.rebuildIfOpen()
     }
 
     // MARK: Log window

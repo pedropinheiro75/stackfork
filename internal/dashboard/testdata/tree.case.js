@@ -125,7 +125,7 @@ module.exports = function (ex, t) {
   }).then(() => {
     assert.equal(said.pop(), "proxy stopped; restarted 2 local apps", "an answer with more to tell goes as it is");
     return polls(ex, t);
-  });
+  }).then(() => links(ex, t));
 };
 
 // The polls: an answer that is late, a dashboard that is gone, and one that was
@@ -196,4 +196,69 @@ function polls(ex, t) {
     held[0].ok(inv("1.1"));
     return next();
   }).then(() => assert.equal(reloads, 1, "a person in a dialog is not interrupted"));
+}
+
+// A link to one branch, #environment/PROJECT, which the menu of the Mac opens.
+function links(ex, t) {
+  const { doc, assert, ctx } = t;
+  const page = {}, focused = [], said = [];
+  doc.getElementById = (id) => page[id] || (page[id] = { dataset: {}, classList: { toggle() {} }, contains: () => false, querySelector: () => null, querySelectorAll: () => [], appendChild() {}, insertBefore() {}, children: [] });
+  doc.querySelector = () => null;
+  doc.createElement = () => ({ content: { children: [] }, children: [], set innerHTML(_h) {}, querySelector: () => ({ addEventListener() {}, set textContent(v) { said.push(v); } }) });
+  let there = [];
+  const twig = (project) => ({ dataset: { project }, hidden: false, closest: () => null, querySelectorAll: () => [], scrollIntoView() {}, querySelector: () => ({ focus() { focused.push(project); } }) });
+  doc.querySelectorAll = (sel) => (sel === "#tree-list .twig" ? there : []);
+  ctx.history = { replaceState(_s, _t, hash) { ctx.location.hash = hash; }, pushState(_s, _t, hash) { ctx.location.hash = hash; } };
+  let held = [];
+  ctx.fetch = (url) => new Promise((ok) => held.push({ url, ok: (v) => ok({ ok: true, status: 200, json: () => Promise.resolve(v), text: () => Promise.resolve(v) }) }));
+  const next = () => new Promise((r) => setImmediate(() => setImmediate(r)));
+  const inv = { docker: { reachable: true }, proxy: {}, instances: [] };
+  const answer = () => { held[0].ok(inv); return next().then(() => { held[1].ok(""); return next(); }); };
+  const visit = (hash) => { held = []; ctx.location.hash = hash; ex.followHash(); };
+
+  there = [twig("sf-main"), twig("sf-login")];
+  visit("#environment/sf-login");
+  assert.deepEqual(focused, ["sf-login"]);
+  assert.equal(ctx.location.hash, "#environment/sf-login", "Back and Forward find it again");
+  assert.equal(held.length, 0);
+  visit("#environment/%E0%A4%A"); // no name: only the list
+  assert.deepEqual(focused, ["sf-login"]);
+
+  there = [];
+  visit("#environment/sf-new");
+  assert.equal(held[0].url, "/api/instances", "the list does not have it: the page asks at once");
+  there = [twig("sf-new")];
+  return answer().then(() => {
+    assert.deepEqual(focused, ["sf-login", "sf-new"]);
+    // a poll was on its way before the link: its answer does not have the branch
+    there = [];
+    held = [];
+    ex.poll();
+    held[0].ok(inv);
+    return next();
+  }).then(() => {
+    const older = held;
+    visit("#environment/sf-late");
+    older[1].ok("");
+    return next().then(() => {
+      assert.deepEqual(said, [], "it says nothing about the link");
+      there = [twig("sf-late")];
+      return answer();
+    });
+  }).then(() => {
+    assert.equal(focused.pop(), "sf-late");
+    there = [];
+    visit("#environment/sf-gone");
+    said.length = 0;
+    return answer();
+  }).then(() => {
+    assert.deepEqual(said, ["This branch is not in the list any more."]);
+    assert.equal(held.length, 2, "one more try, then it says so");
+    visit("#environment/sf-gone");
+    ctx.location.hash = "#settings";
+    ex.followHash();
+    held = held.slice(0, 1);
+    there = [twig("sf-gone")];
+    return answer();
+  }).then(() => assert.deepEqual(focused, ["sf-login", "sf-new"], "a person who went elsewhere stays there"));
 }

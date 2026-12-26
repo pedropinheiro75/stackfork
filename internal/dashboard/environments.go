@@ -3,6 +3,7 @@ package dashboard
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -135,7 +136,9 @@ func buildTrees(instances []inventory.Instance, liveOf map[string]chipView) []re
 	var order []*repoTree
 	running := map[*repoTree]bool{}
 	for _, in := range instances {
-		root := mainOf(in)
+		// a record that cannot be read has only its project name
+		in.Branch = cmp.Or(in.Branch, in.Project)
+		root := cmp.Or(mainOf(in), in.Project)
 		r := byRoot[root]
 		if r == nil {
 			r = &repoTree{App: appName(in), Root: root}
@@ -544,6 +547,71 @@ func (s *Server) handleEnvironmentsFragment(w http.ResponseWriter, _ *http.Reque
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(buf.Bytes())
+}
+
+// treeData is the list as data, for a client that draws it by itself: the menu
+// of the Mac. The order, the words, the fold and the colours are the page's.
+type treeData struct {
+	Running   int        `json:"running"`
+	Total     int        `json:"total"`
+	Docker    string     `json:"docker"`               // running, idle or silent
+	ProxyPort int        `json:"proxy_port,omitempty"` // 0 while the proxy is stopped
+	Repos     []treeRepo `json:"repos"`
+}
+
+type treeRepo struct {
+	Name     string       `json:"name"`
+	Path     string       `json:"path"`
+	Summary  string       `json:"summary"`
+	Branches []treeBranch `json:"branches"`
+	Folded   []treeBranch `json:"folded,omitempty"` // stopped branches that share one line
+}
+
+type treeBranch struct {
+	Project string         `json:"project"`
+	Branch  string         `json:"branch"`
+	Lane    int            `json:"lane,omitempty"` // 0 is the trunk
+	Node    string         `json:"node"`           // on, sleep or off
+	View    inventory.View `json:"view"`
+	Buttons []string       `json:"buttons,omitempty"` // the actions of the view that the row shows, in its order
+}
+
+func dataOf(p pageView) treeData {
+	d := treeData{Running: p.Running, Total: p.Total, Docker: "running", Repos: []treeRepo{}}
+	switch {
+	case p.Docker.Deferred:
+		d.Docker = "idle"
+	case p.Docker.Silent():
+		d.Docker = "silent"
+	}
+	if p.Proxy.Running {
+		d.ProxyPort = p.Proxy.Port
+	}
+	branches := func(rows []branchRow) []treeBranch {
+		out := []treeBranch{}
+		for _, b := range rows {
+			t := treeBranch{Project: b.Project, Branch: b.Branch, Lane: b.Lane, Node: b.Node(), View: b.View}
+			for _, button := range b.Buttons() {
+				t.Buttons = append(t.Buttons, button.ID)
+			}
+			out = append(out, t)
+		}
+		return out
+	}
+	for _, r := range p.Repos {
+		d.Repos = append(d.Repos, treeRepo{r.App, r.Root, r.Summary, branches(r.Rows), branches(r.Folded)})
+	}
+	return d
+}
+
+func (s *Server) handleEnvironments(w http.ResponseWriter, _ *http.Request) {
+	inv, err := s.cardInventory()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(dataOf(pageOf(inv, nil))) // no client is left to answer when this fails
 }
 
 // handleIndex is the page. It waits IndexWait for the first inventory.
