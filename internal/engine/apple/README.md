@@ -37,7 +37,9 @@ directory behind. This delivery method is suitable for disposable tests only.
 
 The build status program has its own executable and image digests.
 The loader checks both and discards the staged files. A separate supervisor
-boots this program only in the VM test. The CLI has no build status command.
+boots this program only in the VM test. The CLI can
+[prepare and check a checkout](#prepare-a-build-status-checkout) for it,
+but no CLI command starts it.
 
 On Apple silicon with Go 1.26.10, run these checks from the repository
 root. They need no kernel, disk image or Docker daemon.
@@ -103,6 +105,37 @@ kernel and modules. Expect `verified status boot inputs`. Both checks
 read the files as they are at that moment. Neither starts a VM or
 prepares a checkout. Use a separate build without `--status` for the
 API commands below.
+
+### Prepare a build status checkout
+
+Use the normal Stackfork CLI on Apple silicon. You need no Docker
+client or VM files, and the commands do not call Git.
+
+1. Create a disposable Git checkout on `main`. Copy the pinned
+   [status Compose file](../composeplan/testdata/status/compose.yaml)
+   to its root as `compose.yaml`.
+2. Set `root` to the absolute physical path of the checkout, without
+   symlinks. Run the following in Bash.
+
+   ```sh
+   state=$(stackfork doctor --guest-status-prepare "$root") || exit 1
+   printf 'Trial state in %s\n' "$state"
+   stackfork doctor --guest-status-check "$root" "$state"
+   ```
+
+3. Expect `Prepared guest status at 127.0.0.1:PORT. Startup was not checked.`
+   with the port saved for this checkout.
+4. Remove only that state directory when you finish.
+
+Each prepare creates a new directory under `/private/tmp` and leaves
+earlier ones alone. It picks a free loopback port in 20000–25999 but
+does not reserve it. The check reads the branch, source file, manifest
+and snapshot. It writes nothing and does not test the port.
+
+Both commands accept only the pinned source, image, target port 18081,
+resource limits and the `status.localhost` name. They refuse the API
+sample. The API commands refuse the status sample and its state.
+These commands do not start the build status program.
 
 ## Live Docker handoff
 
@@ -1237,8 +1270,9 @@ tests it runs another copy of the pinned application.
 
 Run the tagged `TestComposeApplication` without a VM to check admission.
 A change to the API image requires updating the synthetic Compose
-reference, saved rendering and checkout source pin together. There is no general Compose
-launcher or user image support.
+reference, saved rendering and checkout source pin together. The same
+applies to the build status image and its files in `testdata/status`.
+There is no general Compose launcher or user image support.
 
 ## Verified API application
 

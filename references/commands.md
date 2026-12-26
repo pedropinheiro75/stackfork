@@ -629,6 +629,8 @@ Run `stackfork doctor --guest-checkpoint ACTION ROOT STATE_DIR BUNDLE SHA256 BOO
 
 For a [recoverable sample](../internal/engine/apple/README.md#recover-after-losing-the-sleeping-owner), use `--guest-recoverable` instead of `--guest-idle` from the start. Keep the receipt private. If the helper dies while waiting for the final wake, run `stackfork doctor --guest-recover ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS` with the same trusted build. Send the receipt code and a newline on standard input, then close it. A manual stop cancels recovery. Losing the CLI alone does not prove that the helper has exited.
 
+A separate [build status sample](../internal/engine/apple/README.md#prepare-a-build-status-checkout) has its own two commands. `stackfork doctor --guest-status-prepare ROOT` prints a new private state directory. `stackfork doctor --guest-status-check ROOT STATE_DIR` checks it and prints the saved loopback address. Both follow the path and flag rules of the API commands above. The commands for one sample refuse the other. No CLI command starts the build status sample.
+
 ### version
 Print the version.
 ```sh

@@ -1,0 +1,28 @@
+{
+  "name": "sample",
+  "networks": {
+    "default": {
+      "name": "sample_default"
+    }
+  },
+  "services": {
+    "status": {
+      "cpus": 0.5,
+      "image": "local.invalid/status@sha256:e23ec8c8e18386daf07e93ab818134950c8473993d86ed5aefede56ed1a7d001",
+      "mem_limit": "64m",
+      "networks": {
+        "default": null
+      },
+      "pids_limit": 32,
+      "ports": [
+        {
+          "host_ip": "127.0.0.1",
+          "mode": "ingress",
+          "protocol": "tcp",
+          "target": 18081
+        }
+      ],
+      "read_only": true
+    }
+  }
+}
