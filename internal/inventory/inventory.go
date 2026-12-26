@@ -273,14 +273,17 @@ type Instance struct {
 	SeedOnce    string `json:"-"`
 	SeedService string `json:"-"`
 	// WantRunning is the manifest's marker that the person last started it.
-	WantRunning bool   `json:"-"`
-	IdleMinutes int    `json:"idle_minutes,omitempty"`
-	Pinned      bool   `json:"pinned,omitempty"`
-	IdlePending bool   `json:"idle_pending,omitempty"`
-	Sleeping    bool   `json:"sleeping,omitempty"`
-	Protected   bool   `json:"protected,omitempty"`
-	Memory      string `json:"memory,omitempty"`
-	WakeURL     string `json:"wake_url,omitempty"`
+	WantRunning bool `json:"-"`
+	// Stray are the local apps of a branch whose folder or Git branch is gone. It has no
+	// Services, and an app can still run.
+	Stray       []Service `json:"-"`
+	IdleMinutes int       `json:"idle_minutes,omitempty"`
+	Pinned      bool      `json:"pinned,omitempty"`
+	IdlePending bool      `json:"idle_pending,omitempty"`
+	Sleeping    bool      `json:"sleeping,omitempty"`
+	Protected   bool      `json:"protected,omitempty"`
+	Memory      string    `json:"memory,omitempty"`
+	WakeURL     string    `json:"wake_url,omitempty"`
 
 	// PendingTarget is what a pending sleep or wake leads to ("exited",
 	// "running" or "" when the record does not say) and PendingUntil when it
@@ -490,10 +493,10 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, docker
 
 	switch {
 	case !checkoutExists(info.Root):
-		inst.State = StateMissingCheckout
+		inst.State, inst.Stray = StateMissingCheckout, hostServices(info, hostname, filepath.Dir(manifestPath), snap)
 		inst.Warnings = append(inst.Warnings, fmt.Sprintf("checkout removed at %s; run `stackfork gc`", info.Root))
 	case !branchExists(info.Root, info.Branch):
-		inst.State = StateMissingBranch
+		inst.State, inst.Stray = StateMissingBranch, hostServices(info, hostname, filepath.Dir(manifestPath), snap)
 		inst.Warnings = append(inst.Warnings, fmt.Sprintf("branch %s no longer exists in %s; run `stackfork gc`", info.Branch, info.Root))
 	default:
 		services, apps, appWarnings := servicesForInstance(manifestPath, statusRows, hostname, info, proxyStatus)

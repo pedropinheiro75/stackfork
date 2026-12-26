@@ -41,6 +41,7 @@ type pageView struct {
 	Problems int
 	Repos    []repoTree
 	Resume   bool // start what was running when Docker comes back
+	Procs    procPage
 }
 
 // filterPill is one state that the list can be narrowed to.
@@ -97,6 +98,7 @@ func pageOf(inv inventory.Inventory, liveOf map[string]chipView) pageView {
 		}
 	}
 	p.Running = count[inventory.StateRunning]
+	p.Procs = processesOf(p.Repos, time.Now())
 	for _, f := range filters {
 		if f.N = count[f.Key]; f.N > 0 {
 			p.Pills = append(p.Pills, f)
@@ -423,6 +425,8 @@ type serviceRow struct {
 	Use     bool   // the page of a branch has a place for the CPU and the memory
 	Address string // of the branch
 	Can     bool   // it can start and stop now: a container needs Docker, a local app does not
+	Word    bool   // its Start has the word: the row waits for it
+	Gone    bool   // the folder or the branch is gone: the app can stop, and never start again
 }
 
 // Ports are the endpoints of the service. The one that the proxy adds shows while

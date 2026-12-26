@@ -15,6 +15,8 @@ import (
 // HostInfo is what the dashboard and the API show of a host app beyond the
 // service row: the process, its resource use and how it ended.
 type HostInfo struct {
+	// ID names one run of the app: its supervisor. The next start has another one.
+	ID        string `json:"-"`
 	PID       int    `json:"pid,omitempty"`
 	StartedAt string `json:"started_at,omitempty"`
 	ExitedAt  string `json:"exited_at,omitempty"`
@@ -31,6 +33,12 @@ type HostInfo struct {
 	Listened         bool `json:"-"`
 	StoppedByPerson  bool `json:"-"`
 	StoppedByCascade bool `json:"-"`
+}
+
+// Finished is a command that ended by itself: its record says how, and it never opened
+// its port. A server that ended has not finished.
+func (h HostInfo) Finished() bool {
+	return h.ExitCode != nil && !h.Listened && !h.StoppedByPerson && !h.StoppedByCascade
 }
 
 // procRow is one line of `ps -A -o pid=,ppid=,rss=,pcpu=`.
@@ -124,7 +132,7 @@ const hostGrace = 30 * time.Second
 
 func hostInspect(instanceDir, name string, proc state.HostProc, snap *psSnapshot, now time.Time) (st string, info *HostInfo, meta string) {
 	rec, _ := state.ReadHostRecord(instanceDir, name)
-	info = &HostInfo{StartedAt: proc.StartedAt, Port: proc.Port}
+	info = &HostInfo{ID: fmt.Sprintf("%d %s", proc.PID, proc.StartedAt), StartedAt: proc.StartedAt, Port: proc.Port}
 	if rec != nil && rec.SupervisorPID == proc.PID {
 		info.Listened, info.StoppedByPerson, info.StoppedByCascade = rec.Listened, rec.StoppedByPerson, rec.StoppedByCascade
 	}
@@ -132,7 +140,7 @@ func hostInspect(instanceDir, name string, proc state.HostProc, snap *psSnapshot
 	info.Listening = alive && ports.Listening(proc.Port)
 	if alive {
 		info.PID = proc.PID
-		if rec != nil && rec.StartedAt != "" {
+		if rec != nil && rec.StartedAt != "" && rec.SupervisorPID == proc.PID {
 			info.StartedAt = rec.StartedAt
 		}
 		if rec != nil && rec.PID != 0 && rec.SupervisorPID == proc.PID {
@@ -160,7 +168,7 @@ func hostInspect(instanceDir, name string, proc state.HostProc, snap *psSnapshot
 	}
 	if info.ExitCode != nil {
 		meta = fmt.Sprintf("exited %d", *info.ExitCode) + at
-		if *info.ExitCode == 0 && rec != nil && !rec.Listened && !rec.StoppedByPerson && !rec.StoppedByCascade {
+		if *info.ExitCode == 0 && info.Finished() {
 			return "finished", info, fmt.Sprintf("exit 0%s", at)
 		}
 	}
@@ -189,6 +197,12 @@ func uptime(d time.Duration) string {
 		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
 	}
 	return fmt.Sprintf("%dd", int(d.Hours())/24)
+}
+
+// InspectHost is the local app name of an instance, whose entry in the manifest is proc.
+func InspectHost(instanceDir, name string, proc state.HostProc) HostInfo {
+	_, info, _ := hostInspect(instanceDir, name, proc, nil, time.Now())
+	return *info
 }
 
 // HostApps lists the host apps recorded in m (instanceDir is its directory),

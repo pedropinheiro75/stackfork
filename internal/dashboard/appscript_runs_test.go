@@ -90,6 +90,11 @@ func TestAskScript(t *testing.T) {
 	runScript(t, "ask.js", "ask.case.js")
 }
 
+// Processes: what a person chose stays while the server writes the rows again.
+func TestProcessesScript(t *testing.T) {
+	runScript(t, "processes.js", "processes.case.js")
+}
+
 // The variables of a branch: drafts against what the server sends, what Save sends, and
 // a person who types while answers come (add-env-overrides D7).
 func TestVariablesScript(t *testing.T) {

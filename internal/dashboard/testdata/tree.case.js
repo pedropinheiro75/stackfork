@@ -60,7 +60,7 @@ module.exports = function (ex, t) {
   const fill = (id) => ({ writes: 0, contains: (e) => controls.indexOf(e) >= 0, querySelector: () => null, set innerHTML(h) { this.writes++; this.html = h; controls = h.split(" ").map(control); } });
   const part = fill("tree-pills"), engine = fill("engine-body"), content = { scrollTop: 120 }, pill = control("filter/running"), popover = control("the popover");
   doc.getElementById = (id) => ({ "tree-pills": part, "engine-body": engine, "engine-pop": popover, content })[id] || null;
-  doc.querySelector = (sel) => (sel.indexOf(".pill") === 0 ? pill : null);
+  doc.querySelector = (sel) => (sel === '#tree-pills .pill[aria-pressed="true"]' ? pill : null);
   doc.querySelectorAll = (sel) => (/^#(tree-pills .*|engine-body )\[data-key\]$/.test(sel) ? controls : []);
   assert.equal(ex.writePart("tree-pills", "p/down p/menu"), true);
   assert.equal(ex.writePart("tree-pills", "p/down p/menu"), false);
@@ -83,6 +83,39 @@ module.exports = function (ex, t) {
   assert.equal(focused.pop(), "the popover", "Try again is gone: the focus stays in the popover");
   assert.equal(ex.writePart("no-such-part", "x"), false);
 
+  // Processes: its script filters and sorts the new rows before the focus looks for a place,
+  // and its own filter takes it when a row went to a closed group
+  const procs = fill("proc-list"), all = control("procs/filter/all");
+  ctx.window.sfProcesses = { written() { focused.push("written"); } };
+  doc.getElementById = (id) => ({ "proc-list": procs, content })[id] || null;
+  doc.querySelector = (sel) => (sel === '#proc-pills .pill[aria-pressed="true"]' ? all : null);
+  doc.querySelectorAll = (sel) => (/^#proc-list \[data-key\]$/.test(sel) ? controls : []);
+  focused.length = 0;
+  controls = [doc.activeElement = control("p/service/host:web/stop")];
+  ex.writePart("proc-list", "p/service/host:web/start- q/service/host:web/stop");
+  assert.deepEqual(focused, ["written", "procs/filter/all"]);
+  // its last row went, and the filters with it: the name of the view has the focus
+  const title = control("the name of the view");
+  doc.getElementById = (id) => ({ "proc-list": procs, content, "view-title": title })[id] || null;
+  doc.querySelector = () => null;
+  controls = [doc.activeElement = control("procs/clear")];
+  ex.writePart("proc-list", "procs/repos");
+  assert.equal(focused.pop(), "the name of the view");
+  // an open menu is open again, and not where nobody sees its row
+  const menu = { hidden: true, style: {}, classList: { contains: () => false, toggle() {} } };
+  const trigger = (text) => Object.assign(control(text), { attrs: {}, nextElementSibling: menu, getAttribute: () => null, setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) });
+  doc.activeElement = null;
+  procs.querySelector = () => ({ dataset: { key: "p/menu" } });
+  const opened = (text) => {
+    const now = trigger(text);
+    doc.querySelectorAll = (sel) => (/^#proc-list \[data-key\]$/.test(sel) ? [now] : []);
+    menu.hidden = true;
+    ex.writePart("proc-list", "again " + text);
+    return [now.attrs["aria-expanded"], menu.hidden];
+  };
+  assert.deepEqual([opened("p/menu"), opened("p/menu-")], [["true", false], [undefined, true]]);
+  procs.querySelector = () => null;
+
   // --- a part of the page of a branch: what the server does not know is back before
   // the focus, a run that a person dismissed stays away, and the name of the
   // branch takes the focus when nothing else can
@@ -103,6 +136,12 @@ module.exports = function (ex, t) {
   assert.equal(focused.pop(), "the name");
   ctx.localStorage = undefined;
 
+  // --- the three pages that show services hear a click
+  const hears = [];
+  doc.getElementById = (id) => ({ addEventListener: () => hears.push(id) });
+  ex.wireActions();
+  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes"]);
+
   // --- an action: one request, busy buttons that keep the focus, and the new state at once
   const asked = [], said = [];
   const buttons = [];
@@ -111,9 +150,9 @@ module.exports = function (ex, t) {
     buttons.push(b);
     return b;
   };
-  doc.getElementById = (id) => (id === "status-text" ? { set textContent(v) { said.push(v); } } : id === "status-when" ? {} : id === "activity-log" ? { firstChild: null, children: [], insertBefore() {} } : null);
+  doc.getElementById = (id) => (id === "proc-list" ? procs : id === "status-text" ? { set textContent(v) { said.push(v); } } : id === "status-when" ? {} : id === "activity-log" ? { firstChild: null, children: [], insertBefore() {} } : null);
   doc.createElement = () => ({ set innerHTML(_v) {}, querySelector: () => ({}) });
-  doc.querySelectorAll = (sel) => (/data-action/.test(sel) ? buttons : []);
+  doc.querySelectorAll = (sel) => (/#view-environments, .*#view-processes.*data-action/.test(sel) ? buttons : []);
   ex.state.inventory = { docker: {}, proxy: {}, instances: [{ project: "sf-1", app: "acme-web", branch: "fix/login", root: "/r" }] };
   let answer = { ok: true, message: "down complete" };
   ctx.fetch = (url, opts) => {
@@ -129,6 +168,9 @@ module.exports = function (ex, t) {
   assert.deepEqual(asked, ['/api/actions {"action":"down","project":"sf-1","service":""}'], "a second click does not ask again, here or in the menu");
   assert.deepEqual([stop, inMenu, other].map((b) => b.attrs["aria-busy"]), ["true", "true", undefined]);
   assert.equal(stop.disabled, false, "a disabled button would lose the focus");
+  const again = button({ action: "down", project: "sf-1", key: "sf-1/down" });
+  ex.writePart("proc-list", "written again");
+  assert.equal(again.attrs["aria-busy"], "true", "a poll in the middle of it brings a button that is busy too");
   const after = () => new Promise((r) => setImmediate(() => setImmediate(r)));
   return after().then(() => {
     assert.deepEqual([stop, inMenu].map((b) => b.attrs["aria-busy"]), [undefined, undefined]);
@@ -157,7 +199,7 @@ module.exports = function (ex, t) {
 // replaced by another version.
 function polls(ex, t) {
   const { doc, assert, ctx } = t;
-  const page = { "stale-banner": { hidden: true }, "view-environments": { classList: { toggle(_c, on) { this.on = on; } } }, "view-environment": { classList: { toggle() {} } }, "docker-banner": {}, "proxy-banner": {}, version: { textContent: "1.0" } };
+  const page = { "stale-banner": { hidden: true }, "view-environments": { classList: { toggle(_c, on) { this.on = on; } } }, "view-environment": { classList: { toggle() {} } }, "view-processes": { classList: { toggle(_c, on) { this.on = on; } } }, "docker-banner": {}, "proxy-banner": {}, version: { textContent: "1.0" } };
   const status = page["status-engine"] = { contains: () => false, querySelector: () => null, set innerHTML(h) { this.html = h; } };
   doc.getElementById = (id) => page[id] || null;
   doc.querySelector = () => null;
@@ -202,7 +244,10 @@ function polls(ex, t) {
     }).then(() => {
       assert.equal(page["stale-banner"].hidden, true, "one miss is a restart");
       return miss();
-    }).then(() => assert.equal(page["stale-banner"].hidden, false, "two in a row: the page says that it is old"));
+    }).then(() => {
+      assert.equal(page["stale-banner"].hidden, false, "two in a row: the page says that it is old");
+      assert.deepEqual([page["view-environments"].classList.on, page["view-processes"].classList.on], [true, true], "and what it shows fades");
+    });
   }).then(() => {
     held.length = 0;
     const back = ex.poll();

@@ -334,7 +334,7 @@ func cmdHostManage(stdout, stderr io.Writer, sub string, args []string, root, br
 		return 0, fmt.Errorf("no host process %s", name)
 	}
 	if sub == "rm" {
-		if err := lifecycle.ForgetHostLocked(stderr, instanceDir, name, newBase, legacyBase); err != nil {
+		if err := lifecycle.ForgetHostLocked(stderr, instanceDir, name, newBase, legacyBase, nil); err != nil {
 			return 0, err
 		}
 		fmt.Fprintf(stdout, "removed %s\n", name)

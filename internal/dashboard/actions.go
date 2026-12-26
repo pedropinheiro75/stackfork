@@ -40,6 +40,9 @@ type actionRequest struct {
 	// Also: what the page said would stop together with a service, or restart
 	// with a stop of the proxy, nil when it did not look.
 	Also *[]string `json:"also,omitempty"`
+	// App is the local app that a removal is about (inventory.HostInfo.ID): one with its
+	// name can have come and gone since the page showed it.
+	App string `json:"app,omitempty"`
 
 	// trigger labels the run an "up" records; "" is the dashboard. "resume" also
 	// takes the plain up path (no re-prepare, no plan steps) even for a hybrid plan.
@@ -65,7 +68,7 @@ type actionResponse struct {
 // --volumes - lifecycle.Options{} always leaves Volumes false.
 var validActions = map[string]bool{
 	"up": true, "down": true, "restart": true,
-	"service-start": true, "service-stop": true, "host-remove": true,
+	"service-start": true, "service-stop": true, "host-remove": true, "host-clear": true,
 	"proxy-up": true, "proxy-down": true, "proxy-reload": true,
 	"free-space": true, "idle-on": true, "idle-off": true, "idle-pin": true, "idle-unpin": true,
 }
@@ -175,7 +178,7 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 			}
 		}
 		return actionResponse{OK: true, Message: "Sleep settings saved"}
-	case "up", "down", "restart", "service-start", "service-stop", "host-remove":
+	case "up", "down", "restart", "service-start", "service-stop", "host-remove", "host-clear":
 		instanceDir, root, branch, info, err := s.resolveInstance(req.Project)
 		if err != nil {
 			return actionResponse{Message: err.Error()}
@@ -184,7 +187,7 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		if isHost && req.Action != "up" && req.Action != "down" {
 			return s.hostAction(req, name, instanceDir, root)
 		}
-		if req.Action == "host-remove" {
+		if req.Action == "host-remove" || req.Action == "host-clear" {
 			return actionResponse{Message: req.Service + " is not a host app"}
 		}
 		var out bytes.Buffer
@@ -418,8 +421,14 @@ func (s *Server) hostAction(req actionRequest, name, instanceDir, root string) a
 		if err == nil && len(dependents) > 0 {
 			return actionResponse{OK: true, Message: fmt.Sprintf("stopped %s and its dependents: %s", name, strings.Join(dependents, ", "))}
 		}
-	case "host-remove":
-		err = lifecycle.ForgetHostLocked(&errBuf, instanceDir, name, s.NewStateBase, s.LegacyStateBase)
+	case "host-remove", "host-clear": // a clear is only for a command that finished
+		err = lifecycle.ForgetHostLocked(&errBuf, instanceDir, name, s.NewStateBase, s.LegacyStateBase, func(proc state.HostProc) error {
+			app := inventory.InspectHost(instanceDir, name, proc)
+			if req.App != "" && req.App != app.ID || req.Action == "host-clear" && (req.App == "" || !app.Finished()) {
+				return fmt.Errorf("%s is not the one that the list had. Nothing changed", name)
+			}
+			return nil
+		})
 	default:
 		err = lifecycle.HostRestart(&errBuf, root, instanceDir, name, s.NewStateBase, s.LegacyStateBase)
 	}

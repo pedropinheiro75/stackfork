@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -225,6 +226,59 @@ func TestHostRecordOfAnotherSupervisorIsUnknown(t *testing.T) {
 	for _, s := range collectOne(t, base).Services {
 		if s.Name == "host:api" && (s.Meta != "exited (details unknown)" || s.Host.ExitCode != nil) {
 			t.Errorf("api: meta=%q host=%+v", s.Meta, s.Host)
+		}
+	}
+}
+
+// What another supervisor wrote does not say either when this app started.
+func TestAnAppStartedWhenItsOwnSupervisorSays(t *testing.T) {
+	start, err := state.ProcStart(os.Getpid())
+	if err != nil {
+		t.Skip("no process start time on this platform")
+	}
+	base, dir := hostInstance(t, map[string]state.HostProc{"app": {PID: os.Getpid(), StartedAt: start, Cmdline: os.Args}})
+	for pid, want := range map[int]string{12345: start, os.Getpid(): "2020-06-01T10:00:00Z"} {
+		if err := state.WriteHostRecord(dir, state.HostRecord{Name: "app", SupervisorPID: pid, StartedAt: "2020-06-01T10:00:00Z"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range collectOne(t, base).Services {
+			if s.Host != nil && s.Host.StartedAt != want {
+				t.Errorf("supervisor %d: %s, want %s", pid, s.Host.StartedAt, want)
+			}
+		}
+	}
+}
+
+// A branch that is gone has no services, and an app of it can still run.
+func TestTheAppsOfABranchThatIsGone(t *testing.T) {
+	start, err := state.ProcStart(os.Getpid())
+	if err != nil {
+		t.Skip("no process start time on this platform")
+	}
+	base, dir := hostInstance(t, map[string]state.HostProc{"app": {PID: os.Getpid(), StartedAt: start, Cmdline: os.Args}})
+	if got := collectOne(t, base); len(got.Stray) != 0 || len(got.Services) != 2 {
+		t.Fatalf("it is there: %+v %+v", got.Stray, got.Services)
+	}
+	path := filepath.Join(dir, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := m.Root
+	for want, change := range map[string]func(){
+		StateMissingBranch:   func() { m.Root, m.Branch = root, "gone" },
+		StateMissingCheckout: func() { m.Root, m.Branch = filepath.Join(root, "gone"), "main" },
+	} {
+		change()
+		if err := state.WritePrivate(path, m); err != nil {
+			t.Fatal(err)
+		}
+		got := collectOne(t, base)
+		if got.State != want || len(got.Services) != 0 || len(got.Stray) != 1 || got.Stray[0].State != "running" || got.Stray[0].Host.PID != os.Getpid() {
+			t.Errorf("%s: %s %+v %+v", want, got.State, got.Services, got.Stray)
+		}
+		if b, err := json.Marshal(got); err != nil || strings.Contains(string(b), "host:app") {
+			t.Errorf("%s: nobody else hears of it: %s %v", want, b, err)
 		}
 	}
 }
