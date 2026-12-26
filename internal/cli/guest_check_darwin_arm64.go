@@ -21,10 +21,10 @@ func checkGuestAPI(stdout io.Writer, root, base string) (int, error) {
 	return 0, nil
 }
 
-func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs, mode string) (int, error) {
+func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string, opts guestTrial) (int, error) {
 	var trial apple.GuestTrial
 	var failure string
-	switch mode {
+	switch opts.mode {
 	case "--guest-probe":
 		trial, failure = apple.ProbeTrial, "guest API probe failed"
 	case "--guest-idle":
@@ -32,7 +32,17 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 	case "--guest-recoverable":
 		trial, failure = apple.RecoverableTrial, "guest API idle trial failed"
 	case "--guest-handoff":
-		trial, failure = apple.HandoffTrial, "guest API handoff failed"
+		failure = "guest API handoff failed"
+		switch {
+		case opts.readURL && opts.recoverable:
+			trial = apple.RecoverableReadURLTrial
+		case opts.readURL:
+			trial = apple.ReadURLTrial
+		case opts.recoverable:
+			trial = apple.RecoverableHandoffTrial
+		default:
+			trial = apple.HandoffTrial
+		}
 	case "--guest-recover":
 		trial, failure = apple.RecoveryTrial, "guest API recovery failed"
 	default:
