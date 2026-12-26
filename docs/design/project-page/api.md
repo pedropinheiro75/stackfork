@@ -58,7 +58,7 @@ when no knowledge):
    {"id": "secrets", "kind": "step", "step_kind": "secrets", "where": "stackfork|docker|host",
     "service": "", "title": "secrets", "subtitle": "preflight", "command": "resolve secrets",
     "command_expanded": "", "once": "", "plan_state": "at-start|verified|trusted|draft|untrusted|derived",
-    "skip_reason": "", "in_mode": true},
+    "source": "", "skip_reason": "", "in_mode": true},
    {"id": "mode", "kind": "decision", "label": "Mode?", "branches": ["container","hybrid"]},
    {"id": "new-volume", "kind": "decision", "label": "New data volume?", "branches": ["yes","no"]},
    {"id": "ready", "kind": "terminal", "entry_url": "…"}],
@@ -76,6 +76,7 @@ The id of a step can be any text, so an id that a step has already (`ready`, `mo
 Host apps that start together are listed in `parallel`. An unlabelled predecessor links to every member with the label "start together". A decision (Mode, New data volume) links to the group through its first member only, with the decision's own branch label (`yes`, `no`, a mode name); the rest of the group follows from `parallel`.
 
 Every step node has `in_mode` (false = shown dimmed on the inactive branch).
+A derived step has `source`: where stackfork found it, such as `adapter .stackfork/app.compose.yaml`.
 
 ## Resources
 

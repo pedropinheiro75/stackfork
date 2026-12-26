@@ -32,6 +32,7 @@ type GraphNode struct {
 	CommandExpanded string    `json:"command_expanded"` // placeholders filled in; empty until that lands
 	Once            string    `json:"once,omitempty"`
 	PlanState       string    `json:"plan_state,omitempty"` // at-start, verified, trusted, draft, untrusted, derived
+	Source          string    `json:"source,omitempty"`     // a derived step: where it comes from
 	SkipReason      string    `json:"skip_reason,omitempty"`
 	InMode          bool      `json:"in_mode"`
 	Label           string    `json:"label,omitempty"`    // decision question, or the entry target of ready
@@ -65,7 +66,8 @@ type GraphOpts struct {
 	// plan is derived (nobody recorded it).
 	K         *knowledge.Knowledge
 	Derived   bool
-	StateBase string // where the host-step trust lives
+	Sources   map[string]string // of the derived steps, by id
+	StateBase string            // where the host-step trust lives
 	// HasSecrets: the preflight has something to resolve; else it is shown skipped.
 	HasSecrets            bool
 	EntryTarget, EntryURL string
@@ -339,7 +341,7 @@ func (b *graphBuilder) addParallel(ids []string) {
 // stepNode is the card of one step: where it runs, how far it is trusted and
 // whether a Start would skip it because the setup is only a draft.
 func (b *graphBuilder) stepNode(s knowledge.Step) GraphNode {
-	n := GraphNode{ID: s.ID, Kind: "step", StepKind: s.Kind, Title: s.ID, Once: s.Once, Command: StepText(s), Service: s.Service}
+	n := GraphNode{ID: s.ID, Kind: "step", StepKind: s.Kind, Title: s.ID, Once: s.Once, Command: StepText(s), Service: s.Service, Source: b.o.Sources[s.ID]}
 	if s.On == knowledge.OnOneOff {
 		n.On, n.CommandRaw = s.On, s.Cmd
 	}
