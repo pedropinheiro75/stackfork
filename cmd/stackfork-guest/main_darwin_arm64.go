@@ -1,6 +1,6 @@
 //go:build enginevm
 
-// Command stackfork-guest checks or probes a disposable checkout for the Apple VM trial.
+// Command stackfork-guest checks or runs a disposable checkout for the Apple VM trial.
 package main
 
 import (
@@ -19,7 +19,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple"
 )
 
-// Only the explicit status build selects the read-only input checker.
+// Only the explicit status build selects the status commands. It has no
+// API commands, and the API build has none of these.
 var workload = "api"
 
 func main() {
@@ -36,6 +37,13 @@ func main() {
 	var command string
 	if len(os.Args) > 1 {
 		command = os.Args[1]
+	}
+	if workload == "status" && command == "create-status" {
+		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
+			fmt.Fprintln(os.Stderr, "usage: stackfork-guest create-status -boot-inputs DIR ROOT STATE_DIR")
+			os.Exit(2)
+		}
+		os.Exit(createStatus(check.Arg(0), check.Arg(1), kernel))
 	}
 	if workload != "api" {
 		if workload != "status" || command != "check-status-inputs" || check.Parse(os.Args[2:]) != nil || check.NArg() != 0 {
@@ -177,6 +185,37 @@ func main() {
 		fmt.Println("verified guest boot files")
 	}
 	fmt.Printf("prepared api on 127.0.0.1:%d\n", port)
+}
+
+// createStatus returns the exit code. Its messages never include the
+// record. They separate a refusal, which leaves the preparation unused,
+// from an attempt with an unknown outcome.
+func createStatus(root, base, kernel string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	exe, err := os.Executable()
+	var entry string
+	if err == nil {
+		entry, err = readEntry(ctx)
+	}
+	if err == nil {
+		err = apple.CreateStatus(ctx, root, base, filepath.Dir(exe), kernel, entry)
+	}
+	if errors.Is(err, apple.ErrStatusAttempt) {
+		fmt.Fprintln(os.Stderr, "guest status create failed, do not retry this preparation")
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "guest status create refused")
+		return 1
+	}
+	if _, err := fmt.Println("status record stored and read back"); err != nil {
+		fmt.Fprintln(os.Stderr, "status record stored, but the result was not printed")
+		return 1
+	}
+	return 0
 }
 
 // Read exactly one small record and EOF. A blocked stdin must not prevent
