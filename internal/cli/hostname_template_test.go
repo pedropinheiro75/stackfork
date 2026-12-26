@@ -2,13 +2,16 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/state"
+	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
 
 func TestConfigSetHostname(t *testing.T) {
@@ -56,7 +59,7 @@ func TestChooseHostname(t *testing.T) {
 		}
 		return got, errb.String()
 	}
-	_, hash, _ := identity.TemplateHostname("", root, "main")
+	_, hash, _ := identity.PlannedHostname("", "", root, "main")
 
 	if got, note := choose("", "", ""); got != "acme-web.localhost" || note != "" {
 		t.Fatalf("default: %s %q", got, note)
@@ -88,5 +91,55 @@ func TestChooseHostname(t *testing.T) {
 	writeHostnameFixture(t, base, "sf-other-aaaaaaaaaaaa", "elsewhere.localhost")
 	if got, _ := choose("", "", ""); got != "acme-web.localhost" {
 		t.Fatalf("own: %s", got)
+	}
+}
+
+// Two branches whose names give one address, prepared at the same time. Compose takes its
+// time between the choice and the manifest, so both would find the address free.
+func TestTwoPreparesAtOnceGetTwoAddresses(t *testing.T) {
+	real, err := exec.LookPath("docker")
+	if err != nil {
+		t.Skip("docker not available to delegate `compose config` to")
+	}
+	bin := t.TempDir()
+	testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = config ] && sleep 0.5; done\nexec \""+filepath.ToSlash(real)+"\" \"$@\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
+	main, base, legacy := filepath.Join(t.TempDir(), "ready"), t.TempDir(), t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-C", main}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(main, "compose.yaml"), []byte(fixtureCompose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("init", "-q", "-b", "main")
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+	names := make(chan string, 2)
+	for _, branch := range []string{"feat.one", "feat-one"} {
+		root := filepath.Join(main, ".worktrees", branch)
+		git("worktree", "add", "-q", "-b", branch, root)
+		go func() {
+			var out, errOut bytes.Buffer
+			code := Run([]string{"--root", root, "--state-dir", base, "--legacy-state-dir", legacy, "prepare", "--force", "-f", filepath.Join(root, "compose.yaml")}, &out, &errOut)
+			var prepared prepareOutput
+			if err := json.Unmarshal(out.Bytes(), &prepared); err != nil || code != 0 {
+				t.Errorf("%d %v %s %s", code, err, out.String(), errOut.String())
+			}
+			names <- prepared.Hostname
+		}()
+	}
+	a, b := <-names, <-names
+	if a == b || !strings.HasPrefix(a, "ready-feat-one") || !strings.HasPrefix(b, "ready-feat-one") {
+		t.Errorf("%s and %s", a, b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(base, "*", "hostname.claim")); len(left) != 0 {
+		t.Errorf("claims stay: %v", left)
 	}
 }

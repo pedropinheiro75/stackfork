@@ -2,6 +2,7 @@ package identity
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -83,5 +84,44 @@ func TestInstancePattern(t *testing.T) {
 	}
 	if InstancePattern.MatchString("../etc/passwd") {
 		t.Fatal("must reject a non idv-[a-z0-9-]+ instance name")
+	}
+}
+
+// A start says the address of a worktree before it makes it, and the worktree that is there
+// gets the same one.
+func TestPlannedHostnameIsTheOneOfTheWorktree(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // as the scan has it
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(dir, "acme-web")
+	root := filepath.Join(main, ".worktrees", "fix-login")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-C", main}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "init")
+	planned := map[string]string{}
+	for _, tmpl := range []string{"", "{hash}-{worktree}", "x-{app}"} {
+		name, _, err := PlannedHostname(tmpl, main, root, "fix/login")
+		if err != nil {
+			t.Fatal(err)
+		}
+		planned[tmpl] = name
+	}
+	if planned[""] != "acme-web-fix-login.localhost" || planned["x-{app}"] != "x-acme-web.localhost" {
+		t.Errorf("%v", planned)
+	}
+	git("worktree", "add", "-q", "-b", "fix/login", root)
+	for tmpl, want := range planned {
+		if got, _, err := PlannedHostname(tmpl, MainRepoOf(root), root, "fix/login"); err != nil || got != want {
+			t.Errorf("%q: %s, planned %s, %v", tmpl, got, want, err)
+		}
 	}
 }

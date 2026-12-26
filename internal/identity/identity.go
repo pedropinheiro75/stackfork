@@ -7,6 +7,7 @@
 package identity
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -228,16 +229,17 @@ func fullSlug(base string) string {
 	return slug
 }
 
-// TemplateHostname renders the address for a new instance of root+branch, and
-// the digest it uses. {app} is the main checkout's folder name.
-func TemplateHostname(tmpl, root, branch string) (name, hash string, err error) {
+// PlannedHostname renders the address for a new instance of root+branch, and the digest it
+// uses. main is the main checkout, whose folder is {app}, or "" for a checkout alone. root
+// may not exist yet: nothing on the disk says then whose it is, or resolves a link in it.
+func PlannedHostname(tmpl, main, root, branch string) (name, hash string, err error) {
 	resolved, err := ResolvePath(root)
 	if err != nil {
 		return "", "", err
 	}
 	hash = projectDigest(resolved, branch)
 	app := filepath.Base(resolved)
-	if main := MainRepoOf(resolved); main != "" {
+	if main != "" {
 		if m, err := ResolvePath(main); err == nil {
 			app = filepath.Base(m)
 		}
@@ -258,6 +260,37 @@ func UniqueHostname(name, hash string, taken func(string) bool) (string, bool) {
 		label = slugName(label[:24]) + "-" + hash
 	}
 	return label + ".localhost", true
+}
+
+// Naming is what decides the address of an environment. prepare follows it, and the
+// dashboard says the address before a start with it.
+type Naming struct {
+	Asked              string // --hostname
+	Saved              string // the one that the environment has already
+	Template           string
+	Main, Root, Branch string // as for PlannedHostname
+	Project            string
+	Taken              func(name string) bool // another environment has it
+}
+
+// Hostname is the address: the one that somebody asked for, the one that is there, or the
+// one of the template. With the last one taken it gets a suffix, and taken is the name
+// without it.
+func (n Naming) Hostname() (name, taken string, err error) {
+	if given := cmp.Or(n.Asked, n.Saved); given != "" {
+		name, err = BrowserHostname(n.Project, given)
+		return name, "", err
+	}
+	short, hash, err := PlannedHostname(n.Template, n.Main, n.Root, n.Branch)
+	if err != nil {
+		return "", "", err
+	}
+	name, changed := UniqueHostname(short, hash, n.Taken)
+	if changed {
+		taken = short
+	}
+	name, err = BrowserHostname(n.Project, name)
+	return name, taken, err
 }
 
 // stateDir joins the given state-dir name onto ~/.local/state, or onto
