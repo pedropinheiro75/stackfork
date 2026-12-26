@@ -115,8 +115,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	skipWarm := recoverable && !session || mode == "repeat-idle" || mode == "repeat-idle-stop"
 	// The loss case kills the owner itself, so start it directly and
 	// recover through the CLI. The manual case uses the CLI throughout.
-	recoverCLI := mode == "repeat-recover" || mode == "repeat-manual" || mode == "handoff-recover" || mode == "foreground-recover"
-	handoffCLI := mode == "handoff" || mode == "foreground" || mode == "foreground-refusal" || mode == "foreground-changed"
+	manualHandoff := mode == "handoff-reads-stop" || mode == "foreground-manual"
+	recoverCLI := mode == "repeat-recover" || mode == "repeat-manual" || handoffRecovery
+	handoffCLI := invocation == "handoff" && !checkpoint && (!handoffRecovery || manualHandoff)
 	throughCLI := handoffCLI || mode == "repeat-idle" || mode == "repeat-active" || mode == "repeat-idle-stop" || mode == "repeat-manual"
 	var helperPin string
 	failure := "guest probe failed\n"
@@ -142,7 +143,15 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			} else if recoverable {
 				flag = "--guest-recoverable"
 			}
-			cmd := exec.CommandContext(ctx, f.cli, "doctor", flag, f.root, base, bundle, helperPin, inputs)
+			args := []string{"doctor", flag}
+			if handoffCLI && readURL {
+				args = append(args, "--read-url")
+			}
+			if handoffCLI && recoverable {
+				args = append(args, "--recoverable")
+			}
+			args = append(args, f.root, base, bundle, helperPin, inputs)
+			cmd := exec.CommandContext(ctx, f.cli, args...)
 			if handoffCLI {
 				cmd.Stdin = strings.NewReader(record)
 			}

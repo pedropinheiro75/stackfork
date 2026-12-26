@@ -85,6 +85,46 @@ func registerTopFlags(top *flag.FlagSet) (root, npmrc, stateDir, legacyStateDir 
 	return
 }
 
+type guestTrial struct {
+	mode                 string
+	readURL, recoverable bool
+}
+
+// Parse only the fixed CLI forms. Never pass caller-supplied flags to the helper.
+func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
+	trial := guestTrial{mode: mode}
+	usage := mode
+	if mode == "--guest-handoff" {
+		usage += " [--read-url] [--recoverable]"
+	}
+	invalid := func() (int, error) {
+		return 2, fmt.Errorf("usage: stackfork doctor %s ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS", usage)
+	}
+	if len(args) < 2 || args[0] != "doctor" || args[1] != mode {
+		return invalid()
+	}
+	args = args[2:]
+	if mode == "--guest-handoff" {
+		if len(args) > 0 && args[0] == "--read-url" {
+			trial.readURL = true
+			args = args[1:]
+		}
+		if len(args) > 0 && args[0] == "--recoverable" {
+			trial.recoverable = true
+			args = args[1:]
+		}
+	}
+	if len(args) != 5 || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[1]) ||
+		!filepath.IsAbs(args[2]) || len(args[3]) != 64 || !filepath.IsAbs(args[4]) {
+		return invalid()
+	}
+	pin, err := hex.DecodeString(args[3])
+	if err != nil {
+		return 2, errors.New("invalid guest trial SHA-256")
+	}
+	return probeGuestAPI(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial)
+}
+
 func run(args []string, stdout, stderr io.Writer) (int, error) {
 	top := flag.NewFlagSet("stackfork", flag.ContinueOnError)
 	rootFlag, npmrcFlag, stateDirFlag, legacyStateDirFlag, profileDirFlag, secretFlag, instanceFlag := registerTopFlags(top)
@@ -114,16 +154,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 			if !slices.Contains(args, mode) {
 				continue
 			}
-			if len(args) != 7 || args[0] != "doctor" || args[1] != mode ||
-				!filepath.IsAbs(args[2]) || !filepath.IsAbs(args[3]) || !filepath.IsAbs(args[4]) ||
-				len(args[5]) != 64 || !filepath.IsAbs(args[6]) {
-				return 2, fmt.Errorf("usage: stackfork doctor %s ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS", mode)
-			}
-			pin, err := hex.DecodeString(args[5])
-			if err != nil {
-				return 2, errors.New("invalid guest trial SHA-256")
-			}
-			return probeGuestAPI(stdout, args[2], args[3], args[4], [32]byte(pin), args[6], mode)
+			return runGuestTrial(stdout, args, mode)
 		}
 	}
 	if action == "doctor" && slices.Contains(args, "--guest-check") {

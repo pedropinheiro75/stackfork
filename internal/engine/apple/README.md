@@ -68,9 +68,9 @@ again after binding. A changed input aborts the launch. No write is retried.
   helper owns the disk, listener and two boots without a host proxy.
   The test sends the PUT and GET, waits for idle shutdown and uses the
   fresh wake URL to read the value acknowledged by Docker.
-- `foreground-reads` uses the same GET address on both wakes and
-  between them. Each reply must include a different challenge and
-  the original Docker value.
+- `foreground-reads` adds `--read-url` to the CLI handoff. It uses the
+  same GET address on both wakes and between them. Each reply must
+  include a different challenge and the original Docker value.
 - `foreground-renew` opens three successive read sessions with one
   foreground owner. After the explicit last read, it requires a clean
   stop before returning to Docker.
@@ -89,8 +89,9 @@ again after binding. A changed input aborts the launch. No write is retried.
   It runs `stackfork doctor --guest-recover` with the receipt and checks
   that a new GET on the same port returns the original Docker value
   without another write.
-- `foreground-manual` stops the owner at the same point. Recovery
-  through the standalone helper must fail before Docker returns.
+- `foreground-manual` starts the CLI handoff with `--recoverable` and
+  interrupts it at the second sleep. The CLI must refuse recovery
+  before Docker returns.
 - `foreground-refusal` sends the wrong project to `doctor --guest-handoff`.
   It must refuse the transfer before creating a journal or starting a VM.
 - `foreground-changed` waits for the guest started by `doctor --guest-handoff`
@@ -470,19 +471,22 @@ The PUT URL still has a fresh token. The application saves the supplied
 value instead of the token and the wake reply must end with that value.
 The command has no Docker client and never performs the return itself.
 
-For two idle shutdowns, pass the same line to the standalone helper
-with `handoff -recoverable`. This option raises the limit to 165 seconds
-and follows the `repeat -auto-idle` sequence. Send PUT, GET and GET to the first three
-URLs, then read and skip the optional fourth URL. Read the receipt line
+For two idle shutdowns, use `doctor --guest-handoff --recoverable`
+with the same input. The standalone equivalent is `handoff -recoverable`.
+The helper allows 165 seconds and follows the `repeat -auto-idle` sequence.
+Send PUT, GET and GET to the first three URLs, then read and skip the
+optional fourth URL. Read the receipt line
 before the fifth URL and keep the code separately. If the owner is
 alive, use the fifth URL for the final GET. If it died while waiting
 for that GET, follow [Recover after losing the sleeping owner](#recover-after-losing-the-sleeping-owner).
-Send only the receipt to `recover`. Both wake replies must end with the
-original sample value.
+Send only the receipt code and a newline to `doctor --guest-recover`.
+Both wake replies must end with the original sample value.
 
 ### Keep one read URL across two idle shutdowns
 
-Use `handoff -read-url` on a fresh trial with the same sample input.
+Use `doctor --guest-handoff --read-url` on a fresh trial with the same
+sample input and trusted disk build. The standalone equivalent is
+`handoff -read-url`.
 The initial PUT and confirmation GET each have a single-use URL. After
 the first shutdown the command prints one private loopback URL. Keep
 it out of logs. Use a GET with the exact address and path and no body
@@ -526,7 +530,7 @@ It uses HTTP to choose each read and checks the terminal events afterward.
 ```bash
 set -eo pipefail
 printf '%s api %s 18080 %s\n' "$project" "$port" "$value" |
-  "$bundle/stackfork-guest" handoff -read-url -boot-inputs "$inputs" "$root" "$state" |
+  stackfork doctor --guest-handoff --read-url "$root" "$state" "$bundle" "$pin" "$inputs" |
   {
     for method in PUT GET; do
       read -r url
@@ -561,8 +565,10 @@ The example polls HEAD for up to about five seconds per turn.
 It sends each GET once and stops if a different turn appears. Each wake
 allows 12 seconds for demand. The command has a total limit of 165 seconds.
 
-To allow recovery, add `-recoverable` and read the extra receipt line
-immediately before `sleeping`. Keep the code separately. If the owner
+To allow recovery, use `doctor --guest-handoff --read-url --recoverable`
+in that order. With the standalone helper, add `-recoverable` after
+`-read-url`. Read the extra receipt line immediately before `sleeping`
+and keep the code separately. If the owner
 dies at that point, [recover with the receipt](#recover-after-losing-the-sleeping-owner).
 The new owner prints a fresh single-use URL and refuses the old one.
 A manual stop revokes the offer.
@@ -594,11 +600,12 @@ still gives a new owner a separate single-use URL.
 
 ### Renew a session after shutdown
 
-For `handoff -read-url` without `-recoverable`, the original client can
-ask for another session on the same private URL. Start with
+With `doctor --guest-handoff --read-url` and no `--recoverable`, the
+original client can ask for another session on the same private URL.
+Start with
 `Stackfork-Read: first` and `Prefer: stackfork-reads-v2`. Require a
 200 response with `Preference-Applied: stackfork-reads-v2` before using
-this sequence. The `-recoverable` option still uses the earlier protocol.
+this sequence. Recoverable trials still use the earlier protocol.
 
 1. Check HEAD for each offer. Within the first session, the extra reads
    are labelled `warm-3-1`, `warm-3-2` and so on. Send one GET with the
@@ -621,8 +628,8 @@ an error. Only the running owner can renew a session.
 
 ### Keep a checkpoint for one later read
 
-On a new disposable handoff, add `-checkpoint-after 2` to
-`handoff -read-url`. This counts complete v2 sessions, starting with
+On a new disposable handoff, use the standalone helper and add
+`-checkpoint-after 2` to `handoff -read-url`. This counts complete v2 sessions, starting with
 the first wake. Choose a count of at least two before starting. You
 cannot combine this option with `-recoverable`.
 

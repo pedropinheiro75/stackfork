@@ -210,7 +210,11 @@ func TestGuestRecoveryAndHandoffArguments(t *testing.T) {
 				{"doctor", flag, dir, dir, dir, "bad", dir},
 			} {
 				out, stderr, code := runCLI(t, args...)
-				want := "stackfork: usage: stackfork doctor " + flag + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+				usage := flag
+				if flag == "--guest-handoff" {
+					usage += " [--read-url] [--recoverable]"
+				}
+				want := "stackfork: usage: stackfork doctor " + usage + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 				if code == 0 || out != "" || stderr != want {
 					t.Fatalf("unexpected usage: %d %q %q", code, out, stderr)
 				}
@@ -229,5 +233,47 @@ func TestGuestRecoveryAndHandoffArguments(t *testing.T) {
 				t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
 			}
 		})
+	}
+}
+
+func TestGuestHandoffOptions(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", "")
+	paths := []string{dir, dir, dir, fmt.Sprintf("%064x", 1), dir}
+	args := func(flags ...string) []string {
+		return append(append([]string{"doctor"}, flags...), paths...)
+	}
+	want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		want = "stackfork: guest API handoff failed\n"
+	}
+	for _, invocation := range [][]string{
+		args("--guest-handoff", "--read-url"),
+		args("--guest-handoff", "--recoverable"),
+		args("--guest-handoff", "--read-url", "--recoverable"),
+	} {
+		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || stderr != want {
+			t.Errorf("handoff options: %d %q %q", code, out, stderr)
+		}
+	}
+	for _, invocation := range [][]string{
+		args("--guest-handoff", "--read-url", "--read-url"),
+		args("--guest-handoff", "--recoverable", "--recoverable"),
+		args("--guest-handoff", "--recoverable", "--read-url"),
+		args("--guest-handoff", "--read-url", "--checkpoint-after", "2"),
+		args("--guest-handoff", "--read-url", "--guest-idle"),
+		args("--guest-handoff", "--read-url")[:7],
+		args("--guest-handoff", "--read-url", "--recoverable")[:8],
+		args("--guest-handoff", "--read-url=1"),
+		args("--guest-idle", "--read-url"),
+		args("--guest-recover", "--recoverable"),
+		args("--guest-probe", "--read-url"),
+		args("--read-url", "--guest-handoff"),
+		append(args("--guest-handoff"), "--read-url"),
+	} {
+		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor --guest-") {
+			t.Errorf("unexpected handoff syntax accepted: %d %q %q", code, out, stderr)
+		}
 	}
 }
