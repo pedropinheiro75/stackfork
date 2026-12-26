@@ -171,9 +171,15 @@ func (s *Server) Warm() {
 func (s *Server) Close() { s.doneOnce.Do(func() { close(s.done) }) }
 
 // Handler returns the full stack: security headers and the Host allowlist
-// wrap every route (design.md D5).
+// wrap every route (design.md D5). What a page did changes what the next read
+// finds, so that read does not come from the cache.
 func (s *Server) Handler() http.Handler {
-	return s.withSecurity(s.mux)
+	return s.withSecurity(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mux.ServeHTTP(w, r)
+		if r.Method == http.MethodPost && s.tokenValid(r) {
+			s.cache.stale() // before the page has the end of the answer
+		}
+	}))
 }
 
 func randomToken() (string, error) {
@@ -389,7 +395,15 @@ type inventoryCache struct {
 	lastErr error
 	lastAt  time.Time
 	pending chan struct{}
+	old     bool                // the pending one began before an action ended
 	seen    map[string]sighting // by project
+}
+
+// stale says that an action changed what is there: the next caller reads again.
+func (c *inventoryCache) stale() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastAt, c.old = time.Time{}, c.pending != nil
 }
 
 func (c *inventoryCache) sighting(project string) sighting {
@@ -400,16 +414,18 @@ func (c *inventoryCache) sighting(project string) sighting {
 
 func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error) {
 	c.mu.Lock()
-	if c.pending == nil && time.Since(c.lastAt) < cacheTTL {
-		inv, err := c.last, c.lastErr
-		c.mu.Unlock()
-		return inv, err
-	}
-	if c.pending != nil {
-		ch := c.pending
+	for c.pending != nil {
+		ch, old := c.pending, c.old
 		c.mu.Unlock()
 		<-ch
 		c.mu.Lock()
+		if !old {
+			inv, err := c.last, c.lastErr
+			c.mu.Unlock()
+			return inv, err
+		}
+	}
+	if time.Since(c.lastAt) < cacheTTL {
 		inv, err := c.last, c.lastErr
 		c.mu.Unlock()
 		return inv, err
@@ -423,7 +439,10 @@ func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error
 	c.mu.Lock()
 	c.last, c.lastErr, c.lastAt = inv, err, time.Now()
 	c.seen = sightings(c.seen, inv, c.lastAt)
-	c.pending = nil
+	if c.old {
+		c.lastAt = time.Time{}
+	}
+	c.pending, c.old = nil, false
 	c.mu.Unlock()
 	close(ch)
 	return inv, err

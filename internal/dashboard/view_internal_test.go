@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/repos"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
@@ -175,6 +178,93 @@ func TestIdleFailureReachesTheView(t *testing.T) {
 		}
 		if v := inv.Instances[0].View; v.State != "sleeping" || v.Problem != c.problem || v.Actions[0].ID != c.first {
 			t.Errorf("%s: %+v", c.action, v)
+		}
+	}
+}
+
+// What was read before an action ended is old. The next reader looks again, also when
+// such a read is still on its way.
+func TestTheListIsReadAgainAfterAnAction(t *testing.T) {
+	for _, waits := range []bool{false, true} {
+		bin := t.TempDir()
+		began, goOn := filepath.Join(bin, "began"), filepath.Join(bin, "go")
+		testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\n: > '"+began+"'\nwhile [ ! -e '"+goOn+"' ]; do sleep 0.02; done\n")
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		c := &inventoryCache{}
+		read := func(name string) chan string {
+			got := make(chan string, 1)
+			go func() {
+				inv, _ := c.get(inventory.Options{NewStateBase: t.TempDir(), LegacyStateBase: t.TempDir(), Version: name})
+				got <- inv.Version
+			}()
+			return got
+		}
+		before := read("before")
+		for i := 0; i < 500; i++ {
+			if _, err := os.Stat(began); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		c.stale() // the action ends
+		var after chan string
+		if waits {
+			after = read("after")
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err := os.WriteFile(goOn, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-before; got != "before" {
+			t.Errorf("the first one has what it asked for: %q", got)
+		}
+		if !waits {
+			after = read("after")
+		}
+		if got := <-after; got != "after" {
+			t.Errorf("waits %v: a reader after the action got %q", waits, got)
+		}
+		if got := <-read("shared"); got != "after" {
+			t.Errorf("waits %v: then it is shared again: %q", waits, got)
+		}
+	}
+}
+
+// Only an action of the page, and a run that moves, say that the inventory is old.
+func TestWhatMakesTheListOld(t *testing.T) {
+	s := silentDockerServer(t)
+	old := func(do func()) bool {
+		s.cache.lastAt = time.Now()
+		do()
+		return s.cache.lastAt.IsZero()
+	}
+	step := func(obs func(runs.Event)) error {
+		s.cache.lastAt = time.Now()
+		obs(runs.Event{Project: "sf-up", Run: 1, Step: "up", State: runs.StepRunning})
+		return nil
+	}
+	s.StartEnv = func(_, _ io.Writer, _, _ string, obs func(runs.Event)) error { return step(obs) }
+	repo := &repos.Repo{Name: "acme", Path: t.TempDir()}
+	send := func(method, path, token string) func() {
+		return func() {
+			req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+			req.Host = "127.0.0.1:55513"
+			req.Header.Set("X-Stackfork-Token", token)
+			req.Header.Set("Origin", "http://"+req.Host)
+			s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+		}
+	}
+	for what, c := range map[string]struct {
+		do   func()
+		want bool
+	}{
+		"a read":                 {send("GET", "/api/instances", s.Token), false},
+		"a page without a token": {send("POST", "/api/actions", ""), false},
+		"an action":              {send("POST", "/api/actions", s.Token), true},
+		"a step of a start":      {func() { s.streamStart(httptest.NewRecorder(), repo, repo.Path, "") }, true},
+	} {
+		if got := old(c.do); got != c.want {
+			t.Errorf("%s: %v", what, got)
 		}
 	}
 }

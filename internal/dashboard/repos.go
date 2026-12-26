@@ -781,7 +781,7 @@ func (s *Server) streamReset(w http.ResponseWriter, repo *repos.Repo, checkout s
 		finish(err)
 		return
 	}
-	finish(s.ResetEnv(lw, lw, checkout, blocked, fromMain, fp, lw.observe))
+	finish(s.ResetEnv(lw, lw, checkout, blocked, fromMain, fp, s.events(lw)))
 }
 
 // streamStart answers with newline-delimited JSON: {"line": "..."} for each
@@ -802,7 +802,16 @@ func (s *Server) streamStart(w http.ResponseWriter, repo *repos.Repo, checkout, 
 		fmt.Fprintf(lw, "created %s%s\n", wt.Path, copiedNote(wt))
 		checkout = wt.Path
 	}
-	finish(s.StartEnv(lw, lw, checkout, TriggerDashboard, lw.observe))
+	finish(s.StartEnv(lw, lw, checkout, TriggerDashboard, s.events(lw)))
+}
+
+// events hands the steps of a run to the page. The inventory in the cache does not have
+// them.
+func (s *Server) events(lw *lineWriter) func(runs.Event) {
+	return func(ev runs.Event) {
+		s.cache.stale()
+		lw.observe(ev)
+	}
 }
 
 func flush(w http.ResponseWriter) {
