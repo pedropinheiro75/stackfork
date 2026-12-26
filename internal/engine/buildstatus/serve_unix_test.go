@@ -149,6 +149,37 @@ func TestServePrivateDirectory(t *testing.T) {
 	}
 }
 
+func TestServePrivateReads(t *testing.T) {
+	for _, op := range []string{"read", "series"} {
+		for _, field := range []string{"mode", "uid", "gid"} {
+			t.Run(op+"/"+field, func(t *testing.T) {
+				s := privateStore(t)
+				if err := s.Create(examples[0].record); err != nil {
+					t.Fatal(err)
+				}
+				switch field {
+				case "mode":
+					if err := os.Chmod(s.Dir, 0750); err != nil {
+						t.Fatal(err)
+					}
+					// The committed file alone would still pass validation.
+					if _, err := s.Open(); err != nil {
+						t.Fatal(err)
+					}
+				case "uid":
+					s.UID++
+				case "gid":
+					s.GID++
+				}
+				var out bytes.Buffer
+				if err := s.Serve(op, strings.NewReader(challenge), &out); err == nil || out.Len() != 0 {
+					t.Fatal("answered a read from an unsafe volume")
+				}
+			})
+		}
+	}
+}
+
 func TestServeOpenPipe(t *testing.T) {
 	s := privateStore(t)
 	if err := s.Create(examples[1].record); err != nil {

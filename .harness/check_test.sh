@@ -72,8 +72,19 @@ case "$*" in
     for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed cycle/handoff cycle/handoff-recover cycle/read-admission cycle/handoff-reads cycle/handoff-reads-session cycle/handoff-reads-session-recover cycle/handoff-reads-renew cycle/handoff-reads-renew-stop cycle/handoff-reads-renew-changed cycle/handoff-reads-recover cycle/handoff-reads-stop cycle/loss cycle/loss-stop cycle/phases cycle/repeat cycle/repeat-warm-stop cycle/repeat-stop cycle/repeat-changed cycle/repeat-idle cycle/repeat-active cycle/repeat-idle-stop cycle/repeat-recover cycle/repeat-manual cycle/repeat-failed-stop cycle/receipt cycle/checkpoint cycle/handoff-reads-checkpoint cycle/handoff-reads-cancel cycle/warm-admission topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
       [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
     done ;;
+  'build -o /dev/null ./internal/engine/buildstatus/testdata/stdio')
+    [ "$GOOS/$GOARCH/$CGO_ENABLED" = linux/arm64/0 ] || exit 1
+    [ "$CASE" != build-fail ] || exit 1 ;;
+  'test -v -count=1 -race ./internal/engine/apple/testdata/status')
+    for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      session-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      session-fail) exit 1 ;;
+    esac ;;
   *' -tags enginevm '*)
-    for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake; do
+    for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done ;;
   *' -run '*)
@@ -98,7 +109,14 @@ done
 if sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
 grep -q STACKFORK_VM_INPUTS out
 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out
-for name in TestGuestControl TestRetireProjectSeries TestSharedWake; do
+for mode in build-fail session-skip session-fail; do
+  if CASE="$mode" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
+    echo "Accepted $mode" >&2
+    exit 1
+  fi
+done
+for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner \
+  TestGuestControl TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1

@@ -53,6 +53,11 @@ second builds the Linux arm64 program twice in private directories,
 checks the image and rejects a swap with the API image in either
 direction. Neither command boots the new program.
 
+The full `.harness/check.sh --engine-vm` suite requires the session
+and image checks. It also cross-compiles the Linux arm64 standard
+input and output fixture without running it. The VM boots still use
+the original API.
+
 ## Live Docker handoff
 
 This separate test uses a real local Docker daemon. Use the

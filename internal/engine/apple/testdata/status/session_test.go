@@ -126,6 +126,11 @@ func TestSession(t *testing.T) {
 	expect(t, c.write.input, answer(t, record))
 	send(t, c.read.output, nonce)
 	expect(t, c.read.input, answer(t, nonce))
+	value := filepath.Join(s.Dir, "value")
+	before, err := os.Stat(value)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []string{"status:resume", "status:restore"} {
 		c := launch(t, s, mode)
 		expect(t, c.write.input, "")
@@ -138,8 +143,12 @@ func TestSession(t *testing.T) {
 		}
 		send(t, c.read.output, requests)
 		expect(t, c.read.input, want)
+		after, err := os.Stat(value)
+		if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+			t.Fatalf("%s changed the saved file: %v", mode, err)
+		}
 	}
-	data, err := os.ReadFile(filepath.Join(s.Dir, "value"))
+	data, err := os.ReadFile(value)
 	if err != nil || string(data) != record {
 		t.Fatal("record changed", err)
 	}
@@ -192,6 +201,32 @@ func TestRejectVolume(t *testing.T) {
 	reject("status:restore")
 	if data, err := os.ReadFile(filepath.Join(s.Dir, "pending")); err != nil || !bytes.Equal(data, []byte("partial")) {
 		t.Fatal("modified staging file", err)
+	}
+}
+
+func TestRejectOwner(t *testing.T) {
+	// A fresh volume has no file whose ownership could mask a missing
+	// directory check. Change only the IDs expected by the session.
+	for _, field := range []string{"uid", "gid"} {
+		t.Run(field, func(t *testing.T) {
+			s := volume(t)
+			if field == "uid" {
+				s.UID++
+			} else {
+				s.GID++
+			}
+			c := launch(t, s, "status:create")
+			var b [1]byte
+			if n, err := c.ready.Read(b[:]); n != 0 || err != io.EOF {
+				t.Fatalf("expected EOF before readiness, got %d bytes and %v", n, err)
+			}
+			expect(t, c.probe.input, "")
+			expect(t, c.write.input, "")
+			expect(t, c.read.input, "")
+			if files, err := os.ReadDir(s.Dir); err != nil || len(files) != 0 {
+				t.Fatal("changed a volume with the wrong owner", err)
+			}
+		})
 	}
 }
 
