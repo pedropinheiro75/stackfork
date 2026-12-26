@@ -56,3 +56,33 @@ expected owner and group of the files.
 Run `go test ./internal/engine/buildstatus` to check the literal records,
 reply frames and refusal cases. The storage tests use temporary directories
 on Linux and macOS. They do not boot a guest.
+
+## Pipe operations
+
+The launcher selects one operation and holds the volume lease for the
+whole call to `Store.Serve`. The directory must have mode `0700` and
+the expected owner and group. The launcher sets deadlines and closes
+both pipes when the call ends.
+
+| Operation | Input | Reply |
+| --- | --- | --- |
+| `create` | One record followed by EOF | The saved result with the record itself as the request |
+| `read` | One 32-character lowercase hex request followed by EOF | The saved result with this request |
+| `series` | 1 to 32 such requests, concatenated | One frame per request |
+
+For a series, send a fresh request and read its 110-byte reply before
+sending the next request. Close the input after sending request 32,
+before reading its reply. To stop earlier, close the input between
+requests. A malformed request ends the exchange. Earlier replies may
+already have reached the reader.
+
+Both read operations load the committed result once and leave any
+staging file alone. After a lost create reply, end the writer before
+checking the volume. If only a staging file remains, keep the volume
+for inspection and use a fresh one for the next build.
+
+The Linux fixture in `testdata/stdio` takes just the operation name.
+It reads standard input and writes frames to standard output. Run it
+only in an isolated test container as UID and GID 1001 with a dedicated
+volume at `/data`. A nonzero exit leaves the outcome of a write unknown.
+The VM and CLI do not launch this fixture.
