@@ -42,7 +42,8 @@ must honor cancellation and their deadline.
 
 ## Serial reads after restore
 
-Use `OpenSeries` on both ends for the restored checkout test only.
+Use `OpenSeries` on both ends for the restored checkout and the restored
+build status trial.
 Each record binds this choice to the route. A peer using the default
 profile fails authentication. Slot 1 still permits a single call.
 
