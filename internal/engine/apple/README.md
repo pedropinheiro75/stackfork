@@ -105,19 +105,22 @@ never mounts the Docker volume or copies changes back.
 
 ## Check a prepared API without booting a VM
 
-On Apple silicon, build the trial command from the repository root with
-`go build -tags enginevm -o "$out/stackfork-guest" ./cmd/stackfork-guest`.
-Use an existing disposable output directory for `$out`. The normal
-Stackfork CLI still uses Docker.
+On Apple silicon, the normal Stackfork CLI can check the prepared API.
+The separate trial command uses the same check. To build that command,
+choose an existing disposable output directory for `$out` and run
+`go build -tags enginevm -o "$out/stackfork-guest" ./cmd/stackfork-guest`
+from the repository root. Stackfork still uses Docker for `up`.
 
 For a trusted, disposable Git checkout on `main`, use the pinned
 [Compose file](../composeplan/testdata/compose.yaml) as `compose.yaml`.
 Use a fresh private state directory and a private home. Run the ordinary
 CLI's `learn` and `prepare --hostname stable.localhost -f compose.yaml`
 with that state directory and `STACKFORK_PORT_RANGE_END=25999`. Then run
-`"$out/stackfork-guest" check "$root" "$state"` with the absolute checkout
-and state directories. The state argument is the parent of the project
-directory. The command prints the prepared loopback address on success.
+`stackfork doctor --guest-check "$root" "$state"` with the absolute checkout
+and state directories. You can also use
+`"$out/stackfork-guest" check "$root" "$state"` for the same inputs.
+The state argument is the parent of the project directory. The command
+prints the prepared loopback address on success.
 It reads the current branch, source, private manifest and snapshot. It
 does not call Git or Docker, test the listener, start a guest or write state.
 
