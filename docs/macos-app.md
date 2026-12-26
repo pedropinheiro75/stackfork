@@ -1,6 +1,6 @@
 # Stackfork for macOS
 
-`Stackfork.app` is a menu bar app for macOS 14 or later. It runs its own dashboard, lists your instances in the menu bar with **Start** and **Stop**, and opens the dashboard in a window. It needs no installed CLI. Press Control-Option-Command-S (`⌃⌥⌘S`) anywhere to show the window.
+`Stackfork.app` is a menu bar app for macOS 14 or later. It runs its own dashboard, lists your instances in the menu bar with **Start**, **Stop**, **Wake** and **Open App**, and opens the dashboard in a window. Each instance shows the same state and reason as in the dashboard. It needs no installed CLI. Press Control-Option-Command-S (`⌃⌥⌘S`) anywhere to show the window.
 
 ## Install the app
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 )
 
@@ -40,7 +41,7 @@ func TestUpRecordsItsOwnRun(t *testing.T) {
 func TestUpInRunRecordsAndSeedsNothing(t *testing.T) {
 	root, stateDir, log := seedFixture(t)
 	t.Setenv("DOCKER_FAKE_VOLUME_EXIT", "1")
-	defer markInRun(onlyRunDir(t, stateDir))() // what StartEnv does around its own up
+	defer markInRun(onlyRunDir(t, stateDir), &lifecycle.Selection{})() // what StartEnv does around its own up
 	if out, e, code := runCLI(t, "--root", root, "--state-dir", stateDir, "up", "--in-run"); code != 0 {
 		t.Fatalf("%d %s %s", code, out, e)
 	}
@@ -72,9 +73,9 @@ func TestUpInRunFlagIsInternal(t *testing.T) {
 func TestFailedUpIsAFailedRun(t *testing.T) {
 	root, stateDir, _ := seedFixture(t)
 	t.Setenv("DOCKER_FAKE_EXIT", "1")
-	runCLI(t, "--root", root, "--state-dir", stateDir, "up")
+	runCLI(t, "--root", root, "--state-dir", stateDir, "up", "--profile", "dev", "--profile", "*")
 	r, err := runs.Get(onlyRunDir(t, stateDir), 1)
-	if err != nil || r.Outcome != runs.Failed || !strings.Contains(r.Retry, " up") || stepStates(r) != "secrets=skipped:no secrets up=failed: seed=pending:" {
+	if err != nil || r.Outcome != runs.Failed || !strings.HasSuffix(r.Retry, " up --profile dev --profile '*'") || stepStates(r) != "secrets=skipped:no secrets up=failed: seed=pending:" {
 		t.Fatalf("%+v %v %s", r, err, stepStates(r))
 	}
 }

@@ -28,6 +28,7 @@ import (
 //   - `docker network ls ...` -> $DOCKER_FAKE_NETWORKS, one name per line (empty by default)
 //   - `docker network inspect ...` -> $DOCKER_FAKE_NET_ENDPOINTS, one endpoint name per line (empty by default)
 //   - `docker container inspect -f {{.State.Running}} NAME` -> true when NAME is in $DOCKER_FAKE_CONTAINERS (space separated), else exit 1
+//   - `docker compose ... up ...` -> fails when its arguments match the shell pattern $DOCKER_FAKE_UP_FAIL
 //   - `docker compose ... up ...` -> fails with $DOCKER_FAKE_UP_MSG on stderr once (every time when $DOCKER_FAKE_UP_ALWAYS is set)
 //   - anything else -> succeeds silently
 func installFakeDocker(t *testing.T) (logPath string) {
@@ -67,6 +68,7 @@ if [ "$1" = "compose" ]; then
       if [ "$code" = 0 ] && [ -n "$receipt" ] && [ -z "$DOCKER_FAKE_NO_RECEIPT" ]; then printf '\n%s\n' "$receipt"; fi
       exit "$code" ;;
     *" up "*)
+      case "$*" in $DOCKER_FAKE_UP_FAIL) exit 1 ;; esac
       if [ -n "$DOCKER_FAKE_UP_MSG" ] && { [ -n "$DOCKER_FAKE_UP_ALWAYS" ] || [ ! -e "` + logPath + `.upfail" ]; }; then
         : > "` + logPath + `.upfail"
         printf '%s\n' "$DOCKER_FAKE_UP_MSG" >&2
@@ -104,7 +106,7 @@ if [ "$1" = "context" ] && [ "$2" = "inspect" ]; then
 fi
 if [ "$1" = "ps" ]; then
   case " $* " in
-    *" -a "*) printf '%s' "${DOCKER_FAKE_PS_ALL:-$DOCKER_FAKE_PS}" ;;
+    *" -a "* | *" --all "*) printf '%s' "${DOCKER_FAKE_PS_ALL:-$DOCKER_FAKE_PS}" ;;
     *"` + identity.LegacyLabelRoot + `"*) printf '%s' "$DOCKER_FAKE_PS_LEGACY" ;;
     *) printf '%s' "$DOCKER_FAKE_PS" ;;
   esac

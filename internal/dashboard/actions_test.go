@@ -23,13 +23,18 @@ import (
 // dashboard.
 func preparedFixture(t *testing.T) (newBase, legacyBase, project string) {
 	t.Helper()
+	return preparedCompose(t, fixtureCompose)
+}
+
+func preparedCompose(t *testing.T, compose string) (newBase, legacyBase, project string) {
+	t.Helper()
 	installFakeDocker(t)
 	root := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
 	composePath := filepath.Join(root, "compose.yaml")
-	if err := os.WriteFile(composePath, []byte(fixtureCompose), 0o600); err != nil {
+	if err := os.WriteFile(composePath, []byte(compose), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	newBase, legacyBase = t.TempDir(), t.TempDir()

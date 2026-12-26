@@ -2,12 +2,16 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/state"
+	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
 
 // TestListTableAndJSON covers task 1.4: `list` and `list --json` on top of
@@ -53,6 +57,87 @@ func TestListTableAndJSON(t *testing.T) {
 	if inv.Instances[0].State != "stopped" {
 		t.Fatalf("expected stopped state, got %q", inv.Instances[0].State)
 	}
+}
+
+// Without an answer from Docker, list, open and env say so. None of them calls
+// the instance stopped or asks for an up that cannot work.
+func TestListOpenAndEnvSayThatDockerIsSilent(t *testing.T) {
+	installFakeDocker(t)
+	root := initRepo(t)
+	composePath := filepath.Join(root, "compose.yaml")
+	if err := os.WriteFile(composePath, []byte(fixtureCompose), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDir, legacyStateDir := filepath.Join(t.TempDir(), "state"), filepath.Join(t.TempDir(), "legacy-state")
+	m := preparedManifest(t, root, stateDir, legacyStateDir, "-f", composePath)
+	bin := t.TempDir()
+	testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	base := []string{"--root", root, "--state-dir", stateDir, "--legacy-state-dir", legacyStateDir}
+	out, stderr, code := runCLI(t, append(base, "list")...)
+	if code != 0 || !strings.Contains(out, "unknown (Docker does not answer)") || !strings.HasSuffix(out, "shows as unknown.\n") {
+		t.Errorf("list: code=%d stderr=%s\n%s", code, stderr, out)
+	}
+	for _, command := range []string{"open", "env"} {
+		out, stderr, code := runCLI(t, append(base, command)...)
+		if code == 0 || !strings.Contains(stderr, "Docker does not answer") || strings.Contains(stderr, "stackfork up") {
+			t.Errorf("%s: code=%d stdout=%s stderr=%s", command, code, out, stderr)
+		}
+	}
+	m.Stopped = true // a recorded stop is known without Docker, but an up still needs it
+	if err := state.WritePrivate(filepath.Join(stateDir, m.Project, "manifest.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runCLI(t, append(base, "open")...); code == 0 || !strings.Contains(stderr, "instance is stopped, not running, and Docker does not answer. Start Docker, then run `stackfork up`") {
+		t.Errorf("open after a stop: code=%d stderr=%s", code, stderr)
+	}
+}
+
+// Without Docker, open gives only an address that answers outside a container.
+func TestOpenWithoutDockerNeedsAnAppThatAnswers(t *testing.T) {
+	installFakeDocker(t)
+	root := initRepo(t)
+	composePath := filepath.Join(root, "compose.yaml")
+	if err := os.WriteFile(composePath, []byte("services:\n  nginx:\n    image: nginx:1.27\n    ports: ['80:80']\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDir, legacyStateDir := filepath.Join(t.TempDir(), "state"), filepath.Join(t.TempDir(), "legacy-state")
+	m := preparedManifest(t, root, stateDir, legacyStateDir, "-f", composePath)
+	m.WantRunning, m.Routes = true, map[string]int{"old": 1} // nothing listens on port 1
+	listeners := map[string]net.Listener{}
+	for _, name := range []string{"web", "docs"} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		listeners[name], m.Routes[name] = ln, ln.Addr().(*net.TCPAddr).Port
+	}
+	if err := state.WritePrivate(filepath.Join(stateDir, m.Project, "manifest.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	testsupport.FakeExe(t, filepath.Join(bin, "docker"), "#!/bin/sh\nexit 1\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	base := []string{"--root", root, "--state-dir", stateDir, "--legacy-state-dir", legacyStateDir, "open"}
+	for name, route := range map[string]string{"": "web", "app": "web", "docs": "docs"} {
+		want := fmt.Sprintf("http://%s:%d\n", m.Hostname, m.Routes[route])
+		if out, stderr, code := runCLI(t, append(base, strings.Fields(name+" --print")...)...); code != 0 || out != want {
+			t.Errorf("open %s: code=%d %q %s, want %q", name, code, out, stderr, want)
+		}
+	}
+	refused := func(names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if out, stderr, code := runCLI(t, append(base, strings.Fields(name+" --print")...)...); code == 0 || out != "" || !strings.Contains(stderr, "Docker does not answer") {
+				t.Errorf("open %s: code=%d %q %s", name, code, out, stderr)
+			}
+		}
+	}
+	refused("nginx", "old", "nobody")
+	listeners["web"].Close() // docs still answers, and it is not the app
+	refused("", "app")
 }
 
 // TestListNeverLeaksSecretValues is task 1.5's canary: a secret's resolved

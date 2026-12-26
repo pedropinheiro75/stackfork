@@ -24,20 +24,23 @@ import Testing
         #expect(web.rows.map(\.branch) == ["main", "feature-login", "feature-billing"])
         #expect(web.rows.map(\.stateWord) == ["Running", "Partial", "Stopped"])
         #expect(web.rows.map(\.glyph) == ["●", "◐", "○"])
-        #expect(web.rows[0].actions == [.stop, .openDashboard])
-        #expect(web.rows[1].actions == [.start, .stop, .openDashboard])
-        #expect(web.rows[2].actions == [.start, .openDashboard])
+        let app = try #require(URL(string: "http://main.localhost:8088/"))
+        #expect(web.rows[0].actions == [.visit(app, "Open App"), .run(.down, "Stop"), .openDashboard])
+        #expect(web.rows[1].actions == [.run(.up, "Start"), .run(.down, "Stop"), .openDashboard])
+        #expect(web.rows[1].notes == ["db is down", "Seed failed"])
+        #expect(web.rows[2].actions == [.run(.up, "Start"), .openDashboard])
     }
 
-    @Test func legacyWaitingAndUnknownRowsOnlyOpenTheDashboard() throws {
+    @Test func rowsWithoutADecisionOnlyOpenTheDashboard() throws {
         let m = model(inventory: try inventory())
         guard case .groups(let groups, _) = m.list else { Issue.record("no groups"); return }
         let rows = groups.flatMap(\.rows)
-        let legacy = try #require(rows.first { $0.project.hasPrefix("acme-api-old") })
-        #expect(legacy.stateWord == "Waiting")
-        #expect(legacy.actions == [.openDashboard])
-        let unknown = try #require(rows.first { $0.stateWord == "Unknown" })
+        let bare = try #require(rows.first { $0.project.hasPrefix("acme-api-old") })
+        #expect(bare.stateWord == "Unknown")
+        #expect(bare.actions == [.openDashboard])
+        let unknown = try #require(rows.first { $0.branch == "main" && $0.stateWord == "Unknown" })
         #expect(unknown.actions == [.openDashboard])
+        #expect(unknown.notes == ["its record cannot be read"])
         // the app name falls back to the project without prefix and hash
         #expect(groups.map(\.app).contains("acme-api-old-feature"))
     }
@@ -47,26 +50,50 @@ import Testing
         let m = model(inventory: try inventory(), pending: [p: .down, "sf-acme-web-feature-billing-0123456789ab": .up])
         guard case .groups(let groups, _) = m.list else { Issue.record("no groups"); return }
         let rows = groups.flatMap(\.rows)
-        #expect(rows.first { $0.project == p }?.busy == "Stopping…")
-        #expect(rows.first { $0.project == p }?.actionsEnabled == false)
+        let stopping = try #require(rows.first { $0.project == p })
+        #expect(stopping.busy == "Stopping…")
+        #expect(stopping.actions.map(stopping.isEnabled) == [false, false, true])
         #expect(rows.first { $0.project.contains("billing") }?.busy == "Starting…")
         #expect(rows.first { $0.project.contains("billing") }?.title.hasSuffix("Starting…") == true)
     }
 
+    static let sleeping = #""instances":[{"project":"sf-test","state":"stopped","sleeping":true,"view":{"state":"sleeping","tone":"off","glyph":"○","label":"Sleeping"BLOCKED,"actions":[{"id":"wake","label":"Wake","url":"http://test.localhost:8088"},{"id":"up","label":"Start manually"},{"id":"down","label":"Stop and disable wake"}]}}]}"#
+
     @Test func deferredDockerCheckKeepsSleepingBranchesVisible() throws {
-        let response = try inventory(#"{"docker":{"reachable":false,"deferred":true},"instances":[{"project":"sf-test","state":"stopped","sleeping":true}]}"#)
-        let m = model(inventory: response)
+        let json = #"{"docker":{"reachable":false,"deferred":true},"# + Self.sleeping.replacingOccurrences(of: "BLOCKED", with: "")
+        let m = model(inventory: try inventory(json))
+        #expect(!m.dockerSilent)
         guard case .groups(let groups, _) = m.list else { Issue.record("no sleeping branches"); return }
         let row = try #require(groups.first?.rows.first)
         #expect(row.stateWord == "Sleeping")
         #expect(row.glyph == "○")
-        #expect(row.actions == [.start, .openDashboard])
+        let wake = try #require(URL(string: "http://test.localhost:8088"))
+        #expect(row.actions == [.wake(wake, "Wake"), .run(.up, "Start manually"), .run(.down, "Stop and disable wake"), .openDashboard])
+        #expect(row.actions.allSatisfy(row.isEnabled))
     }
 
-    @Test func dockerDownReplacesTheList() throws {
-        let m = model(inventory: try inventory(#"{"docker":{"reachable":false,"error":"x"},"instances":[]}"#))
-        #expect(m.list == .dockerDown)
-        #expect(MenuModel.dockerDownText == "Docker is not running")
+    @Test func aSilentDockerKeepsTheListAndBlocksWhatNeedsIt() throws {
+        let json = #"{"docker":{"reachable":false,"error":"x"},"# + Self.sleeping.replacingOccurrences(of: "BLOCKED", with: #","blocked":"Docker does not answer""#)
+        let m = model(inventory: try inventory(json))
+        #expect(m.dockerSilent)
+        #expect(MenuModel.dockerSilentText == "Docker does not answer")
+        guard case .groups(let groups, _) = m.list else { Issue.record("no list"); return }
+        let row = try #require(groups.first?.rows.first)
+        #expect(row.blocked == "Docker does not answer")
+        #expect(row.actions.map(row.isEnabled) == [false, false, false, true])
+    }
+
+    @Test func aRunningAppCanBeOpenedWhileDockerIsSilent() throws {
+        let json = #"{"docker":{"reachable":false,"error":"x"},"instances":[{"project":"sf-x","view":{"glyph":"?","label":"Unknown","live":true,"blocked":"Docker does not answer","actions":[{"id":"open","label":"Open App","url":"http://x.localhost:3000"}]}}]}"#
+        guard case .groups(let groups, _) = model(inventory: try inventory(json)).list else { Issue.record("no list"); return }
+        let row = try #require(groups.first?.rows.first)
+        #expect(row.actions.map(row.isEnabled) == [true, true])
+    }
+
+    @Test func onlyAWebAddressCanBeVisited() throws {
+        let json = #"{"docker":{"reachable":true},"instances":[{"project":"sf-x","view":{"glyph":"○","label":"Sleeping","actions":[{"id":"wake","label":"Wake","url":"file:///etc/passwd"},{"id":"open","label":"Open App"}]}}]}"#
+        guard case .groups(let groups, _) = model(inventory: try inventory(json)).list else { Issue.record("no list"); return }
+        #expect(groups.first?.rows.first?.actions == [.openDashboard])
     }
 
     @Test func thirtyInstancesShowTwentyFiveRowsAndAMoreRow() throws {

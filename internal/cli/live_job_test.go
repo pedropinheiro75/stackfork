@@ -5,9 +5,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/live"
@@ -85,6 +87,160 @@ func TestLiveRunGoldenBuild(t *testing.T) {
 		t.Errorf("a lockfile change is one build of web, no prepare:\n%s", d)
 	}
 	assertNoForbiddenArgs(t, d)
+}
+
+// A live rebuild names the services that changed. It says nothing about the
+// others: what the last start selected stays, and so does the decision.
+func TestLiveRebuildKeepsTheRecordedSelection(t *testing.T) {
+	_, state, log, opts := liveFixture(t, runSteps)
+	dir := onlyRunDir(t, state)
+	manifest := func() *state_.Manifest {
+		t.Helper()
+		m, err := state_.ReadManifest(filepath.Join(dir, "manifest.json"))
+		if err != nil || m == nil {
+			t.Fatal(m, err)
+		}
+		return m
+	}
+	m := manifest()
+	row := func(service, st, status string) string {
+		return `{"Labels":"io.stackfork.root=/x,com.docker.compose.project=` + m.Project + `,com.docker.compose.service=` + service + `","State":"` + st + `","Status":"` + status + `"}`
+	}
+	t.Setenv("DOCKER_FAKE_PS_ALL", row("web", "running", "Up 5 minutes")+"\n"+row("db", "exited", "Exited (1) 5 minutes ago"))
+	job := live.BuildJob(knowledge.Plan{Steps: runSteps}, knowledge.ModeContainer, []live.Change{lc("bun.lock", live.CatBuild, "web")}, allStarted)
+	for _, selected := range [][]string{nil, {"db", "web"}} {
+		m = manifest()
+		m.UpServices, m.UpProfiles = selected, []string{"dev"}
+		if err := state_.WritePrivate(filepath.Join(dir, "manifest.json"), m); err != nil {
+			t.Fatal(err)
+		}
+		off := fileSize(log)
+		if out, err := runLive(t, opts, job); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if d := dockerAfter(t, log, off); !strings.Contains(d, "--build web") {
+			t.Fatalf("no rebuild:\n%s", d)
+		}
+		if after := manifest(); !slices.Equal(after.UpServices, selected) || !slices.Equal(after.UpProfiles, []string{"dev"}) || !after.WantRunning {
+			t.Errorf("recorded %v %v, want %v [dev]", after.UpServices, after.UpProfiles, selected)
+		}
+		inv, err := inventory.Collect(inventory.Options{NewStateBase: state, LegacyStateBase: t.TempDir()})
+		if err != nil || len(inv.Instances) != 1 {
+			t.Fatal(inv, err)
+		}
+		if in := inv.Instances[0]; in.View.Line() != "partial (db is down)" || in.ComposeRunning() {
+			t.Errorf("with %v selected the branch reads %s", selected, in.View.Line())
+		}
+	}
+}
+
+// Every up of a plan records what the plan starts as a whole, so a run that
+// fails between two of them does not hide what is still down.
+func TestEveryUpOfAPlanRecordsTheWholeSelection(t *testing.T) {
+	const failsAtInstall, failsAtLastUp = "DOCKER_FAKE_EXEC_EXIT=1", "DOCKER_FAKE_UP_FAIL=*--wait-timeout 180*web*"
+	compose, build := lc(".agent-dev/app.compose.yaml", live.CatCompose, ""), lc("bun.lock", live.CatBuild, "web")
+	noWorker, dbWeb := []string{"worker"}, []string{"db", "web"}
+	for _, c := range []struct {
+		name     string
+		leftOut  []string      // of the last up
+		changes  []live.Change // nil: start-env
+		fail     string
+		others   string // the containers of web and worker, "" when they have none
+		selected []string
+		line     string
+	}{
+		{"start-env fails between its ups", nil, nil, failsAtInstall, "exited", []string{"db", "web", "worker"}, "partial (web and worker are down; start failed)"},
+		{"the first start fails between its ups", nil, nil, failsAtInstall, "", []string{"db", "web", "worker"}, "partial (web and worker are down; start failed)"},
+		{"start-env fails between its ups, without the worker", noWorker, nil, failsAtInstall, "exited", dbWeb, "partial (web is down; start failed)"},
+		{"a live run fails at its last up", noWorker, []live.Change{compose}, failsAtLastUp, "exited", dbWeb, "partial (web is down; live run failed)"},
+		{"a live run with a rebuild fails at its last up", noWorker, []live.Change{compose, build}, failsAtLastUp, "exited", dbWeb, "partial (web is down; live run failed)"},
+		{"a live run works, without the worker", noWorker, []live.Change{compose}, "", "exited", dbWeb, "partial (web is down)"},
+		{"a live run with a rebuild works", nil, []live.Change{compose, build}, "", "exited", nil, "partial (web and worker are down)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			steps := []knowledge.Step{runSteps[0],
+				{ID: "db-first", Kind: knowledge.KindComposeUp, Exclude: []string{"web", "worker"}},
+				{ID: "install", Kind: knowledge.KindExec, Service: "db", Cmd: "i"},
+				{ID: "up-rest", Kind: knowledge.KindComposeUp, Exclude: c.leftOut}}
+			repo, state, _, opts := liveFixture(t, steps)
+			if err := os.WriteFile(filepath.Join(repo, ".agent-dev", "app.compose.yaml"), []byte(strings.Replace(planCompose, "  web:\n", "  worker:\n    image: nginx\n  web:\n", 1)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := StartEnv(&out, &out, opts); err != nil { // the start before: it works
+				t.Fatalf("%v\n%s", err, out.String())
+			}
+			path := filepath.Join(onlyRunDir(t, state), "manifest.json")
+			m, err := state_.ReadManifest(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rows []string
+			for service, status := range map[string]string{"db": "running", "web": c.others, "worker": c.others} {
+				if status != "" {
+					rows = append(rows, `{"Labels":"io.stackfork.root=/x,com.docker.compose.project=`+m.Project+`,com.docker.compose.service=`+service+`","State":"`+status+`","Status":""}`)
+				}
+			}
+			t.Setenv("DOCKER_FAKE_PS_ALL", strings.Join(rows, "\n"))
+			if name, value, ok := strings.Cut(c.fail, "="); ok {
+				t.Setenv(name, value)
+			}
+			if c.changes != nil {
+				job := live.BuildJob(knowledge.Plan{Steps: steps}, knowledge.ModeContainer, c.changes, allStarted)
+				opts.Live = &job
+			}
+			if err := StartEnv(&out, &out, opts); (err != nil) != (c.fail != "") {
+				t.Fatalf("%v\n%s", err, out.String())
+			}
+			if m, err = state_.ReadManifest(path); err != nil || !slices.Equal(m.UpServices, c.selected) || !m.WantRunning {
+				t.Errorf("recorded %v %v, want %v\n%s", m.UpServices, err, c.selected, out.String())
+			}
+			inv, err := inventory.Collect(inventory.Options{NewStateBase: state, LegacyStateBase: t.TempDir()})
+			if err != nil || len(inv.Instances) != 1 {
+				t.Fatal(inv, err)
+			}
+			if got := inv.Instances[0].View.Line(); got != c.line {
+				t.Errorf("the branch reads %s, want %s", got, c.line)
+			}
+		})
+	}
+}
+
+// Until a stop, start-env keeps the profiles that the last start asked for, in
+// every up of its plan.
+func TestStartEnvKeepsTheRecordedProfiles(t *testing.T) {
+	repo, state, log, _ := liveFixture(t, []knowledge.Step{runSteps[0],
+		{ID: "db-first", Kind: knowledge.KindComposeUp, Exclude: []string{"web"}}, {ID: "up-all", Kind: knowledge.KindComposeUp}})
+	base := []string{"--state-dir", state, "--legacy-state-dir", t.TempDir()}
+	path := filepath.Join(onlyRunDir(t, state), "manifest.json")
+	m, err := state_.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.UpProfiles = []string{"dev"}
+	if err := state_.WritePrivate(path, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		before string
+		ups    int // with the profile
+		want   []string
+	}{{"", 2, []string{"dev"}}, {"down", 0, nil}} {
+		if c.before != "" {
+			if out, e, code := runCLI(t, append(base, "--root", repo, c.before)...); code != 0 {
+				t.Fatalf("%s: %d %s %s", c.before, code, out, e)
+			}
+		}
+		off := fileSize(log)
+		if out, e, code := runCLI(t, append(base, "start-env", repo)...); code != 0 {
+			t.Fatalf("%d %s %s", code, out, e)
+		}
+		after, _ := state_.ReadManifest(path)
+		d := dockerAfter(t, log, off)
+		if strings.Count(d, " up -d ") != 2 || strings.Count(d, "--profile dev up -d ") != c.ups || !slices.Equal(after.UpProfiles, c.want) || len(after.UpServices) > 0 {
+			t.Errorf("after %q: recorded %v %v\n%s", c.before, after.UpServices, after.UpProfiles, d)
+		}
+	}
 }
 
 func TestLiveRunGoldenCombined(t *testing.T) {

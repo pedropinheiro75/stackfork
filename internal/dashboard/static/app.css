@@ -199,8 +199,9 @@ main.stale { opacity: 0.6; }
 }
 .stack-meta { flex: 1 1 100%; min-width: 0; color: var(--fg-muted); overflow-wrap: anywhere; }
 .chip-glyph { font-size: 10px; }
-.version-title { flex: 0 1 auto; min-width: 0; max-width: 100%; margin: 0; font: inherit; }
-.stack-chips { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.version-title { flex: 0 1 auto; display: flex; min-width: 0; max-width: 100%; margin: 0; font: inherit; }
+.stack-chips { flex: 0 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.state-reason { min-width: 0; color: var(--fg-muted); font-size: 12px; overflow-wrap: anywhere; }
 .stack-actions { flex: none; display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
 .stack-actions a.btn { text-decoration: none; }
 .stack[data-collapsed="1"] .callout, .stack[data-collapsed="1"] .stack-body { display: none; }
@@ -246,6 +247,7 @@ a.app-chip-link::after { content: none; }
   text-align: left; cursor: pointer;
 }
 .menu-item.mobile-only { display: none; } /* beats .menu-item's display:flex; the <720px block re-shows it */
+a.menu-item { text-decoration: none; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--surface-2); }
 .menu-item:focus-visible { outline-offset: -2px; }
 .menu-item:disabled { opacity: 0.5; cursor: progress; }
@@ -322,9 +324,11 @@ code.setting-value { display: inline-block; }
 
 @media (max-width: 719px) {
   .project { padding: var(--space-3); }
-  .project-id { display: flex; flex-direction: column; min-width: 0; margin-right: auto; }
+  /* line 1 name + menu, line 2 chips: a project can have one per state */
+  .project-header { flex-wrap: wrap; }
+  .project-id { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; }
   .project-name, .project-count { order: 0; }
-  .project-chips { margin-left: auto; }
+  .project-chips { order: 5; flex: 1 1 100%; }
   .project-header .menu-anchor { margin-left: 0; }
   .project-pills { padding-left: 0; }
   .stack > .app-strip, .stack > .callout, .stack > .stack-body { margin-left: 0; }

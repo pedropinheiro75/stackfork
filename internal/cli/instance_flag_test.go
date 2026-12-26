@@ -213,6 +213,9 @@ func TestDirectAppDockerError(t *testing.T) {
 		if tc.want == "unknown" && strings.Contains(strings.Join(peer.Warnings, " "), "reassign-ports") {
 			t.Error("cannot attribute the busy port without Docker")
 		}
+		if peer.View.State != tc.want || tc.want == "unknown" && peer.View.Action(inventory.ActUp) != nil {
+			t.Errorf("generation %s route %+v: the view is %+v", tc.generation, route, peer.View)
+		}
 	}
 	args := append(flags, "--instance", "sf-peer")
 	for _, cmd := range [][]string{{"open", "--print"}, {"open", "web", "--print"}, {"env"}} {

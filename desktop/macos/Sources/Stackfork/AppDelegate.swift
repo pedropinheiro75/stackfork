@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             shortcut: { [unowned self] in shortcut?.active == true ? GlobalHotKey.label : nil },
             openDashboard: { [unowned self] in window.show() },
             run: { [unowned self] action, project in run(action, project: project) },
+            visit: { NSWorkspace.shared.open($0) },
             toggleLogin: { [unowned self] in toggleLogin() },
             approveLogin: { LoginItem.openSettings() },
             restart: { [unowned self] in supervisor?.start() },

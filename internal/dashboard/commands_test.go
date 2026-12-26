@@ -84,12 +84,15 @@ func TestIndexShowsCopyableCommandsAndActionWiring(t *testing.T) {
 	if !strings.Contains(body, `class="menu-cmd mono"`) || !strings.Contains(body, `role="menu"`) {
 		t.Fatalf("expected the commands inside the per-stack overflow menu:\n%s", body)
 	}
-	// The orphaned instance has nothing running (state missing-checkout),
-	// so per fix 4 it gets only the Up button, never Down - but wherever a
-	// Down button does appear (running/partial stacks), it must carry no
-	// --volumes anywhere in its own markup.
-	if !strings.Contains(body, `data-action="up" data-project="`+project+`"`) {
-		t.Fatalf("expected a plain Up icon button for the orphaned instance:\n%s", body)
+	// The orphaned instance has no checkout to start from: it gets Clean up,
+	// never Up or Down - but wherever a Down button does appear
+	// (running/partial stacks), it must carry no --volumes anywhere in its
+	// own markup.
+	if !strings.Contains(body, `data-key="`+project+`/clean" data-run="stackfork gc"`) {
+		t.Fatalf("expected Clean up on the orphaned instance:\n%s", body)
+	}
+	if strings.Contains(body, `data-action="up" data-project="`+project+`"`) {
+		t.Fatalf("did not expect a Start on an instance with no checkout:\n%s", body)
 	}
 	if strings.Contains(body, `data-action="down" data-project="`+project+`"`) {
 		t.Fatalf("did not expect a Down button on an instance with nothing running:\n%s", body)

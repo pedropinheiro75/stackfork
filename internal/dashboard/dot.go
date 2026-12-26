@@ -9,7 +9,7 @@ import (
 )
 
 // chipView is one StatusChip: a state tone, a glyph and a word (never colour
-// alone). app.js's stateChip/serviceChip must produce the same values.
+// alone). app.js's viewChip/serviceChip must produce the same values.
 type chipView struct{ Class, Glyph, Label, Title string }
 
 const (
@@ -20,26 +20,6 @@ const (
 	glyphBusy      = "◔" // ◔
 	glyphOff       = "○" // ○
 )
-
-// stateChip is an instance's chip. Stopped is off (grey): failed is only for
-// something broken.
-func stateChip(state string) chipView {
-	switch state {
-	case inventory.StateRunning:
-		return chipView{Class: "ok", Glyph: glyphOK, Label: "Running"}
-	case inventory.StatePartial:
-		return chipView{Class: "attention", Glyph: glyphPartial, Label: "Partial"}
-	case "sleeping":
-		return chipView{Class: "off", Glyph: glyphOff, Label: "Sleeping"}
-	case inventory.StateStopped:
-		return chipView{Class: "off", Glyph: glyphOff, Label: "Stopped"}
-	case inventory.StateMissingCheckout:
-		return chipView{Class: "failed", Glyph: glyphFailed, Label: "Checkout missing"}
-	case inventory.StateMissingBranch:
-		return chipView{Class: "failed", Glyph: glyphFailed, Label: "Branch missing"}
-	}
-	return chipView{Class: "attention", Glyph: "?", Label: "Unknown"}
-}
 
 // serviceChip is a service's chip: health decides a running service's tone.
 func serviceChip(s inventory.Service) chipView {
@@ -69,8 +49,8 @@ func serviceChip(s inventory.Service) chipView {
 		c.Label = "Optional"
 	case s.State == "exited" || s.State == "stopped":
 		c.Label = "Stopped"
-	case s.State == "":
-		c.Label = "Unknown"
+	case s.State == inventory.StateUnknown || s.State == "":
+		c.Glyph, c.Label = "?", "Unknown"
 	default:
 		c.Label = strings.ToUpper(s.State[:1]) + s.State[1:]
 	}
@@ -89,6 +69,8 @@ func dotTitle(s inventory.Service) string {
 		return "running, unhealthy"
 	case s.State == "running" && s.Health == "health: starting":
 		return "running, health check starting"
+	case s.State == inventory.StateUnknown:
+		return "Docker does not answer"
 	}
 	return s.State
 }
@@ -133,14 +115,6 @@ var (
 
 func runnable(cmd string) bool { return runnableCmd.MatchString(cmd) && !placeholder.MatchString(cmd) }
 
-// openApp is the app the card's Open App button opens: inventory.OpenApp
-// restricted to running chips; nil when there is none. app.js's pickOpenApp
-// must match.
-func openApp(apps []inventory.AppLink, none bool) *inventory.AppLink {
-	a, _ := inventory.OpenApp(apps, none, true)
-	return a
-}
-
 // warningCommands are the commands the warnings name, minus the down
 // command the menu already lists (cliCommands' tail).
 func warningCommands(cmds []string) []string {
@@ -150,16 +124,18 @@ func warningCommands(cmds []string) []string {
 	return nil
 }
 
-// endpointNote is the "(stopped)" / "(not started)" / "(proxy)" suffix of an
-// endpoint. app.js's endpointNote must match.
+// endpointNote is the "(stopped)" / "(not started)" / "(unknown)" / "(proxy)"
+// suffix of an endpoint. app.js's endpointNote must match.
 func endpointNote(state string, proxied bool) string {
 	var parts []string
-	if state != "running" {
-		if state == inventory.ServiceOptional || state == inventory.StateNotStarted || state == inventory.StateWaiting {
-			parts = append(parts, "(not started)")
-		} else {
-			parts = append(parts, "(stopped)")
-		}
+	switch state {
+	case "running":
+	case inventory.StateUnknown:
+		parts = append(parts, "(unknown)")
+	case inventory.ServiceOptional, inventory.StateNotStarted, inventory.StateWaiting:
+		parts = append(parts, "(not started)")
+	default:
+		parts = append(parts, "(stopped)")
 	}
 	if proxied {
 		parts = append(parts, "(proxy)")

@@ -28,4 +28,13 @@ module.exports = function (ex, t) {
   card = retry(); // a poll renders the card again
   ex.paintStarts();
   assert.equal(card.disabled, true, "the new Retry is disabled while its Start runs");
+
+  // the row's Start becomes View run while the run is in progress: it says so again when the Start ends
+  let row = el({ dataset: { key: "/r/a/start" }, disabled: false, textContent: "View run", previousElementSibling: null, closest: () => null, insertAdjacentElement() {} });
+  doc.querySelectorAll = (sel) => (sel === "#repos-list [data-key]" ? [row] : []);
+  ex.reposState.starts["/r/a/start"] = { inMenu: false, repo: "/r/a", text: "starting" };
+  ex.paintStarts();
+  ex.paintStarts();
+  assert.equal(row.textContent, "Starting…");
+  assert.equal(row.dataset.was, "View run");
 };

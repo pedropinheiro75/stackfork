@@ -45,14 +45,28 @@ The page view is `#project/NAME` (query part after `?`: `mode=container|hybrid`,
 ```json
 {"key": "<main, or the worktree path>", "branch": "feature/invoices", "path": "…", "main": false,
  "changes": true, "ahead": 3, "behind": 12, "upstream": "origin/feature/invoices",
- "mode": "hybrid", "state": "running|partial|starting|stopped|no-stack",
+ "mode": "hybrid", "state": "running|partial|starting|stopped|no-stack", // what runs; view has every state
  "project": "sf-…",                      // instance name, "" when no stack
+ "view": View,                            // absent when no stack
  "open_url": "http://…",                  // Open App target, "" when none
  "last_run": {"id": 44, "command": "start-env", "outcome": "succeeded|failed|running", "mode": "hybrid",
               "failed_step": "", "started_at": "…", "duration_ms": 52000,
               "steps": {"<step id>": {"state": "succeeded|failed|skipped|running|pending", "ms": 4200, "reason": "",
                           "log_tail": "last 30 lines, failed steps only (logs are redacted when written)"}}}}
 ```
+
+`View` is the server's decision about the instance (`inventory.Decide`). The page shows it and decides nothing:
+```json
+{"state": "running|partial|starting|changing|unconfirmed|unknown|sleeping|stopped|missing-checkout|missing-branch",
+ "tone": "ok|busy|attention|failed|off", "glyph": "◐", "label": "Partial",
+ "reason": "db is down",                 // the second line, "" when the state says it all
+ "detail": "step 3 of 6: migrate",       // tooltip
+ "problem": "Seed failed",               // a failed operation, beside the state
+ "live": true,                           // services run, or may run
+ "blocked": "Docker does not answer",    // only open and run can work now
+ "actions": [{"id": "up|down|restart|wake|open|run|clean", "label": "Start", "url": "wake and open", "service": "host:web, the one app a restart is about", "run": 7}]}
+```
+The first action is the row's button. The rest go in its menu.
 
 `Graph` (one per mode; built by `lifecycle.PlanGraph(plan, mode)` from the same
 rules the runner uses: `Plan.ForMode`, seed decision, host steps, derived plan

@@ -82,13 +82,49 @@ module.exports = function (_ex, t) {
   assert.equal((co.match(/class="pp-co-row /g) || []).length, 5);
   assert.match(co, /<a class="btn" href="http:\/\/acme-web-9b21e07d4c3a\.localhost"[^>]*>Open App<\/a>/);
   assert.match(co, /data-repo-action="start"[^>]*>Retry<\/button>/, "a failed run turns Start into Retry");
-  assert.match(co, /data-logs data-project="sf-acme-web-search"/, "a starting checkout offers Logs");
+  assert.match(co, /data-run-log="45" data-project="sf-acme-web-search"[^>]*>View run<\/button>/, "a run in progress offers only its run");
+  assert.match(co, /title="Start failed"><span class="chip-glyph" aria-hidden="true">○<\/span>Stopped/, "a problem sits beside the state");
   assert.match(co, /No runs yet/);
   assert.match(co, /Failed at migrate/);
   assert.match(co, /data-select="feature\/invoices"[^>]*aria-pressed="true"/);
   assert.match(co, /data-select="fix\/login"[^>]*aria-pressed="false"/);
   assert.match(co, /2 branches not checked out/);
-  assert.match(co, /data-stop data-project="sf-acme-web-main"/, "a running checkout can be stopped from its menu");
+  assert.match(co, /data-act="down" data-project="sf-acme-web-main"/, "a running checkout can be stopped from its menu");
+  assert.doesNotMatch(co, /data-act="down" data-project="sf-acme-web-search"/, "a stop would take the services away from the run");
+
+  // --- the server's decision is shown as it comes: state, reason, actions in their order
+  const row = (view, knowledge) => {
+    const p = JSON.parse(JSON.stringify(fixture));
+    if (knowledge) p.knowledge = knowledge;
+    p.checkouts = [Object.assign(p.checkouts[0], { view: view, last_run: null })];
+    return { row: exported.checkoutsBody(p).split("<details")[0], head: exported.header(p) };
+  };
+  let r1 = row({ state: "partial", tone: "attention", glyph: "◐", label: "Partial", reason: "web does not answer", live: true,
+    actions: [{ id: "restart", label: "Restart web", service: "host:web" }, { id: "open", label: "Open App", url: "http://x.localhost" }, { id: "down", label: "Stop" }, { id: "restart", label: "Restart" }] });
+  assert.match(r1.row, /title="web does not answer"><span class="chip-glyph" aria-hidden="true">◐<\/span>Partial/);
+  assert.match(r1.row, /<button type="button" class="btn" data-act="restart" data-project="sf-acme-web-main" data-service="host:web"[^>]*>Restart web</);
+  assert.match(r1.row, /<a role="menuitem" class="menu-item"[^>]*href="http:\/\/x\.localhost"/);
+  assert.match(r1.head, /1 running/);
+  r1 = row({ state: "partial", tone: "attention", glyph: "◐", label: "Partial", reason: "db is down", live: true,
+    actions: [{ id: "up", label: "Start" }, { id: "open", label: "Open App", url: "http://x.localhost" }, { id: "down", label: "Stop" }, { id: "restart", label: "Restart" }] }, { state: "none" });
+  assert.match(r1.row, /<button type="button" class="btn" data-act="up" data-project="sf-acme-web-main"[^>]*>Start</, "the stopped services start without a plan");
+  r1 = row({ state: "sleeping", tone: "off", glyph: "○", label: "Sleeping",
+    actions: [{ id: "wake", label: "Wake", url: "http://x.localhost" }, { id: "up", label: "Start manually" }, { id: "down", label: "Stop and disable wake" }] });
+  assert.match(r1.row, /<a class="btn" href="http:\/\/x\.localhost"[^>]*>Wake<\/a>/);
+  assert.match(r1.row, /data-act="up"[^>]*><span class="menu-label">Start manually</, "a manual start is the card's, not the plan's");
+  assert.match(r1.row, /data-act="down"[^>]*><span class="menu-label">Stop and disable wake</);
+  assert.match(r1.head, /data-act="up" data-project="sf-acme-web-main"/, "the Start menu starts a sleeping checkout as its card does");
+  assert.doesNotMatch(r1.head, /data-repo-action="start"[^>]*data-path="\/work\/clients\/acme\/acme-web"/, "and not with its plan");
+  r1 = row({ state: "unknown", tone: "attention", glyph: "?", label: "Unknown", reason: "running at 14:30", live: true });
+  assert.match(r1.row, /title="running at 14:30"><span class="chip-glyph" aria-hidden="true">\?<\/span>Unknown/);
+  assert.doesNotMatch(r1.row, /data-act|data-logs|data-key="[^"]*\/start"/, "without Docker there is nothing to offer");
+  assert.match(r1.head, /1 unknown/);
+  r1 = row({ state: "unknown", tone: "attention", glyph: "?", label: "Unknown", reason: "web still runs", live: true, blocked: "Docker does not answer", actions: [{ id: "open", label: "Open App", url: "http://x.localhost" }] });
+  assert.match(r1.row, /<a class="btn" href="http:\/\/x\.localhost"[^>]*>Open App<\/a>/, "a local app opens without Docker");
+  r1 = row({ state: "starting", tone: "busy", glyph: "◔", label: "Starting…", blocked: "Docker does not answer", actions: [{ id: "run", label: "View run", run: 7 }] });
+  assert.match(r1.row, /data-run-log="7"[^>]*>View run</, "a run can be followed without Docker");
+  r1 = row({ state: "stopped", tone: "off", glyph: "○", label: "Stopped", blocked: "Docker does not answer", actions: [{ id: "up", label: "Start" }] });
+  assert.match(r1.row, /<button type="button" class="btn" disabled title="Docker does not answer">Start</);
 
   const wf = exported.workflowTools(fixture);
   assert.match(wf, /name="wf-mode" value="hybrid" checked/);

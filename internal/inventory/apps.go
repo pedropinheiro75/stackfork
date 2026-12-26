@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/ports"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -177,6 +178,33 @@ func appendRouteAndKnowledgeApps(apps []AppLink, info *state.Manifest, hostname 
 		})
 	}
 	return apps
+}
+
+// turnOffSilentRoutes marks the apps of the host routes whose port does not
+// answer as not running. A route says that an app ran once, and without Docker
+// nothing else shows that it still does. The main app stays the main app: another
+// one that answers does not take its place.
+func turnOffSilentRoutes(apps []AppLink, info *state.Manifest, k *knowledge.Knowledge) {
+	if len(info.Routes) == 0 {
+		return
+	}
+	silent := map[string]bool{}
+	for name, port := range info.Routes {
+		silent[name] = !ports.Listening(port)
+	}
+	main := knowledge.PickHostApp(k, info.Routes, knowledge.HostApps(info))
+	for i := range apps {
+		name := apps[i].Service
+		if apps[i].Source == "route" && apps[i].Label != "App" {
+			name = apps[i].Label
+		}
+		if name == "" { // the main app, the entry or a link on it
+			name = main
+		}
+		if silent[name] {
+			apps[i].Running = false
+		}
+	}
 }
 
 // hostOr is the instance hostname a host app's URL uses (it resolves to

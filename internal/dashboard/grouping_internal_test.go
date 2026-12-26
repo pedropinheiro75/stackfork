@@ -10,10 +10,16 @@ import (
 )
 
 func inst(app, project, branch, state string, main bool, used time.Time) inventory.Instance {
-	return inventory.Instance{
+	return decided(inventory.Instance{
 		Project: project, App: app, Branch: branch, State: state, IsMain: main, Used: used,
 		Root: "/src/" + app, RelRoot: "main checkout",
-	}
+	})
+}
+
+// decided gives an instance made by hand the view that Collect gives a real one.
+func decided(i inventory.Instance) inventory.Instance {
+	i.View = inventory.Decide(i, inventory.Facts{Docker: inventory.DockerStatus{Reachable: true}, Now: time.Now()})
+	return i
 }
 
 // TestBuildProjectsGroupsAndSorts covers the sort in DESIGN.md "Instances:

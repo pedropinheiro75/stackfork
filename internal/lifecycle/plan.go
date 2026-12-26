@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -544,28 +546,40 @@ func (r PlanRunner) exec(w io.Writer, s knowledge.Step) (int, error) {
 	return 0, nil
 }
 
-// StartedServices are the services the mode's compose-up steps start. all is
-// true when one of them starts every service (no exclude), or the plan has no
-// compose-up step, which starts the whole stack.
+// Selection is what a start of the whole stack selects: nil for every service.
+type Selection struct{ Services []string }
+
+// StartedServices are the services the mode's compose-up steps leave running,
+// sorted. all is true, without names, when that is every service: the last of
+// them has no exclude, or the plan has no compose-up step, which starts the
+// whole stack.
 func StartedServices(instanceDir string, plan knowledge.Plan, mode string) (names []string, all bool, err error) {
 	run, _ := modeSteps(instanceDir, plan, mode)
 	r := PlanRunner{InstanceDir: instanceDir}
-	seen := false
+	started := map[string]bool{}
+	all = true
 	for _, s := range run {
 		if s.Kind != knowledge.KindComposeUp {
 			continue
 		}
-		seen = true
 		list, err := r.upServices(io.Discard, s)
 		if err != nil {
 			return nil, false, err
 		}
-		if list == nil {
-			return nil, true, nil
+		if all = list == nil; all {
+			list = SnapshotServices(instanceDir)
 		}
-		names = append(names, list...)
+		for _, n := range list {
+			started[n] = true
+		}
+		for _, n := range s.Exclude { // the run stops them after this up
+			delete(started, n)
+		}
 	}
-	return names, !seen, nil
+	if all {
+		return nil, true, nil
+	}
+	return slices.Sorted(maps.Keys(started)), false, nil
 }
 
 // modeSteps is Plan.ForMode with one addition: in hybrid mode a host step

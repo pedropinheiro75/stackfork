@@ -455,6 +455,30 @@ func serviceDependsOn(raw map[string]interface{}) []string {
 	}
 }
 
+// needsNoContainer reports a service that misses nothing without a container:
+// the model scales it to zero, a provider runs it, or it is a job that finished
+// and whose container a cleanup removed. A service that waits for the job and
+// that has started shows that it finished.
+func needsNoContainer(name string, services map[string]interface{}, rows map[string]compose.StatusRow) bool {
+	raw, _ := services[name].(map[string]interface{})
+	deploy, _ := raw["deploy"].(map[string]interface{})
+	for _, replicas := range []interface{}{raw["scale"], deploy["replicas"]} {
+		if n, ok := asInt(replicas); ok && n == 0 {
+			return true
+		}
+	}
+	for other, s := range services {
+		m, _ := s.(map[string]interface{})
+		deps, _ := m["depends_on"].(map[string]interface{})
+		dep, _ := deps[name].(map[string]interface{})
+		row, ok := rows[other]
+		if ok && !strings.EqualFold(row.State, "created") && dep["condition"] == "service_completed_successfully" {
+			return true
+		}
+	}
+	return raw["provider"] != nil
+}
+
 func serviceReplicas(raw map[string]interface{}) int {
 	deploy, ok := raw["deploy"].(map[string]interface{})
 	if !ok {

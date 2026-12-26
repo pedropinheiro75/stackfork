@@ -5,6 +5,22 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- One rule on the server now decides the state of a branch, the reason and its actions. The cards, the Project and Repos pages, the macOS menu, `list` and `list --json` (`view`) all show that decision.
+
+- **Partial** now means that something the branch needs is down or does not answer, and says what: `Partial · db is down`. A finished command, a local app that you stopped and a service that hybrid mode replaces no longer count.
+
+- When Docker does not answer, a branch that may still run shows as **Unknown** with the time when it was last seen running. Before, it showed as **Stopped** with a Start button. `list`, `open` and `env` also say that Docker does not answer. `open` still opens an app that runs outside Docker.
+
+- While a run is in progress, the card offers **View run** in place of Start and Stop. A branch whose checkout is gone offers **Clean up** in place of Start.
+
+- The macOS menu now offers **Wake** and **Open App**.
+
+- **Restart** in the menu of a branch now works. It restarts the services that the branch needs and its local servers. Before, it always failed.
+
+- **Start** in the dashboard, `start-env` and `resume` now enable the Compose profiles of the last `up` again, until `down`. **Retry** of a failed `up` repeats its profiles too. Before, they left those services out.
+
+- When live mode rebuilds one service, or a start fails between two `compose-up` steps, Stackfork no longer forgets the other services of the branch.
+
 - The dashboard now discards old CPU and memory readings when a service disappears from a sample or a host process changes. Docker and host services with the same name have separate readings.
 
 - On Apple silicon Macs, `stackfork doctor --guest-check ROOT STATE_DIR` checks the prepared experimental API files without starting a VM or contacting Docker. The separate `doctor --guest-probe` option can start the diskless API trial with a trusted local build and its SHA-256 digest.

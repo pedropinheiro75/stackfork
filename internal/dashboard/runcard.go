@@ -46,43 +46,6 @@ func isResetFromMainRetry(cmd string) bool {
 	return strings.HasPrefix(cmd, "stackfork --root ") && strings.HasSuffix(cmd, " reset --yes --from-main")
 }
 
-// runVerb names a run to a person: Start, Reset for a reset, Env change for an
-// env apply, Seed for a seed, or Live run for one that live mode started.
-func runVerb(command, trigger string) string {
-	switch {
-	case trigger == "live":
-		return "Live run"
-	case trigger == "cascade":
-		return "Cascade stop"
-	case command == "reset":
-		return "Reset"
-	case command == "env":
-		return "Env change"
-	case command == "seed":
-		return "Seed"
-	}
-	return "Start"
-}
-
-// RunStarting is the Starting… chip that replaces the state chip while a run
-// is in progress, whoever started it.
-func (c cardData) RunStarting() *chipView {
-	lr := c.LastRun
-	if lr == nil || lr.Outcome != "running" {
-		return nil
-	}
-	title, label := "Start in progress", "Starting…"
-	if lr.Trigger == "live" {
-		title = "Live run in progress"
-	} else if lr.Command == "reset" {
-		title, label = "Reset in progress", "Resetting…"
-	}
-	if lr.Step != "" {
-		title = fmt.Sprintf("step %d of %d: %s", lr.StepN, lr.StepTotal, lr.Step)
-	}
-	return &chipView{Class: "busy", Glyph: glyphBusy, Label: label, Title: title}
-}
-
 // seedCovers is true when the seed callout already reports the failure of the
 // last run, so the card never shows two callouts for one failure.
 func (c cardData) seedCovers() bool {
@@ -96,9 +59,9 @@ func (c cardData) RunCallout() *runView {
 	if lr == nil || (lr.Outcome != "failed" && lr.Outcome != "interrupted") || c.seedCovers() {
 		return nil
 	}
-	v := &runView{Tone: "failed", Glyph: glyphFailed, Title: runVerb(lr.Command, lr.Trigger) + " failed", Step: lr.FailedStep, Tail: lr.Tail, Run: lr.ID}
+	v := &runView{Tone: "failed", Glyph: glyphFailed, Title: lr.Verb() + " failed", Step: lr.FailedStep, Tail: lr.Tail, Run: lr.ID}
 	if lr.Outcome == "interrupted" {
-		v.Tone, v.Glyph, v.Title = "attention", glyphAttention, runVerb(lr.Command, lr.Trigger)+" interrupted"
+		v.Tone, v.Glyph, v.Title = "attention", glyphAttention, lr.Verb()+" interrupted"
 	}
 	if lr.FailedStep != "" {
 		v.Title += " at step"
@@ -126,10 +89,7 @@ func (c cardData) LastRunMenu() *lastRunMenu {
 	if lr == nil || lr.Outcome != "succeeded" {
 		return nil
 	}
-	prefix := ""
-	if lr.Trigger == "live" {
-		prefix = "live · "
-	}
+	prefix := map[string]string{"live": "live · ", "resume": "resume · ", "cascade": "cascade · "}[lr.Trigger]
 	return &lastRunMenu{Run: lr.ID, Text: prefix + "succeeded · " + durText(lr.EndedAt.Sub(lr.StartedAt).Milliseconds()) + " · " + ago(lr.StartedAt)}
 }
 
