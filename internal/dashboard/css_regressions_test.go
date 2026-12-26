@@ -19,6 +19,16 @@ func TestHiddenAlwaysHides(t *testing.T) {
 	}
 }
 
+// The name of a branch in the list goes to its page. It reads as a name: without a rule
+// of its own the browser made it blue and underlined.
+func TestTheNameOfABranchIsNoPlainLink(t *testing.T) {
+	srv := newTestServer(t)
+	css := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil).Body.String()
+	if !strings.Contains(css, "\n.twig-branch a { color: inherit; text-decoration: none; }\n") {
+		t.Error("app.css needs a rule for the link in the name of a branch")
+	}
+}
+
 // Text that copies on a click has a copy icon and reacts to the pointer, so it
 // does not read as plain text.
 func TestCopyActionsStyledAsClickable(t *testing.T) {
