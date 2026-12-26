@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 )
 
 func TestGuestProbeStaging(t *testing.T) {
@@ -137,4 +139,28 @@ func TestGuestIdleTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage(false)
+}
+
+func TestGuestRecoveryCommands(t *testing.T) {
+	for _, tc := range []struct {
+		mode     GuestTrial
+		args     []string
+		seconds  time.Duration
+		template bool
+		stdin    *os.File
+	}{
+		{ProbeTrial, []string{"probe"}, 30, false, nil},
+		{IdleTrial, []string{"repeat", "-auto-idle"}, 80, true, nil},
+		{RecoverableTrial, []string{"repeat", "-auto-idle", "-recoverable"}, 80, true, nil},
+		{RecoveryTrial, []string{"recover"}, 150, false, os.Stdin},
+	} {
+		op, err := tc.mode.command()
+		if err != nil || !slices.Equal(op.args, tc.args) || op.limit != tc.seconds*time.Second ||
+			op.template != tc.template || op.stdin != tc.stdin {
+			t.Fatalf("unexpected command for trial %d", tc.mode)
+		}
+	}
+	if _, err := GuestTrial(0).command(); err == nil {
+		t.Fatal("missing trial selection accepted")
+	}
 }
