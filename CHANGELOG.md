@@ -53,6 +53,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A folder that you add, remove or skip in **Settings** now shows in the list at once. Before, you had to come back to the page.
 
+- A branch whose name begins with `detached-` now shows its whole name. Before, the dashboard took it for a checkout that is on no branch.
+
 - Two environments that are prepared at the same time no longer get the same address. Before, two names such as `feat.one` and `feat-one` could both get `app-feat-one.localhost`, and the proxy refused them.
 
 - Stackfork now finds the saved manifests and the hostname reservations in a state directory with `[`, `]`, `*` or `?` in its path. Before, these two scans read the path as a pattern: with `--state-dir 'state[1]'` they missed what was there and could use what was in `state1`. Two branches could then get the same address.

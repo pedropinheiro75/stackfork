@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -213,10 +214,14 @@ func bar(ahead, behind int) barView {
 	return barView{Ahead: a, Behind: total - a}
 }
 
+// detachedAt is the name of a checkout on a commit and on no branch: detached-SHA. A branch
+// can have a name that begins like that.
+var detachedAt = regexp.MustCompile(`^detached-([0-9a-f]{7})[0-9a-f]*$`)
+
 // branchLabel is a branch as a person reads it.
 func branchLabel(branch string) string {
-	if strings.HasPrefix(branch, "detached-") {
-		return "detached @ " + shortSha(branch)
+	if m := detachedAt.FindStringSubmatch(branch); m != nil {
+		return "detached @ " + m[1]
 	}
 	return branch
 }
