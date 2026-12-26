@@ -10,6 +10,7 @@ the parts can be built in parallel. Field names are snake_case. Times are RFC 33
 |---|---|---|
 | `GET /api/project?name=NAME` | B | `Project` (below) |
 | `GET /api/project/resources?name=NAME&range=15m\|1h\|6h` | A | `Resources` (below) |
+| `GET /api/project/resources?project=PROJECT&range=…` | A | the same, for the repository of one environment. The page of a branch uses it. Unknown environment: 404 |
 
 `GET /api/project` also takes `checkout=KEY` (a checkout `key`) (default `main`): the checkout whose run history fills `recent_runs`.
 
@@ -102,16 +103,19 @@ Every step node has `in_mode` (false = shown dimmed on the inactive branch).
  "machine": {"cores": 10, "memory_bytes": 34359738368},
  "totals": {"cpu_pct": 110.5, "mem_bytes": 3758096384, "disk_bytes": 4187593113,
             "volumes_bytes": 2147483648, "images_bytes": 1932735283},
- "series": [ {"checkout": "main", "kind": "app|database|host-app|utility",
+ "series": [ {"project": "sf-acme-web-88aaf640eb6f", "checkout": "main", "kind": "app|database|host-app|utility",
               "service": "app", "where": "docker|host",
               "points": [[unix_seconds, cpu_pct, mem_bytes], …]} ],
- "services": [ {"checkout": "main", "service": "app", "where": "docker|host", "image": "acme-web-app:dev",
+ "services": [ {"project": "sf-acme-web-88aaf640eb6f", "checkout": "main", "service": "app", "where": "docker|host", "image": "acme-web-app:dev",
                 "pid": 0, "state": "running|stopped|starting",
                 "cpu_pct": 6.2, "mem_bytes": 1825361100, "mem_limit_bytes": 2147483648,
                 "disk_bytes": 0, "uptime_s": 7200} ],
- "disk": [ {"checkout": "main", "volumes_bytes": 854589440} ],
+ "disk": [ {"project": "sf-acme-web-88aaf640eb6f", "checkout": "main", "volumes_bytes": 854589440} ],
  "images": [ {"name": "postgres:17", "bytes": 459276288} ]}
 ```
+`checkout` is the name of the branch. Two worktrees can have the same one, such
+as two that are detached at one commit. `project` tells them apart.
+
 A stopped period is a gap: no points for that span (never zeros). An empty
 `points` list means "collecting samples".
 

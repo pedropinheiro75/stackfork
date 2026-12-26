@@ -19,7 +19,7 @@ The app is signed ad hoc and is not notarized.
 ## Use the menu
 
 - Point at a branch to see its buttons: **Start** or **Wake**, **Open App** and **Stop**. **More actions** has the ones without a button, such as **Start manually**. A secondary click on the branch lists them all.
-- Click a branch to open the dashboard at it.
+- Click a branch to open its page in the dashboard.
 - Press the arrow keys to move, Return to choose and Escape to close.
 - When a repository has more than three stopped branches, they share one line. Click the line to see them. The branch that the others fork from, and a branch that needs attention, keep their own lines.
 - An amber dot on the icon means that the dashboard cannot run. The menu says why and what to do: restart the dashboard, or install the app again.

@@ -18,6 +18,7 @@ func TestPlanRunAllowlist(t *testing.T) {
 		"stackfork prepare -f x.yaml", "stackfork --state-dir /tmp up", "stackfork learn record recipe --seed-once x",
 		"git -C /r worktree remove --force /r/.worktrees/a", "git -C /r worktree remove /r", "git push",
 		"docker rm postgres", "docker volume rm x", "stackfork proxy down", "stackfork up $(id)",
+		"stackfork restart db", "stackfork up", "stackfork down --volumes", // for which environment?
 	}
 	for _, c := range refused {
 		if p, err := s.planRun(c, "", wt); err == nil {
@@ -30,6 +31,7 @@ func TestPlanRunAllowlist(t *testing.T) {
 	}{
 		{"stackfork --instance sf-a-1 seed", "", "--instance sf-a-1 seed", false},
 		{"stackfork up", "/w", "--root /w up", false},
+		{"stackfork restart db", "/w", "--root /w restart db", false},
 		{"stackfork prepare --reassign-ports", "/w", "--root /w prepare --reassign-ports", false},
 		{"stackfork --instance sf-a-1 seed --force", "", "--instance sf-a-1 seed --force", true},
 		{"stackfork down --instance sf-a-1 --volumes", "/w", "down --instance sf-a-1 --volumes", true},

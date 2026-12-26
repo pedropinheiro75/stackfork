@@ -140,6 +140,55 @@ const err = clone(); err.stats_error = "docker stats timed out";
 html = draw(err);
 assert.ok(html.includes("Stats unavailable: docker stats timed out") && html.includes("rs-stale-on"), "stats_error");
 
+// one branch: three cards with its own services, and its part of the images
+const figures = (page) => page.split("<figure").slice(1).map((f) => f.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]*>/g, "|").replace(/\|+/g, "|").split("|").filter((w) => w && !/^ class=/.test(w)).slice(0, 3).map((w) => w.replace(/\u00a0/g, " ")).join("; "));
+const mine = { project: "sf-invoices", kindToggle: false };
+html = draw(clone(), mine);
+assert.deepStrictEqual(figures(html), ["Memory; steady for 15 min; 1.3 GB", "CPU; of one core; 19.3 %", "Disk; volumes and its share of images; 1.3 GB"]);
+assert.ok(html.includes(">600\u00a0MB</span>") && html.includes(">725\u00a0MB</span>"), "its volumes, and half of the images that main uses too");
+assert.strictEqual(count(card(html, "mem"), /class="rs-line rs-s\d"/g), 2, "no other branch has a line here, and the time that it was stopped is a gap");
+assert.ok(card(html, "mem").includes(">2\u00a0GB<") || card(html, "mem").includes(">2.0\u00a0GB<"), "the scale fits the branch");
+// the chart keeps the last samples of a service that stopped or restarts, and the sum does not
+const partial = clone();
+Object.assign(partial.services[4], { sample_missing: true, state: "restarting" });
+assert.deepStrictEqual(figures(draw(partial, mine)).slice(0, 2), ["Memory; without db; 911 MB", "CPU; of one core; 16.2 %"], "the sum says what it leaves out");
+Object.assign(partial.services[4], { sample_missing: false, state: "stopped" });
+assert.deepStrictEqual(figures(draw(partial, mine)).slice(0, 2), ["Memory; down 372 MB in 15 min; 911 MB", "CPU; of one core; 16.2 %"], "a service that stopped uses nothing");
+partial.services.slice(3).forEach((s) => { s.sample_missing = true; s.state = "starting"; });
+assert.strictEqual(figures(draw(partial, mine))[0].replace(/; .*$/, ""), "Memory");
+assert.ok(/rs-now">—</.test(draw(partial, mine)), "no reading at all is not zero");
+partial.series.slice(3).forEach((s) => { s.points = []; });
+assert.ok(draw(partial, mine).includes("Collecting samples…"));
+// two worktrees at one commit have one name: each has its own numbers
+const twins = clone();
+twins.services.concat(twins.series, twins.disk).forEach((x) => { x.checkout = "detached-1a2b3c4"; });
+assert.deepStrictEqual(figures(draw(twins, mine)), figures(draw(clone(), mine)));
+assert.strictEqual(draw(twins, mine).includes("725\u00a0MB</span>"), true, "and its own part of the images");
+// a scale that ends where the list of steps ends, and goes on
+const huge = clone();
+huge.series[4].points = huge.series[4].points.map((p) => [p[0], 4000, 96 * 1073741824]);
+const paths = draw(huge, mine).match(/ d="M[^"]+"/g).join(" ");
+assert.ok(!/ -\d/.test(paths), "a point above the chart");
+const tops = (id) => [...card(draw(huge, mine), id).matchAll(/text-anchor="end">([^<]*)</g)].map((m) => m[1].replace("\u00a0", " ")).slice(0, 3);
+assert.deepStrictEqual([tops("mem"), tops("cpu")], [["0 MB", "64.0 GB", "128.0 GB"], ["0 %", "3200 %", "6400 %"]]);
+const idle = clone(); idle.services.slice(3).forEach((s) => { s.state = "stopped"; }); idle.series = idle.series.slice(0, 3);
+assert.ok(draw(idle, mine).includes("Nothing runs, so there is nothing to measure."), "another branch that runs does not count");
+assert.ok(draw(idle, Object.assign({ unknown: true }, mine)).includes("No measures while its state is unknown."), "Docker does not answer: it may run");
+assert.ok(!/ style=/.test(html) && !draw(bad, { project: "sf-invoices" }).includes("<script"), "no style attribute and no markup from a name");
+
+// what one service uses now, for its row
+const cells = (u) => [u.cpu, u.mem].join("; ").replace(/\u00a0/g, " ") + (u.spark ? " line" : "");
+assert.strictEqual(cells(api.use(clone(), "sf-main", "db")), "5.1 %; 422 MB line");
+assert.strictEqual(cells(api.use(clone(), "sf-main", "host:api")), "7.2 %; 281 MB line");
+assert.strictEqual(cells(api.use(clone(), "sf-main", "api")), "—; —", "a container and a local app can have the same name");
+assert.strictEqual(cells(api.use(partial, "sf-invoices", "db")), "—; —");
+assert.strictEqual(cells(api.use(idle, "sf-invoices", "db")), "—; —");
+assert.strictEqual(cells(api.use(twins, "sf-invoices", "db")), "3.1 %; 380 MB line");
+// the Project page and the page of a branch are in one document
+const ids = (page) => [...page.matchAll(/ id="([^"]*)"/g)].map((m) => m[1]);
+assert.deepStrictEqual(ids(draw(clone())).filter((i) => ids(html).concat(ids(draw(clone(), mine))).includes(i)), []);
+for (const page of [draw(clone()), draw(clone(), mine)]) for (const m of page.matchAll(/ aria-(?:labelledby|describedby)="([^"]*)"/g)) assert.ok(ids(page).includes(m[1]), "no element is " + m[1]);
+
 // no inline style attribute may reach the markup (CSP)
 assert.ok(!/ style=/.test(draw(clone())), "inline style in markup");
 console.log("ok");

@@ -83,6 +83,26 @@ module.exports = function (ex, t) {
   assert.equal(focused.pop(), "the popover", "Try again is gone: the focus stays in the popover");
   assert.equal(ex.writePart("no-such-part", "x"), false);
 
+  // --- a part of the page of a branch: what the server does not know is back before
+  // the focus, a run that a person dismissed stays away, and the name of the
+  // branch takes the focus when nothing else can
+  const steps = fill("branch-steps"), name = control("the name"), notices = [];
+  const notice = (run) => { const n = { gone: false, remove() { this.gone = true; } }; notices.push(n); return { dataset: { project: "p", dismissRun: run }, closest: () => n }; };
+  steps.querySelectorAll = (sel) => (sel === "[data-dismiss-run]" ? [notice("12"), notice("13")] : []);
+  ctx.localStorage = { getItem: (k) => (k === "sf-dismissed-runs" ? '{"p":12}' : null), setItem() {} };
+  ctx.window.sfBranch = { written(id) { focused.push("written " + id); } };
+  doc.getElementById = (id) => ({ "branch-steps": steps, content })[id] || null;
+  doc.querySelector = (sel) => (sel === "#view-environment .bp-name" ? name : null);
+  doc.querySelectorAll = (sel) => (/^#branch-steps \[data-key\]$/.test(sel) ? controls : []);
+  focused.length = 0;
+  controls = [doc.activeElement = control("p/run/4/seed/log")];
+  ex.writePart("branch-steps", "p/run/4/seed p/run/4/seed/log");
+  assert.deepEqual(focused, ["written branch-steps", "p/run/4/seed/log"]);
+  assert.deepEqual(notices.map((n) => n.gone), [true, false]);
+  ex.writePart("branch-steps", "p/run/5/up");
+  assert.equal(focused.pop(), "the name");
+  ctx.localStorage = undefined;
+
   // --- an action: one request, busy buttons that keep the focus, and the new state at once
   const asked = [], said = [];
   const buttons = [];
@@ -125,14 +145,14 @@ module.exports = function (ex, t) {
   }).then(() => {
     assert.equal(said.pop(), "proxy stopped; restarted 2 local apps", "an answer with more to tell goes as it is");
     return polls(ex, t);
-  }).then(() => links(ex, t));
+  });
 };
 
 // The polls: an answer that is late, a dashboard that is gone, and one that was
 // replaced by another version.
 function polls(ex, t) {
   const { doc, assert, ctx } = t;
-  const page = { "stale-banner": { hidden: true }, "view-environments": { classList: { toggle(_c, on) { this.on = on; } } }, "docker-banner": {}, "proxy-banner": {}, version: { textContent: "1.0" } };
+  const page = { "stale-banner": { hidden: true }, "view-environments": { classList: { toggle(_c, on) { this.on = on; } } }, "view-environment": { classList: { toggle() {} } }, "docker-banner": {}, "proxy-banner": {}, version: { textContent: "1.0" } };
   const status = page["status-engine"] = { contains: () => false, querySelector: () => null, set innerHTML(h) { this.html = h; } };
   doc.getElementById = (id) => page[id] || null;
   doc.querySelector = () => null;
@@ -196,69 +216,4 @@ function polls(ex, t) {
     held[0].ok(inv("1.1"));
     return next();
   }).then(() => assert.equal(reloads, 1, "a person in a dialog is not interrupted"));
-}
-
-// A link to one branch, #environment/PROJECT, which the menu of the Mac opens.
-function links(ex, t) {
-  const { doc, assert, ctx } = t;
-  const page = {}, focused = [], said = [];
-  doc.getElementById = (id) => page[id] || (page[id] = { dataset: {}, classList: { toggle() {} }, contains: () => false, querySelector: () => null, querySelectorAll: () => [], appendChild() {}, insertBefore() {}, children: [] });
-  doc.querySelector = () => null;
-  doc.createElement = () => ({ content: { children: [] }, children: [], set innerHTML(_h) {}, querySelector: () => ({ addEventListener() {}, set textContent(v) { said.push(v); } }) });
-  let there = [];
-  const twig = (project) => ({ dataset: { project }, hidden: false, closest: () => null, querySelectorAll: () => [], scrollIntoView() {}, querySelector: () => ({ focus() { focused.push(project); } }) });
-  doc.querySelectorAll = (sel) => (sel === "#tree-list .twig" ? there : []);
-  ctx.history = { replaceState(_s, _t, hash) { ctx.location.hash = hash; }, pushState(_s, _t, hash) { ctx.location.hash = hash; } };
-  let held = [];
-  ctx.fetch = (url) => new Promise((ok) => held.push({ url, ok: (v) => ok({ ok: true, status: 200, json: () => Promise.resolve(v), text: () => Promise.resolve(v) }) }));
-  const next = () => new Promise((r) => setImmediate(() => setImmediate(r)));
-  const inv = { docker: { reachable: true }, proxy: {}, instances: [] };
-  const answer = () => { held[0].ok(inv); return next().then(() => { held[1].ok(""); return next(); }); };
-  const visit = (hash) => { held = []; ctx.location.hash = hash; ex.followHash(); };
-
-  there = [twig("sf-main"), twig("sf-login")];
-  visit("#environment/sf-login");
-  assert.deepEqual(focused, ["sf-login"]);
-  assert.equal(ctx.location.hash, "#environment/sf-login", "Back and Forward find it again");
-  assert.equal(held.length, 0);
-  visit("#environment/%E0%A4%A"); // no name: only the list
-  assert.deepEqual(focused, ["sf-login"]);
-
-  there = [];
-  visit("#environment/sf-new");
-  assert.equal(held[0].url, "/api/instances", "the list does not have it: the page asks at once");
-  there = [twig("sf-new")];
-  return answer().then(() => {
-    assert.deepEqual(focused, ["sf-login", "sf-new"]);
-    // a poll was on its way before the link: its answer does not have the branch
-    there = [];
-    held = [];
-    ex.poll();
-    held[0].ok(inv);
-    return next();
-  }).then(() => {
-    const older = held;
-    visit("#environment/sf-late");
-    older[1].ok("");
-    return next().then(() => {
-      assert.deepEqual(said, [], "it says nothing about the link");
-      there = [twig("sf-late")];
-      return answer();
-    });
-  }).then(() => {
-    assert.equal(focused.pop(), "sf-late");
-    there = [];
-    visit("#environment/sf-gone");
-    said.length = 0;
-    return answer();
-  }).then(() => {
-    assert.deepEqual(said, ["This branch is not in the list any more."]);
-    assert.equal(held.length, 2, "one more try, then it says so");
-    visit("#environment/sf-gone");
-    ctx.location.hash = "#settings";
-    ex.followHash();
-    held = held.slice(0, 1);
-    there = [twig("sf-gone")];
-    return answer();
-  }).then(() => assert.deepEqual(focused, ["sf-login", "sf-new"], "a person who went elsewhere stays there"));
 }

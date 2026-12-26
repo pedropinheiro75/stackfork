@@ -174,7 +174,8 @@
     for (var i = 0; i < els.length; i++) if (els[i].dataset.key === key) return els[i];
     return null;
   }
-  function keyed(key) { return keyedIn("#view-environments", key); }
+  // The list and the page of a branch have the same controls. Only one of them shows.
+  function keyed(key) { return keyedIn(reposState.tab === "environment" ? "#view-environment" : "#view-environments", key); }
 
   // --- The tree, and the parts of the shell that follow it ----------------------
   // GET /fragments/environments sends every part with the id of its element.
@@ -196,13 +197,15 @@
     if (id === "tree-list") paintTree();
     if (id === "tree-pills") paintPills();
     if (id === "engine-body") paintPending();
+    if (id.indexOf("branch-") === 0) { paintShared(el); window.sfBranch.written(id); }
     if (menuKey) {
       var trigger = keyedIn("#" + id, menuKey);
       if (trigger) openMenu(trigger, false);
     }
     if (focusKey) {
-      // last, the filter that hides the row, or the popover that the button was in
-      var home = id === "engine-body" ? document.getElementById("engine-pop") : document.querySelector('.pill[aria-pressed="true"]');
+      // last, the filter that hides the row, the popover that the button was in, or
+      // the name of the branch
+      var home = id === "engine-body" ? document.getElementById("engine-pop") : document.querySelector(id.indexOf("branch-") === 0 ? "#view-environment .bp-name" : '.pill[aria-pressed="true"]');
       var again = [keyedIn("#" + id, focusKey), besideKey(id, focusKey), home].filter(seen)[0];
       if (again && again !== document.activeElement) again.focus({ preventScroll: true });
     }
@@ -221,7 +224,7 @@
     var cut = key.lastIndexOf("/") + 1, row = key.slice(0, cut), pair = { start: "stop", stop: "start" }[key.slice(cut)];
     var other = pair && keyedIn("#" + id, row + pair);
     if (seen(other)) return other;
-    return Array.prototype.filter.call(document.querySelectorAll("#" + id + " :is(.twig-actions, .svc-actions) > [data-key]"), function (el) {
+    return Array.prototype.filter.call(document.querySelectorAll("#" + id + " :is(.twig-actions, .bp-actions, .svc-actions) > [data-key]"), function (el) {
       return el.dataset.key.indexOf(row) === 0 && seen(el);
     })[0] || null;
   }
@@ -237,30 +240,30 @@
       .then(function (html) {
         if (mine < painted) return;
         painted = mine;
-        var sent = document.createElement("template");
-        sent.innerHTML = html;
-        Array.prototype.forEach.call(sent.content.children, function (part) { writePart(part.dataset.part, part.innerHTML); });
-        if (!wanted || mine < wanted.from) return;
-        var project = wanted.project;
-        wanted = null;
-        showBranch(project, true);
+        writeParts(html);
       });
   }
+  function writeParts(html) {
+    var sent = document.createElement("template");
+    sent.innerHTML = html;
+    Array.prototype.forEach.call(sent.content.children, function (part) { writePart(part.dataset.part, part.innerHTML); });
+  }
 
-  // paintTree puts back what the server does not know: the open rows, the order,
-  // a run that a person dismissed and an action that is on its way.
+  // paintTree puts back what the server does not know: the open rows and the order.
   function paintTree() {
     var list = document.getElementById("tree-list");
-    list.querySelectorAll(".twig").forEach(function (t) {
-      setTwigOpen(t, recall("stackfork:open:" + t.dataset.project) === "1");
-      t.querySelectorAll("[data-notice-run]").forEach(function (n) {
-        if (dismissedRuns()[t.dataset.project] === Number(n.dataset.noticeRun)) n.remove();
-      });
-    });
-    list.querySelectorAll("[data-toggle-service]").forEach(function (b) { setServiceOpen(b, !!openServices[b.dataset.key]); });
+    list.querySelectorAll(".twig").forEach(function (t) { setTwigOpen(t, recall("stackfork:open:" + t.dataset.project) === "1"); });
     list.querySelectorAll(".tree").forEach(function (t) { setFoldOpen(t, recall("stackfork:fold:" + t.dataset.repo) === "1"); });
     sortTree();
     narrowTree();
+    paintShared(list);
+  }
+
+  // paintShared does the same for what the list and the page of a branch share: a
+  // run that a person dismissed, the open services and an action on its way.
+  function paintShared(el) {
+    hideDismissed(el);
+    el.querySelectorAll("[data-toggle-service]").forEach(function (b) { setServiceOpen(b, !!openServices[b.dataset.key]); });
     paintStarts(); // a Retry of a Start in flight stays disabled
     Object.keys(inFlight).forEach(function (k) { var el = keyed(k); if (el) markRunning(el); });
     paintPending();
@@ -343,7 +346,7 @@
   function render() {
     var stale = state.misses > 1, inv = state.inventory;
     document.getElementById("stale-banner").hidden = !stale;
-    document.getElementById("view-environments").classList.toggle("stale", stale);
+    ["view-environments", "view-environment"].forEach(function (id) { document.getElementById(id).classList.toggle("stale", stale); });
     if (!inv) return;
     document.getElementById("docker-banner").hidden = inv.docker.reachable || !!inv.docker.deferred;
     document.getElementById("proxy-banner").hidden = !inv.proxy.hint || proxyHintDismissed === inv.proxy.hint;
@@ -372,7 +375,8 @@
         return loadTree(mine);
       })
       .then(function () { if (mine >= painted) state.misses = 0; }, function () { if (mine > painted) state.misses++; }) // the last known data stays
-      .then(render);
+      .then(render)
+      .then(function () { return reposState.tab === "environment" ? window.sfBranch.refresh() : null; });
   }
 
   // Dismiss hides the notice of a failed run for good in this browser. A newer
@@ -384,6 +388,12 @@
     var d = dismissedRuns();
     d[project] = id;
     remember("sf-dismissed-runs", JSON.stringify(d));
+    hideDismissed(document); // the list and the page of a branch both have the notice
+  }
+  function hideDismissed(el) {
+    el.querySelectorAll("[data-dismiss-run]").forEach(function (b) {
+      if (dismissedRuns()[b.dataset.project] === Number(b.dataset.dismissRun)) b.closest(".notice").remove();
+    });
   }
 
   // A live run starts without a click, so the page learns of it from the poll.
@@ -421,7 +431,7 @@
   function operation(d) { return [d.action, d.project || "", d.service || ""].join(" "); }
 
   function paintPending() {
-    document.querySelectorAll("#view-environments [data-action], .banners [data-action], #engine-pop [data-action]").forEach(function (b) {
+    document.querySelectorAll(":is(#view-environments, #view-environment, .banners, #engine-pop) [data-action]").forEach(function (b) {
       var busy = !!pending[operation(b.dataset)];
       if (busy !== (b.getAttribute("aria-busy") === "true")) setBusy(b, busy);
     });
@@ -492,9 +502,7 @@
     if (panel.hidden) drawerOpener = openerOf(opener);
     document.getElementById("logs-title").textContent = title;
     document.getElementById("logs-body").textContent = bodyText;
-    document.getElementById("logs-run").hidden = true;
     setLogGate(null);
-    stopRunFollow();
     panel.hidden = false;
     // after the click finishes: a closing menu would otherwise take focus back
     setTimeout(function () { if (!panel.hidden) panel.focus(); }, 0);
@@ -504,7 +512,6 @@
     var panel = document.getElementById("logs-panel");
     if (panel.hidden) return false;
     panel.hidden = true;
-    stopRunFollow();
     focusBack(drawerOpener);
     drawerOpener = null;
     return true;
@@ -575,83 +582,9 @@
     });
   }
 
-  // Run log source of the LogDrawer (design.md D14): the title reads
-  // project / run N / step, the step buttons list the run's steps with their
-  // chips, and Follow keeps the log at its end while the run is running.
-  // Without a step the failed one opens, else the last step that has a log.
-  var runLog = null; // {project, runId, step, run, timer}
-
-  function stopRunFollow() {
-    if (runLog && runLog.timer) clearTimeout(runLog.timer);
-    runLog = null;
-  }
-
-  function pickStep(run, step) {
-    if (step) return step;
-    var withLog = (run.steps || []).filter(function (s) { return s.log; });
-    var failed = withLog.filter(function (s) { return s.state === "failed"; })[0];
-    return (failed || withLog[withLog.length - 1] || (run.steps || [])[0] || {}).id || "";
-  }
-
-  function stepsHtml(run, current) {
-    return (run.steps || []).map(function (s) {
-      var c = runChip(s.state === "failed" && s.reason === "interrupted" ? "interrupted" : s.state, s.reason);
-      return '<button type="button" class="btn btn-ghost logs-step" data-step="' + escapeHtml(s.id) + '" data-key="logs/step/' + escapeHtml(s.id) +
-        '" aria-pressed="' + (s.id === current) + '">' + chipHtml(c) + '<span class="mono">' + escapeHtml(s.id) + "</span></button>";
-    }).join("");
-  }
-
-  function openRunLog(project, runId, step, opener) {
-    openDrawer(branchName(project) + " / run " + runId + (step ? " / " + step : ""), project, "Reading\u2026", opener);
-    var st = runLog = { project: project, runId: runId, step: step || "", run: null, timer: null };
-    document.getElementById("logs-run").hidden = false;
-    document.getElementById("logs-steps").innerHTML = "";
-    loadRunLog(st);
-  }
-
-  function loadRunLog(st) {
-    var mine = st.seq = (st.seq || 0) + 1; // a newer load (step click) retires this one
-    var body = document.getElementById("logs-body");
-    var q = "project=" + encodeURIComponent(st.project) + "&id=" + st.runId;
-    fetch("/api/runs?" + q, { credentials: "same-origin" })
-      .then(function (r) { if (!r.ok) throw new Error("run " + st.runId + " is gone"); return r.json(); })
-      .then(function (run) {
-        if (runLog !== st || mine !== st.seq) return;
-        st.run = run;
-        st.step = pickStep(run, st.step);
-        document.getElementById("logs-title").textContent = branchName(st.project) + " / run " + st.runId + (st.step ? " / " + st.step : "");
-        var steps = document.getElementById("logs-steps");
-        var html = stepsHtml(run, st.step);
-        if (steps.dataset.html !== html) {
-          var hadFocus = steps.contains(document.activeElement) ? document.activeElement.dataset.key : "";
-          steps.dataset.html = html;
-          steps.innerHTML = html;
-          if (hadFocus) { var again = keyedIn("#logs-steps", hadFocus); if (again) again.focus({ preventScroll: true }); }
-        }
-        var running = run.outcome === "running";
-        var follow = document.getElementById("logs-follow");
-        document.getElementById("logs-follow-label").hidden = !running;
-        var cur = (run.steps || []).filter(function (s) { return s.id === st.step; })[0];
-        if (!cur || !cur.log) {
-          body.textContent = !cur ? "(this run has no steps)" : cur.state === "skipped" ? "(skipped" + (cur.reason ? ": " + cur.reason : "") + ")" : cur.state === "pending" ? "(not started)" : "(no output)";
-          return;
-        }
-        return fetch("/api/runs/log?" + q + "&step=" + encodeURIComponent(st.step), { credentials: "same-origin" })
-          .then(function (r) { if (!r.ok) throw new Error("no log for " + st.step); return r.text(); })
-          .then(function (text) {
-            if (runLog !== st || mine !== st.seq) return;
-            text = text || "(no output)";
-            if (body.textContent !== text) {
-              body.textContent = text;
-              if (running && follow.checked) body.scrollTop = body.scrollHeight;
-            }
-          });
-      })
-      .catch(function (err) { if (runLog === st && mine === st.seq) body.textContent = "error: " + err.message; })
-      .then(function () {
-        if (runLog !== st || mine !== st.seq) return;
-        if (st.run && st.run.outcome === "running") st.timer = setTimeout(function () { loadRunLog(st); }, 1500);
-      });
+  // runAddress is the page of a run, at one of its steps.
+  function runAddress(project, id, step) {
+    return "#environment/" + encodeURIComponent(project) + "/runs/" + id + (step ? "/" + encodeURIComponent(step) : "");
   }
 
   function wireControls() {
@@ -847,8 +780,10 @@
     });
   }
 
+  // The list and the page of a branch share their controls.
   function wireActions() {
-    document.getElementById("view-environments").addEventListener("click", function (e) {
+    ["view-environments", "view-environment"].forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
+    function onAction(e) {
       function on(sel) { return e.target.closest(sel); }
       var el;
       if ((el = on("[data-toggle-twig]"))) {
@@ -870,13 +805,12 @@
         return;
       }
       if ((el = on("[data-project-action]"))) { showInRepos(el.dataset.repo, el.dataset.projectAction === "start"); return; }
-      if ((el = on("[data-dismiss-run]"))) { dismissRun(el.dataset.project, Number(el.dataset.dismissRun)); el.closest(".notice").remove(); return; }
-      if ((el = on("[data-run-log]"))) { openRunLog(el.dataset.project, Number(el.dataset.runId), el.dataset.step, el); return; }
+      if ((el = on("[data-dismiss-run]"))) { dismissRun(el.dataset.project, Number(el.dataset.dismissRun)); return; }
       if ((el = on("button[data-repo-action]"))) { if (!el.disabled) runRepoAction(el); return; }
       if ((el = on("button[data-action]"))) { clickAction(el); return; }
       if ((el = on(".logs-button"))) { showLogs(el.dataset.project, el.dataset.service, el); return; }
       if ((el = on("[data-copy]"))) copyFrom(el);
-    });
+    }
   }
 
   // copyFrom copies what a control carries. Anything with the placeholder goes
@@ -982,13 +916,6 @@
   function wireLogsPanel() {
     document.getElementById("logs-close").addEventListener("click", closeDrawer);
     document.getElementById("logs-gate-check").addEventListener("click", checkForLogs);
-    document.getElementById("logs-steps").addEventListener("click", function (e) {
-      var b = e.target.closest(".logs-step");
-      if (!b || !runLog) return;
-      if (runLog.timer) clearTimeout(runLog.timer);
-      runLog.step = b.dataset.step;
-      loadRunLog(runLog);
-    });
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || document.querySelector("dialog[open]")) return;
@@ -1044,26 +971,18 @@
   }
 
   // Views, switched by the sidebar and mirrored in the URL hash (#repos, ...).
-  var views = ["environments", "repos", "disk", "settings", "project"];
-  var viewTitles = { environments: "Environments", repos: "Repositories", disk: "Disk", settings: "Settings", project: "Repositories" };
+  var views = ["environments", "environment", "repos", "disk", "settings", "project"];
+  var viewTitles = { environments: "Environments", environment: "Environments", repos: "Repositories", disk: "Disk", settings: "Settings", project: "Repositories" };
   var oldViews = { instances: "environments", cleanup: "disk" }; // links from before the views had these names
 
-  // #project/NAME?... is the Project page (project.js reads the rest of the hash).
+  // #project/NAME?... is the Project page and #environment/PROJECT... the page of a
+  // branch (project.js and branch.js read the rest of the hash).
   function viewFromHash() {
     var h = location.hash.replace(/^#/, "");
     if (/^project\/./.test(h)) return "project";
+    if (/^environment\/./.test(h)) return "environment";
     h = oldViews[h] || h;
     return views.indexOf(h) >= 0 ? h : "environments";
-  }
-
-  // followHash shows what the address names. #environment/PROJECT is a link to one
-  // branch in the list, which the menu of the Mac opens. It keeps its place in the
-  // history.
-  function followHash(first) {
-    var link = /^#environment\/(.+)$/.exec(location.hash);
-    setView(viewFromHash(), first === true);
-    if (!link) return;
-    try { showBranch(decodeURIComponent(link[1])); } catch (e) { /* the address is not a name */ }
   }
 
   // setView shows a view. Each one is a step in the history, so Back and Forward
@@ -1071,13 +990,12 @@
   function setView(view, first) {
     if (views.indexOf(view) < 0) view = "environments";
     reposState.tab = view;
-    wanted = null;
     closeMenus(false);
-    if (view !== "project" && (viewFromHash() !== view || !location.hash)) {
+    if (view !== "project" && view !== "environment" && (viewFromHash() !== view || !location.hash)) {
       try { history[first ? "replaceState" : "pushState"](null, "", "#" + view); } catch (e) { /* ignore */ }
     }
     document.querySelectorAll(".side-item").forEach(function (b) {
-      var on = b.dataset.view === (view === "project" ? "repos" : view); // the page is a child of Repositories
+      var on = b.dataset.view === ({ project: "repos", environment: "environments" }[view] || view); // a page belongs to its list
       if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
       b.tabIndex = on ? 0 : -1;
     });
@@ -1085,6 +1003,7 @@
     document.querySelectorAll(".page-tools").forEach(function (t) { t.hidden = t.dataset.for !== view; });
     document.getElementById("view-title").textContent = viewTitles[view];
     document.getElementById("topbar-title").textContent = viewTitles[view];
+    document.getElementById("page-head").hidden = view === "environment"; // it has a head of its own
     document.getElementById("content").scrollTop = 0;
     if (window.navigation) { // not every browser says if there is a way back
       document.getElementById("nav-back").disabled = !window.navigation.canGoBack;
@@ -1093,7 +1012,9 @@
     if (view === "repos") loadRepos();
     if (view === "disk") { loadCleanup(); loadDisk(); }
     if (view === "settings") loadSettings();
-    if (window.sfProject) { if (view === "project") window.sfProject.enter(); else window.sfProject.leave(); }
+    var pages = { project: window.sfProject, environment: window.sfBranch };
+    Object.keys(pages).forEach(function (p) { if (p !== view && pages[p]) pages[p].leave(); });
+    if (pages[view]) pages[view].enter();
   }
 
   function applyRepoFilters() {
@@ -1162,27 +1083,6 @@
       if (++tries < 15) setTimeout(find, 200);
       else toast("failed", "This repository is not in the list. Check the scan folders in Settings.");
     })();
-  }
-
-  // wanted is a branch that the list did not have when a link asked for it: the
-  // page still loads, or the branch is new. The request numbered from can bring
-  // it. An older answer, still on its way, says nothing about it.
-  var wanted = null;
-
-  // showBranch opens Environments at one branch, whatever hides it there.
-  function showBranch(project, again) {
-    setView("environments");
-    var twig = Array.prototype.filter.call(document.querySelectorAll("#tree-list .twig"), function (t) { return t.dataset.project === project; })[0];
-    if (!twig && again) toast("failed", "This branch is not in the list any more.");
-    else if (!twig) { wanted = { project: project, from: asked + 1 }; poll(); }
-    if (!twig) return;
-    if (twig.hidden) document.getElementById("tree-clear").click();
-    if (twig.closest(".fold-body")) { setFoldOpen(twig.closest(".tree"), true); remember("stackfork:fold:" + twig.closest(".tree").dataset.repo, "1"); narrowTree(); }
-    setTwigOpen(twig, true);
-    remember("stackfork:open:" + project, "1");
-    twig.scrollIntoView({ block: "center" });
-    var name = twig.querySelector("[data-toggle-twig]");
-    if (name) name.focus({ preventScroll: true });
   }
 
   function setRepoOpen(repo, open) {
@@ -1677,7 +1577,7 @@
     log(msg, res.ok && b.ok !== false ? "ok" : "failed");
     toast(res.ok && b.ok !== false ? "ok" : "failed", msg);
     poll();
-    if (b.run) openRunLog(b.project, b.run, "", opener);
+    if (b.run) location.hash = runAddress(b.project, b.run);
   }
 
   function envPost(body, what, dlg, errEl, btn, opener) {
@@ -1859,7 +1759,7 @@
   // Starts in flight, by the Start button's data-key: a render replaces the
   // button and the floating progress text, so paintStarts puts them back.
   // startEl finds a Start's button: in the Repos list, or the Retry of a branch.
-  function startEl(key) { return keyedIn("#repos-list", key) || keyedIn("#view-environments", key); }
+  function startEl(key) { return keyedIn("#repos-list", key) || keyed(key); }
 
   // finishStart forgets one Start and removes only its own progress text; the
   // others in flight keep theirs. It returns the Start's current button.
@@ -1942,13 +1842,9 @@
       var actions = document.createElement("div");
       actions.className = "callout-actions";
       if (err.log) {
-        var view = document.createElement("button");
-        view.type = "button";
+        var view = document.createElement("a");
         view.className = "btn";
-        view.dataset.runLog = "";
-        view.dataset.project = err.log.project;
-        view.dataset.runId = err.log.id;
-        view.dataset.step = err.log.step;
+        view.href = runAddress(err.log.project, err.log.id, err.log.step);
         view.dataset.key = d.dataset.key + "/error/viewlog";
         view.textContent = "View log";
         actions.appendChild(view);
@@ -2101,7 +1997,7 @@
       e.preventDefault();
       items[(i + step + items.length) % items.length].focus();
     });
-    window.addEventListener("hashchange", function () { followHash(); });
+    window.addEventListener("hashchange", function () { setView(viewFromHash()); });
     document.getElementById("repo-filter").addEventListener("input", function (e) {
       reposState.filter = e.target.value; applyRepoFilters();
     });
@@ -2111,12 +2007,6 @@
     function rescan() { postConfig("rescan", "").then(function () { setTimeout(loadRepos, 800); }); }
     document.getElementById("rescan").addEventListener("click", rescan);
     document.getElementById("repos-list").addEventListener("click", function (e) {
-      var inst = e.target.closest(".instance-link");
-      if (inst) {
-        e.preventDefault();
-        showBranch(inst.dataset.project);
-        return;
-      }
       var tog = e.target.closest("[data-toggle-repo]");
       if (tog) {
         var repo = tog.closest(".repo");
@@ -2131,8 +2021,6 @@
       if (e.target.closest("[data-rescan]")) { rescan(); return; }
       var row = e.target.closest(".repo-row");
       if (row && !e.target.closest("button, a, .menu-anchor, .copyable")) { var rt = row.querySelector(".repo-toggle"); if (rt) rt.click(); return; }
-      var rl = e.target.closest("[data-run-log]");
-      if (rl) { openRunLog(rl.dataset.project, Number(rl.dataset.runId), rl.dataset.step, rl); return; }
       var dis = e.target.closest("[data-dismiss-repo]");
       if (dis) { delete reposState.errors[dis.dataset.dismissRepo]; renderRepoErrors(); return; }
       var chk = e.target.closest("[data-secrets-check]");
@@ -2180,7 +2068,7 @@
       var form = e.target.closest("form[data-config-op]");
       if (form) postConfig(form.dataset.configOp, form.elements.value.value);
     });
-    followHash(true);
+    setView(viewFromHash(), true);
     loadRepos(); // fills the count in the sidebar even when another view is open
     setInterval(function () {
       if (document.visibilityState === "visible" && reposState.tab === "repos") loadRepos();
@@ -2425,16 +2313,16 @@
   }
 
   // The Project page (project.js) reuses these helpers instead of posting on its own.
-  window.sfDash = { post: post, toast: toast, log: log, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, showLogs: showLogs, openRunLog: openRunLog,
+  window.sfDash = { post: post, toast: toast, log: log, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, showLogs: showLogs, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
     openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
   // exercise; a browser never defines __sfExport.
   if (typeof window.__sfExport === "function") {
-    window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, pickStep: pickStep, stepsHtml: stepsHtml,
+    window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets, needsSecretCheck: needsSecretCheck,
       isStreamAction: isStreamAction, retryCommand: retryCommand, isFlagLike: isFlagLike, flagNext: flagNext, envRowsOf: envRowsOf, envRowHtml: envRowHtml, envOverridesHtml: envOverridesHtml, envEdit: envEdit,
-      envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, followHash: followHash });
+      envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView });
   }
 
   if (document.readyState === "loading") {

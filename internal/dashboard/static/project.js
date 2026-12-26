@@ -242,7 +242,7 @@
     if (a.id === "open" || a.id === "wake") {
       return isWeb(a.url) ? '<a class="btn" href="' + esc(a.url) + '" target="_blank" rel="noopener" data-key="' + k + "/" + a.id + '" title="' + esc(a.url) + '">' + esc(a.label) + "</a>" : "";
     }
-    if (a.id === "run") return '<button type="button" class="btn" data-run-log="' + a.run + '" data-project="' + esc(c.project) + '" data-key="' + k + '/run">' + esc(a.label) + "</button>";
+    if (a.id === "run") return '<a class="btn" href="' + esc("#environment/" + encodeURIComponent(c.project) + "/runs/" + a.run) + '" data-key="' + k + '/run">' + esc(a.label) + "</a>";
     if (a.id === "clean") return '<button type="button" class="btn" data-run="stackfork gc" data-key="' + k + '/clean" title="stackfork gc">' + esc(a.label) + "</button>";
     if (a.id === "down") return '<button type="button" class="btn" data-logs data-project="' + esc(c.project) + '" data-key="' + k + '/logs">Logs</button>';
     if (!a.id) return "";
@@ -595,7 +595,6 @@
       return;
     }
     if ((el = t.closest("[data-logs]"))) { d.showLogs(el.dataset.project, "", el); return; }
-    if ((el = t.closest("[data-run-log]"))) { d.openRunLog(el.dataset.project, Number(el.dataset.runLog), "", el); return; }
     if ((el = t.closest("[data-act]"))) { track(d.runAction(el.dataset.act, el.dataset.project, el.dataset.service)); return; }
     if ((el = t.closest("[data-secrets-check]"))) { track(d.checkSecrets(el)); return; }
     if ((el = t.closest("[data-learn]"))) { learn(el); return; }

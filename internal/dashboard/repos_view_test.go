@@ -166,7 +166,7 @@ func TestRepoRowSendsTheRequestOfTheRule(t *testing.T) {
 		"stopped":                          {func(*inventory.Instance) {}, `data-repo-action="start" data-repo="/r/acme" data-path="/r/acme">Start</button>`},
 		"sleeping without an address":      {func(i *inventory.Instance) { i.Sleeping = true }, `data-action="up" data-project="sf-a">Start manually</button>`},
 		"sleeping":                         {func(i *inventory.Instance) { i.Sleeping, i.WakeURL = true, "http://a.localhost" }, `href="http://a.localhost" target="_blank" rel="noopener" data-key="/r/acme/wt//r/acme/wake">Wake</a>`},
-		"a run in progress":                {func(i *inventory.Instance) { i.LastRun = &inventory.LastRun{ID: 7, Outcome: "running"} }, `data-run-log data-project="sf-a" data-run-id="7" data-step="">View run</button>`},
+		"a run in progress":                {func(i *inventory.Instance) { i.LastRun = &inventory.LastRun{ID: 7, Outcome: "running"} }, `href="#environment/sf-a/runs/7">View run</a>`},
 		"partial, Environments has it all": {func(i *inventory.Instance) { i.State = inventory.StatePartial }, `>Show environment</a>`},
 	} {
 		if got := row(c.mutate); !strings.HasSuffix(got, c.want) || strings.Count(got, "class=\"btn") != 1 {

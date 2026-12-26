@@ -296,7 +296,6 @@ func problemOf(i Instance, f Facts) string {
 
 // Verb names a run to a person: Start, Reset for a reset, Env change for an
 // env apply, Seed for a seed, or what started it when nobody asked for it.
-// app.js's runCalloutHtml must match.
 func (r LastRun) Verb() string {
 	switch {
 	case r.Trigger == "live":
@@ -305,6 +304,8 @@ func (r LastRun) Verb() string {
 		return "Resume"
 	case r.Trigger == "cascade":
 		return "Cascade stop"
+	case r.Trigger == "proxy": // its local apps got a new address
+		return "Restart"
 	case r.Command == "reset":
 		return "Reset"
 	case r.Command == "env":

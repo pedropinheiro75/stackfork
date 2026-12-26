@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -107,5 +108,36 @@ func TestRunsAPIRefusals(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != 421 {
 		t.Errorf("foreign host: %d", rec.Code)
+	}
+}
+
+// The page of a branch comes in the parts of its tab.
+func TestBranchFragment(t *testing.T) {
+	newBase, legacyBase, project := preparedFixture(t)
+	recordRun(t, newBase, project)
+	srv, err := dashboard.New(newBase, legacyBase, "test", 55511)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{
+		"tab=overview":  "branch-head branch-services branch-about",
+		"tab=runs":      "branch-head branch-runs",
+		"tab=run&run=1": "branch-head branch-steps branch-side",
+	} {
+		rec := getRuns(srv, "GET", "/fragments/environment?project="+project+"&"+query)
+		var parts []string
+		for _, m := range regexp.MustCompile(`data-part="([^"]*)"`).FindAllStringSubmatch(rec.Body.String(), -1) {
+			parts = append(parts, m[1])
+		}
+		if rec.Code != 200 || strings.Join(parts, " ") != want || rec.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+			t.Errorf("%s: %d %v %v", query, rec.Code, parts, rec.Header())
+		}
+	}
+	for query, code := range map[string]int{
+		"project=sf-none-0123456789ab&tab=overview": 404, "project=" + project + "&tab=run&run=9": 404, "project=" + project + "&tab=run": 404, "project=" + project + "&tab=files": 400, "tab=overview": 404,
+	} {
+		if rec := getRuns(srv, "GET", "/fragments/environment?"+query); rec.Code != code {
+			t.Errorf("%s: %d, want %d", query, rec.Code, code)
+		}
 	}
 }

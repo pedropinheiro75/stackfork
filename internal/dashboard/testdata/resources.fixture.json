@@ -16,6 +16,7 @@
  },
  "series": [
   {
+   "project": "sf-main",
    "checkout": "main",
    "kind": "app",
    "service": "app",
@@ -624,6 +625,7 @@
    ]
   },
   {
+   "project": "sf-main",
    "checkout": "main",
    "kind": "database",
    "service": "db",
@@ -1232,6 +1234,7 @@
    ]
   },
   {
+   "project": "sf-main",
    "checkout": "main",
    "kind": "host-app",
    "service": "api",
@@ -1840,6 +1843,7 @@
    ]
   },
   {
+   "project": "sf-invoices",
    "checkout": "feature/invoices",
    "kind": "app",
    "service": "app",
@@ -2373,6 +2377,7 @@
    ]
   },
   {
+   "project": "sf-invoices",
    "checkout": "feature/invoices",
    "kind": "database",
    "service": "db",
@@ -2908,6 +2913,7 @@
  ],
  "services": [
   {
+   "project": "sf-main",
    "checkout": "main",
    "service": "app",
    "where": "docker",
@@ -2921,6 +2927,7 @@
    "uptime_s": 0
   },
   {
+   "project": "sf-main",
    "checkout": "main",
    "service": "db",
    "where": "docker",
@@ -2934,6 +2941,7 @@
    "uptime_s": 0
   },
   {
+   "project": "sf-main",
    "checkout": "main",
    "service": "api",
    "where": "host",
@@ -2947,6 +2955,7 @@
    "uptime_s": 7200
   },
   {
+   "project": "sf-invoices",
    "checkout": "feature/invoices",
    "service": "app",
    "where": "docker",
@@ -2960,6 +2969,7 @@
    "uptime_s": 0
   },
   {
+   "project": "sf-invoices",
    "checkout": "feature/invoices",
    "service": "db",
    "where": "docker",
@@ -2975,10 +2985,12 @@
  ],
  "disk": [
   {
+   "project": "sf-main",
    "checkout": "main",
    "volumes_bytes": 854589440
   },
   {
+   "project": "sf-invoices",
    "checkout": "feature/invoices",
    "volumes_bytes": 629145600
   }
