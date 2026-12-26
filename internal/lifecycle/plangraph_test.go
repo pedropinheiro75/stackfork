@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -273,17 +274,116 @@ func TestPlanGraphModeSplitsOnParallelGroup(t *testing.T) {
 	}
 }
 
-// A step the modes share by id but not by command gets one node per mode
-// (the seed entry can differ per mode).
-func TestPlanGraphPlaceSplitsDifferentCommands(t *testing.T) {
-	b := &graphBuilder{seen: map[string]int{}, inMode: map[string]map[string]bool{}, inPlan: map[string]bool{"seed": true}}
-	seed := func(cmd string) knowledge.Step {
-		return knowledge.Step{ID: "seed", Kind: knowledge.KindExec, Once: knowledge.OnceData, Service: "app", Cmd: cmd}
+// waysOf is every card after one, in the order of the lines.
+func waysOf(t *testing.T, g Graph, id string) []string {
+	t.Helper()
+	var out []string
+	for range len(g.Nodes) + 1 {
+		var to []string
+		for _, e := range g.Edges {
+			if e.From == id && !slices.Contains(to, e.To) {
+				to = append(to, e.To)
+			}
+		}
+		if len(to) == 0 {
+			return out
+		}
+		if len(to) > 1 {
+			t.Fatalf("after %s: %v", id, to)
+		}
+		id = to[0]
+		out = append(out, id)
 	}
-	if a, c := b.place(seed("npm run seed:docker"), "container"), b.place(seed("npm run seed:docker"), "hybrid"); a != "seed" || c != "seed" {
-		t.Errorf("same command shares a node: %s %s", a, c)
+	t.Fatalf("the lines go round: %v", out)
+	return nil
+}
+
+// A step of both modes that comes after they part is in the way of each, with what follows it
+// there. The card of the mode that shows has the id that a run knows.
+func TestPlanGraphEachModeHasItsOwnCards(t *testing.T) {
+	c, h := []string{knowledge.ModeContainer}, []string{knowledge.ModeHybrid}
+	plan := knowledge.Plan{Status: knowledge.PlanRecorded, AppService: "app", Steps: []knowledge.Step{
+		{ID: "up", Kind: knowledge.KindComposeUp, Modes: c},
+		{ID: "deps", Kind: knowledge.KindComposeUp, Modes: h},
+		{ID: "common", Kind: knowledge.KindExec, Service: "app", Cmd: "x"},
+		{ID: "web", Kind: knowledge.KindHost, Modes: h, Name: "web", Cmd: "npm run dev", Port: 5173},
+	}}
+	if err := knowledge.ValidatePlan(plan); err != nil {
+		t.Fatal(err)
 	}
-	if id := b.place(seed("npm run seed:host"), "hybrid"); id != "seed-hybrid" {
-		t.Errorf("another command gets its own node: %s", id)
+	// api is where they part: it starts alone in one mode, and with web in the other
+	apart := knowledge.Plan{Status: knowledge.PlanRecorded, AppService: "app", Steps: []knowledge.Step{
+		{ID: "up", Kind: knowledge.KindComposeUp},
+		{ID: "api", Kind: knowledge.KindHost, Name: "api", Cmd: "npm run api", Port: 4000},
+		{ID: "web", Kind: knowledge.KindHost, Modes: h, Name: "web", Cmd: "npm run dev", Port: 5173},
+	}}
+	if err := knowledge.ValidatePlan(apart); err != nil {
+		t.Fatal(err)
+	}
+	if g := PlanGraph(apart, knowledge.ModeHybrid, graphEnv(t, apart, knowledge.StatusVerified)); !reflect.DeepEqual(waysOf(t, g, "api"), []string{"ready-hybrid"}) || !reflect.DeepEqual(waysOf(t, g, "api-container"), []string{"ready"}) {
+		t.Errorf("%v", g.Edges)
+	}
+	o := graphEnv(t, plan, knowledge.StatusVerified)
+	for mode, want := range map[string][2][]string{
+		knowledge.ModeContainer: {{"common", "ready"}, {"common-hybrid", "web", "ready-hybrid"}},
+		knowledge.ModeHybrid:    {{"common-container", "ready"}, {"common", "web", "ready-hybrid"}},
+	} {
+		g := PlanGraph(plan, mode, o)
+		if up, deps := waysOf(t, g, "up"), waysOf(t, g, "deps"); !reflect.DeepEqual([2][]string{up, deps}, want) {
+			t.Errorf("%s: %v %v, want %v", mode, up, deps, want)
+		}
+		if n := gnode(t, g, "common"); !n.InMode || n.Title != "common" {
+			t.Errorf("%s: %+v", mode, n)
+		}
+	}
+}
+
+// The id of a step can be any text, also one that the drawing uses itself.
+func TestPlanGraphStepsNamedLikeOtherCards(t *testing.T) {
+	h := []string{knowledge.ModeHybrid}
+	for name, plan := range map[string]knowledge.Plan{
+		"the only step": {Steps: []knowledge.Step{{ID: "ready", Kind: knowledge.KindComposeUp}}},
+		"every name": {AppService: "app", Steps: []knowledge.Step{
+			{ID: "start", Kind: knowledge.KindComposeUp},
+			{ID: "mode", Kind: knowledge.KindExec, Once: knowledge.OnceData, Service: "app", Cmd: "seed"},
+			{ID: "ready", Kind: knowledge.KindHost, Modes: h, Name: "a", Cmd: "a", Port: 4000},
+			{ID: "new-volume", Kind: knowledge.KindExec, Service: "app", Cmd: "x"},
+			{ID: "new-volume-container", Kind: knowledge.KindNote, Modes: h, Cmd: "x"},
+		}},
+	} {
+		if err := knowledge.ValidatePlan(plan); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		plan.Status = knowledge.PlanRecorded
+		o := graphEnv(t, plan, knowledge.StatusVerified)
+		for _, mode := range []string{knowledge.ModeContainer, knowledge.ModeHybrid} {
+			g := PlanGraph(plan, mode, o)
+			ids := map[string]bool{}
+			for _, n := range g.Nodes {
+				if ids[n.ID] {
+					t.Errorf("%s, %s: two cards are %q", name, mode, n.ID)
+				}
+				ids[n.ID] = true
+			}
+			for _, s := range (PlanRunner{Root: o.Root, Main: o.Main, Plan: plan, Mode: mode}).Steps() {
+				if n := gnode(t, g, s.ID); n.Kind != "step" || n.Title != s.ID {
+					t.Errorf("%s, %s: %+v is not the step", name, mode, n)
+				}
+			}
+			var walk func(id string, way []string)
+			walk = func(id string, way []string) {
+				if slices.Contains(way, id) {
+					t.Fatalf("%s, %s: the lines go round: %v", name, mode, append(way, id))
+				}
+				for _, e := range g.Edges {
+					if e.From == id {
+						walk(e.To, append(slices.Clone(way), id))
+					}
+				}
+			}
+			for _, n := range g.Nodes {
+				walk(n.ID, nil)
+			}
+		}
 	}
 }

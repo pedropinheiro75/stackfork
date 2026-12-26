@@ -94,7 +94,7 @@ func PlanGraph(plan knowledge.Plan, mode string, o GraphOpts) Graph {
 		mode = modes[0]
 	}
 	b := &graphBuilder{plan: plan, o: o, viewedMode: mode, seen: map[string]int{}, inMode: map[string]map[string]bool{},
-		edgeSet: map[GraphEdge]bool{}, decisionOf: map[string]string{}}
+		edgeSet: map[GraphEdge]bool{}, decisionOf: map[string]string{}, taken: map[string]bool{}, viewed: map[string]bool{}}
 	b.inPlan = map[string]bool{}
 	for _, st := range plan.Steps {
 		b.inPlan[st.ID] = true
@@ -107,7 +107,12 @@ func PlanGraph(plan knowledge.Plan, mode string, o GraphOpts) Graph {
 
 	items := map[string][]gItem{}
 	for _, m := range modes {
-		items[m] = groupItems(PlanRunner{Root: o.Root, Main: o.Main, Plan: plan, Mode: m}.Steps())
+		steps := PlanRunner{Root: o.Root, Main: o.Main, Plan: plan, Mode: m}.Steps()
+		for _, s := range steps {
+			b.taken[s.ID] = true
+			b.viewed[s.ID] = b.viewed[s.ID] || m == mode
+		}
+		items[m] = groupItems(steps)
 	}
 	split := -1 // index of the first item the modes disagree on
 	if len(modes) == 2 {
@@ -121,14 +126,16 @@ func PlanGraph(plan knowledge.Plan, mode string, o GraphOpts) Graph {
 		}
 	}
 
-	b.node(GraphNode{ID: "start", Kind: "terminal"}, "")
+	start := b.name("start")
+	b.node(GraphNode{ID: start, Kind: "terminal"}, "")
 	sec := GraphNode{ID: knowledge.KindSecrets, Kind: "step", StepKind: knowledge.KindSecrets, Where: "stackfork", Title: knowledge.KindSecrets,
 		Subtitle: "preflight", Command: PreflightText, PlanState: "at-start"}
 	if !o.HasSecrets {
 		sec.SkipReason = "no secrets"
 	}
 	b.node(sec, "")
-	b.edge("start", knowledge.KindSecrets, "")
+	b.edge(start, knowledge.KindSecrets, "")
+	b.modeID = b.name("mode")
 	for i, m := range modes {
 		b.walk(items[m], m, split, modes)
 		// One Ready per mode branch, so each branch ends on its own pill.
@@ -136,6 +143,7 @@ func PlanGraph(plan knowledge.Plan, mode string, o GraphOpts) Graph {
 		if split >= 0 && i > 0 {
 			id += "-" + m
 		}
+		id = b.name(id)
 		rm := m
 		if split < 0 {
 			rm = ""
@@ -182,6 +190,18 @@ type graphBuilder struct {
 	ends       []gFront
 	inPlan     map[string]bool
 	endSet     map[gFront]bool
+	taken      map[string]bool // the ids of the steps, and the ones that name gave
+	viewed     map[string]bool // the steps of the viewed mode
+	modeID     string
+}
+
+// name gives a node an id of its own. The id of a step can be any text, also "ready".
+func (b *graphBuilder) name(id string) string {
+	for b.taken[id] {
+		id += "-"
+	}
+	b.taken[id] = true
+	return id
 }
 
 // node adds n once; mode records which mode's list holds it.
@@ -223,18 +243,18 @@ func (b *graphBuilder) walk(items []gItem, mode string, split int, modes []strin
 	firstUp := ""
 	for i := 0; i <= len(items); i++ {
 		if i == split {
-			b.node(GraphNode{ID: "mode", Kind: "decision", Label: "Mode?", Branches: modes}, "")
-			link("mode", "")
-			cur = []gFront{{"mode", mode}}
+			b.node(GraphNode{ID: b.modeID, Kind: "decision", Label: "Mode?", Branches: modes}, "")
+			link(b.modeID, "")
+			cur = []gFront{{b.modeID, mode}}
 		}
 		if i == len(items) {
 			break
 		}
-		it := items[i]
+		it, parted := items[i], split >= 0 && i >= split
 		if len(it.steps) > 1 { // host apps that start together
 			ids := []string{}
 			for j, s := range it.steps {
-				sid := b.place(s, mode)
+				sid := b.place(s, mode, parted)
 				if j == 0 {
 					link(sid, "start together")
 				} else { // a decision's branch reaches the group through its first member only
@@ -260,13 +280,14 @@ func (b *graphBuilder) walk(items []gItem, mode string, split int, modes []strin
 		s := it.steps[0]
 		isSeed := s.Kind == knowledge.KindExec && s.Once == knowledge.OnceData
 		if isSeed && firstUp != "" { // drawn where RunOrder puts the seed; the choice itself is made at compose-up
-			sid := b.place(s, mode)
+			sid := b.place(s, mode, parted)
 			d := b.decisionOf[sid]
 			if d == "" {
 				d = "new-volume"
-				if _, taken := b.seen[d]; taken {
+				if len(b.decisionOf) > 0 {
 					d += "-" + mode
 				}
+				d = b.name(d)
 				b.decisionOf[sid] = d
 			}
 			b.node(GraphNode{ID: d, Kind: "decision", Label: "New data volume?", Branches: []string{"yes", "no"}}, mode)
@@ -275,7 +296,7 @@ func (b *graphBuilder) walk(items []gItem, mode string, split int, modes []strin
 			cur = []gFront{{sid, ""}, {d, "no"}}
 			continue
 		}
-		sid := b.place(s, mode)
+		sid := b.place(s, mode, parted)
 		link(sid, "")
 		cur = []gFront{{sid, ""}}
 		if s.Kind == knowledge.KindComposeUp && firstUp == "" {
@@ -293,13 +314,14 @@ func (b *graphBuilder) walk(items []gItem, mode string, split int, modes []strin
 	}
 }
 
-// place adds the step's card and returns its node id. A step the other mode
-// also has under the same id but with another command (the seed can differ per
-// mode) gets its own node, id-MODE, so each branch shows what it runs.
-func (b *graphBuilder) place(s knowledge.Step, mode string) string {
+// place adds the step's card and returns its node id. After the modes part each
+// one has its own cards, also for a step that both have: what follows it is
+// another one, and so can be its command. The card of the viewed mode has the id
+// of the step, as a run has it.
+func (b *graphBuilder) place(s knowledge.Step, mode string, parted bool) string {
 	n := b.stepNode(s)
-	if i, ok := b.seen[n.ID]; ok && b.g.Nodes[i].Command != n.Command {
-		n.ID += "-" + mode
+	if parted && mode != b.viewedMode && b.viewed[s.ID] {
+		n.ID = b.name(s.ID + "-" + mode)
 	}
 	b.node(n, mode)
 	return n.ID
