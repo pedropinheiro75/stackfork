@@ -75,10 +75,21 @@ requests shutdown.
 
 Each boot uses a fresh relay key. The route binds the trial owner, build
 record, image digest and launch generation. The disk marker binds the
-same owner, record and image across all three boots. Run
-`go test -race -tags enginevm -run '^TestStatusRelay$' ./internal/engine/apple`
-on Apple silicon to check bad replies, crossed routes and cancellation
-over local pipes without booting a VM.
+same owner, record and image across all three boots.
+
+The host side of a boot is in `status_session_darwin_arm64.go`, behind the
+`enginevm` tag. The caller supplies one record. The guest input, the
+identity and the reply checks all use it. A matching reply shows that the
+guest returned that record. It does not verify the build. No command uses
+this code yet. The VM test supplies a synthetic record.
+
+Run this command on Apple silicon to check the encoding, invalid input,
+bad replies, crossed routes, lost replies and cancellation. It uses local
+pipes and does not boot a VM.
+
+```sh
+go test -race -tags enginevm -count=1 -run '^TestStatus(Relay|Session.*)$' ./internal/engine/apple
+```
 
 This covers clean shutdown and restart. It does not cover a crash during
 a write, a project build or automatic wake of this workload.
