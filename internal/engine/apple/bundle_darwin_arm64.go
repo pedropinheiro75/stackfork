@@ -52,18 +52,43 @@ func kernelFiles(disk bool) map[string]string {
 // the external kernel and modules for a disk boot. This grants no lease.
 // The launcher must consume a fresh copy checked against the same pin.
 func CheckBundle(dir, kernel string) error {
-	if len(initPin) != 64 || len(launcherPin) != 64 {
+	if err := checkPrograms(dir, "api", guest.ApplicationSHA256); err != nil {
+		return err
+	}
+	return checkKernel(kernel)
+}
+
+// CheckStatusBundle checks the status program and its blank disk without
+// preparing a checkout or starting a VM. Supply a kernel directory to
+// verify the external boot inputs as well.
+func CheckStatusBundle(dir, kernel string) error {
+	if err := checkPrograms(dir, "status", guest.StatusSHA256); err != nil {
+		return err
+	}
+	if _, err := blankTemplate(dir); err != nil {
+		return err
+	}
+	if kernel == "" {
+		return nil
+	}
+	return checkKernel(kernel)
+}
+
+func checkPrograms(dir, name, programPin string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || len(initPin) != 64 || len(launcherPin) != 64 {
 		return errBootFile
 	}
-	for _, path := range []string{dir, kernel} {
-		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-			return errBootFile
-		}
-	}
-	for name, pin := range map[string]string{"init": initPin, "api": guest.ApplicationSHA256, "launcher": launcherPin} {
-		if _, err := streamPinned(dir, name, pin, io.Discard); err != nil {
+	for file, pin := range map[string]string{"init": initPin, name: programPin, "launcher": launcherPin} {
+		if _, err := streamPinned(dir, file, pin, io.Discard); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func checkKernel(kernel string) error {
+	if !filepath.IsAbs(kernel) || filepath.Clean(kernel) != kernel {
+		return errBootFile
 	}
 	for name, pin := range kernelFiles(true) {
 		if _, err := streamPinned(kernel, name, pin, io.Discard); err != nil {

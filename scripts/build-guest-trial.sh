@@ -3,8 +3,16 @@
 # The output is a private, disposable trial. Never install it or ship it.
 set -euo pipefail
 umask 077
-if [[ $# -lt 1 || $# -gt 2 || $1 != /* || ( $# == 2 && ${2:-} != /* ) || $(uname -sm) != 'Darwin arm64' ]]; then
+workload=api
+if [[ ${1:-} == --status ]]; then
+    workload=status
+    shift
+fi
+if [[ $# -lt 1 || $# -gt 2 || ${1:-} != /* ||
+      ( $workload == status && $# != 2 ) || ( $# == 2 && ${2:-} != /* ) ||
+      $(uname -sm) != 'Darwin arm64' ]]; then
     echo 'usage on Apple silicon: build-guest-trial.sh /absolute/new-directory [/absolute/mke2fs]' >&2
+    echo '       build-guest-trial.sh --status /absolute/new-directory /absolute/mke2fs' >&2
     exit 2
 fi
 out=$1
@@ -24,7 +32,7 @@ if [[ $(/usr/bin/plutil -convert json -o - "$src/entitlement.plist") != "$expect
     echo 'unexpected trial entitlement file' >&2
     exit 1
 fi
-for name in api init; do
+for name in "$workload" init; do
     "${build[@]}" GOOS=linux GOARCH=arm64 "$go" build -trimpath -buildvcs=false \
         -ldflags='-s -w -buildid=' -o "$out/$name" "./$src/$name"
 done
@@ -63,6 +71,10 @@ pkg=github.com/pedropinheiro75/stackfork/internal/engine/apple
 init=$(hash "$out/init") || exit 1
 launcher=$(hash "$out/launcher") || exit 1
 "${build[@]}" "$go" build -trimpath -buildvcs=false -tags enginevm \
-    -ldflags="-X $pkg.initPin=$init -X $pkg.launcherPin=$launcher -X $pkg.blankPin=$blank" \
+    -ldflags="-X main.workload=$workload -X $pkg.initPin=$init -X $pkg.launcherPin=$launcher -X $pkg.blankPin=$blank" \
     -o "$work/stackfork-guest" ./cmd/stackfork-guest
 /bin/mv "$work/stackfork-guest" "$out/"
+
+if [[ $workload == status ]]; then
+    /usr/bin/env -i "$out/stackfork-guest" check-status-inputs
+fi
