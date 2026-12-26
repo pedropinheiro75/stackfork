@@ -295,12 +295,23 @@ func openDumpContent(path string) (content io.Reader, isCustom bool, cleanup fun
 }
 
 func checkDump(r io.Reader) error {
+	const bom = "\uFEFF"
 	var buf [32 * 1024]byte
-	blank := true
+	first, blank := true, true
 	for {
 		n, err := r.Read(buf[:])
+		data := buf[:n]
+		if first {
+			// A leading UTF-8 BOM can span short reads, even across gzip members.
+			for len(data) < len(bom) && err == nil {
+				n, err = r.Read(buf[len(data):])
+				data = buf[:len(data)+n]
+			}
+			data = bytes.TrimPrefix(data, []byte(bom))
+			first = false
+		}
 		if blank {
-			blank = len(bytes.Trim(buf[:n], " \t\r\n\v\f")) == 0
+			blank = len(bytes.Trim(data, "\x00 \t\r\n\v\f")) == 0
 		}
 		if err == io.EOF {
 			if blank {
