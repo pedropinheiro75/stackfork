@@ -598,6 +598,8 @@ To boot that sample once, use `stackfork doctor --guest-probe ROOT STATE_DIR BUN
 
 To keep one sample value through two automatic shutdowns and wakes, run `stackfork doctor --guest-idle ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS`. This requires a [trusted disk build and fresh disposable state](../internal/engine/apple/README.md#allow-an-unused-warm-url-to-expire). The trial ends after the second wake and leaves its disk in the trial state. It cannot reopen an earlier disk.
 
+For a [recoverable sample](../internal/engine/apple/README.md#recover-after-losing-the-sleeping-owner), use `--guest-recoverable` instead of `--guest-idle` from the start. Keep the receipt private. If the helper dies while waiting for the final wake, run `stackfork doctor --guest-recover ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS` with the same trusted build. Send the receipt code and a newline on standard input, then close it. A manual stop cancels recovery. Losing the CLI alone does not prove that the helper has exited.
+
 ### version
 Print the version.
 ```sh

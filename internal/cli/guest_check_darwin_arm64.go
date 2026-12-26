@@ -21,14 +21,25 @@ func checkGuestAPI(stdout io.Writer, root, base string) (int, error) {
 	return 0, nil
 }
 
-func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string, idle bool) (int, error) {
+func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs, mode string) (int, error) {
+	var trial apple.GuestTrial
+	var failure string
+	switch mode {
+	case "--guest-probe":
+		trial, failure = apple.ProbeTrial, "guest API probe failed"
+	case "--guest-idle":
+		trial, failure = apple.IdleTrial, "guest API idle trial failed"
+	case "--guest-recoverable":
+		trial, failure = apple.RecoverableTrial, "guest API idle trial failed"
+	case "--guest-recover":
+		trial, failure = apple.RecoveryTrial, "guest API recovery failed"
+	default:
+		return 2, errors.New("invalid guest trial")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 	defer stop()
-	if err := apple.RunGuestProbe(ctx, root, base, bundle, pin, inputs, idle, stdout); err != nil {
-		if idle {
-			return 1, errors.New("guest API idle trial failed")
-		}
-		return 1, errors.New("guest API probe failed")
+	if err := apple.RunGuestProbe(ctx, root, base, bundle, pin, inputs, trial, stdout); err != nil {
+		return 1, errors.New(failure)
 	}
 	return 0, nil
 }

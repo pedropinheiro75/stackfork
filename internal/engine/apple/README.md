@@ -351,9 +351,18 @@ change how Docker environments sleep or wake.
 
 ### Recover after losing the sleeping owner
 
-Add `-recoverable` to `repeat` on a fresh preparation. It also works
-with `-auto-idle`. Before the fifth URL the command prints one extra
-line, `receipt` followed by a space and 64 lowercase hex characters.
+To allow recovery through the ordinary CLI, use the trusted disk build
+and separate digest from the idle trial above. Start a fresh preparation
+with this command in place of `doctor --guest-idle`.
+
+```bash
+stackfork doctor --guest-recoverable "$root" "$state" "$bundle" "$pin" "$inputs"
+```
+
+The standalone equivalent is `repeat -auto-idle -recoverable`. Use the
+same PUT, GET and GET as in the idle trial. Skip the optional fourth
+URL. Before the fifth URL the command prints one extra line, `receipt`
+followed by a space and 64 lowercase hex characters.
 Read that line before reading the last URL. Keep the code separately
 from the trial files. Use the fifth URL normally if the owner survives.
 
@@ -364,12 +373,18 @@ process or a disk writer might still be running, stop here. A receipt
 checks identity and accidental changes. It cannot protect against a
 writer that can replace trusted state or roll back the whole directory.
 
-With only the hex code in `$receipt`, run this in Bash.
+The CLI starts a child process that owns the trial. Losing the CLI
+alone does not mean the child has exited. An ordinary interrupt revokes
+the receipt. Never force a stop to recover data.
+
+With only the hex code in `$receipt`, run this in Bash. Keep shell tracing
+off. The CLI passes standard input directly to the verified helper.
+It does not need a blank disk to reopen this trial.
 
 ```bash
 set -eo pipefail
 printf '%s\n' "$receipt" |
-  "$bundle/stackfork-guest" recover -boot-inputs "$inputs" "$root" "$state" |
+  stackfork doctor --guest-recover "$root" "$state" "$bundle" "$pin" "$inputs" |
   {
     read -r wake
     /usr/bin/curl -q --noproxy '*' -fsS "$wake"
@@ -378,6 +393,9 @@ printf '%s\n' "$receipt" |
     test "$result" = stopped
   }
 ```
+
+For the standalone equivalent, replace the `stackfork doctor` line with
+`"$bundle/stackfork-guest" recover -boot-inputs "$inputs" "$root" "$state" |`.
 
 Send the code and EOF within five seconds. The new owner requires the
 saved sleep, the original preparation and the same detached disk. A live

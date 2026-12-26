@@ -17,11 +17,48 @@ const probeCommand = "stackfork-guest"
 
 var errProbeBundle = errors.New("invalid guest probe bundle")
 
-// RunGuestProbe starts the diskless or two-wake trial. The caller supplies the
+// GuestTrial selects a fixed operation of the trusted local helper.
+type GuestTrial uint8
+
+const (
+	ProbeTrial GuestTrial = iota + 1
+	IdleTrial
+	RecoverableTrial
+	RecoveryTrial
+)
+
+type trialCommand struct {
+	args     []string
+	limit    time.Duration
+	template bool
+	stdin    *os.File
+}
+
+func (trial GuestTrial) command() (trialCommand, error) {
+	// Leave ten seconds beyond each owner's deadline.
+	switch trial {
+	case ProbeTrial:
+		return trialCommand{args: []string{"probe"}, limit: 30 * time.Second}, nil
+	case IdleTrial, RecoverableTrial:
+		args := []string{"repeat", "-auto-idle"}
+		if trial == RecoverableTrial {
+			args = append(args, "-recoverable")
+		}
+		return trialCommand{args: args, limit: 80 * time.Second, template: true}, nil
+	case RecoveryTrial:
+		// Only the replacement owner reads the receipt. It enforces
+		// the input deadline and never provisions another disk.
+		return trialCommand{args: []string{"recover"}, limit: 150 * time.Second, stdin: os.Stdin}, nil
+	default:
+		return trialCommand{}, errProbeBundle
+	}
+}
+
+// RunGuestProbe starts or recovers a sample API trial. The caller supplies the
 // digest from a trusted build, independently of the checkout and state.
 // The child rechecks the preparation, boot files and port under its own
 // launch policy. It owns the VM, journal and shutdown.
-func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, idle bool, out io.Writer) (result error) {
+func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, trial GuestTrial, out io.Writer) (result error) {
 	p, err := readPrepared(root, base)
 	if err != nil || !filepath.IsAbs(inputs) || filepath.Clean(inputs) != inputs || !outsidePreparation(bundle, root, base) {
 		return errProbeBundle
@@ -34,25 +71,29 @@ func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte,
 	if err := stageProbe(bundle, dir, pin); err != nil {
 		return err
 	}
-	args, limit := []string{"probe"}, 30*time.Second
-	if idle {
+	op, err := trial.command()
+	if err != nil {
+		return err
+	}
+	if op.template {
 		// The owner verifies the template against its embedded digest
 		// before reserving the port or creating a private disk.
 		if err := copyProbeFile(bundle, dir, "blank.img", pin); err != nil {
 			return err
 		}
-		args, limit = []string{"repeat", "-auto-idle"}, 80*time.Second
 	}
 	if err := p.current(root, base); err != nil {
 		return err
 	}
 
-	// Leave ten seconds beyond the owner's 20 or 70 second deadline.
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	ctx, cancel := context.WithTimeout(ctx, op.limit)
 	defer cancel()
-	args = append(args, "-boot-inputs", inputs, root, base)
+	args := append(op.args, "-boot-inputs", inputs, root, base)
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), args...)
 	cmd.Dir, cmd.Env, cmd.Stdout = dir, []string{}, out
+	if op.stdin != nil {
+		cmd.Stdin = op.stdin
+	}
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 8 * time.Second
 	return cmd.Run()

@@ -113,20 +113,29 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	failedStop := mode == "repeat-failed-stop"
 	recoverable := handoffRecovery || mode == "repeat-recover" || mode == "repeat-manual" || failedStop
 	skipWarm := recoverable && !session || mode == "repeat-idle" || mode == "repeat-idle-stop"
-	throughCLI := mode == "repeat-idle" || mode == "repeat-active" || mode == "repeat-idle-stop"
+	// The loss case kills the owner itself, so start it directly and
+	// recover through the CLI. The manual case uses the CLI throughout.
+	recoverCLI := mode == "repeat-recover" || mode == "repeat-manual"
+	throughCLI := mode == "repeat-idle" || mode == "repeat-active" || mode == "repeat-idle-stop" || mode == "repeat-manual"
 	var helperPin string
 	failure := "guest probe failed\n"
-	if throughCLI {
+	if throughCLI || recoverCLI {
 		helper, err := os.ReadFile(filepath.Join(bundle, "stackfork-guest"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		helperPin = digest(helper)
-		failure = "stackfork: guest API idle trial failed\n"
+		if throughCLI {
+			failure = "stackfork: guest API idle trial failed\n"
+		}
 	}
 	command := func() *exec.Cmd {
 		if throughCLI {
-			cmd := exec.CommandContext(ctx, f.cli, "doctor", "--guest-idle", f.root, base, bundle, helperPin, inputs)
+			flag := "--guest-idle"
+			if recoverable {
+				flag = "--guest-recoverable"
+			}
+			cmd := exec.CommandContext(ctx, f.cli, "doctor", flag, f.root, base, bundle, helperPin, inputs)
 			cmd.Dir = f.root
 			cmd.Env = []string{}
 			return cmd
@@ -444,16 +453,26 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	warmStop := mode == "repeat-warm-stop"
 	reopen := "recover"
 	recoverCmd := func(code string) *exec.Cmd {
-		c := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), reopen, "-boot-inputs", inputs, f.root, base)
+		var c *exec.Cmd
+		if recoverCLI && reopen == "recover" {
+			c = exec.CommandContext(ctx, f.cli, "doctor", "--guest-recover", f.root, base, bundle, helperPin, inputs)
+			c.Dir = f.root
+		} else {
+			c = exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), reopen, "-boot-inputs", inputs, f.root, base)
+			c.Dir = f.dir
+		}
 		c.Stdin = strings.NewReader(code + "\n")
 		c.Env = []string{}
-		c.Dir = f.dir
 		return c
 	}
 	refuse := func(code string) {
 		t.Helper()
 		c := recoverCmd(code)
-		if out, err := c.CombinedOutput(); err == nil || c.ProcessState.ExitCode() != 1 || string(out) != "guest probe failed\n" {
+		want := "guest probe failed\n"
+		if recoverCLI && reopen == "recover" {
+			want = "stackfork: guest API recovery failed\n"
+		}
+		if out, err := c.CombinedOutput(); err == nil || c.ProcessState.ExitCode() != 1 || string(out) != want {
 			t.Fatalf("unexpected recovery result %v", err)
 		}
 	}

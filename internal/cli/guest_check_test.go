@@ -193,3 +193,38 @@ func TestGuestIdleArguments(t *testing.T) {
 		t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
 	}
 }
+
+func TestGuestRecoveryArguments(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", "")
+	pin := fmt.Sprintf("%064x", 1)
+	for _, flag := range []string{"--guest-recoverable", "--guest-recover"} {
+		t.Run(flag, func(t *testing.T) {
+			valid := []string{"doctor", flag, dir, dir, dir, pin, dir}
+			for _, args := range [][]string{
+				valid[:6],
+				append(append([]string{}, valid...), "private-input"),
+				append([]string{"--root", dir}, valid...),
+				{"doctor", flag, dir, dir, dir, pin, "."},
+				{"doctor", flag, dir, dir, dir, "bad", dir},
+			} {
+				out, stderr, code := runCLI(t, args...)
+				want := "stackfork: usage: stackfork doctor " + flag + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+				if code == 0 || out != "" || stderr != want {
+					t.Fatalf("unexpected usage: %d %q %q", code, out, stderr)
+				}
+			}
+			want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
+			if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+				want = "stackfork: guest API recovery failed\n"
+				if flag == "--guest-recoverable" {
+					want = "stackfork: guest API idle trial failed\n"
+				}
+			}
+			if out, stderr, code := runCLI(t, valid...); code == 0 || out != "" || stderr != want {
+				t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
+			}
+		})
+	}
+}
