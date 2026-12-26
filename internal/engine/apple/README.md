@@ -141,7 +141,9 @@ Set `$inputs` to the resolved directory containing the pinned
 kernel and all 13 modules, including the disk modules.
 
 ```sh
-scripts/build-guest-trial.sh "$bundle"
+scripts/build-guest-trial.sh "$bundle" || exit 1
+pin=$(/usr/bin/shasum -a 256 < "$bundle/stackfork-guest") || exit 1
+pin=${pin%% *}
 "$bundle/stackfork-guest" check -boot-inputs "$inputs" "$root" "$state"
 ```
 
@@ -164,9 +166,23 @@ Use the same disposable checkout, private state, inputs and local build
 as above. Keep other writers out of the checkout and state directory.
 Leave the prepared service port free. Run this in Bash on the Mac.
 
+Use the normal CLI with the helper digest you recorded at build time.
+The helper runs on your Mac. Keep the digest separate from the bundle
+and the disposable project. Never use a value supplied by the project
+or recompute it from a bundle you no longer trust. Keep the bundle
+outside the checkout and state directory. The build script creates a
+private directory and four files owned by you, all with mode 0700.
+
+Stackfork checks the prepared input and makes a private copy of the
+four files. It verifies the helper's SHA-256 and Go build information
+before running that copy with an empty environment. The helper checks
+its boot files, reserves the prepared port and checks the allocation
+again. An occupied port can receive an empty TCP connection. Keep
+other writers out of the trial until the command exits.
+
 ```bash
 set -o pipefail
-"$bundle/stackfork-guest" probe -boot-inputs "$inputs" "$root" "$state" |
+stackfork doctor --guest-probe "$root" "$state" "$bundle" "$pin" "$inputs" |
   while IFS= read -r line; do
     case "$line" in
       http://127.0.0.1:*) /usr/bin/curl -q --noproxy '*' -fsS "$line" || exit 1; echo ;;
@@ -176,6 +192,8 @@ set -o pipefail
   done
 ```
 
+You can still invoke the same probe directly with
+`"$bundle/stackfork-guest" probe -boot-inputs "$inputs" "$root" "$state"`.
 The command starts a private VM and prints two one-use loopback URLs
 after the guest authenticates and checks the API. Fetch both immediately.
 The window lasts up to eight seconds and ends at most eleven seconds
@@ -190,7 +208,8 @@ private to the trial. Another invocation requires a recorded stop.
 Losing the launcher or putting the Mac to sleep interrupts the trial.
 After an interruption, check that the launcher has exited and discard
 the disposable trial before starting fresh. A forced exit may leave a
-private `/private/tmp/sf-guest-*` directory with boot material. Remove
+private `/private/tmp/sf-guest-*` directory with boot material or a
+`/private/tmp/sf-probe-*` directory with a copy of the local build. Remove
 only the directory that belongs to that trial.
 
 This is a bounded check of the pinned API. The VM has no persistent

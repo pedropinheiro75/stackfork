@@ -137,3 +137,31 @@ func TestGuestCheckPrepared(t *testing.T) {
 	write(manifest, make([]byte, 1<<20+1))
 	check(root, false)
 }
+
+func TestGuestProbeArguments(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", "")
+	pin := fmt.Sprintf("%064x", 1)
+	valid := []string{"doctor", "--guest-probe", dir, dir, dir, pin, dir}
+	for _, args := range [][]string{
+		valid[:6],
+		append(append([]string{}, valid...), "--free-space"),
+		append([]string{"--root", dir}, valid...),
+		{"doctor", "--guest-probe", dir, ".", dir, pin, dir},
+		{"doctor", "--guest-probe", dir, dir, dir, "wrong", dir},
+		{"doctor", "--guest-probe", dir, dir, dir, pin, "--secret"},
+	} {
+		out, stderr, code := runCLI(t, args...)
+		if code == 0 || out != "" || stderr != "stackfork: usage: stackfork doctor --guest-probe ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n" {
+			t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
+		}
+	}
+	want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		want = "stackfork: guest API probe failed\n"
+	}
+	if out, stderr, code := runCLI(t, valid...); code == 0 || out != "" || stderr != want {
+		t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
+	}
+}
