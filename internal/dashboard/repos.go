@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -262,9 +263,9 @@ type StartFunc func(out, errOut io.Writer, checkout, trigger string, obs func(ru
 // main checkout's recipe, the worktree's own adapter files moved aside.
 type ResetFunc func(out, errOut io.Writer, checkout string, current, fromMain bool, fingerprint string, obs func(runs.Event)) error
 
-// ResetPreviewFunc is what the confirmation shows: the text, and whether the
-// checkout is behind its upstream and blocked from updating.
-type ResetPreviewFunc func(checkout string, fromMain bool) (text string, blocked bool, fingerprint string, err error)
+// ResetPreviewFunc is what a reset would do (cli.PreviewReset). With sync it asks the
+// upstream if the code can be updated: that takes some seconds.
+type ResetPreviewFunc func(ctx context.Context, checkout string, fromMain, sync bool) (lifecycle.ResetPreview, error)
 
 // TriggerDashboard is the trigger of every run the dashboard starts, directly
 // or through the commands of /api/run (STACKFORK_TRIGGER).
@@ -661,7 +662,7 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 		}
 	}
 	if !s.tryLockProject(lockKey) {
-		writeActionResult(w, http.StatusConflict, actionResponse{Message: "an action is already running for this instance"})
+		writeActionResult(w, http.StatusConflict, actionResponse{Message: stillRunning})
 		return
 	}
 	defer s.unlockProject(lockKey)
@@ -712,7 +713,7 @@ func stream(w http.ResponseWriter, okMessage string) (*lineWriter, func(error)) 
 	lw := &lineWriter{w: w}
 	return lw, func(err error) {
 		lw.flushPartial()
-		resp := actionResponse{OK: err == nil, Message: okMessage}
+		resp := actionResponse{OK: err == nil, Message: okMessage, Cancelled: errors.As(err, new(cancelled))}
 		resp.Run, resp.FailedStep = lw.runInfo()
 		if err != nil {
 			resp.Message = err.Error()
@@ -721,6 +722,21 @@ func stream(w http.ResponseWriter, okMessage string) (*lineWriter, func(error)) 
 		w.Write(append(b, '\n')) //nolint:errcheck // client gone
 		flush(w)
 	}
+}
+
+// cancelled is the error of a person who did not agree, or did not answer in time. It
+// says what that left alone.
+type cancelled string
+
+func (c cancelled) Error() string { return "cancelled; " + string(c) }
+
+// confirm asks with the native dialog. left is what stays as it is without a yes.
+func confirm(text, left string) error {
+	approved, err := Confirm("stackfork", text)
+	if err == nil && !approved {
+		err = cancelled(left)
+	}
+	return err
 }
 
 // approveHostSteps asks for the plan's host and prepare steps nobody approved
@@ -746,11 +762,7 @@ func (s *Server) approveHostSteps(lw io.Writer, repo *repos.Repo, checkout, verb
 		return err
 	}
 	text := verb + " " + repo.Name + "?\n\nIts plan runs host commands nobody approved on this machine.\n\n" + prompt
-	approved, err := Confirm("stackfork", text)
-	if err != nil || !approved {
-		if err == nil {
-			err = errors.New("cancelled; nothing ran")
-		}
+	if err := confirm(text, "nothing ran"); err != nil {
 		return err
 	}
 	if _, err := lifecycle.TrustHere(s.NewStateBase, repo.Path, k.Plan); err != nil {
@@ -764,24 +776,21 @@ func (s *Server) approveHostSteps(lw io.Writer, repo *repos.Repo, checkout, verb
 // blocked update), then streams the reset like a Start.
 func (s *Server) streamReset(w http.ResponseWriter, repo *repos.Repo, checkout string, fromMain bool) {
 	lw, finish := stream(w, "reset "+repo.Name)
-	text, blocked, fp, err := s.ResetPreview(checkout, fromMain)
+	p, err := s.ResetPreview(context.Background(), checkout, fromMain, true)
+	if err == nil {
+		err = confirm(p.Describe(), "nothing was changed")
+	}
+	if err == nil {
+		err = s.approveHostSteps(lw, repo, checkout, "Reset")
+	}
 	if err != nil {
 		finish(err)
 		return
 	}
-	approved, err := Confirm("stackfork", text)
-	if err != nil || !approved {
-		if err == nil {
-			err = errors.New("cancelled; nothing was changed")
-		}
-		finish(err)
-		return
-	}
-	if err := s.approveHostSteps(lw, repo, checkout, "Reset"); err != nil {
-		finish(err)
-		return
-	}
-	finish(s.ResetEnv(lw, lw, checkout, blocked, fromMain, fp, s.events(lw)))
+	s.doing.Store(p.Project, "Resetting…")
+	defer s.doing.Delete(p.Project)
+	lw.approved()
+	finish(s.ResetEnv(lw, lw, checkout, p.Blocked, fromMain, p.Fingerprint, s.events(lw)))
 }
 
 // streamStart answers with newline-delimited JSON: {"line": "..."} for each
@@ -806,7 +815,7 @@ func (s *Server) streamStart(w http.ResponseWriter, repo *repos.Repo, checkout, 
 }
 
 // events hands the steps of a run to the page. The inventory in the cache does not have
-// them.
+// them, and the page asks for it when the run begins.
 func (s *Server) events(lw *lineWriter) func(runs.Event) {
 	return func(ev runs.Event) {
 		s.cache.stale()
@@ -886,6 +895,13 @@ func (l *lineWriter) send(o any) {
 	b, _ := json.Marshal(o)
 	l.w.Write(append(b, '\n')) //nolint:errcheck // client gone
 	flush(l.w)
+}
+
+// approved says that the person agreed in the native dialog: from here on it happens.
+func (l *lineWriter) approved() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.send(map[string]bool{"approved": true})
 }
 
 // runInfo is the run id and the first failed step, for the final object.

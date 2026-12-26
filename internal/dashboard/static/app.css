@@ -14,7 +14,9 @@ body {
 /* --- Base: utilities, focus, controls --- */
 .mono { font-family: var(--font-mono); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .micro { font-size: 11px; line-height: 14px; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600; }
-.sr-only {
+/* The text of a run that begins is for a screen reader in the row of a branch and on its
+   page: the state next to it says the rest. */
+.sr-only, :is(.twig-actions, .bp-actions) .row-progress {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
@@ -851,6 +853,51 @@ code.setting-value { display: inline-block; }
 .learn-prompt-box summary { cursor: pointer; color: var(--fg-subtle); margin-bottom: var(--space-2); }
 .learn-prompt-box .mono-log { margin-bottom: var(--space-2); }
 #learn-status { margin: 0 0 var(--space-3); min-height: 18px; }
+
+/* --- The question before a reset, a removal or a stop (ask.html.tmpl) --- */
+.ask { padding: 0; }
+.ask:focus { outline: none; } /* it has the focus only while its buttons are off */
+.ask[open] { display: flex; flex-direction: column; overflow: hidden; }
+.ask-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding: var(--space-5) var(--space-5) 0; }
+.ask-head h2 { margin: 0; font-size: 17px; line-height: 26px; overflow-wrap: anywhere; }
+.ask-head p { margin: 4px 0 0; color: var(--fg-muted); font-size: 12px; line-height: 16px; }
+.ask-body { flex: 0 1 auto; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-5) var(--space-4); }
+.ask-body:focus-visible { outline-offset: -2px; }
+.ask-part + .ask-part, .ask-warning, .ask-next { margin-top: var(--space-4); }
+.ask-part h3 { margin: 0 0 6px; color: var(--fg-subtle); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.ask-part ul { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); }
+.ask-part li { display: flex; align-items: center; gap: var(--space-3); min-height: 40px; padding: var(--space-2) var(--space-3); font-size: 12px; line-height: 16px; }
+.ask-part li + li { border-top: 1px solid var(--line); }
+.ask-part li > .i { flex: none; width: 15px; height: 15px; color: var(--fg-muted); }
+.ask-part li:has(.ask-lost) > .i, .ask-lost { color: var(--attention); }
+.ask-name { flex: none; font-weight: 500; }
+.ask-name:has(+ .ask-what) { width: 86px; }
+.ask-part li:has(> .ask-where) > .i { margin-inline: 3.5px; } /* as wide as the tile of a service */
+.ask-what, .ask-where { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); overflow-wrap: anywhere; }
+.ask-what.mono { font-size: 11px; }
+.ask-note { flex: none; max-width: 45%; text-align: right; }
+.ask-note:not(.ask-lost) { color: var(--fg-muted); }
+.ask-warning, .ask-next { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 0; font-size: 12px; line-height: 16px; }
+.ask-warning > .i, .ask-next > .i { flex: none; width: 15px; height: 15px; }
+.ask-warning > .i { color: var(--attention); }
+.ask-next { padding: 10px var(--space-3); border-radius: var(--radius-md); background: var(--accent-soft); }
+.ask-next > .i { color: var(--accent-text); }
+.ask-next > span { min-width: 0; overflow-wrap: anywhere; }
+.ask-next .icon-btn { margin: -6px -6px -6px auto; }
+.ask-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); min-height: 58px; padding: var(--space-3) var(--space-5); border-top: 1px solid var(--line); background: var(--raised); }
+.ask-head + .ask-foot { margin-top: var(--space-4); }
+.ask-foot p { margin: 0; font-size: 12px; line-height: 16px; }
+.ask-foot #ask-status { margin-right: auto; color: var(--fg-muted); }
+.ask-foot #ask-status.ask-waits { display: inline-flex; align-items: center; gap: 6px; color: var(--busy); }
+.ask-foot .form-error:empty { display: none; }
+.ask-foot .form-error { order: -1; flex: 1 0 100%; min-height: 0; overflow-wrap: anywhere; }
+.ask-foot .form-error::first-letter { text-transform: uppercase; } /* the words of a tool begin small */
+@media (max-width: 719px) {
+  .ask-part li { flex-wrap: wrap; gap: 2px var(--space-3); }
+  .ask-name:has(+ .ask-what) { flex: 1 1 0; width: auto; }
+  .ask-part .ask-what { order: 1; flex: 1 0 100%; padding-left: 27px; }
+  .ask-foot #ask-status { flex: 1 0 100%; }
+}
 .modal-foot { display: flex; justify-content: flex-end; gap: var(--space-2); }
 @media (prefers-reduced-motion: reduce) {
   #learn-modal[open], .modal[open] { animation: sf-fade var(--duration-fast) linear; }

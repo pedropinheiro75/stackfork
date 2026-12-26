@@ -278,12 +278,12 @@ Numbers are tabular. Text is never below 11 px, and a sentence never below 12 px
 ```
 
 - **Sidebar** (232 px): the four views with their counts, in the groups Workspace and Engine. Arrow keys move, Enter selects. Up to 1240 px it shows icons only (64 px). The first button of the top bar changes the form, and the browser remembers it (`stackfork-side`).
-- **Engine card**, at the foot of the sidebar: Docker, how many environments run, and the port of the proxy. It opens a popover with a switch for the proxy, a switch for `resume_on_start`, `Try again` when Docker is silent, and links to Disk and Settings.
+- **Engine card**, at the foot of the sidebar: Docker, how many environments run, and the port of the proxy. It opens a popover with a switch for the proxy (off asks first when it matters to somebody), a switch for `resume_on_start`, `Try again` when Docker is silent, and links to Disk and Settings.
 - **Page head**: the name of the view and its tools. It stays in place while the content scrolls.
 - **Notices of the page**: the dashboard does not answer (the page then fades its last state), Docker does not answer (red, no dismiss), the proxy is stopped, the Docker disk is from 85 % full (red from 95 %).
 - **Status bar**: the last thing that happened, how Docker and the proxy are, the version. A click on the left side opens **Activity**.
 - **Activity**: a panel over the lower part of the content with the results since the page opened, the last 500 at most. A command that prints more than a line opens it, with the output under the result. It lives in the page. The dashboard keeps no record of it.
-- **Back and forward** walk through the views. Each view has a hash (`#environments`, `#environment/PROJECT`, `#repos`, `#disk`, `#settings`, `#project/NAME`). `#instances` and `#cleanup` still work.
+- **Back and forward** walk through the views. Each view has a hash (`#environments`, `#environment/PROJECT`, `#repos`, `#disk`, `#settings`, `#project/NAME`). `#instances` and `#cleanup` still work. When the focus was in the view that goes away, the name of the next one takes it.
 
 | Width | What changes |
 |---|---|
@@ -321,7 +321,7 @@ Nothing scrolls sideways at 390 px, except the filters.
 - The state has its reason under it, and a problem on a line of its own.
 - Up to four services fit as tiles, then `+2`. Local apps share one tile with a laptop and their number. A click on the tiles opens the services.
 - `Open App`, `Restart` and `Stop` are icons. `Start`, `Wake`, `Start manually`, `Restart web` and `Clean up` have their word, because the row waits for them.
-- The menu has the rest: the actions without a button, the other addresses of the branch (one that cannot open yet is there, disabled), `Show logs`, `Variables`, `Last start`, auto sleep and pin, the copy items, `Reset environment`, `Reset from main`, and `Remove environment and data` last, in red.
+- The menu has the rest: the actions without a button, the other addresses of the branch (one that cannot open yet is there, disabled), `Show logs`, `Variables`, `Last start`, auto sleep and pin, the copy items, `Reset environment`, `Reset from main`, and `Remove environment and data` last, in red. Those three ask first.
 
 **Service** (44 px), on a thinner line under its branch: tile, name, image or process summary, `hot reload` or `rebuild on change`, state, ports, `Logs`, `Restart` and `Stop`, or `Start`. A click on the name shows ports, volumes, health check, dependencies, variables and source files. A port that Docker chooses later reads `port assigned on start`. `proxy :26607` is the address that the proxy gives a service, when the row of the branch has another one.
 
@@ -341,6 +341,7 @@ Nothing scrolls sideways at 390 px, except the filters.
 
 | When | State | Reason | Actions, first one first |
 |---|---|---|---|
+| The dashboard removes it now | `◔ Removing…` | | |
 | The folder or the branch is gone | `⊘ Checkout missing`, `⊘ Branch missing` | its folder is gone | Clean up |
 | A run is in progress | `◔ Starting…`, `◔ Resetting…` | step 3 of 6 | View run, Open App |
 | Docker does not answer and nothing proves a stop | `? Unknown` | running at 14:30 | Open App of a local app |
@@ -410,6 +411,34 @@ Services   3 in Docker
 
 **Up to 940 px** a service and a run have two lines each. Up to 720 px a variable has its name with what to do, its value here, and then the value of the project with the service.
 
+### The question before an action
+
+```
++----------------------------------------------------------------+
+| Reset feature/invoices?                                    [x] |
+| The environment of acme-web starts again from zero, ...        |
+| GOES AWAY                                                      |
+|  [db]     Database     sf-feature-..._pgdata   its data is lost|
+|  [box]    Containers   app, db, cache          built again     |
+| STAYS                                                          |
+|  [folder] Code         .worktrees/feature-...  not touched     |
+|  [key]    Secrets      NPM_TOKEN               kept            |
+| ( [lock] macOS asks you once more. ... )                       |
++----------------------------------------------------------------+
+| To keep the data, use Stop.                  [Cancel] [Reset]  |
++----------------------------------------------------------------+
+```
+
+`Reset`, `Reset from main` and `Remove` ask, because a volume goes away. A stop asks when it takes along more than its button says: a service that the plan stops with others, and the proxy.
+
+- **What goes, then what stays.** Each line says what it is, which one, and what happens to it. The databases come first. What nobody can get back is in `attention`.
+- **Two questions before data goes.** A page cannot prove that a person clicked, so macOS or Windows asks once more, in a window that names the volumes. The dialog says so before, then `Waiting for macOS`, and closes with the yes. On another system it has the command for a terminal in place of the button.
+- **A no is no failure.** `Cancel` has the focus when the dialog opens, and `Escape` cancels until macOS asks. After a no in the window of macOS a toast says that the branch keeps its data. Something that went wrong before the yes shows in the dialog, and a person can try again.
+- **No question without a reason.** A stop that takes nothing along happens at once. An answer that needs more than 400 ms has a dialog that says that it reads.
+- After the yes the state of the branch is `Resetting…` or `Removing…`, on every page and in the menu of the Mac.
+
+The server writes the dialog (`GET /fragments/ask`). It reads again what goes before the window of macOS opens, so the window is right when the dialog is old.
+
 ### Repositories
 
 Still the first layout, in the new shell. The page head has the search, `Ready only` and `Rescan`.
@@ -448,7 +477,7 @@ Still the first layout, in the new shell. The page head has the search, `Ready o
   - **PATH** is relative to the repo (`.worktrees/feature-login`); the main checkout says `main checkout`. Full path in `title` and in the overflow.
   - **AHEAD / BEHIND** is an `AheadBehindBar`: a 56 px two-segment bar (ahead `ok`, behind `attention`, proportional to `ahead / (ahead+behind)` with a 4 px minimum segment when non-zero) followed by `3 · 12` in tabular mono. The counts are against the branch's upstream (what git tracks for it), not the default branch. Screen readers get "3 ahead, 12 behind upstream". Zero/zero shows `up to date` and a branch with no upstream shows `no upstream`, both in `fg-subtle`.
   - **STATE** is the instance's `StatusChip`; `○ No stack` when none. Clicking it opens the page of the branch.
-  - **Actions**: one secondary button (`Start` or `Wake` when nothing runs, `View run` while a run is in progress, `Show environment` otherwise; Start is disabled with a tooltip when the repo is not set up) + overflow: Stop, Reset environment… (only when the worktree has an environment; native confirmation), Reset from main checkout… (a linked worktree with an environment whose main checkout has a prepared instance; native confirmation), Remove worktree (danger; confirmation; refuses uncommitted changes), Copy path, Open in terminal command. No red button is visible without opening the overflow.
+  - **Actions**: one secondary button (`Start` or `Wake` when nothing runs, `View run` while a run is in progress, `Show environment` otherwise; Start is disabled with a tooltip when the repo is not set up) + overflow: Stop, Reset environment… (only when the worktree has an environment; asks first), Reset from main checkout… (a linked worktree with an environment whose main checkout has a prepared instance; asks first), Remove worktree (danger; confirmation; refuses uncommitted changes), Copy path, Open in terminal command. No red button is visible without opening the overflow.
 - **Secrets table** (expanded repo, under the plan list; shown only when the repo has a declared or mapped secret name): micro headers NAME · REFERENCE · STATUS, 40 px rows, name in `mono-strong` with the hint in `small fg-muted` under it, reference in `mono`. STATUS is a `StatusChip` with glyph and word: `● Resolves` ok, `⊘ Missing` failed, `▲ Locked` attention, `▲ Unavailable` attention (no store tool on this system), `⊘ Error` failed, `○ Not checked` off, `○ Shell only` off (an `env:` reference the dashboard cannot see). One secondary **Check** for the section. A `keychain:` row's overflow has **Set value…** where the system has a hidden-answer dialog (macOS, Windows); `secret set` and `secret map`/`unmap` are copy-only `CommandRow`s with no Run slot, by design, because a person must choose the value and the reference. Rows are keyed `repo/secret/NAME` and update in place; there is no value input in the page.
 - **LiveSwitch** (expanded repo, on the line under the setup line): a `role="switch"` button labelled `Live` (`aria-checked`) and a state chip. Turning it on posts `/api/live` and opens a native dialog that states the consent (commits on each upstream are fetched, fast-forwarded and built on this machine); turning it off and **Resume** need no dialog. Where no dialog exists, a popover shows the `stackfork live on REPO` CommandRow. Focus stays on the switch across a render. Chip states:
   - `○ Off` (off).
@@ -524,6 +553,7 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 | **Tabs** | `tabs` | Links under the head of a page, with a count. `aria-current` marks the one that shows. |
 | **Step** | `run-dot` in `run-line`, `run-dots` and `run-steps` | A node of a run: `data-node` is `done`, `failed`, `stopped`, `busy` or `open`. |
 | **Dialog** | `modal` | `<dialog>`: set up with an agent, secrets. |
+| **Question** | `ask` in `modal` | Lists of lines, then what comes next, and a foot in `raised` with a hint and the buttons. The body scrolls, the foot stays. |
 | **Status chip** | `chip` | Shape, word and tint. On the pages that still have their first layout. |
 | **Callout** | `callout` | The older notice, on the same pages. |
 | **BranchPill, LaneGraph, AheadBehindBar, LiveSwitch, CommandRow** | | See Repositories. |
@@ -544,7 +574,7 @@ English, sentence case, short. A button names its verb, a state is a word, an er
 
 - The names of things: **environment** (a branch with its own stack), **branch**, **repository**, **service**, **local app** (a service that runs outside Docker), **engine** (Docker and the proxy). The CLI and the API say `instance` for an environment.
 - Buttons: `Start`, `Stop`, `Restart`, `Open App`, `Wake`, `Start manually`, `Retry seed`, `Clean up`, `Keep`, `Free space`, `Add folder`, `Start a branch`. Never a sentence on a button.
-- States: `Running`, `Partial`, `Stopped`, `Sleeping`, `Starting…`, `Resetting…`, `Changing state`, `Not confirmed`, `Unknown`, `Unhealthy`, `Checkout missing`, `Branch missing`, `Not set up`, `Setup unverified`, `Ready`, `No stack`. Live mode adds `Live`, `Reconciling…`, `Paused`, `In another dashboard`, `Behind, not updated`, `Branch switched`, `PR merged — clean up?` and `Cleanup in N h`.
+- States: `Running`, `Partial`, `Stopped`, `Sleeping`, `Starting…`, `Resetting…`, `Removing…`, `Changing state`, `Not confirmed`, `Unknown`, `Unhealthy`, `Checkout missing`, `Branch missing`, `Not set up`, `Setup unverified`, `Ready`, `No stack`. Live mode adds `Live`, `Reconciling…`, `Paused`, `In another dashboard`, `Behind, not updated`, `Branch switched`, `PR merged — clean up?` and `Cleanup in N h`.
 - A result says what it did to what: `acme-web / fix/login stopped`.
 - Counts have real plurals: `1 warning`, `2 warnings`. Times are relative: `just now`, `5 min ago`, `2 h ago`.
 - A command is never a label. The label says what it does, and the command is under it or in the tooltip.

@@ -18,7 +18,7 @@ func TestAppJSShowsRepoErrorsWithRetryCommand(t *testing.T) {
 	for _, want := range []string{
 		`reposState.errors[d.repo] = `, `renderRepoErrors();`, `setAttribute("role", "alert")`,
 		`"stackfork start-env " + shq(d.path)`, `"stackfork worktree add " + shq(d.repo)`, `data-dismiss-repo`, `dismissRepo`,
-		`if (!o.ok) fail(o.message)`, `b.ok === false`,
+		`if (!o.ok) fail(o.message)`, `b.ok !== false`,
 	} {
 		if !strings.Contains(string(js), want) {
 			t.Errorf("app.js lost %q", want)

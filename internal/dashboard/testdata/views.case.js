@@ -4,7 +4,7 @@
 module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
   const page = {}, calls = [], made = [];
-  const el = (id) => page[id] || (page[id] = { id, dataset: {}, classList: { toggle() {}, contains: () => false }, querySelectorAll: () => [], querySelector: () => null });
+  const el = (id) => page[id] || (page[id] = { id, dataset: {}, classList: { toggle() {}, contains: () => false }, querySelectorAll: () => [], querySelector: () => null, getClientRects: () => [1], focus() { doc.activeElement = this; } });
   const items = ["environments", "repos", "disk", "settings"].map((view) => ({ dataset: { view }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } }));
   doc.getElementById = el;
   doc.querySelectorAll = (sel) => (sel === ".side-item" ? items : []);
@@ -30,4 +30,18 @@ module.exports = function (ex, t) {
   assert.equal(go("#instances"), "environments | environments | leave project, leave environment | ", "a link from before the views had these names");
   assert.equal(go("#nothing-like-it"), "environments | environments | leave project, leave environment | ");
   assert.equal(go("#settings"), "settings | settings | leave project, leave environment | ");
+
+  // the focus: a link that is still there keeps it, and the name of the view takes it when
+  // its place went away with the last view. The pages with a script do that themselves.
+  const link = { getClientRects: () => [1] };
+  const lands = (hash, was, first) => { doc.activeElement = was; go(hash, first); return doc.activeElement.id || (doc.activeElement === was ? "stays" : "?"); };
+  doc.body = { getClientRects: () => [1] };
+  assert.deepEqual([lands("#environments", link), lands("#environments", { getClientRects: () => [] }), lands("#disk", doc.body), lands("#environment/sf-a", doc.body), lands("#environments", doc.body, true)],
+    ["stays", "view-title", "view-title", "stays", "stays"]);
+
+  // the popover of the engine closes with a click elsewhere, and a question about the proxy is not elsewhere
+  Object.assign(el("engine-pop"), { hidden: false });
+  Object.assign(el("engine-card"), { setAttribute() {} });
+  const click = (inside) => { ex.leaveEngine({ target: { closest: (sel) => (sel.split(", ").includes(inside) ? {} : null) } }); return el("engine-pop").hidden; };
+  assert.deepEqual([click(".engine"), click("dialog"), click("#content")], [false, false, true]);
 };

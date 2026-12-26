@@ -1,0 +1,351 @@
+package dashboard
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/repos"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
+	"github.com/pedropinheiro75/stackfork/internal/state"
+)
+
+// The question before an action that takes something away: what goes and what stays when
+// a branch is reset or removed, what stops together with a service, and what a stop of
+// the proxy changes. ask.js shows it. It only reads, and the action does not count on it:
+// a reset and a removal ask once more in a window of the system (Confirm), which names
+// the volumes by itself. An agent can forge the request of a page, not that click.
+
+// askView is the content of the dialog.
+type askView struct {
+	Title, Text string
+	Lists       []askList
+	Warnings    []string
+	System      string // whose window asks once more: macOS or Windows
+	Command     string // for a terminal, on a system without such a window
+	Hint        string
+	Do          string // the word on the button
+	Danger      bool
+}
+
+type askList struct {
+	Title string
+	Rows  []askRow
+}
+
+// askRow is one line: what it is, which one, and what happens to it.
+type askRow struct {
+	Icon       string // of the icon sheet, or
+	Tile       string // the kind of a service
+	Name, Note string
+	What       string // which one, by its name in Docker or on the disk, or
+	Where      string // where it is, in words
+	Lost       bool   // nobody gets it back
+}
+
+// askSystem names the system whose window asks before something is deleted (Confirm). It
+// is empty where there is none. A var, so tests can be on another one.
+var askSystem = func() string {
+	return map[string]string{"darwin": "macOS", "windows": "Windows"}[runtime.GOOS]
+}
+
+// handleAsk serves GET /fragments/ask?what=reset|reset-main|remove|stop|proxy[&project=P]
+// [&service=S]. 204 says that there is nothing to ask about, so the page acts at once.
+func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	q := r.URL.Query()
+	inv, err := s.collect()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var v *askView
+	if q.Get("what") == "proxy" {
+		v = askProxy(inv, lifecycle.ProxyApps(s.NewStateBase, s.LegacyStateBase))
+	} else {
+		at := slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == q.Get("project") })
+		if at < 0 {
+			http.Error(w, "This environment is not in the list any more.", http.StatusNotFound)
+			return
+		}
+		in := inv.Instances[at]
+		dir, _, _, info, err := s.resolveInstance(in.Project)
+		if err == nil {
+			switch what := q.Get("what"); what {
+			case "reset", "reset-main", "remove":
+				if inv.Docker.Silent() {
+					err = errors.New("Docker does not answer. Start Docker, then try again.")
+				} else if what == "remove" {
+					v, err = askRemove(ctx, in, dir, info)
+				} else {
+					v, err = s.askReset(ctx, in, info, what == "reset-main")
+				}
+			case "stop":
+				v = askStop(in, dir, q.Get("service"))
+			default:
+				http.Error(w, "what must be reset, reset-main, remove, stop or proxy", http.StatusBadRequest)
+				return
+			}
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if v == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var b bytes.Buffer
+	if err := indexTemplate.ExecuteTemplate(&b, "ask", v); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(b.Bytes()) //nolint:errcheck // client gone
+}
+
+func (s *Server) askReset(ctx context.Context, in inventory.Instance, info *state.Manifest, fromMain bool) (*askView, error) {
+	if s.ResetPreview == nil {
+		return nil, errors.New("reset is not available in this build")
+	}
+	p, err := s.ResetPreview(ctx, in.Root, fromMain, false)
+	if err != nil {
+		return nil, err
+	}
+	where := "the worktree"
+	if in.IsMain {
+		where = "the main checkout"
+	}
+	v := askView{Title: "Reset " + in.Branch + "?", Do: "Reset", Command: "stackfork --root " + shq(in.Root) + " reset",
+		Text: "The environment of " + appName(in) + " starts again from zero, with the code in " + where + "."}
+	if fromMain {
+		v = askView{Title: "Reset " + in.Branch + " from main?", Do: "Reset from main", Command: v.Command + " --from-main",
+			Text: "It starts again from zero, and it is prepared the way the main checkout is."}
+	}
+	v = deleting(in, v)
+	gone := append(volumeRows(in, p.Volumes), madeOf(in, "built again", "start again")...)
+	code := askRow{Icon: "folder", Name: "Code", What: in.RelRoot, Note: "not touched"}
+	if wt := s.lastScan(in.Root); wt != nil && wt.Behind > 0 {
+		behind := plural(wt.Behind, "commit") + " behind"
+		if wt.Dirty || wt.Ahead > 0 {
+			v.Warnings = append(v.Warnings, "The branch is "+behind+" and has local work, so the reset uses the code as it is now.")
+		} else {
+			code.Note = "updated first, " + behind
+		}
+	}
+	stays := []askRow{code}
+	if fromMain {
+		var files []string
+		for _, f := range strings.Fields(p.Recipe) {
+			if !strings.HasPrefix(f, "-") {
+				files = append(files, f)
+			}
+		}
+		gone = append(gone, askRow{Icon: "wrench", Name: "Setup", What: strings.Join(files, ", "), Note: "replaced by the one of main", Lost: true})
+		if len(p.Aside) > 0 {
+			stays = append(stays, askRow{Icon: "aside", Name: "Local files", What: strings.Join(p.Aside, ", "), Note: "moved to .stackfork-aside"})
+		}
+	}
+	if p.Gap != "" {
+		v.Warnings = append(v.Warnings, p.Gap)
+	}
+	v.Lists = []askList{{"Goes away", gone}, {"Stays", append(append(stays, overrideRows(in, "kept")...), secretRows(info, "kept")...)}}
+	return &v, nil
+}
+
+func askRemove(ctx context.Context, in inventory.Instance, dir string, info *state.Manifest) (*askView, error) {
+	volumes, err := lifecycle.ProjectVolumes(ctx, in.Project)
+	if err != nil {
+		return nil, err
+	}
+	v := deleting(in, askView{Title: "Remove " + in.Branch + " and its data?", Do: "Remove", Command: removeCommand(in.Project),
+		Text: "The environment of " + appName(in) + " leaves the list."})
+	data := volumeRows(in, volumes)
+	gone := append(append(data, madeOf(in, "removed", "stop")...), overrideRows(in, "removed")...)
+	if list, _ := runs.List(dir); len(list) > 0 { //nolint:errcheck // a folder without runs
+		gone = append(gone, askRow{Icon: "history", Name: "Runs", What: plural(len(list), "run") + " with the logs", Note: "removed"})
+	}
+	v.Lists = []askList{{"Goes away", gone}}
+	if _, err := os.Stat(in.Root); err != nil { // nothing can prepare it again, so its references go too
+		v.Text += " Its folder is gone already."
+		v.Lists[0].Rows = append(gone, secretRows(info, "removed")...)
+		return &v, nil
+	}
+	switch {
+	case len(data) == 0:
+		v.Text += " A later start prepares it again."
+	case data[0].Name == "Database":
+		v.Text += " A later start prepares it again, with an empty database."
+	default:
+		v.Text += " A later start prepares it again, with empty volumes."
+	}
+	v.Lists = append(v.Lists, askList{"Stays", append([]askRow{{Icon: "folder", Name: "Code", What: in.RelRoot, Note: "not touched"},
+		{Icon: "branch", Name: "Branch", What: in.Branch, Note: "not touched"}}, secretRows(info, "kept")...)})
+	return &v, nil
+}
+
+// deleting adds what the questions about a deletion have in common. Where no window of
+// the system can ask, the command for a terminal takes the place of the button.
+func deleting(in inventory.Instance, v askView) askView {
+	v.Danger, v.System = true, askSystem()
+	if v.System != "" {
+		v.Command = ""
+	}
+	if in.View.Live {
+		v.Hint = "To keep the data, use Stop."
+	}
+	return v
+}
+
+var databaseKinds = []string{"postgres", "mysql", "mariadb", "mongo", "neo4j"}
+
+// volumeRows has the databases first: they are what a person misses.
+func volumeRows(in inventory.Instance, volumes []string) []askRow {
+	var data, other []askRow
+	for _, name := range volumes {
+		ofDatabase := slices.ContainsFunc(in.Services, func(s inventory.Service) bool {
+			return slices.Contains(databaseKinds, s.Kind) && slices.ContainsFunc(s.Volumes, func(m inventory.VolumeMount) bool { return in.Project+"_"+m.Name == name })
+		})
+		if ofDatabase {
+			data = append(data, askRow{Icon: "database", Name: "Database", What: name, Note: "its data is lost", Lost: true})
+		} else {
+			other = append(other, askRow{Icon: "database", Name: "Volume", What: name, Note: "its data is lost", Lost: true})
+		}
+	}
+	return append(data, other...)
+}
+
+// madeOf are the containers and the local apps of a branch.
+func madeOf(in inventory.Instance, containers, apps string) []askRow {
+	var made, local []string
+	for _, s := range in.Services {
+		switch {
+		case strings.HasPrefix(s.Name, "host:"):
+			local = append(local, envName(s))
+		case s.State != inventory.StateNotStarted && s.State != inventory.ServiceOptional:
+			made = append(made, s.Name)
+		}
+	}
+	var rows []askRow
+	if len(made) > 0 {
+		rows = append(rows, askRow{Icon: "box", Name: "Containers", What: strings.Join(made, ", "), Note: containers})
+	}
+	if len(local) > 0 {
+		rows = append(rows, askRow{Icon: "laptop", Name: "Local apps", What: strings.Join(local, ", "), Note: apps})
+	}
+	return rows
+}
+
+func overrideRows(in inventory.Instance, note string) []askRow {
+	if in.EnvOverrides == 0 {
+		return nil
+	}
+	return []askRow{{Icon: "variables", Name: "Variables", What: plural(in.EnvOverrides, "override"), Note: note}}
+}
+
+// secretRows has the names of the secrets, and never a reference or a value.
+func secretRows(info *state.Manifest, note string) []askRow {
+	names := slices.Sorted(maps.Keys(info.ResolvedSecrets()))
+	if len(names) == 0 {
+		return nil
+	}
+	return []askRow{{Icon: "key", Name: "Secrets", What: strings.Join(names, ", "), Note: note}}
+}
+
+// lastScan is what the last scan of the repositories knows of a checkout. It starts no
+// scan: a question must not wait for one.
+func (s *Server) lastScan(root string) *repos.Worktree {
+	s.repos.mu.Lock()
+	defer s.repos.mu.Unlock()
+	if s.repos.res == nil {
+		return nil
+	}
+	for _, r := range s.repos.res.Repos {
+		for _, wt := range r.Worktrees {
+			if wt.Path == root {
+				return &wt
+			}
+		}
+	}
+	return nil
+}
+
+// askStop has what a plan with stop_cascade stops together with a service. Nil says that
+// the service stops alone.
+func askStop(in inventory.Instance, dir, service string) *askView {
+	services, apps := lifecycle.CascadeFor(in.Root, dir, []string{service})
+	if strings.HasPrefix(service, "host:") {
+		services = nil // a local app takes only local apps along (lifecycle.StopHostCascadeLocked)
+	}
+	for _, a := range apps {
+		services = append(services, "host:"+a)
+	}
+	var rows []askRow
+	for _, s := range in.Services {
+		row := askRow{Tile: cmp.Or(s.Kind, "unknown"), Name: envName(s), Where: "in Docker"}
+		if strings.HasPrefix(s.Name, "host:") {
+			row.Where = "on this machine"
+		}
+		switch {
+		case s.Name == service:
+			if len(s.Volumes) > 0 {
+				row.Note = "its data stays"
+			}
+			rows = append([]askRow{row}, rows...)
+		case slices.Contains(services, s.Name) && (s.State == inventory.StateRunning || s.State == "starting"):
+			row.Note = "needs " + strings.TrimPrefix(service, "host:")
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) < 2 {
+		return nil
+	}
+	v := askView{Title: "Stop " + rows[0].Name + " and what needs it?", Text: "The plan of " + appName(in) + " stops the services that need another one together with it.",
+		Lists: []askList{{"Stops", rows}}, Do: fmt.Sprintf("Stop all %d", len(rows)), Hint: fmt.Sprintf("Start brings all %d back.", len(rows))}
+	switch len(rows) {
+	case 2:
+		v.Do, v.Hint = "Stop both", "Start brings both back."
+	case 3:
+		v.Do, v.Hint = "Stop all three", "Start brings the three back."
+	}
+	return &v
+}
+
+// askProxy has what notices that the proxy stops: the local apps that restart, by project,
+// and the branches that sleep. Nil says that nothing does.
+func askProxy(inv inventory.Inventory, apps map[string][]string) *askView {
+	var restart, asleep []askRow
+	for _, in := range inv.Instances {
+		for _, name := range apps[in.Project] {
+			restart = append(restart, askRow{Tile: "host", Name: name, Where: appName(in) + " / " + in.Branch, Note: "restarts"})
+		}
+		if in.View.State == inventory.ViewSleeping {
+			asleep = append(asleep, askRow{Icon: "moon", Name: in.Branch, Where: appName(in), Note: "start it by hand"})
+		}
+	}
+	if len(restart)+len(asleep) == 0 {
+		return nil
+	}
+	v := askView{Title: "Stop the proxy?", Text: "Addresses that end in .localhost do not open until it is back. Ports still work.", Do: "Stop proxy"}
+	if len(restart) > 0 {
+		v.Lists = append(v.Lists, askList{"Restarts now, because the address changes", restart})
+	}
+	if len(asleep) > 0 {
+		v.Lists = append(v.Lists, askList{"Does not wake from its address", asleep})
+	}
+	return &v
+}

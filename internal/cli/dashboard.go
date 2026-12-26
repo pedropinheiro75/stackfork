@@ -170,9 +170,8 @@ func runDashboard(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer
 			Trigger: dashboard.TriggerDashboard, Observer: obs, Reset: true, Current: current, FromMain: fromMain, Fingerprint: fingerprint,
 		})
 	}
-	srv.ResetPreview = func(checkout string, fromMain bool) (string, bool, string, error) {
-		p, err := PreviewReset(checkout, newStateBase, legacyStateBase, fromMain)
-		return p.Describe(), p.Blocked, p.Fingerprint, err
+	srv.ResetPreview = func(ctx context.Context, checkout string, fromMain, sync bool) (lifecycle.ResetPreview, error) {
+		return PreviewReset(ctx, checkout, newStateBase, legacyStateBase, fromMain, sync)
 	}
 	srv.LiveCleanup = dashboardCleanup(newStateBase, legacyStateBase)
 	var liveLoop atomic.Pointer[live.Loop]

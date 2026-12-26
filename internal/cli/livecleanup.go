@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -59,25 +57,13 @@ type CleanupPreview struct {
 	DeleteBranch bool     `json:"delete_branch"`
 }
 
-// projectVolumes lists the Docker volumes of one instance: the label filter is
-// exact on the value, and the project name is unique to the instance.
-func projectVolumes(project string) ([]string, error) {
-	out, err := exec.Command("docker", "volume", "ls", "--filter", "label=com.docker.compose.project="+project, "--format", "{{.Name}}").Output()
-	if err != nil {
-		return nil, fmt.Errorf("could not list the Docker volumes of %s: %w", project, err)
-	}
-	v := strings.Fields(string(out))
-	sort.Strings(v)
-	return v, nil
-}
-
 // previewOf lists the volumes of the candidate's instance (an error when
 // Docker cannot say: a person must not confirm a deletion they cannot read).
 func previewOf(main string, c live.CandidateStatus, cl config.Cleanup) (CleanupPreview, error) {
 	p := CleanupPreview{Repo: filepath.Base(main), Path: c.Path, Branch: c.Branch, Project: c.Project, PR: c.PR,
 		Volumes: []string{}, Ignored: c.Ignored, DeleteBranch: cl.DeleteBranch}
 	if c.Project != "" {
-		v, err := projectVolumes(c.Project)
+		v, err := lifecycle.ProjectVolumes(context.Background(), c.Project)
 		if err != nil {
 			return p, err
 		}
@@ -244,7 +230,7 @@ func dashboardCleanup(newBase, legacyBase string) *dashboard.LiveCleanup {
 				if job.Instance == nil {
 					return nil
 				}
-				vols, err := projectVolumes(job.Instance.Project)
+				vols, err := lifecycle.ProjectVolumes(context.Background(), job.Instance.Project)
 				if err != nil {
 					return err
 				}

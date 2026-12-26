@@ -90,6 +90,13 @@ not trust the caller:
   macOS dialog. An agent can forge the HTTP request but cannot answer the
   dialog. On other systems these commands are refused.
 
+`POST /api/actions` with the action `remove` deletes an environment and its
+volumes, as `stackfork down --volumes --forget` does. It has the same
+boundary: the token, `Origin` and `Host`, and then the native dialog, which
+names the branch, the volumes and the command. The dialog in the page that
+comes before it is for the person to read. It is no control: a request can
+come without it.
+
 ## Environment reset
 
 | Threat | Control | Residual risk |

@@ -50,6 +50,9 @@ type actionResponse struct {
 	// Command is what a person runs in a terminal when the page cannot
 	// (no native dialog): the page shows it to copy.
 	Command string `json:"command,omitempty"`
+	// Cancelled says that a person did not agree in the native dialog: that is
+	// no failure.
+	Cancelled bool `json:"cancelled,omitempty"`
 }
 
 // validActions is design.md D4's whole action set. Nothing outside this
@@ -61,6 +64,9 @@ var validActions = map[string]bool{
 	"proxy-up": true, "proxy-down": true, "proxy-reload": true,
 	"free-space": true, "idle-on": true, "idle-off": true, "idle-pin": true, "idle-unpin": true,
 }
+
+// stillRunning is the answer to a second action on the same branch, or on the proxy.
+const stillRunning = "another action is still running"
 
 // proxyLockKey is the mutex key for the three proxy-* actions, which are
 // not scoped to one project.
@@ -90,6 +96,10 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
 		s.handleRepoAction(w, req)
 		return
 	}
+	if req.Action == "remove" { // not one of validActions: those never delete a volume
+		s.handleRemove(w, req.Project)
+		return
+	}
 	if !validActions[req.Action] {
 		http.Error(w, "unknown action", http.StatusBadRequest)
 		return
@@ -105,7 +115,7 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
 		lockKey = proxyLockKey
 	}
 	if !s.tryLockProject(lockKey) {
-		writeActionResult(w, http.StatusConflict, actionResponse{Message: "an action is already running for this instance"})
+		writeActionResult(w, http.StatusConflict, actionResponse{Message: stillRunning})
 		return
 	}
 	defer s.unlockProject(lockKey)

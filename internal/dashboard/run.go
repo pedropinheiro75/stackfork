@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -240,21 +241,26 @@ func childEnv(name string) []string {
 }
 
 func (s *Server) execPlan(ctx context.Context, name string, args []string) (string, error) {
+	var out bytes.Buffer
+	err := s.execTo(ctx, &out, name, args)
+	return strings.TrimSpace(out.String()), err
+}
+
+// execTo runs a command of the page and writes its output to out as it comes.
+func (s *Server) execTo(ctx context.Context, out io.Writer, name string, args []string) error {
 	bin := name
 	if name == "stackfork" {
 		exe, err := os.Executable()
 		if err != nil {
-			return "", err
+			return err
 		}
 		bin = exe
 		args = append([]string{"--state-dir", s.NewStateBase, "--legacy-state-dir", s.LegacyStateBase}, args...)
 	}
-	var out bytes.Buffer
 	c := exec.CommandContext(ctx, bin, args...)
-	c.Stdout, c.Stderr = &out, &out
+	c.Stdout, c.Stderr = out, out
 	c.Env = childEnv(name)
-	err := c.Run()
-	return strings.TrimSpace(out.String()), err
+	return c.Run()
 }
 
 // handleRun is POST /api/run: behind the token and Origin checks like every

@@ -29,7 +29,7 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl
 var indexTemplateSrc embed.FS
 
 // indexFuncs are the view helpers that the page needs beyond plain fields.
@@ -62,7 +62,7 @@ var indexTemplate = parseIndexTemplate()
 // and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
 	t := template.New("dashboard").Funcs(indexFuncs)
-	for _, name := range []string{"index", "icons", "environments", "branch"} {
+	for _, name := range []string{"index", "icons", "environments", "branch", "ask"} {
 		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
 		if err != nil {
 			panic(err)
@@ -111,6 +111,7 @@ type Server struct {
 	mux          http.Handler
 	cache        *inventoryCache
 	idleFailures sync.Map // project to idleFailure, local to the watching dashboard
+	doing        sync.Map // project to the word for what a yes in the native dialog began
 	disk         diskState
 	repos        reposState
 	configMu     sync.Mutex
@@ -200,6 +201,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/project/resources", s.handleProjectResources)
 	mux.HandleFunc("GET /fragments/environments", s.handleEnvironmentsFragment)
 	mux.HandleFunc("GET /fragments/environment", s.handleBranchFragment)
+	mux.HandleFunc("GET /fragments/ask", s.handleAsk)
 	mux.HandleFunc("GET /fragments/repos", s.handleReposFragment)
 	mux.HandleFunc("GET /fragments/settings", s.handleSettingsFragment)
 	mux.HandleFunc("POST /api/config", s.handleConfig)

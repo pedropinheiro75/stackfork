@@ -1,6 +1,8 @@
 package dashboard_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"path/filepath"
 	"regexp"
@@ -9,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
+	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 )
 
@@ -21,18 +25,22 @@ type resetCall struct {
 
 // withReset installs a fake preview and a fake reset on the server and
 // answers the native dialog with answer; it returns what each saw.
-func (e *browserEnv) withReset(t *testing.T, text string, blocked, answer bool) (asked *string, calls *[]resetCall) {
+func (e *browserEnv) withReset(t *testing.T, blocked, answer bool, volumes ...string) (asked *string, calls *[]resetCall) {
 	t.Helper()
 	old := dashboard.Confirm
 	t.Cleanup(func() { dashboard.Confirm = old })
 	asked, calls = new(string), new([]resetCall)
 	dashboard.Confirm = func(title, body string) (bool, error) { *asked = body; return answer, nil }
 	var mu sync.Mutex
-	e.srv.ResetPreview = func(checkout string, fromMain bool) (string, bool, string, error) {
-		if fromMain {
-			return text + "\nUses the main checkout's recipe", blocked, "fp-confirmed", nil
+	e.srv.ResetPreview = func(_ context.Context, checkout string, fromMain, sync bool) (lifecycle.ResetPreview, error) {
+		p := lifecycle.ResetPreview{Project: "sf-x", Branch: "main", Volumes: volumes, Blocked: blocked}
+		if !sync {
+			return p, errors.New("the last question needs to know if the code can be updated")
 		}
-		return text, blocked, "", nil
+		if fromMain {
+			p.FromMain, p.Recipe, p.Fingerprint = true, "-f compose.yaml", "fp-confirmed"
+		}
+		return p, nil
 	}
 	e.srv.ResetEnv = func(out, _ io.Writer, checkout string, current, fromMain bool, fp string, _ func(runs.Event)) error {
 		mu.Lock()
@@ -48,11 +56,14 @@ func TestResetAsksNamingTheVolumesThenStreams(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
 	e.get("/api/repos")
-	asked, calls := e.withReset(t, "Reset sf-x?\nvolume sf-x_db-data", false, true)
+	asked, calls := e.withReset(t, false, true, "sf-x_db-data")
 	rec := e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo}, reqOpts{})
 	lines, final := ndjson(t, rec.Body.String())
 	if rec.Code != 200 || final["ok"] != true || len(lines) != 1 || lines[0] != "rebuilding it" {
 		t.Fatalf("%d lines=%v final=%v", rec.Code, lines, final)
+	}
+	if !strings.HasPrefix(rec.Body.String(), "{\"approved\":true}\n") {
+		t.Errorf("the page does not learn that the person agreed: %s", rec.Body)
 	}
 	if !strings.Contains(*asked, "sf-x_db-data") {
 		t.Fatalf("dialog: %q", *asked)
@@ -66,19 +77,50 @@ func TestResetCancelledRunsNothing(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
 	e.get("/api/repos")
-	_, calls := e.withReset(t, "Reset?", false, false)
-	_, final := ndjson(t, e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo}, reqOpts{}).Body.String())
-	if final["ok"] != false || !strings.Contains(final["message"].(string), "cancelled") || len(*calls) != 0 {
-		t.Fatalf("%v %v", final, *calls)
+	_, calls := e.withReset(t, false, false)
+	body := e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo}, reqOpts{}).Body.String()
+	if want := `{"ok":false,"message":"cancelled; nothing was changed","cancelled":true}` + "\n"; body != want || len(*calls) != 0 {
+		t.Fatalf("%s %v", body, *calls)
 	}
 }
 
 // A blocked sync is part of the dialog text; accepting it continues with the current code.
+// A plan with a host command that nobody trusted on this machine has a question of its
+// own, after the one about the data. A no to it leaves everything as it is.
+func TestResetAsksAboutUntrustedHostCommands(t *testing.T) {
+	e := newBrowserEnv(t)
+	repo := e.readyRepo("ready")
+	k := &knowledge.Knowledge{Schema: knowledge.CurrentSchema, Status: knowledge.StatusVerified, Plan: knowledge.Plan{Status: knowledge.PlanRecorded, Steps: []knowledge.Step{
+		{ID: "up", Kind: knowledge.KindComposeUp}, {ID: "seed", Kind: knowledge.KindExec, On: knowledge.OnHost, Once: knowledge.OnceData, Cmd: "bun run db:seed"}}}}
+	if err := verifiedFixture(k).Save(filepath.Join(repo, ".stackfork", "knowledge.json")); err != nil {
+		t.Fatal(err)
+	}
+	e.get("/api/repos")
+	_, calls := e.withReset(t, false, true, "sf-x_db-data")
+	reset := func(answers ...bool) (asked []string, body string) {
+		dashboard.Confirm = func(_, text string) (bool, error) { asked = append(asked, text); return answers[len(asked)-1], nil }
+		return asked, e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo}, reqOpts{}).Body.String()
+	}
+	asked, body := reset(true, false)
+	if len(asked) != 2 || !strings.Contains(asked[0], "sf-x_db-data") || !strings.HasPrefix(asked[1], "Reset ready?\n\nIts plan runs host commands nobody approved on this machine.") || !strings.Contains(asked[1], "bun run db:seed") {
+		t.Fatalf("%q", asked)
+	}
+	if body != `{"ok":false,"message":"cancelled; nothing ran","cancelled":true}`+"\n" || len(*calls) != 0 {
+		t.Errorf("a no to the commands: %s, calls %v", body, *calls)
+	}
+	if asked, body = reset(true, true); len(asked) != 2 || !strings.Contains(body, `{"approved":true}`) || len(*calls) != 1 {
+		t.Errorf("%q %s %v", asked, body, *calls)
+	}
+	if asked, _ = reset(true); len(asked) != 1 || len(*calls) != 2 {
+		t.Errorf("now this machine trusts them: %q %v", asked, *calls)
+	}
+}
+
 func TestResetBlockedSyncContinuesWithTheCurrentCode(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
 	e.get("/api/repos")
-	_, calls := e.withReset(t, "Reset?\nuses the current code", true, true)
+	_, calls := e.withReset(t, true, true)
 	e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo}, reqOpts{})
 	if len(*calls) != 1 || !(*calls)[0].current {
 		t.Fatalf("%v", *calls)
@@ -89,7 +131,7 @@ func TestResetIsGuardedLikeStart(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
 	e.get("/api/repos")
-	_, calls := e.withReset(t, "Reset?", false, true)
+	_, calls := e.withReset(t, false, true)
 	body := map[string]string{"action": "reset", "repo": repo, "path": repo}
 	if rec := e.post("/api/actions", body, reqOpts{noToken: true}); rec.Code != 403 {
 		t.Errorf("no token: %d", rec.Code)
@@ -120,7 +162,7 @@ func TestResetMenuItems(t *testing.T) {
 	gitIn(t, repo, "worktree", "add", "-q", "-b", "wt", filepath.Join(repo, ".worktrees", "wt"))
 	writeFixtureInstance(t, e.newDir, "sf-ready-1", repo, "main", "web")
 	body := e.get("/fragments/repos").Body.String()
-	if n := strings.Count(body, `data-repo-action="reset"`); n != 1 {
+	if n := strings.Count(body, `data-ask="reset" data-project="sf-ready-1" data-repo-action="reset"`); n != 1 || strings.Count(body, `data-repo-action="reset"`) != 1 {
 		t.Fatalf("want one Reset item (the worktree with an environment), got %d:\n%s", n, body)
 	}
 	if !strings.Contains(body, `data-path="`+repo+`"`) || !strings.Contains(body, "Reset environment&hellip;") {
@@ -145,7 +187,7 @@ func TestResetOfAWorktreeOutsideItsRepository(t *testing.T) {
 	gitIn(t, repo, "worktree", "add", "-q", "-b", "login", wt)
 	writeFixtureInstance(t, e.newDir, "sf-ready-login-1", wt, "login", "web")
 	e.get("/api/repos")
-	_, calls := e.withReset(t, "Reset?", false, true)
+	_, calls := e.withReset(t, false, true)
 	sent := regexp.MustCompile(`data-repo-action="reset" data-repo="([^"]*)" data-path="([^"]*)"`).FindStringSubmatch(e.get("/").Body.String())
 	if sent == nil {
 		t.Fatal("the row has no Reset")

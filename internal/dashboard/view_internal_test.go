@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http/httptest"
@@ -230,6 +231,31 @@ func TestTheListIsReadAgainAfterAnAction(t *testing.T) {
 	}
 }
 
+// After the yes to a reset the branch says so, before there is a run to show.
+func TestTheStateOfABranchThatIsReset(t *testing.T) {
+	s := silentDockerServer(t)
+	_, root, _, _, err := s.resolveInstance("sf-up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asks, during string
+	old := Confirm
+	t.Cleanup(func() { Confirm = old })
+	Confirm = func(string, string) (bool, error) { asks = lines(t, s, time.Now()); return true, nil }
+	s.ResetPreview = func(context.Context, string, bool, bool) (lifecycle.ResetPreview, error) {
+		return lifecycle.ResetPreview{Project: "sf-up"}, nil
+	}
+	s.ResetEnv = func(io.Writer, io.Writer, string, bool, bool, string, func(runs.Event)) error {
+		during = lines(t, s, time.Now())
+		return nil
+	}
+	s.streamReset(httptest.NewRecorder(), &repos.Repo{Name: "acme", Path: root}, root, false)
+	const before = "sf-down: stopped, sf-up: running live"
+	if after := lines(t, s, time.Now()); asks != before || during != "sf-down: stopped, sf-up: resetting live" || after != before {
+		t.Errorf("asks: %s\nduring: %s\nafter: %s", asks, during, after)
+	}
+}
+
 // Only an action of the page, and a run that moves, say that the inventory is old.
 func TestWhatMakesTheListOld(t *testing.T) {
 	s := silentDockerServer(t)
@@ -244,6 +270,13 @@ func TestWhatMakesTheListOld(t *testing.T) {
 		return nil
 	}
 	s.StartEnv = func(_, _ io.Writer, _, _ string, obs func(runs.Event)) error { return step(obs) }
+	s.ResetEnv = func(_, _ io.Writer, _ string, _, _ bool, _ string, obs func(runs.Event)) error { return step(obs) }
+	s.ResetPreview = func(context.Context, string, bool, bool) (lifecycle.ResetPreview, error) {
+		return lifecycle.ResetPreview{Project: "sf-up"}, nil
+	}
+	confirm := Confirm
+	t.Cleanup(func() { Confirm = confirm })
+	Confirm = func(string, string) (bool, error) { return true, nil }
 	repo := &repos.Repo{Name: "acme", Path: t.TempDir()}
 	send := func(method, path, token string) func() {
 		return func() {
@@ -262,6 +295,7 @@ func TestWhatMakesTheListOld(t *testing.T) {
 		"a page without a token": {send("POST", "/api/actions", ""), false},
 		"an action":              {send("POST", "/api/actions", s.Token), true},
 		"a step of a start":      {func() { s.streamStart(httptest.NewRecorder(), repo, repo.Path, "") }, true},
+		"a step of a reset":      {func() { s.streamReset(httptest.NewRecorder(), repo, repo.Path, false) }, true},
 	} {
 		if got := old(c.do); got != c.want {
 			t.Errorf("%s: %v", what, got)

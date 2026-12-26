@@ -1,0 +1,128 @@
+// The question before an action that takes something away. A button with data-ask opens
+// it: reset, reset-main, remove, stop or proxy. The server writes what goes and what
+// stays (GET /fragments/ask, ask.go), or says that there is nothing to ask about: then
+// the action runs at once. A reset and a removal have a second question, in a window of
+// macOS or Windows. The dialog waits for the answer there.
+(function () {
+  "use strict";
+  var LATE = 400; // ms until the dialog says that it reads: most answers are faster
+  var WAIT = '<div class="ask-head"><div><h2 id="ask-title">Looking at what is there\u2026</h2><p id="ask-text">Nothing happens before you say so.</p></div></div>' +
+    '<div class="ask-foot"><button type="button" id="ask-cancel" class="btn btn-ghost" data-ask-cancel>Cancel</button></div>';
+  // now is the question that is open, or on its way from the server. opener gets the
+  // focus back.
+  var now = null, opener = null;
+
+  function $(id) { return document.getElementById(id); }
+  function dash() { return window.sfDash; }
+
+  function show(html) {
+    var box = $("ask");
+    box.innerHTML = html;
+    if (!box.open) box.showModal();
+    var body = box.querySelector(".ask-body");
+    if (body && body.scrollHeight > body.clientHeight) body.tabIndex = 0; // the arrow keys move a long list
+    $("ask-cancel").focus(); // nothing goes away with Enter alone
+  }
+
+  // open asks about the action of a button. follow gets the promise of the action, for a
+  // page that waits for its end.
+  function open(btn, follow) {
+    if (now || btn.disabled) return;
+    var d = btn.dataset, q = now = { btn: btn, what: d.ask, project: d.project || "", service: d.service || "", follow: follow, waits: false, late: 0 };
+    opener = dash().openerOf(btn);
+    q.name = q.project && dash().branchName(q.project);
+    q.late = setTimeout(function () { show(WAIT); }, LATE);
+    fetch("/fragments/ask?what=" + q.what + "&project=" + encodeURIComponent(q.project) + "&service=" + encodeURIComponent(q.service), { credentials: "same-origin" })
+      .then(function (res) { return res.text().then(function (text) { return { status: res.status, text: text.trim() }; }); })
+      .then(function (a) {
+        if (now !== q) return; // somebody cancelled meanwhile
+        clearTimeout(q.late);
+        if (a.status === 204) { go(q); return; }
+        if (a.status !== 200) throw new Error(a.text || "status " + a.status);
+        show(a.text);
+      })
+      .catch(function (err) {
+        if (now !== q) return;
+        end(q);
+        dash().log((q.name ? q.name + ": " : "") + err.message, "failed");
+        dash().toast("failed", err.message);
+      });
+  }
+
+  // end closes the question. The focus goes back to what opened it.
+  function end(q) {
+    clearTimeout(q.late);
+    now = null;
+    if ($("ask").open) $("ask").close();
+  }
+
+  // go runs the action. The button that asked can be another one now: a poll writes the
+  // rows again.
+  function go(q) {
+    var btn = q.btn.isConnected ? q.btn : dash().keyed(q.btn.dataset.key) || q.btn, done;
+    if (q.what === "stop" || q.what === "proxy") {
+      end(q);
+      done = dash().clickAction(btn);
+    } else {
+      wait(q, true);
+      done = (q.what === "remove" ? dash().removeBranch : dash().runRepoAction)(btn, {
+        approved: function () { end(q); },
+        refused: function (o) { refused(q, o); }
+      });
+    }
+    if (q.follow) q.follow(done);
+  }
+
+  // wait is for the time until somebody answers in the window of the system. Nothing here
+  // can take that question back.
+  function wait(q, on) {
+    q.waits = on;
+    var hint = $("ask-status"), all = $("ask").querySelectorAll("button");
+    if (on) {
+      q.hint = hint.textContent;
+      hint.innerHTML = '<svg class="g g-busy" aria-hidden="true" focusable="false"><use href="#g-arc"/></svg>';
+      hint.append("Waiting for " + $("ask-do").dataset.system);
+    } else hint.textContent = q.hint;
+    hint.className = on ? "ask-waits" : "";
+    $("ask-error").textContent = "";
+    Array.prototype.forEach.call(all, function (b) { b.disabled = on; });
+    if (on) $("ask").focus(); // a button that is off cannot keep it
+  }
+
+  // refused is for an action that did not begin.
+  function refused(q, o) {
+    if (o.cancelled) {
+      end(q);
+      dash().log(q.name + ": " + (q.what === "remove" ? "remove" : "reset") + " cancelled, nothing changed", "ok");
+      dash().toast("ok", "Cancelled. " + q.name + " keeps its data");
+      return;
+    }
+    dash().log(q.name + ": " + o.message, "failed");
+    if (!$("ask").open) { end(q); dash().toast("failed", o.message); return; } // somebody closed it all the same
+    wait(q, false);
+    $("ask-error").textContent = o.message;
+    $("ask-cancel").focus();
+  }
+
+  function wire() {
+    var box = $("ask");
+    box.addEventListener("click", function (e) {
+      var copy = e.target.closest("[data-copy]");
+      if (copy) dash().copyText(copy.dataset.copy, "command", copy);
+      if (now && !now.waits && e.target.closest("[data-ask-cancel]")) end(now);
+      if (now && !now.waits && e.target.closest("#ask-do")) go(now);
+    });
+    box.addEventListener("cancel", function (e) { if (now && now.waits) e.preventDefault(); });
+    box.addEventListener("close", function () {
+      if (now && !now.waits) now = null; // Escape
+      dash().focusBack(opener);
+      box.innerHTML = "";
+    });
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wire);
+  else wire();
+
+  window.sfAsk = { open: open };
+  if (typeof window.__sfAskExport === "function") window.__sfAskExport({ open: open, wire: wire });
+})();

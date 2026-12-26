@@ -264,7 +264,7 @@
     });
     if (v.live && v.state !== "unknown") items += '<a role="menuitem" class="menu-item" tabindex="-1" data-key="' + esc(k + "logs") + '" href="' + esc("#environment/" + encodeURIComponent(c.project) + "/logs") + '"><span class="menu-label">Logs</span></a>';
     if (c.project && isSetUp(p)) {
-      items += menuItem(p.path + "/co/" + c.key + "/menu/reset", "Reset environment\u2026", "", ' data-repo-action="reset" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) +
+      items += menuItem(p.path + "/co/" + c.key + "/menu/reset", "Reset environment\u2026", "", ' data-ask="reset" data-project="' + esc(c.project) + '" data-repo-action="reset" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) +
         '" title="deletes this environment\'s volumes and starts it again from the code in the worktree; asks first"');
     }
     return menu(p.path + "/co/" + c.key + "/menu", "More actions for " + c.branch, items);
@@ -589,6 +589,7 @@
     if ((el = t.closest("[data-mode-to]"))) { setMode(el.dataset.modeTo); return; }
     if ((el = t.closest("[data-clear]"))) { selectCheckout(""); return; }
     if ((el = t.closest("[data-make-default]"))) { makeDefault(); return; }
+    if ((el = t.closest("[data-ask]"))) { window.sfAsk.open(el, track); return; }
     if ((el = t.closest("[data-repo-action]"))) {
       if (el.disabled) return;
       track(d.runRepoAction(el));

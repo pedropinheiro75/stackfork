@@ -94,6 +94,9 @@ module.exports = function (_ex, t) {
   assert.match(co, /2 branches not checked out/);
   assert.match(co, /data-act="down" data-project="sf-acme-web-main"/, "a running checkout can be stopped from its menu");
   assert.doesNotMatch(co, /data-act="down" data-project="sf-acme-web-search"/, "a stop would take the services away from the run");
+  const resets = co.match(/<button[^>]*data-repo-action="reset"[^>]*>/g) || [];
+  assert.ok(resets.length > 0, "a checkout with a stack can be reset from its menu");
+  resets.forEach((b) => assert.match(b, /data-ask="reset" data-project="sf-acme-web-[a-z]+"/, "a reset has its question first"));
 
   // --- the server's decision is shown as it comes: state, reason, actions in their order
   const row = (view, knowledge) => {

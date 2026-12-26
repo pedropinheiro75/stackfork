@@ -1,10 +1,174 @@
 // Reset environment is a streamed repo action like Start, and its retry command
-// is the CLI's.
+// is the CLI's. A reset and a removal come from a question (ask.js): nothing shows on
+// the row before the person agreed in macOS.
 module.exports = function (ex, t) {
-  const { assert } = t;
+  const { doc, assert, ctx } = t;
   assert.equal(ex.isStreamAction("start"), true);
   assert.equal(ex.isStreamAction("reset"), true);
   assert.equal(ex.isStreamAction("fetch"), false);
   assert.equal(ex.retryCommand({ repoAction: "reset", repo: "/src/a", path: "/src/a/.worktrees/x" }), "stackfork --root '/src/a/.worktrees/x' reset");
   assert.equal(ex.retryCommand({ repoAction: "reset", fromMain: "1", repo: "/src/a", path: "/src/a/.worktrees/x" }), "stackfork --root '/src/a/.worktrees/x' reset --from-main");
+
+  // --- a page with one button, and answers that come piece by piece
+  const said = [], toasts = [], posts = [], reads = [], enc = new TextEncoder();
+  ctx.TextDecoder = TextDecoder;
+  doc.getElementById = (id) => (id === "status-text" ? { set textContent(v) { said.push(v); } } : id === "status-when" ? {} : id === "activity-log" ? { firstChild: null, children: [], insertBefore() {} } : /^toast-/.test(id) ? { appendChild() {} } : null);
+  doc.createElement = () => ({ className: "", textContent: "", setAttribute() {}, set innerHTML(_v) {}, querySelector: (sel) => (sel === ".toast-text" ? { set textContent(v) { toasts.push(v); } } : { addEventListener() {} }), classList: { contains: () => true }, remove() { this.gone = true; } });
+  const make = (data) => {
+    const anchor = { previousElementSibling: null, insertAdjacentElement(_where, e) { this.previousElementSibling = e; } };
+    return { anchor, dataset: data, disabled: false, textContent: "Reset", classList: { contains: (c) => c === "menu-item" }, closest: () => anchor };
+  };
+  let live = [];
+  doc.querySelectorAll = (sel) => (sel === "#repos-list [data-key]" ? live : []);
+  ctx.fetch = (url, opts) => {
+    if (url === "/api/instances") reads.push(url);
+    if (url !== "/api/actions") return new Promise(() => {}); // what comes back is not under test
+    return new Promise((ok, no) => {
+      let give = null;
+      const waits = [], push = (c) => { if (give) { const g = give; give = null; g(c); } else waits.push(c); };
+      posts.push({ body: JSON.parse(opts.body), fail: () => no(new Error("network")),
+        plain: (status, body) => ok({ ok: status === 200, status, headers: { get: () => "application/json" }, json: () => Promise.resolve(body) }),
+        stream: () => ok({ ok: true, status: 200, headers: { get: () => "application/x-ndjson" }, body: { getReader: () => ({ read: () => new Promise((r) => { if (waits.length) r(waits.shift()); else give = r; }) }) } }),
+        send: (text) => push({ done: false, value: enc.encode(text) }), end: () => push({ done: true }) });
+    });
+  };
+  const next = () => new Promise((r) => setImmediate(() => setImmediate(() => setImmediate(() => setImmediate(r)))));
+  const asked = () => { const got = []; return { got, approved: () => got.push("approved"), refused: (o) => got.push((o.cancelled ? "cancelled " : "refused ") + o.message) }; };
+  const last = () => posts[posts.length - 1], take = (a) => a.splice(0);
+  const progress = (b) => (b.anchor.previousElementSibling && !b.anchor.previousElementSibling.gone ? b.anchor.previousElementSibling.textContent : "");
+
+  ex.state.inventory = { docker: {}, proxy: {}, instances: [{ project: "sf-a", app: "acme-web", branch: "fix/login", root: "/r" }] };
+  const btn = make({ repoAction: "reset", project: "sf-a", repo: "/src/a", path: "/src/a/.worktrees/x", key: "k" });
+  live = [btn];
+  let q = asked();
+  ex.runRepoAction(btn, q);
+  assert.deepEqual([last().body, btn.disabled, progress(btn), said], [{ action: "reset", repo: "/src/a", path: "/src/a/.worktrees/x", branch: "" }, false, "", []], "the row says nothing yet");
+  last().stream();
+  last().send('{"ok":false,"message":"cancelled; nothing was changed","cancelled":true}\n');
+  last().end();
+  return next().then(() => {
+    assert.deepEqual([q.got, btn.disabled, progress(btn), said, ex.reposState.errors], [["cancelled cancelled; nothing was changed"], false, "", [], {}], "a no is no failure");
+
+    // agreed: the row says what happens, in pieces that end anywhere
+    q = asked();
+    ex.runRepoAction(btn, q);
+    last().stream();
+    last().send('{"approved":tr');
+    return next();
+  }).then(() => {
+    assert.deepEqual([q.got, btn.disabled, take(reads).length], [[], false, 0]);
+    last().send('ue}\n{"line":"removing sf-a with its volumes"}\n');
+    return next();
+  }).then(() => {
+    assert.equal(take(reads).length, 1, "the page looks at once");
+    assert.deepEqual([q.got, btn.disabled, progress(btn), Object.keys(ex.reposState.starts)], [["approved"], true, "removing sf-a with its volumes", ["k"]]);
+    last().send('{"run":{"id":7,"project":"sf-a","steps":[]}}\n');
+    return next();
+  }).then(() => {
+    assert.equal(take(reads).length, 1, "and again for the steps of the run");
+    last().send('{"step":{"id":"up","state":"running"}}\n{"ok":false,"message":"up failed","failed_step":"up","run":7}'); // no line break at the end
+    last().end();
+    return next();
+  }).then(() => {
+    assert.deepEqual([q.got, btn.disabled, progress(btn), Object.keys(ex.reposState.starts)], [["approved"], false, "", []], "the question is over: the rest is on the row");
+    assert.deepEqual([ex.reposState.errors["/src/a"].message, ex.reposState.errors["/src/a"].log, take(said).slice(-1), take(toasts)], ["up failed", { project: "sf-a", id: 7, step: "up" }, ["acme-web / fix/login reset: failed - up failed"], ["acme-web / fix/login reset failed at step up"]]);
+
+    // refused at once, a dashboard that stops, and one that does not answer
+    q = asked();
+    ex.runRepoAction(btn, q);
+    last().plain(409, { ok: false, message: "another action is still running" });
+    return next();
+  }).then(() => {
+    ex.runRepoAction(btn, q);
+    last().stream();
+    last().end();
+    return next();
+  }).then(() => {
+    ex.runRepoAction(btn, q);
+    last().fail();
+    return next();
+  }).then(() => {
+    ex.runRepoAction(btn, q);
+    last().plain(500, {});
+    return next();
+  }).then(() => {
+    assert.deepEqual([q.got, said.concat(toasts), btn.disabled], [["refused another action is still running", "refused the dashboard stopped before it was done", "refused network", "refused refused (status 500)"], [], false]);
+
+    // without a question it begins at once, as a Start does
+    ex.runRepoAction(btn);
+    assert.deepEqual([btn.disabled, progress(btn), said], [true, "resetting\u2026", ["acme-web / fix/login reset: started"]]);
+    last().stream();
+    last().send('{"approved":true}\n{"ok":true,"message":"reset a"}\n');
+    last().end();
+    return next();
+  }).then(() => {
+    assert.deepEqual([btn.disabled, take(said), take(toasts)], [false, ["acme-web / fix/login reset: started", "acme-web / fix/login reset: done - reset a"], ["acme-web / fix/login reset is done"]]);
+    const fetches = make({ repoAction: "fetch", repo: "/src/a", key: "f" });
+    ex.runRepoAction(fetches);
+    last().plain(200, { ok: true, message: "fetched a" });
+    return next();
+  }).then(() => {
+    assert.deepEqual([take(said), take(toasts)], [["a fetch: started", "a fetch: fetched a"], ["a fetch: fetched a"]]);
+    ex.runRepoAction(make({ repoAction: "fetch", repo: "/src/a", key: "f" }));
+    last().plain(200, { ok: false, message: "no upstream" });
+    return next();
+  }).then(() => {
+    assert.deepEqual([take(said).pop(), take(toasts), ex.reposState.errors["/src/a"].message], ["a fetch: no upstream", ["a fetch: no upstream"], "no upstream"]);
+
+    // --- a removal: the server says in the state of the branch that it goes
+    const rm = make({ ask: "remove", project: "sf-a", key: "sf-a/menu/remove" });
+    live = [rm];
+    q = asked();
+    ctx.location.hash = "#environment/sf-a/runs";
+    take(reads);
+    ex.removeBranch(rm, q);
+    assert.deepEqual(last().body, { action: "remove", project: "sf-a" });
+    last().stream();
+    last().send('{"approved":true}\n');
+    return next().then(() => {
+      assert.deepEqual([q.got, take(reads).length, said], [["approved"], 1, []], "the page looks at once");
+      last().send('{"line":"Container sf-a-db-1 Removed"}\n');
+      return next();
+    }).then(() => {
+      assert.deepEqual([take(said), reads.length], [["acme-web / fix/login: Container sf-a-db-1 Removed"], 0]);
+      last().send('{"ok":true,"message":"removed acme-web fix/login"}\n');
+      last().end();
+      return next();
+    }).then(() => {
+      assert.deepEqual([take(said), take(toasts), ctx.location.hash, take(reads).length], [["acme-web / fix/login removed, with its data"], ["acme-web / fix/login removed, with its data"], "#environments", 1], "its page is gone too");
+
+      // one that fails after the yes, and the page of another branch stays
+      ctx.location.hash = "#environment/sf-b";
+      ex.removeBranch(rm, q);
+      last().stream();
+      last().send('{"approved":true}\n{"ok":false,"message":"down exited with status 7"}\n');
+      last().end();
+      return next();
+    }).then(() => {
+      assert.deepEqual([take(said), take(toasts), ctx.location.hash, take(reads).length], [["acme-web / fix/login was not removed: down exited with status 7"], ["acme-web / fix/login was not removed: down exited with status 7"], "#environment/sf-b", 2]);
+      ex.removeBranch(rm, q);
+      last().stream();
+      last().send('{"approved":true}\n');
+      last().end();
+      return next();
+    }).then(() => {
+      assert.deepEqual(take(said), ["acme-web / fix/login: the dashboard stopped before it was done"]);
+      ex.removeBranch(rm, q);
+      last().stream();
+      last().send('{"approved":true}\n{"ok":true,"message":"removed acme-web fix/login"}\n');
+      last().end();
+      return next();
+    }).then(() => {
+      assert.deepEqual([take(said), ctx.location.hash], [["acme-web / fix/login removed, with its data"], "#environment/sf-b"], "who looks at another page stays there");
+      take(q.got);
+      take(reads);
+      ex.removeBranch(rm, q);
+      last().plain(404, { ok: false, message: "This environment is not in the list any more." });
+      return next();
+    }).then(() => {
+      ex.removeBranch(rm, q);
+      last().fail();
+      return next();
+    }).then(() => assert.deepEqual([q.got, said, reads.length], [["refused This environment is not in the list any more.", "refused network"], [], 0], "nothing began"));
+  });
 };

@@ -170,6 +170,27 @@ func behindAndDirty(t *testing.T, repo string) {
 	os.WriteFile(filepath.Join(repo, "f"), []byte("local edit"), 0o644)
 }
 
+// A page that only shows what a reset does asks no remote: that takes seconds, and the
+// page has what the last scan knows.
+func TestPreviewWithoutSyncAsksNoRemote(t *testing.T) {
+	repo, state, base, _ := resetFixture(t)
+	behindAndDirty(t, repo)
+	upstream := func() string {
+		out, err := exec.Command("git", "-C", repo, "rev-parse", "origin/main").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	before := upstream()
+	for _, sync := range []bool{false, true} {
+		p, err := PreviewReset(t.Context(), repo, state, base[3], false, sync)
+		if err != nil || p.Blocked != sync || (upstream() != before) != sync {
+			t.Errorf("sync %v: %+v %v, upstream moved: %v", sync, p, err, upstream() != before)
+		}
+	}
+}
+
 func TestResetBlockedSyncAsksAndNeverTouchesTheCode(t *testing.T) {
 	repo, state, base, log := resetFixture(t)
 	behindAndDirty(t, repo)

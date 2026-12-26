@@ -100,8 +100,9 @@ func TestBranchPageHead(t *testing.T) {
 	}
 	key := regexp.MustCompile(` (?:data-key|id)="([^"]*)"`)
 	for _, c := range rowCases {
-		seen := map[string]bool{}
-		for _, m := range key.FindAllStringSubmatch(branchHTML(t, "overview", c.inst, madeRun(1, "cli", "up", runs.Succeeded, "up succeeded")), -1) {
+		seen, got := map[string]bool{}, branchHTML(t, "overview", c.inst, madeRun(1, "cli", "up", runs.Succeeded, "up succeeded"))
+		asksFirst(t, c.name, got)
+		for _, m := range key.FindAllStringSubmatch(got, -1) {
 			if seen[m[1]] {
 				t.Errorf("%s: two elements are %s", c.name, m[1])
 			}

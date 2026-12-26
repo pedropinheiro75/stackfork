@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -188,6 +189,24 @@ func TestThemeToggleWired(t *testing.T) {
 	js := doRequest(srv, "GET", "/static/app.js", "127.0.0.1:55123", nil).Body.String()
 	if !strings.Contains(js, "function setTheme(") {
 		t.Error("app.js missing setTheme")
+	}
+}
+
+// The page loads each script of static/ once. One that it forgets breaks a button and
+// nothing says so.
+func TestTheIndexLoadsEveryScript(t *testing.T) {
+	html := doRequest(newTestServer(t), "GET", "/", "127.0.0.1:55123", nil).Body.String()
+	var loads, files []string
+	for _, m := range regexp.MustCompile(`<script src="/static/([^"]+)"></script>`).FindAllStringSubmatch(html, -1) {
+		loads = append(loads, m[1])
+	}
+	paths, _ := filepath.Glob("static/*.js")
+	for _, p := range paths {
+		files = append(files, filepath.Base(p))
+	}
+	slices.Sort(loads)
+	if len(files) == 0 || !slices.Equal(loads, files) {
+		t.Errorf("the page loads %v, static/ has %v", loads, files)
 	}
 }
 
