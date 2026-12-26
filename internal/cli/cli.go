@@ -110,7 +110,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	// The guest trial must see the original paths, before state resolution
 	// follows symlinks. Never combine it with the ordinary doctor probes.
 	if action == "doctor" {
-		for _, mode := range []string{"--guest-probe", "--guest-idle", "--guest-recoverable", "--guest-recover"} {
+		for _, mode := range []string{"--guest-probe", "--guest-idle", "--guest-recoverable", "--guest-recover", "--guest-handoff"} {
 			if !slices.Contains(args, mode) {
 				continue
 			}

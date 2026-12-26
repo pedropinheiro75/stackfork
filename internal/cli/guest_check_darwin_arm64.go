@@ -31,6 +31,8 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 		trial, failure = apple.IdleTrial, "guest API idle trial failed"
 	case "--guest-recoverable":
 		trial, failure = apple.RecoverableTrial, "guest API idle trial failed"
+	case "--guest-handoff":
+		trial, failure = apple.HandoffTrial, "guest API handoff failed"
 	case "--guest-recover":
 		trial, failure = apple.RecoveryTrial, "guest API recovery failed"
 	default:

@@ -115,27 +115,37 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	skipWarm := recoverable && !session || mode == "repeat-idle" || mode == "repeat-idle-stop"
 	// The loss case kills the owner itself, so start it directly and
 	// recover through the CLI. The manual case uses the CLI throughout.
-	recoverCLI := mode == "repeat-recover" || mode == "repeat-manual"
-	throughCLI := mode == "repeat-idle" || mode == "repeat-active" || mode == "repeat-idle-stop" || mode == "repeat-manual"
+	recoverCLI := mode == "repeat-recover" || mode == "repeat-manual" || mode == "handoff-recover" || mode == "foreground-recover"
+	handoffCLI := mode == "handoff" || mode == "foreground" || mode == "foreground-refusal" || mode == "foreground-changed"
+	throughCLI := handoffCLI || mode == "repeat-idle" || mode == "repeat-active" || mode == "repeat-idle-stop" || mode == "repeat-manual"
 	var helperPin string
 	failure := "guest probe failed\n"
+	refusal := "guest handoff refused\n"
 	if throughCLI || recoverCLI {
 		helper, err := os.ReadFile(filepath.Join(bundle, "stackfork-guest"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		helperPin = digest(helper)
-		if throughCLI {
+		if handoffCLI {
+			failure = "stackfork: guest API handoff failed\n"
+			refusal = failure
+		} else if throughCLI {
 			failure = "stackfork: guest API idle trial failed\n"
 		}
 	}
 	command := func() *exec.Cmd {
 		if throughCLI {
 			flag := "--guest-idle"
-			if recoverable {
+			if handoffCLI {
+				flag = "--guest-handoff"
+			} else if recoverable {
 				flag = "--guest-recoverable"
 			}
 			cmd := exec.CommandContext(ctx, f.cli, "doctor", flag, f.root, base, bundle, helperPin, inputs)
+			if handoffCLI {
+				cmd.Stdin = strings.NewReader(record)
+			}
 			cmd.Dir = f.root
 			cmd.Env = []string{}
 			return cmd
@@ -184,7 +194,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Helper()
 			cmd := command()
 			cmd.Stdin = strings.NewReader(input)
-			if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || string(out) != "guest handoff refused\n" {
+			if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || string(out) != refusal {
 				t.Fatalf("expected explicit handoff refusal, got %v %q", err, out)
 			}
 			if _, err := os.Lstat(journal); !os.IsNotExist(err) {
@@ -222,7 +232,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		}
 		cmd := command()
 		cmd.Stdin = r
-		if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || string(out) != "guest handoff refused\n" {
+		if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || string(out) != refusal {
 			t.Fatal("expected a bounded refusal without EOF", err)
 		}
 		if _, err := os.Lstat(journal); !os.IsNotExist(err) {

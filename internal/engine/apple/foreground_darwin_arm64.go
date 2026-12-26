@@ -25,6 +25,7 @@ const (
 	IdleTrial
 	RecoverableTrial
 	RecoveryTrial
+	HandoffTrial
 )
 
 type trialCommand struct {
@@ -45,6 +46,10 @@ func (trial GuestTrial) command() (trialCommand, error) {
 			args = append(args, "-recoverable")
 		}
 		return trialCommand{args: args, limit: 80 * time.Second, template: true}, nil
+	case HandoffTrial:
+		// The helper validates the input against the prepared project
+		// and port before creating a disk for the supplied value.
+		return trialCommand{args: []string{"handoff"}, limit: 150 * time.Second, template: true, stdin: os.Stdin}, nil
 	case RecoveryTrial:
 		// Only the replacement owner reads the receipt. It enforces
 		// the input deadline and never provisions another disk.

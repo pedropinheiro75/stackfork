@@ -152,6 +152,7 @@ func TestGuestRecoveryCommands(t *testing.T) {
 		{ProbeTrial, []string{"probe"}, 30, false, nil},
 		{IdleTrial, []string{"repeat", "-auto-idle"}, 80, true, nil},
 		{RecoverableTrial, []string{"repeat", "-auto-idle", "-recoverable"}, 80, true, nil},
+		{HandoffTrial, []string{"handoff"}, 150, true, os.Stdin},
 		{RecoveryTrial, []string{"recover"}, 150, false, os.Stdin},
 	} {
 		op, err := tc.mode.command()
