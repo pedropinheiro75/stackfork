@@ -3,10 +3,12 @@
 package apple
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,8 +40,10 @@ func TestStatusBundle(t *testing.T) {
 	}
 	build := exec.CommandContext(ctx, script, "--status", dir, formatter)
 	build.Env = append(os.Environ(), "GOFLAGS=-bad-build-canary", "GOWORK=invalid-workspace")
+	var diagnostics bytes.Buffer
+	build.Stderr = &diagnostics
 	if out, err := build.Output(); err != nil || string(out) != "verified local status files\n" {
-		t.Fatalf("build status trial: %v %s", err, out)
+		t.Fatalf("build status trial: %v %s\n%s", err, out, diagnostics.String())
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "api")); !os.IsNotExist(err) {
 		t.Fatal("included API in status build")
@@ -69,7 +73,7 @@ func TestStatusBundle(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"init", "launcher", "status", "blank.img"} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(strings.TrimSuffix(name, ".img"), func(t *testing.T) {
 			file := filepath.Join(dir, name)
 			saved := file + ".saved"
 			must(t, os.Rename(file, saved))
