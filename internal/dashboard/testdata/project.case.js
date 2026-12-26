@@ -60,7 +60,7 @@ module.exports = function (_ex, t) {
 
   // --- the states that need no data
   assert.match(exported.skeleton("billing-api"), /Loading billing-api…/);
-  assert.match(exported.notFound("old-site"), /No repository named old-site[\s\S]*Back to Repos[\s\S]*Rescan/);
+  assert.match(exported.notFound("old-site"), /No repository named old-site[\s\S]*Back to Repositories[\s\S]*Rescan/);
   assert.doesNotMatch(exported.notFound("<img src=x>"), /<img/, "the name is escaped");
 
   // --- markup from the fixture
@@ -79,7 +79,10 @@ module.exports = function (_ex, t) {
   assert.doesNotMatch(head, /data-path="\/work\/clients\/acme\/acme-web"/, "a running checkout is not offered");
 
   const co = exported.checkoutsBody(fixture);
-  assert.equal((co.match(/class="pp-co-row /g) || []).length, 5);
+  assert.equal((co.match(/class="pp-co-row[ "]/g) || []).length, 5);
+  assert.match(co, /class="pp-co-row fork-0 wt-main" data-co="main"/, "the others fork from main");
+  assert.match(co, /class="pp-co-row fork-3" data-co="feature\/invoices"/, "a branch has the colour of Environments");
+  assert.match(co, /class="pp-co-row" data-co="docs"/, "without a stack it has none");
   assert.match(co, /<a class="btn" href="http:\/\/acme-web-9b21e07d4c3a\.localhost"[^>]*>Open App<\/a>/);
   assert.match(co, /data-repo-action="start"[^>]*>Retry<\/button>/, "a failed run turns Start into Retry");
   assert.match(co, /data-run-log="45" data-project="sf-acme-web-search"[^>]*>View run<\/button>/, "a run in progress offers only its run");
@@ -111,9 +114,9 @@ module.exports = function (_ex, t) {
   r1 = row({ state: "sleeping", tone: "off", glyph: "○", label: "Sleeping",
     actions: [{ id: "wake", label: "Wake", url: "http://x.localhost" }, { id: "up", label: "Start manually" }, { id: "down", label: "Stop and disable wake" }] });
   assert.match(r1.row, /<a class="btn" href="http:\/\/x\.localhost"[^>]*>Wake<\/a>/);
-  assert.match(r1.row, /data-act="up"[^>]*><span class="menu-label">Start manually</, "a manual start is the card's, not the plan's");
+  assert.match(r1.row, /data-act="up"[^>]*><span class="menu-label">Start manually</, "a manual start is the one of Environments, not the plan's");
   assert.match(r1.row, /data-act="down"[^>]*><span class="menu-label">Stop and disable wake</);
-  assert.match(r1.head, /data-act="up" data-project="sf-acme-web-main"/, "the Start menu starts a sleeping checkout as its card does");
+  assert.match(r1.head, /data-act="up" data-project="sf-acme-web-main"/, "the Start menu starts a sleeping checkout as Environments does");
   assert.doesNotMatch(r1.head, /data-repo-action="start"[^>]*data-path="\/work\/clients\/acme\/acme-web"/, "and not with its plan");
   r1 = row({ state: "unknown", tone: "attention", glyph: "?", label: "Unknown", reason: "running at 14:30", live: true });
   assert.match(r1.row, /title="running at 14:30"><span class="chip-glyph" aria-hidden="true">\?<\/span>Unknown/);
@@ -180,7 +183,7 @@ module.exports = function (_ex, t) {
     assert.match(parts["workflow-tools"].innerHTML, /wf-mode/);
     assert.deepEqual(calls.wf[0], { name: "acme-web", mode: "hybrid", checkout: "feature/invoices", onSelect: "function" });
     assert.deepEqual(calls.res[0], { range: "15m", onRange: "function", series: 0 });
-    assert.match(title.innerHTML, /<a href="#repos">Repos<\/a>[\s\S]*aria-current="page">acme-web</);
+    assert.match(title.innerHTML, /<a href="#repos">Repositories<\/a>[\s\S]*aria-current="page">acme-web</);
     assert.equal(title.attrs.role, "navigation");
 
     // an unknown project is the not-found page

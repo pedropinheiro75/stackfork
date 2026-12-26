@@ -59,7 +59,7 @@ func TestResumeUpSkipsServiceTheHybridPlanReplaces(t *testing.T) {
 	}
 }
 
-// Resume never seeds: a pending seed stays pending and the card says so.
+// Resume never seeds: a pending seed stays pending and the row says so.
 func TestResumeUpDoesNotRunAPendingSeed(t *testing.T) {
 	root, newBase, legacyBase, project, log := twoServiceFixture(t)
 	mp := filepath.Join(newBase, project, "manifest.json")

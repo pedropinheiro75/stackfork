@@ -68,6 +68,7 @@ type projectCheckout struct {
 	Mode     string          `json:"mode"`
 	State    string          `json:"state"` // running, partial, starting, stopped, no-stack
 	Project  string          `json:"project"`
+	Lane     int             `json:"lane,omitempty"` // the colour of the branch; 0 for the one the others fork from
 	View     *inventory.View `json:"view,omitempty"` // the decision about its instance, with every state; nil without one
 	OpenURL  string          `json:"open_url"`
 	LastRun  *projectLastRun `json:"last_run"`
@@ -253,7 +254,7 @@ func (s *Server) projectFor(repo repos.Repo, cfg *config.Config, history string)
 			c.Key = "main"
 		}
 		if wt.Instance != nil {
-			c.Project, c.View, c.State = wt.Instance.Project, &wt.Instance.View, projectState(wt.Instance.State)
+			c.Project, c.Lane, c.View, c.State = wt.Instance.Project, wt.Instance.Lane, &wt.Instance.View, projectState(wt.Instance.State)
 			inst, haveInst := byProject[c.Project]
 			if haveInst {
 				c.View, c.State = &inst.View, projectState(inst.State)

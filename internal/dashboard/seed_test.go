@@ -74,7 +74,7 @@ func manifestOf(t *testing.T, newBase, project string) *state.Manifest {
 	return m
 }
 
-func TestInstancesViewHasNoSeedUI(t *testing.T) {
+func TestASeededBranchHasNoSeedUI(t *testing.T) {
 	srv, newBase, project, _ := seedStack(t)
 	for _, seeded := range []*bool{nil, boolp(true)} {
 		m := manifestOf(t, newBase, project)
@@ -82,9 +82,9 @@ func TestInstancesViewHasNoSeedUI(t *testing.T) {
 		state.WritePrivate(filepath.Join(newBase, project, "manifest.json"), m)
 		time.Sleep(2100 * time.Millisecond) // the inventory cache TTL
 		body := indexBody(srv)
-		for _, bad := range []string{"seed-bar", "Seed now", "Never for this project", "seed-badge", "Seed the new database", "data-seed"} {
+		for _, bad := range []string{"Seed now", "Never for this project", "Seed the new database", `data-notice="seed"`, "Mark as seeded"} {
 			if strings.Contains(body, bad) {
-				t.Errorf("seeded=%v: the card shows %q", seeded, bad)
+				t.Errorf("seeded=%v: the row shows %q", seeded, bad)
 			}
 		}
 	}
@@ -101,7 +101,7 @@ func TestInstancesViewHasNoSeedUI(t *testing.T) {
 
 func boolp(b bool) *bool { return &b }
 
-func TestSeedCalloutOffersRetryMarkDoneAndForce(t *testing.T) {
+func TestSeedNoticeOffersRetryMarkDoneAndForce(t *testing.T) {
 	srv, newBase, project, _ := seedStack(t)
 	m := manifestOf(t, newBase, project)
 	m.Seeded = boolp(false)
@@ -110,10 +110,10 @@ func TestSeedCalloutOffersRetryMarkDoneAndForce(t *testing.T) {
 	body := indexBody(srv)
 	run := "stackfork --instance " + project + " seed"
 	for _, want := range []string{
-		`data-seed="failed"`, "Database seed failed", `<pre class="mono-log"`, "npm: not found",
+		`data-notice="seed"`, "Database seed failed", `<pre class="mono-log"`, "npm: not found",
 		`data-run="` + run + `"`, `>Retry seed</button>`,
 		`data-run="` + run + ` --mark-done"`, "Mark as seeded",
-		`data-run="` + run + ` --force"`, "Re-seed, overwriting data",
+		`data-run="` + run + ` --force"`, "Seed again, overwriting data",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
@@ -130,22 +130,14 @@ func TestSeedCalloutOffersRetryMarkDoneAndForce(t *testing.T) {
 	if strings.Contains(body, `data-action="seed`) {
 		t.Error("seed goes through /api/run, not an action")
 	}
-	if js, _ := os.ReadFile("static/app.js"); !strings.Contains(string(js), "inst.seed_done") || !strings.Contains(string(js), "inst.seed_error") {
-		t.Error("app.js must render seed_done and seed_error like the template")
-	}
 }
 
 func TestStoppedStateIsOffNotFailed(t *testing.T) {
 	srv, _, _, _ := seedStack(t)
 	body := indexBody(srv)
-	chip := regexp.MustCompile(`(?s)<header class="stack-header">.*?<span class="chip chip-(\w+)"[^>]*><span class="chip-glyph"[^>]*>[^<]*</span>Stopped</span>`).FindStringSubmatch(body)
-	if chip == nil || chip[1] != "off" {
-		t.Fatalf("a stopped instance reads Stopped in the off tone, got %v", chip)
-	}
-	card := body[strings.Index(body, `<article class="stack`):]
-	card = card[:strings.Index(card, `<div class="stack-body"`)]
-	if strings.Contains(card, "chip-failed") {
-		t.Errorf("a stopped card shows no failed chip:\n%s", card)
+	row := section(t, body, `<div class="twig-row">`, `<div class="twig-more"`)
+	if !regexp.MustCompile(`<span class="state state-off"><svg class="g g-off".*?</svg>Stopped</span>`).MatchString(row) || strings.Contains(row, "failed") {
+		t.Errorf("a stopped branch reads Stopped in the off tone, and nothing failed:\n%s", row)
 	}
 }
 
@@ -181,30 +173,18 @@ func TestStatusDotsFollowHealthAndOneOffsShowApart(t *testing.T) {
 		ps("db", project+"-db-run-2", "running", "Up 2 minutes", true),
 	}, "\n")+"\n")
 	body := indexBody(srv)
-	for _, want := range []string{`chip chip-attention" title="running, unhealthy"`, "Unhealthy", "1 one-off task running", "1 leftover one-off container", `data-run="docker rm ` + project + `-db-run-1"`, "db unhealthy"} {
+	for _, want := range []string{`state state-attention" title="running, unhealthy"`, "Unhealthy", "1 one-off task running", "1 leftover one-off container", `data-run="docker rm ` + project + `-db-run-1"`, "db unhealthy"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	if strings.Contains(body, `chip-ok" title="running`) {
+	if strings.Contains(body, `state-ok" title="running`) {
 		t.Error("an unhealthy service must not be green")
-	}
-	js, _ := os.ReadFile("static/app.js")
-	css, _ := os.ReadFile("static/app.css")
-	for _, want := range []string{"function serviceChip", "oneOffHtml(inst)"} {
-		if !strings.Contains(string(js), want) {
-			t.Errorf("app.js lacks %s", want)
-		}
-	}
-	for _, want := range []string{".chip-attention", ".chip-busy", ".chip-off", ".callout-attention"} {
-		if !strings.Contains(string(css), want) {
-			t.Errorf("css lacks %s", want)
-		}
 	}
 }
 
-// A cold, slow Docker never delays the page: it renders at once in its
-// loading state, and /api/instances (what app.js polls) fills it in.
+// A cold, slow Docker never delays the page: it renders at once in its loading
+// state, and the fragment that app.js asks for fills it in.
 func TestIndexRendersLoadingStateWhenDockerIsSlow(t *testing.T) {
 	srv, _, project, _ := seedStack(t)
 	old := dashboard.IndexWait
@@ -216,21 +196,22 @@ func TestIndexRendersLoadingStateWhenDockerIsSlow(t *testing.T) {
 	if d := time.Since(start); d > 700*time.Millisecond {
 		t.Fatalf("page took %v", d)
 	}
-	for _, want := range []string{`id="loading-note"`, "loading...", "checking&hellip;"} {
+	for _, want := range []string{`class="skeleton"`, "Reading Docker&hellip;", "Checking Docker&hellip;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	if strings.Contains(body, `<article class="stack"`) || strings.Contains(body, "Docker &middot; unreachable") {
-		t.Errorf("loading page must not show cards or a docker error:\n%s", body)
+	if strings.Contains(body, `<article class="twig`) || !strings.Contains(body, `<div id="docker-banner" class="notice notice-failed" role="alert" hidden>`) || strings.Contains(body, `id="tree-empty"`) {
+		t.Errorf("loading page must not show rows, a Docker error or the empty state:\n%s", body)
 	}
-	// the data arrives through the API the script polls
-	req := httptest.NewRequest("GET", "/api/instances", nil)
-	req.Host = seedHost
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	if !strings.Contains(rec.Body.String(), project) {
-		t.Fatalf("api: %s", rec.Body.String())
+	for _, path := range []string{"/api/instances", "/fragments/environments"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Host = seedHost
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), project) {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
 	}
 	if js, _ := os.ReadFile("static/app.js"); !strings.Contains(string(js), "    poll();\n    setInterval") {
 		t.Error("app.js must poll at once on start")

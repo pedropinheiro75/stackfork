@@ -1,12 +1,11 @@
 /* Project page shell, checkouts and configuration (owner C). Colours are Berth tokens only.
    Ported from docs/design/project-page/prototype/prototype.css. */
 
-#view-project { scroll-padding-top: 64px; }
 #view-project .pp-skip, .pp-title, .pp-section-head h2, .pp-empty h2 { text-wrap: balance; }
 .pp-actions-line { display: flex; gap: var(--space-2); margin: var(--space-2) 0 0; }
 
-/* --- toolbar breadcrumb --- */
-.pp-crumbs { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: 14px; font-weight: 600; min-width: 0; }
+/* --- breadcrumb: the title of the page becomes a landmark on this view --- */
+.pp-crumbs { display: flex; align-items: center; gap: var(--space-2); margin: 0; min-width: 0; font-size: 15px; line-height: 20px; }
 .pp-crumbs a { color: var(--fg-muted); text-decoration: none; font-weight: 600; border-radius: var(--radius-xs); }
 .pp-crumbs a:hover { color: var(--fg); text-decoration: underline; }
 .pp-crumbs .pp-crumb-sep { color: var(--fg-subtle); font-weight: 400; }
@@ -16,7 +15,7 @@
 .pp-page { display: flex; flex-direction: column; gap: var(--space-4); }
 .pp-page[hidden] { display: none; }
 .pp-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2) var(--space-3); }
-.pp-head .avatar { width: 36px; height: 36px; font-size: 15px; }
+.pp-head .tree-tile { margin-top: -1px; }
 .pp-head-id { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pp-title-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
 .pp-title { margin: 0; font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
@@ -25,10 +24,9 @@
 .pp-meta .dot { color: var(--fg-subtle); }
 .pp-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-left: auto; }
 .pp-chips { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
-.pp-page .chip { text-transform: none; letter-spacing: 0; font-size: 12px; border-radius: var(--radius-xs); }
 
 /* Section: a card with a heading row and a collapsible body. */
-.pp-section { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); scroll-margin-top: 64px; }
+.pp-section { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); scroll-margin-top: 76px; }
 .pp-section-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-height: 32px; }
 .pp-section-head .chevron { margin: 0 0 0 -8px; }
 .pp-section-head h2 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; }
@@ -97,9 +95,6 @@
 .pp-empty p { margin: 0 0 var(--space-3); color: var(--fg-muted); }
 
 
-/* Toolbar breadcrumb (the toolbar h1 becomes a navigation landmark on this view). */
-.toolbar-title.pp-crumbs { font-size: 14px; }
-
 /* Repos list: the name is a link, the chevron is its own button. */
 .repo-lead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .repo-lead .repo-toggle { flex: none; width: 24px; justify-content: center; }
@@ -130,7 +125,6 @@
 /* --- 400 px: two-line rows, nothing scrolls sideways --- */
 @media (max-width: 719px) {
   .repo-lead { grid-area: id; }
-  .pp-head .avatar { width: 28px; height: 28px; font-size: 13px; }
   .pp-head-actions { margin-left: 0; width: 100%; }
   .pp-section { padding: var(--space-3); }
   .pp-section-tools { margin-left: 0; width: 100%; }

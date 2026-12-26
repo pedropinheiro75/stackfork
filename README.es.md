@@ -170,7 +170,7 @@ La app de barra de menús de macOS es el `.dmg` de la página de Releases. Mira 
 </picture>
 </a>
 
-3. **Pídele un entorno a tu agente.** Por ejemplo: "crea un entorno de stackfork para la función de facturas". Obtienes una copia completa de la app para esa branch. También puedes presionar **Start** en la página Repos.
+3. **Pídele un entorno a tu agente.** Por ejemplo: "crea un entorno de stackfork para la función de facturas". Obtienes una copia completa de la app para esa branch. También puedes presionar **Start** en la página Repositories.
 
 <a href="docs/screenshots/repos-dark.png">
 <picture>
@@ -253,7 +253,7 @@ stackfork no tiene código de terceros. Todo está en este repositorio.
 | CLI y servidor del dashboard | Biblioteca estándar de Go | Ninguno. `go.mod` no lista dependencias |
 | Página del dashboard | HTML, CSS y JavaScript de este repositorio, incluidos en el binario | Ninguno. No carga nada de un CDN |
 | App de macOS | Swift con frameworks de Apple | Ninguno. `Package.swift` no lista paquetes |
-| Archivos incluidos | Fuente Geist Mono (SIL OFL 1.1) y logos de Simple Icons (CC0) | Solo archivos estáticos |
+| Archivos incluidos | Fuentes Geist y Geist Mono (SIL OFL 1.1), íconos de Lucide (ISC) y logos de Simple Icons (CC0) | Solo archivos estáticos |
 
 - **Sin telemetría y sin búsqueda de actualizaciones.** El binario solo se conecta a la dirección de loopback de tu propia máquina. El tráfico de red viene de las herramientas que ejecuta por ti: `git` habla con tu remoto y Docker descarga imágenes.
 - **Qué ejecuta.** `git` y `docker`, que tú instalaste. Para los secrets, el almacén de credenciales de tu sistema (`security` en macOS, `secret-tool` en Linux, Credential Manager en Windows), y `op` solo cuando mapeas una referencia de 1Password.

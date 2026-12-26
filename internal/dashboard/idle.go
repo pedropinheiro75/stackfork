@@ -55,7 +55,7 @@ type idleFailure struct {
 }
 
 // idleProblem is the last sleep or wake that failed: the words beside the
-// state and the sentence on the card. Keep Docker output out of both. A manual
+// state and the sentence on the row. Keep Docker output out of both. A manual
 // change to the manifest supersedes any failure from the previous launch.
 func (s *Server) idleProblem(in *inventory.Instance) (problem, warning string) {
 	v, ok := s.idleFailures.Load(in.Project)

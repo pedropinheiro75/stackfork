@@ -144,13 +144,13 @@ func TestIndexSaysThatDockerIsSilent(t *testing.T) {
 		s.Handler().ServeHTTP(rec, req)
 		return rec.Body.String()
 	}
-	if body := page(); !strings.Contains(body, `<div id="docker-banner" class="banner banner-failed" role="alert" hidden>`) || !strings.Contains(body, `id="rail-count-instances">1/2<`) {
+	if body := page(); !strings.Contains(body, `<div id="docker-banner" class="notice notice-failed" role="alert" hidden>`) || !strings.Contains(body, `<b>1 of 2 running</b>`) {
 		t.Error("the banner shows while Docker answers, or the count is wrong")
 	}
 	t.Setenv("FAKE_PS_EXIT", "1")
 	s.cache.lastAt = time.Time{}
 	body := page()
-	for _, want := range []string{`<div id="docker-banner" class="banner banner-failed" role="alert">`, `id="docker-retry"`, "?</span>Unknown</span>", `id="rail-count-instances">0/2<`} {
+	for _, want := range []string{`<div id="docker-banner" class="notice notice-failed" role="alert">`, `data-docker-retry`, "</svg>Unknown</span>", `<b>0 of 2 running</b>`, `Not answering`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %s", want)
 		}

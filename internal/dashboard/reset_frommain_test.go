@@ -56,9 +56,9 @@ func TestResetFromMainValidation(t *testing.T) {
 	}
 }
 
-// "Reset from main checkout…" is offered for a linked worktree with an
-// environment whose main checkout has a prepared instance, in the Repos
-// worktree row and in the VersionCard menu, and nowhere else.
+// Reset from main is offered for a linked worktree with an environment whose
+// main checkout has a prepared instance, in its row of Repositories and in its
+// menu of Environments, and nowhere else.
 func TestResetFromMainMenuItems(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
@@ -74,10 +74,10 @@ func TestResetFromMainMenuItems(t *testing.T) {
 		t.Error("the Repos item must name its worktree and be labelled")
 	}
 	if n := strings.Count(page, `data-from-main="1"`); n != 1 {
-		t.Fatalf("want one item on the VersionCard of the linked worktree (not the main checkout's), got %d", n)
+		t.Fatalf("want one item in the menu of the linked worktree (not the main checkout's), got %d", n)
 	}
 	if !strings.Contains(page, `data-repo-action="reset" data-from-main="1" data-repo="`+repo+`" data-path="`+wt+`"`) {
-		t.Error("the VersionCard item must name its worktree")
+		t.Error("the item of Environments must name its worktree")
 	}
 }
 
@@ -87,7 +87,7 @@ func TestResetFromMainMenuItemsNeedAMainInstance(t *testing.T) {
 	wt := filepath.Join(repo, ".worktrees", "wt")
 	gitIn(t, repo, "worktree", "add", "-q", "-b", "wt", wt)
 	writeFixtureInstance(t, e.newDir, "sf-ready-wt-1", wt, "wt", "web")
-	if body, page := e.get("/fragments/repos").Body.String(), e.get("/").Body.String(); strings.Contains(body, "Reset from main checkout") || strings.Contains(page, "Reset from main checkout") {
+	if body, page := e.get("/fragments/repos").Body.String(), e.get("/").Body.String(); strings.Contains(body, "data-from-main") || strings.Contains(page, "data-from-main") {
 		t.Fatal("offered while the main checkout has no prepared instance")
 	}
 }

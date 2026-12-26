@@ -12,7 +12,7 @@
      "last_run": {"id": 41, "command": "start-env", "outcome": "succeeded", "mode": "container", "failed_step": "", "started_at": "2026-10-26T08:00:00Z", "duration_ms": 72000,
                   "steps": {"secrets": {"state": "succeeded", "ms": 400}, "up": {"state": "succeeded", "ms": 38000}}}},
     {"key": "feature/invoices", "branch": "feature/invoices", "path": "/work/clients/acme/acme-web/.worktrees/feature-invoices", "main": false, "changes": true, "ahead": 3, "behind": 12, "upstream": "origin/feature/invoices",
-     "mode": "hybrid", "state": "running", "project": "sf-acme-web-invoices", "open_url": "http://acme-web-2ffa6841c75d.localhost",
+     "mode": "hybrid", "state": "running", "project": "sf-acme-web-invoices", "lane": 3, "open_url": "http://acme-web-2ffa6841c75d.localhost",
      "view": {"state": "running", "tone": "ok", "glyph": "●", "label": "Running", "live": true,
               "actions": [{"id": "open", "label": "Open App", "url": "http://acme-web-2ffa6841c75d.localhost"}, {"id": "down", "label": "Stop"}, {"id": "restart", "label": "Restart"}]},
      "last_run": {"id": 44, "command": "start-env", "outcome": "succeeded", "mode": "hybrid", "failed_step": "", "started_at": "2026-10-26T09:00:00Z", "duration_ms": 52000, "steps": {}}},

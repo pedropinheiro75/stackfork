@@ -275,8 +275,8 @@ func TestDiskEndpointAndFreeSpaceAction(t *testing.T) {
 	}
 }
 
-// TestActionProxyUpDown: both proxy actions run through the same path, and
-// the header offers Stop proxy exactly when Start proxy is hidden.
+// Both proxy actions run through the same path, and the switch of the engine
+// asks for the one that changes something.
 func TestActionProxyUpDown(t *testing.T) {
 	newBase, legacyBase, _ := preparedFixture(t)
 	t.Setenv("STACKFORK_PROXY_NAME", "sf-proxy-test-dash")
@@ -285,8 +285,9 @@ func TestActionProxyUpDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := "127.0.0.1:55308"
-	if body := doRequest(srv, "GET", "/", host, nil).Body.String(); !strings.Contains(body, `id="proxy-stop"`) || !strings.Contains(body, `data-action="proxy-down"`) {
-		t.Fatalf("missing the Stop proxy button:\n%s", body)
+	body := doRequest(srv, "GET", "/", host, nil).Body.String()
+	if !strings.Contains(body, `role="switch" aria-checked="false" aria-labelledby="proxy-switch-label" aria-describedby="proxy-switch-note" data-action="proxy-up"`) {
+		t.Fatalf("the switch of a stopped proxy must start it:\n%s", body)
 	}
 	for _, c := range []struct{ action, msg string }{{"proxy-up", "proxy running"}, {"proxy-down", "proxy stopped"}} {
 		code, resp := postAction(t, srv, host, actionRequestFixture{Action: c.action})

@@ -5,13 +5,11 @@ import (
 	"strings"
 )
 
-// What the VersionCard shows of the instance's last run (design.md D14).
-// app.js's versionHtml makes the same decisions from the same last_run JSON;
-// change both together.
+// What the row of a branch shows of its last run (design.md D14).
 
-// runView is the callout of a failed or interrupted run.
+// runView is the notice of a failed or interrupted run.
 type runView struct {
-	Tone, Glyph string // failed ⊘, or attention ▲
+	Tone        string // failed or attention
 	Title       string
 	Step, Tail  string
 	Run         int
@@ -26,8 +24,9 @@ type runView struct {
 }
 
 type lastRunMenu struct {
-	Run  int
-	Text string // succeeded · 41 s · 5 min ago
+	Run   int
+	Label string // Last start, Last live run
+	Text  string // 41 s, 5 min ago
 }
 
 // isStartEnvRetry tells a retry that repeats the whole Start from one that
@@ -46,35 +45,35 @@ func isResetFromMainRetry(cmd string) bool {
 	return strings.HasPrefix(cmd, "stackfork --root ") && strings.HasSuffix(cmd, " reset --yes --from-main")
 }
 
-// seedCovers is true when the seed callout already reports the failure of the
-// last run, so the card never shows two callouts for one failure.
-func (c cardData) seedCovers() bool {
+// seedCovers is true when the seed notice already reports the failure of the
+// last run, so the row never shows two notices for one failure.
+func (c branchRow) seedCovers() bool {
 	lr := c.LastRun
 	return lr != nil && lr.Outcome == "failed" && c.SeedCommand != "" && lr.FailedStep != "" && c.SeedRun == lr.ID && c.SeedStep == lr.FailedStep
 }
 
 // RunCallout is nil unless the last run failed or was interrupted.
-func (c cardData) RunCallout() *runView {
+func (c branchRow) RunCallout() *runView {
 	lr := c.LastRun
 	if lr == nil || (lr.Outcome != "failed" && lr.Outcome != "interrupted") || c.seedCovers() {
 		return nil
 	}
-	v := &runView{Tone: "failed", Glyph: glyphFailed, Title: lr.Verb() + " failed", Step: lr.FailedStep, Tail: lr.Tail, Run: lr.ID}
+	v := &runView{Tone: "failed", Title: lr.Verb() + " failed", Step: lr.FailedStep, Tail: lr.Tail, Run: lr.ID}
 	if lr.Outcome == "interrupted" {
-		v.Tone, v.Glyph, v.Title = "attention", glyphAttention, lr.Verb()+" interrupted"
+		v.Tone, v.Title = "attention", lr.Verb()+" interrupted"
 	}
 	if lr.FailedStep != "" {
 		v.Title += " at step"
 	}
 	switch {
 	case lr.Trigger == "live":
-		v.CanRetry, v.RetryLive, v.Repo = true, true, repoRoot(c.Root)
+		v.CanRetry, v.RetryLive, v.Repo = true, true, mainOf(c.Instance)
 	case lr.Retry == "":
 	case isStartEnvRetry(lr.Retry):
-		v.CanRetry, v.RetryStart, v.Repo = true, true, repoRoot(c.Root)
+		v.CanRetry, v.RetryStart, v.Repo = true, true, mainOf(c.Instance)
 		v.RetryAction, v.RetryTitle = "start", "Start again"
 	case isResetRetry(lr.Retry):
-		v.CanRetry, v.RetryStart, v.Repo = true, true, repoRoot(c.Root)
+		v.CanRetry, v.RetryStart, v.Repo = true, true, mainOf(c.Instance)
 		v.RetryAction, v.RetryTitle = "reset", "Reset again"
 		v.FromMain = isResetFromMainRetry(lr.Retry)
 	default:
@@ -83,14 +82,14 @@ func (c cardData) RunCallout() *runView {
 	return v
 }
 
-// LastRunMenu is non-nil for a succeeded last run: the version menu's Last run item.
-func (c cardData) LastRunMenu() *lastRunMenu {
+// LastRunMenu is the Last start item of the menu, for a run that succeeded.
+func (c branchRow) LastRunMenu() *lastRunMenu {
 	lr := c.LastRun
 	if lr == nil || lr.Outcome != "succeeded" {
 		return nil
 	}
-	prefix := map[string]string{"live": "live · ", "resume": "resume · ", "cascade": "cascade · "}[lr.Trigger]
-	return &lastRunMenu{Run: lr.ID, Text: prefix + "succeeded · " + durText(lr.EndedAt.Sub(lr.StartedAt).Milliseconds()) + " · " + ago(lr.StartedAt)}
+	return &lastRunMenu{Run: lr.ID, Label: "Last " + strings.ToLower(lr.Verb()),
+		Text: durText(lr.EndedAt.Sub(lr.StartedAt).Milliseconds()) + ", " + ago(lr.StartedAt)}
 }
 
 // durText must match app.js fmtDur: 320 ms, 41 s, 1 m 5 s.

@@ -38,14 +38,8 @@
     return Math.floor(s / 60) + " min " + (s % 60) + " s";
   }
   function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
-  function initials(name) {
-    var w = String(name).split(/[-_.\s]+/).filter(Boolean);
-    return ((w[0] || "?").charAt(0) + (w.length > 1 ? w[1].charAt(0) : "")).toUpperCase();
-  }
-  function lane(name) {
-    var d = window.sfDash;
-    return d && d.stackColorIndex ? d.stackColorIndex(name) + 1 : 1;
-  }
+  // The colour of a checkout's branch, as in Environments. One without a stack has none.
+  function fork(c) { return c && c.view ? " fork-" + (c.lane || 0) : ""; }
   // A quoted CSS attribute value: backslash, quote and newline escaped (a Windows path has backslashes).
   function cssq(v) { return '"' + String(v).replace(/[\\"]/g, "\\$&").replace(/\n/g, "\\a ") + '"'; }
   function relPath(root, p) {
@@ -172,7 +166,7 @@
 
   // The checkout's Start / Retry button, shared by the row and the Start... menu.
   function startAttrs(p, c) { return ' data-repo-action="start" data-repo="' + esc(p.path) + '" data-path="' + esc(c.path) + '"'; }
-  // up, down and restart do what they do on the branch's card. Only a stopped checkout starts with its plan.
+  // up, down and restart do what they do in Environments. Only a stopped checkout starts with its plan.
   function actAttrs(c, a) { return ' data-act="' + a.id + '" data-project="' + esc(c.project) + '"' + (a.service ? ' data-service="' + esc(a.service) + '"' : ""); }
   function startsWithPlan(c, a) { return a.id === "up" && (!c.view || c.view.state === "stopped"); }
 
@@ -213,7 +207,7 @@
       menuItem(p.path + "/menu/path", "Copy path", p.path, ' data-copy="' + esc(p.path) + '"') +
       menuItem(p.path + "/menu/verify", "Verify setup with your agent", "", " data-learn") +
       menuItem(p.path + "/menu/rescan", "Rescan", "", " data-rescan"));
-    return '<header class="pp-head lane-' + lane(p.name) + '"><span class="avatar" aria-hidden="true">' + esc(initials(p.name)) + "</span>" +
+    return '<header class="pp-head"><span class="tree-tile" aria-hidden="true"><svg class="tree-stack" focusable="false"><use href="#i-stack"/></svg></span>' +
       '<div class="pp-head-id"><div class="pp-title-line"><h1 class="pp-title">' + esc(p.name) + '</h1><div class="pp-chips">' + chips + "</div></div>" +
       '<p class="pp-meta"><span class="mono" title="' + esc(p.path) + '">' + esc(p.path) + '</span><span class="dot" aria-hidden="true">\u00B7</span>' +
       '<span>default <code class="mono">' + esc(p.default_branch) + "</code></span></p></div>" +
@@ -281,7 +275,7 @@
       (c.main ? "" : '<rect class="lane-stub" x="11" y="50%" width="9" height="2"/>') + '<circle class="lane-dot" cx="' + (c.main ? 12 : 20) + '" cy="50%" r="3"/></svg></span>';
     var runCell = r ? '<button type="button" class="pp-run-btn" data-select="' + esc(c.key) + '" data-key="' + esc(p.path + "/co/" + c.key + "/run") + '" aria-pressed="' + !!selected + '" aria-label="Show run ' + r.id + " of " + esc(c.branch) + ' in the workflow">' +
       runChip(r) + '<span class="mono">#' + r.id + '</span><span class="pp-run-when">' + esc(ago(r.started_at)) + "</span></button>" : '<span class="small muted">No runs yet</span>';
-    return '<div class="pp-co-row lane-' + lane(p.name) + (c.main ? " wt-main" : "") + '" data-co="' + esc(c.key) + '" data-selected="' + !!selected + '">' + lane_ +
+    return '<div class="pp-co-row' + fork(c) + (c.main ? " wt-main" : "") + '" data-co="' + esc(c.key) + '" data-selected="' + !!selected + '">' + lane_ +
       '<span class="wt-branch"><span class="branch-pill" title="' + esc(c.branch) + '">' + esc(c.branch) + "</span>" +
       (c.main ? '<span class="chip chip-off">main checkout</span>' : "") + (c.changes ? chip("attention", "\u25CF", "changes", "Uncommitted changes") : "") + "</span>" +
       '<span class="pp-co-path mono" title="' + esc(c.path) + '">' + esc(relPath(p.path, c.path)) + "</span>" +
@@ -323,7 +317,7 @@
     var withRun = (p.checkouts || []).filter(function (c) { return c.last_run; });
     var overlay = "";
     if (withRun.length) {
-      overlay = '<span class="pp-overlay-tag lane-' + lane(p.name) + '"><label class="small muted" for="pp-run-select">Last run of</label>' +
+      overlay = '<span class="pp-overlay-tag"><label class="small muted" for="pp-run-select">Last run of</label>' +
         '<select id="pp-run-select" data-run-select data-key="' + esc(p.path) + '/runselect"><option value="">none</option>' + withRun.map(function (c) {
           return '<option value="' + esc(c.key) + '"' + (sel && sel.key === c.key ? " selected" : "") + ">" + esc(c.branch) + "</option>";
         }).join("") + "</select>";
@@ -362,7 +356,7 @@
       }).join("") + "</div>" : '<p class="small muted secrets-empty">No secrets. Add one to map a name this project needs to a keychain item or a 1Password reference.</p>';
     sec += '<p class="pp-actions-line"><button type="button" class="btn" data-secret-add data-repo="' + esc(p.path) + '" data-name="' + esc(p.name) + '" data-key="' + esc(p.path) + '/secrets/add">Add secret</button>' +
       (secrets.length ? ' <button type="button" class="btn btn-ghost" data-secrets-check data-repo="' + esc(p.path) + '" data-key="' + esc(p.path) + '/secrets/check" title="Read every reference once; 1Password may ask you to unlock it">Check</button>' : "") + "</p>";
-    var env = envs.length ? '<div class="pp-env lane-' + lane(p.name) + '">' + envs.map(function (o, i) {
+    var env = envs.length ? '<div class="pp-env">' + envs.map(function (o, i) {
       var co = byKey(p.checkouts, o.checkout), n = envs.filter(function (x) { return x.checkout === o.checkout; }).length;
       return '<div class="pp-env-row"><code class="mono">' + esc(o.name) + '</code><code class="mono">' + (o.masked ? "\u2022\u2022\u2022\u2022\u2022\u2022" : esc(o.value)) + '</code><span class="pp-env-where small muted">' + esc(o.service) +
         ' on <span class="branch-pill">' + esc(co ? co.branch : o.checkout) + "</span></span>" +
@@ -384,10 +378,10 @@
     return '<div class="pp-page" aria-busy="true"><p class="muted" role="status">Loading ' + esc(name) + '\u2026</p><div class="pp-skel"></div><div class="pp-skel pp-skel-lg"></div><div class="pp-skel pp-skel-lg"></div></div>';
   }
   function notFound(name) {
-    return '<div class="pp-empty"><h2>No repository named ' + esc(name) + '</h2><p>It may have moved or been removed from the scanned folders.</p><p><a class="btn" href="#repos">Back to Repos</a> <button type="button" class="btn btn-ghost" data-rescan>Rescan</button></p></div>';
+    return '<div class="pp-empty"><h2>No repository named ' + esc(name) + '</h2><p>It may have moved or been removed from the scanned folders.</p><p><a class="btn" href="#repos">Back to Repositories</a> <button type="button" class="btn btn-ghost" data-rescan>Rescan</button></p></div>';
   }
   function failed(name, msg) {
-    return '<div class="pp-empty"><h2>Could not load ' + esc(name) + '</h2><p>' + esc(msg) + '</p><p><button type="button" class="btn" data-retry-load>Try again</button> <a class="btn btn-ghost" href="#repos">Back to Repos</a></p></div>';
+    return '<div class="pp-empty"><h2>Could not load ' + esc(name) + '</h2><p>' + esc(msg) + '</p><p><button type="button" class="btn" data-retry-load>Try again</button> <a class="btn btn-ghost" href="#repos">Back to Repositories</a></p></div>';
   }
   // page(p) is the static frame; the parts below it are repainted by paint().
   function page(p) {
@@ -423,11 +417,11 @@
   function paintCrumbs() {
     var t = document.getElementById("view-title");
     if (!t || !st) return;
-    t.className = "toolbar-title pp-crumbs";
+    t.className = "page-title pp-crumbs";
     t.setAttribute("role", "navigation");
     t.setAttribute("aria-label", "Breadcrumb");
-    t.innerHTML = '<a href="#repos">Repos</a><span class="pp-crumb-sep" aria-hidden="true">/</span><span aria-current="page">' + esc(st.name) + "</span>";
-    document.title = st.name + " \u00B7 Repos \u00B7 stackfork";
+    t.innerHTML = '<a href="#repos">Repositories</a><span class="pp-crumb-sep" aria-hidden="true">/</span><span aria-current="page">' + esc(st.name) + "</span>";
+    document.title = st.name + " \u00B7 stackfork";
   }
   function paintWorkflow() {
     var el = part("workflow"), p = st.data;
@@ -647,7 +641,7 @@
   function leave() {
     stop();
     var t = document.getElementById("view-title");
-    if (t) { t.removeAttribute("role"); t.removeAttribute("aria-label"); t.className = "toolbar-title"; }
+    if (t) { t.removeAttribute("role"); t.removeAttribute("aria-label"); t.className = "page-title"; }
     document.title = "stackfork";
   }
 

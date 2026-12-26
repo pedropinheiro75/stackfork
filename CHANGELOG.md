@@ -5,7 +5,25 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-- One rule on the server now decides the state of a branch, the reason and its actions. The cards, the Project and Repos pages, the macOS menu, `list` and `list --json` (`view`) all show that decision.
+- The dashboard has a new layout, in both themes. **Environments** (before, Instances) draws each repository as a stack: `main` is its trunk, and every other branch forks from it in its own colour. A row has the state, the services, the memory and the actions of a branch, and opens to show each service with its port.
+
+- The sidebar has the names and the counts of the views. Repos is now **Repositories** and Clean up is now **Disk**. Links to `#instances` and `#cleanup` still work.
+
+- A card in the sidebar shows Docker and the proxy. It opens a switch that starts and stops the proxy, and one that resumes environments after a restart.
+
+- A status bar shows the last result. **Activity** lists the results since the page opened.
+
+- An open page says when the dashboard does not answer. After an update of stackfork it loads the new version by itself.
+
+- Environments has a filter for each state and one for **Problems**, in place of **Running only**. More than three stopped branches of a repository share one line that opens.
+
+- A button shows that its action is on its way and takes no second click. After the action, the keyboard focus stays on the row.
+
+- **Reset** and **Retry** in the list now work for a worktree outside `.worktrees`, and two repositories with the same folder name no longer mix. `list --json` and `/api/instances` have the path of the repository in `repo`.
+
+- Two branches of a repository now have different colours on every page. `list --json` and `/api/instances` have the number of the colour in `lane`. Before, all branches of a repository had one colour.
+
+- One rule on the server now decides the state of a branch, the reason and its actions. The dashboard, the macOS menu, `list` and `list --json` (`view`) all show that decision.
 
 - **Partial** now means that something the branch needs is down or does not answer, and says what: `Partial · db is down`. A finished command, a local app that you stopped and a service that hybrid mode replaces no longer count.
 

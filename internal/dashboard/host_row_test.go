@@ -55,11 +55,7 @@ func hostFixture(t *testing.T, live bool) (srv *dashboard.Server, project, dir s
 
 func rowOf(t *testing.T, body, id string) string {
 	t.Helper()
-	i := strings.Index(body, `class="service-row" data-service="`+id+`"`)
-	if i < 0 {
-		t.Fatalf("row %s missing:\n%s", id, body)
-	}
-	return body[i : i+strings.Index(body[i:], `class="service-settings"`)]
+	return section(t, body, `class="svc" data-service="`+id+`"`, `class="svc-more"`)
 }
 
 func getPage(srv *dashboard.Server) string {
@@ -76,13 +72,13 @@ func TestHostRowIsDistinctFromSameNamedComposeService(t *testing.T) {
 	srv, _, _ := hostFixture(t, true)
 	body := getPage(srv)
 	compose, host := rowOf(t, body, "db"), rowOf(t, body, "host:db")
-	for _, w := range []string{`data-action="service-stop"`, `>host<`, "Running", `>db</button>`} {
+	for _, w := range []string{`data-action="service-stop"`, `data-kind="host"`, "Running", `>db</button>`} {
 		if !strings.Contains(host, w) {
 			t.Errorf("host row lacks %q:\n%s", w, host)
 		}
 	}
-	if strings.Contains(host, "host:db</button>") || strings.Contains(compose, ">host<") {
-		t.Errorf("label or image leaked between rows")
+	if strings.Contains(host, "host:db</button>") || strings.Contains(compose, `data-kind="host"`) {
+		t.Errorf("label or kind leaked between rows")
 	}
 }
 
