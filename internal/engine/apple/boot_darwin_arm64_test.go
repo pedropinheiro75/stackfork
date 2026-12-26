@@ -45,6 +45,10 @@ type pairBoot struct {
 }
 
 func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readiness, paired *pairBoot) {
+	runBoot(t, disconnect, disk, phase, gate, paired, nil)
+}
+
+func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness, paired *pairBoot, status *statusBoot) {
 	source := os.Getenv("STACKFORK_VM_INPUTS")
 	if source == "" {
 		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
@@ -58,6 +62,14 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	}
 	must(os.Chmod(private, 0700))
 	entries := []string{"init", "boot-key"}
+	if status != nil {
+		if disconnect || gate != nil || paired != nil || !status.admits(t.Context(), disk, phase) {
+			t.Fatal("invalid status boot")
+		}
+		entries = append(entries, status.pack(t, private)...)
+	} else if strings.HasPrefix(phase, "status:") {
+		t.Fatal("missing status boot identity")
+	}
 	if paired != nil {
 		if gate != nil || disk == "" || disconnect || paired.stop == nil {
 			t.Fatal("invalid disk pair boot")
@@ -134,7 +146,11 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 		if err != nil || !info.Mode().IsRegular() || info.Size() != 32<<20 {
 			t.Fatal("invalid temporary disk")
 		}
-		must(os.Link(disk, filepath.Join(private, "volume.img")))
+		path := filepath.Join(private, "volume.img")
+		must(os.Link(disk, path))
+		if status != nil {
+			defer func() { must(os.Remove(path)) }()
+		}
 		must(os.WriteFile(filepath.Join(private, "phase"), []byte(phase), 0600))
 		entries = append(entries, "phase")
 	}
@@ -306,6 +322,9 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 	t.Logf("process start to authenticated control %s", time.Since(start))
 	must(os.Remove(ramdisk))
 	wantRunning := uint32(2)
+	if status != nil {
+		wantRunning = 1
+	}
 	for i := range 100 {
 		s, err := client.Status(ctx)
 		must(err)

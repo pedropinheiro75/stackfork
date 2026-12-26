@@ -1,4 +1,4 @@
-//go:build enginevm
+//go:build linux || enginevm
 
 package guest
 
@@ -21,7 +21,26 @@ const StatusPin = "sha256:e23ec8c8e18386daf07e93ab818134950c8473993d86ed5aefede5
 
 // VerifyStatusImage checks the status candidate without returning executable
 // content to the API launcher. Supply a private scratch parent outside blobs.
-func VerifyStatusImage(ctx context.Context, blobs fs.FS, parent string) (err error) {
+func VerifyStatusImage(ctx context.Context, blobs fs.FS, parent string) error {
+	_, err := LoadStatusImage(ctx, blobs, parent)
+	return err
+}
+
+// StatusImage holds only a verified status program. It cannot launch an API.
+type StatusImage struct {
+	program []byte
+}
+
+// LoadStatusImage checks both pins and discards the extraction directory.
+func LoadStatusImage(ctx context.Context, blobs fs.FS, parent string) (StatusImage, error) {
+	var result StatusImage
+	if err := result.load(ctx, blobs, parent); err != nil {
+		return StatusImage{}, err
+	}
+	return result, nil
+}
+
+func (s *StatusImage) load(ctx context.Context, blobs fs.FS, parent string) (err error) {
 	dir, err := os.MkdirTemp(parent, "status-")
 	if err != nil {
 		return err
@@ -54,6 +73,7 @@ func VerifyStatusImage(ctx context.Context, blobs fs.FS, parent string) (err err
 		if string(label) != "status" || fmt.Sprintf("%x", sha256.Sum256(program)) != StatusSHA256 {
 			return errors.New("unexpected status contents")
 		}
+		s.program = program
 		return nil
 	})
 }

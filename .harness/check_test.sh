@@ -76,7 +76,7 @@ case "$*" in
     [ "$GOOS/$GOARCH/$CGO_ENABLED" = linux/arm64/0 ] || exit 1
     [ "$CASE" != build-fail ] || exit 1 ;;
   'test -v -count=1 -race ./internal/engine/apple/testdata/status')
-    for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner; do
+    for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner TestRejectOwner/uid TestRejectOwner/gid TestSupervisorSession; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done
     case "$CASE" in
@@ -84,7 +84,7 @@ case "$*" in
       session-fail) exit 1 ;;
     esac ;;
   *' -tags enginevm '*)
-    for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api; do
+    for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done ;;
   *' -run '*)
@@ -115,8 +115,8 @@ for mode in build-fail session-skip session-fail; do
     exit 1
   fi
 done
-for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner \
-  TestGuestControl TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api; do
+for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner TestRejectOwner/uid TestRejectOwner/gid TestSupervisorSession \
+  TestGuestControl TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1
