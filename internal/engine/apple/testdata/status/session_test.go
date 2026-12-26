@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/buildstatus"
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
 const (
@@ -239,5 +241,54 @@ func TestRejectedCreate(t *testing.T) {
 	expect(t, c.read.input, "")
 	if files, err := os.ReadDir(s.Dir); err != nil || len(files) != 0 {
 		t.Fatal("malformed create touched the volume", err)
+	}
+}
+
+func TestSupervisorSession(t *testing.T) {
+	s := volume(t)
+	r, err := buildstatus.ParseRecord(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := func(pair exchange, op guest.StatusOperation) *guest.Probe {
+		t.Helper()
+		p, err := guest.NewStatusProbe(pair.output, pair.input, op, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	check := func(p *guest.Probe, token, want string) {
+		t.Helper()
+		got, err := p.Exchange(t.Context(), token)
+		if err != nil || string(got) != want {
+			t.Fatalf("expected %d bytes, got %d: %v", len(want), len(got), err)
+		}
+	}
+	for _, mode := range []string{"status:create", "status:resume", "status:restore"} {
+		c := launch(t, s, mode)
+		var b [1]byte
+		if _, err := io.ReadFull(c.ready, b[:]); err != nil || b[0] != 1 {
+			t.Fatal(mode, "missing readiness", err)
+		}
+		check(probe(c.probe, guest.StatusChallenge), nonce, "status:"+nonce)
+		if mode == "status:create" {
+			check(probe(c.write, guest.StatusCreate), record, answer(t, record))
+		} else {
+			expect(t, c.write.input, "")
+		}
+		op, count := guest.StatusRead, 1
+		if mode == "status:restore" {
+			op, count = guest.StatusSeries, buildstatus.SeriesLimit
+		}
+		p := probe(c.read, op)
+		for i := range count {
+			token := fmt.Sprintf("%032x", i+1)
+			check(p, token, answer(t, token))
+		}
+		if _, err := p.Exchange(t.Context(), nonce); err != os.ErrClosed {
+			t.Fatal(mode, "read beyond budget", err)
+		}
+		expect(t, c.ready, "")
 	}
 }
