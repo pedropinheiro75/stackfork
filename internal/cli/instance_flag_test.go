@@ -232,6 +232,17 @@ func TestDirectAppDockerError(t *testing.T) {
 }
 
 func TestOpenPendingPartial(t *testing.T) {
+	checkPendingOpen(t, "exited", "")
+}
+
+func TestOpenPendingRunning(t *testing.T) {
+	for _, target := range []string{"running", "exited", ""} {
+		t.Run("target="+target, func(t *testing.T) { checkPendingOpen(t, "running", target) })
+	}
+}
+
+func checkPendingOpen(t *testing.T, dbState, target string) {
+	t.Helper()
 	main, _, instance, flags, _ := worktreeFixture(t)
 	dir := filepath.Join(flags[1], instance)
 	manifest := filepath.Join(dir, "manifest.json")
@@ -243,14 +254,14 @@ func TestOpenPendingPartial(t *testing.T) {
 	if err := state.WritePrivate(manifest, m); err != nil {
 		t.Fatal(err)
 	}
-	p := state.Idle{Minutes: 1, Pending: true, Containers: []string{"web-id", "db-id"}}
+	p := state.Idle{Minutes: 1, Pending: true, PendingTarget: target, Containers: []string{"web-id", "db-id"}}
 	if err := p.Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	// Even a live web port bypasses recovery of the missing dependency.
+	// A running web container can still be waiting for a dependency or its own port.
 	labels := "io.stackfork.root=/whatever,com.docker.compose.project=" + instance + ",com.docker.compose.service="
 	t.Setenv("DOCKER_FAKE_PS", `{"Labels":"`+labels+`web","State":"running","Ports":"127.0.0.1:54321->8080/tcp"}`+"\n"+
-		`{"Labels":"`+labels+`db","State":"exited"}`+"\n")
+		`{"Labels":"`+labels+`db","State":"`+dbState+`"}`+"\n")
 	base := append(append([]string{}, flags...), "--root", main, "--instance", instance, "open")
 	if out, stderr, code := runCLI(t, append(base, "--print")...); code == 0 || out != "" || !strings.Contains(stderr, "wake URL") || !strings.Contains(stderr, "stackfork up") {
 		t.Fatalf("open without a gateway: code=%d stdout=%q stderr=%q", code, out, stderr)
@@ -263,6 +274,6 @@ func TestOpenPendingPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out, stderr, code := runCLI(t, append(base, "--print")...); code != 0 || out != named {
-		t.Fatalf("ordinary partial branch: %d %q %s", code, out, stderr)
+		t.Fatalf("after recovery: %d %q %s", code, out, stderr)
 	}
 }

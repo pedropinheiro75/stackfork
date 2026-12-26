@@ -966,13 +966,17 @@ fi
 			{"whole stop", awake, asleep, up, down, StateStopped, true, true, 1},
 			{"missing acknowledgement", stopping, asleep, up, down, StateStopped, true, false, 1},
 			{"wake completed", waking, awake, down, up, StateRunning, false, false, 2},
+			{"running during wake", waking, waking, up, down, StateRunning, false, true, 1},
+			{"running during stop", stopping, stopping, up, down, StateRunning, false, true, 1},
+			{"missing acknowledgement during wake", waking, waking, up, down, StateRunning, false, false, 1},
 			{"unchanged pending", waking, waking, down, up, StateStopped, false, true, 1},
 			{"unchanged awake", awake, awake, up, down, StateRunning, false, false, 1},
 			{"unknown peer", stopping, asleep, up, up, StateRunning, false, false, 2},
-			{"second change", waking, awake, down, up, StateRunning, false, false, 2},
+			// A new stop begins during the retry. The gateway still owns recovery.
+			{"second change", waking, awake, down, up, StateRunning, false, true, 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				if tc.name == "missing acknowledgement" {
+				if strings.HasPrefix(tc.name, "missing acknowledgement") {
 					check(t, os.Remove(ackPath))
 					defer func() { check(t, state.WritePrivate(ackPath, "first")) }()
 				}
