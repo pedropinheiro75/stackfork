@@ -38,11 +38,13 @@ func TestIdleRecovery(t *testing.T) {
 	t.Setenv("DOCKER_CONTEXT", "")
 	testsupport.FakeExe(t, filepath.Join(bin, "docker"), `#!/bin/sh
 case "$*" in
+  "ps --all "*) echo "$*" >> "$EVENTS"; printf '%s\n' "$PROJECT_IDS"; test "$RESULT" != lookup-error ;;
   ps*) exit 0 ;;
   inspect*) printf 'no|0|false\nno|0|false\n' ;;
   *" stop "*) echo stop >> "$EVENTS"; test "$RESULT" = success ;;
   *" start "*) echo start >> "$EVENTS"; test "$RESULT" != reject ;;
-  *" ps "*) if [ -f "$EVENTS" ]; then printf '%s\n' "$AFTER"; else printf '%s\n' "$BEFORE"; fi ;;
+  *" ps "*) if [ -f "$EVENTS" ]; then printf '%s\n' "$AFTER"; else printf '%s\n' "$BEFORE"; fi
+            test "$RESULT" != compose-error ;;
   *) exit 2 ;;
 esac
 `)
@@ -128,28 +130,52 @@ esac
 		})
 	}
 	t.Run("changed before wake", func(t *testing.T) {
-		events := filepath.Join(t.TempDir(), "events")
-		t.Setenv("EVENTS", events)
-		if err := reserved.Save(dir); err != nil {
-			t.Fatal(err)
-		}
-		record := filepath.Join(dir, "idle.json")
-		before, err := os.ReadFile(record)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, rows := range []string{strings.Split(down, "\n")[1], strings.Replace(down, `"b"`, `"c"`, 1), ""} {
-			t.Setenv("BEFORE", rows)
-			err := lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, past)
-			if err == nil || (err == lifecycle.ErrIdleChanged) != (rows != "") {
-				t.Errorf("unexpected wake result for %q: %v", rows, err)
-			}
-			if _, err := os.Stat(events); !os.IsNotExist(err) {
-				t.Fatal("attempted a Compose command")
-			}
-			if after, err := os.ReadFile(record); err != nil || string(before) != string(after) {
-				t.Fatal("changed reservation", err)
-			}
+		lookup := "ps --all --filter label=com.docker.compose.project=" + project + " --quiet"
+		for _, tc := range []struct {
+			name                      string
+			start                     state.Idle
+			rows, ids, result, events string
+			manual                    bool
+		}{
+			{"missing service", reserved, strings.Split(down, "\n")[1], "", "", "", true},
+			{"replacement", reserved, strings.Replace(down, `"b"`, `"c"`, 1), "", "", "", true},
+			{"empty lines", reserved, "", "", "", lookup, true},
+			{"empty array", reserved, "[]", "", "", lookup, true},
+			{"exited container", reserved, "", "a", "", lookup, false},
+			{"different container", reserved, "[]", "other", "", lookup, false},
+			{"lookup failed", reserved, "", "", "lookup-error", lookup, false},
+			{"compose failed", reserved, "", "", "compose-error", "", false},
+			{"invalid JSON", reserved, "{", "", "", "", false},
+			{"skipped row", reserved, "[null]", "", "", "", false},
+			{"pending stop", stopping, "", "", "", "", false},
+			{"unconfirmed", pending, "[]", "", "", "", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				events := filepath.Join(t.TempDir(), "events")
+				t.Setenv("EVENTS", events)
+				t.Setenv("BEFORE", tc.rows)
+				t.Setenv("PROJECT_IDS", tc.ids)
+				t.Setenv("RESULT", tc.result)
+				if err := tc.start.Save(dir); err != nil {
+					t.Fatal(err)
+				}
+				record := filepath.Join(dir, "idle.json")
+				before, err := os.ReadFile(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = lifecycle.IdleTransition(t.Context(), dir, lifecycle.IdleWake, past)
+				if err == nil || (err == lifecycle.ErrIdleChanged) != tc.manual {
+					t.Errorf("unexpected wake result: %v", err)
+				}
+				log, err := os.ReadFile(events)
+				if err != nil && !os.IsNotExist(err) || strings.TrimSpace(string(log)) != tc.events {
+					t.Errorf("unexpected commands %q: %v", log, err)
+				}
+				if after, err := os.ReadFile(record); err != nil || string(before) != string(after) {
+					t.Fatal("changed reservation", err)
+				}
+			})
 		}
 	})
 	t.Run("failed stop settles", func(t *testing.T) {
