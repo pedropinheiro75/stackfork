@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/branch.css">
 <link rel="stylesheet" href="/static/processes.css">
-<link rel="stylesheet" href="/static/project.css">
+<link rel="stylesheet" href="/static/repository.css">
 <link rel="stylesheet" href="/static/project-workflow.css">
 <link rel="stylesheet" href="/static/project-resources.css">
 <meta name="stackfork-token" content="{{.Token}}">
@@ -183,8 +183,15 @@
   </table>
 </main>
 
-<main id="view-project" class="view" hidden>
-  <div id="project-body"></div>
+<main id="view-project" class="view view-wide" hidden>
+  <div id="rp-head"></div>
+  <div id="rp-notices" class="rp-notices"></div>
+  <div id="rp-tab-branches"><div id="rp-branches"></div></div>
+  <div id="rp-tab-startup" hidden><div id="rp-steps"><div class="rp-bar"><div id="rp-how" class="rp-how"></div><div id="rp-last" class="rp-last" role="status"></div><p class="rp-legend" aria-hidden="true"><span>{{icon "stack"}}stackfork</span><span>{{icon "box"}}Docker</span><span>{{icon "laptop"}}this machine</span></p></div><div id="rp-startup"></div></div></div>
+  <div id="rp-tab-resources" hidden><div id="rp-resources"></div></div>
+  <div id="rp-tab-configuration" hidden><div id="rp-config"></div></div>
+  <p id="rp-wait" class="none" role="status" hidden></p>
+  <div id="rp-gone" class="empty" hidden><h1 id="rp-gone-title" tabindex="-1"></h1><p id="rp-gone-text"></p><p><a class="btn" href="#repos">Show Repositories</a></p></div>
 </main>
 
 <main id="view-settings" class="view" hidden>
@@ -261,7 +268,7 @@
 <script src="/static/processes.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>
-<script src="/static/project.js"></script>
+<script src="/static/repository.js"></script>
 <script src="/static/logs.js"></script>
 <script src="/static/variables.js"></script>
 <script src="/static/branch.js"></script>

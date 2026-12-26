@@ -323,6 +323,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeActionResult(w, http.StatusOK, actionResponse{OK: true, Message: "trusted on this machine"})
 		return
 	}
+	defer s.acted()
 	out, err := s.execPlan(ctx, plan.Name, plan.Args)
 	if err == nil && plan.Down != "" {
 		var more string

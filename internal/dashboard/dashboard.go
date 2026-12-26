@@ -30,7 +30,7 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/repository.html.tmpl
 var indexTemplateSrc embed.FS
 
 // indexFuncs are the view helpers that the page needs beyond plain fields.
@@ -40,6 +40,7 @@ var indexFuncs = template.FuncMap{
 	"viewChip":        viewChip,
 	"serviceChip":     serviceChip,
 	"plural":          plural,
+	"lines":           func(l []string) string { return strings.Join(l, "\n") }, // a break in the source of a page is dropped
 	"runnable":        runnable,
 	"warningCommands": warningCommands,
 	"domID":           domID,
@@ -55,6 +56,14 @@ var indexFuncs = template.FuncMap{
 	"stamp":           stamp,
 	"withCode":        withCode,
 	"prompt":          repos.Prompt,
+	"tilde":           tildePath,
+	"ago":             ago,
+	"shq":             shq,
+	"entryCommand":    entryCommand,
+	"worktreeAt":      repos.WorktreeDir,
+	"relPath":         relPath,
+	"liveSwitch":      liveSwitch,
+	"rowIn":           rowIn,
 }
 
 var indexTemplate = parseIndexTemplate()
@@ -64,7 +73,7 @@ var indexTemplate = parseIndexTemplate()
 // and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
 	t := template.New("dashboard").Funcs(indexFuncs)
-	for _, name := range []string{"index", "icons", "environments", "branch", "ask", "processes", "start"} {
+	for _, name := range []string{"index", "icons", "environments", "branch", "ask", "processes", "start", "repository"} {
 		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
 		if err != nil {
 			panic(err)
@@ -205,6 +214,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /fragments/environment", s.handleBranchFragment)
 	mux.HandleFunc("GET /fragments/ask", s.handleAsk)
 	mux.HandleFunc("GET /fragments/start", s.handleStart)
+	mux.HandleFunc("GET /fragments/repository", s.handleRepository)
 	mux.HandleFunc("GET /fragments/repos", s.handleReposFragment)
 	mux.HandleFunc("GET /fragments/settings", s.handleSettingsFragment)
 	mux.HandleFunc("POST /api/config", s.handleConfig)

@@ -4,12 +4,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/config"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/repos"
-	"github.com/pedropinheiro75/stackfork/internal/runs"
 )
 
 func TestTailLinesCapsLinesAndBytes(t *testing.T) {
@@ -31,93 +31,43 @@ func TestTailLinesCapsLinesAndBytes(t *testing.T) {
 	}
 }
 
-func TestProjectPartialOpen(t *testing.T) {
-	s := resourcesServer(t)
-	repo := s.repos.res.Repos[0]
-	repo.Path = t.TempDir()
-	repo.Worktrees[0].Path = repo.Path
-	repo.Worktrees[1].Path = t.TempDir()
-	const wake = "http://branch.localhost"
-	const direct = "http://127.0.0.1:21001"
-	for _, tc := range []struct {
-		pending bool
-		url     string
-		want    string
-		view    string
+// The entry of the drawing opens what Open App opens. With services missing only the gateway
+// can bring them back, and a branch that sleeps has nothing to open.
+func TestOpenURL(t *testing.T) {
+	const wake, direct = "http://branch.localhost", "http://127.0.0.1:21001"
+	for name, c := range map[string]struct {
+		in   inventory.Instance
+		want string
 	}{
-		{true, "", "", "unconfirmed"},
-		{true, wake, wake, "unconfirmed"},
-		{false, "", direct, "partial"},
+		"nobody confirmed it":         {partialApp(true, ""), ""},
+		"nobody did, and it wakes":    {partialApp(true, wake), wake},
+		"partial":                     {partialApp(false, ""), direct},
+		"it sleeps":                   {inventory.Instance{State: inventory.StateStopped, Sleeping: true, WakeURL: wake}, ""},
+		"it never had an environment": {inventory.Instance{State: inventory.StateStopped}, ""},
 	} {
-		main := partialApp(tc.pending, tc.url)
-		main.Project = "sf-a"
-		peer := partialApp(false, "")
-		peer.Project, peer.State = "sf-b", "running"
-		peer.Apps[0].URL = "http://peer.localhost"
-		s.cache.last.Instances[0], s.cache.last.Instances[1] = main, peer
-		p := s.projectFor(repo, &config.Config{}, "")
-		if p.Checkouts[0].State != "partial" || p.Checkouts[0].View.State != tc.view || p.Checkouts[0].OpenURL != tc.want || p.Entry.URL != tc.want || p.Checkouts[1].OpenURL != peer.Apps[0].URL {
-			t.Errorf("pending %t wake %q: main %q entry %q peer %q", tc.pending, tc.url, p.Checkouts[0].OpenURL, p.Entry.URL, p.Checkouts[1].OpenURL)
+		if got := openURL(decided(c.in).View); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
 	}
 }
 
-// The page's state keeps its words. The richer one is in the view.
-func TestProjectStateKeepsItsWords(t *testing.T) {
-	s := resourcesServer(t)
-	defer s.Close()
-	repo := s.repos.res.Repos[0]
-	for _, tc := range []struct {
-		mutate      func(*inventory.Instance)
-		state, view string
-	}{
-		{func(i *inventory.Instance) { i.State = inventory.StateRunning }, "running", "running"},
-		{func(i *inventory.Instance) { i.State, i.Sleeping = inventory.StateStopped, true }, "stopped", "sleeping"},
-		{func(i *inventory.Instance) { i.State = inventory.StateUnknown; i.Root = "/r/acme" }, "stopped", "unknown"},
-		{func(i *inventory.Instance) { i.State = inventory.StateMissingBranch }, "stopped", "missing-branch"},
-	} {
-		in := inventory.Instance{Project: "sf-a", Branch: "main"}
-		tc.mutate(&in)
-		s.cache.last.Instances[0] = in
-		c := s.projectFor(repo, &config.Config{}, "").Checkouts[0]
-		if c.State != tc.state || c.View.State != tc.view {
-			t.Errorf("state %q view %q, want %q and %q", c.State, c.View.State, tc.state, tc.view)
-		}
-	}
-	repo.Worktrees = []repos.Worktree{{Path: "/r/acme", Branch: "main", Main: true}}
-	if c := s.projectFor(repo, &config.Config{}, "").Checkouts[0]; c.State != "no-stack" || c.View != nil {
-		t.Errorf("no instance: %+v", c)
-	}
-}
-
-// A run that began after the inventory was read already decides the page: it
-// offers the run, not a second start.
-func TestProjectSeesARunThatBeganAfterTheInventory(t *testing.T) {
-	s := silentDockerServer(t) // Docker answers here
-	defer s.Close()
-	repo := repos.Repo{Name: "down", Path: t.TempDir(), Worktrees: []repos.Worktree{{Path: "/w", Branch: "main", Main: true, Instance: &inventory.InstanceRef{Project: "sf-down"}}}}
-	page := func() projectCheckout {
-		t.Helper()
-		return s.projectFor(repo, &config.Config{}, "").Checkouts[0]
-	}
-	if c := page(); c.State != "stopped" || c.View.Action(inventory.ActUp) == nil {
-		t.Fatalf("before: %s %+v", c.State, c.View)
-	}
-	s.cache.mu.Lock()
-	s.cache.lastAt = time.Now().Add(time.Hour) // the inventory stays as it is
-	s.cache.mu.Unlock()
-	run, err := runs.Begin(filepath.Join(s.NewStateBase, "sf-down"), runs.Meta{Command: "up", Trigger: "cli", Project: "sf-down", Branch: "main"})
-	if err != nil {
+// The drawing ends at the entry, with the address that the main checkout has now.
+func TestProjectEndsAtTheEntry(t *testing.T) {
+	dir := t.TempDir()
+	k := &knowledge.Knowledge{Schema: knowledge.CurrentSchema, Status: knowledge.StatusDraft, Entry: &knowledge.Entry{Service: "app", Port: 3000},
+		Plan: knowledge.Plan{Status: knowledge.PlanRecorded, Steps: []knowledge.Step{{ID: "up", Kind: knowledge.KindComposeUp}}}}
+	if err := k.Save(filepath.Join(dir, ".stackfork", "knowledge.json")); err != nil {
 		t.Fatal(err)
 	}
-	if c := page(); c.State != "starting" || c.View.State != "starting" || c.View.Action(inventory.ActUp) != nil || c.View.Actions[0].Run != run.ID {
-		t.Errorf("during: %s %+v", c.State, c.View)
+	at := func(url string) *inventory.InstanceRef {
+		return &inventory.InstanceRef{Project: "p", View: inventory.View{Actions: []inventory.Action{{ID: inventory.ActOpen, URL: url}}}}
 	}
-	if s.cache.last.Instances[0].LastRun != nil && s.cache.last.Instances[0].LastRun.Outcome == runs.Running {
-		t.Error("the page changed the shared inventory")
+	repo := repos.Repo{Path: dir, Worktrees: []repos.Worktree{{Path: dir, Branch: "main", Main: true, Instance: at("http://main")}, {Path: dir + "/x", Branch: "x", Instance: at("http://x")}}}
+	g := emptyServer(t).projectFor(repo, &config.Config{}, "", false).Workflow[knowledge.ModeContainer].(lifecycle.Graph)
+	if end := g.Nodes[len(g.Nodes)-1]; end.Kind != "terminal" || end.Label != "app:3000" || end.EntryURL != "http://main" {
+		t.Errorf("%+v", end)
 	}
-	run.Finish(nil)
-	if c := page(); c.State != "stopped" || c.View.State != "stopped" {
-		t.Errorf("after: %s %+v", c.State, c.View)
+	if g := emptyServer(t).projectFor(repos.Repo{Path: t.TempDir()}, &config.Config{}, "", false).Workflow[knowledge.ModeContainer].(lifecycle.Graph); len(g.Nodes) > 0 && g.Nodes[len(g.Nodes)-1].EntryURL != "" {
+		t.Errorf("nobody knows how it starts: %+v", g.Nodes)
 	}
 }

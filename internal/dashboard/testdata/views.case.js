@@ -11,7 +11,7 @@ module.exports = function (ex, t) {
   ctx.history = { pushState: (_s, _t, url) => made.push("push " + url), replaceState: (_s, _t, url) => made.push("replace " + url) };
   ctx.fetch = () => new Promise(() => {});
   const mine = (name) => ({ enter: () => calls.push("enter " + name), leave: () => calls.push("leave " + name) });
-  ctx.window.sfProject = mine("project");
+  ctx.window.sfRepository = mine("project");
   ctx.window.sfBranch = mine("environment");
   ctx.window.sfStart = { open: () => calls.push("which branch, over " + (el("view-environments").hidden ? "?" : "environments")) };
   // go follows an address and says what shows, what is marked and who was told
@@ -27,7 +27,7 @@ module.exports = function (ex, t) {
   assert.equal(go("#environment/sf-a/runs/4"), "environment | environments | leave project, enter environment | ", "a page keeps its address");
   assert.equal(el("page-head").hidden, true, "it has a head of its own");
   assert.equal(go("#project/acme-web?mode=hybrid"), "project | repos | leave environment, enter project | ", "who leaves goes first: both write the title");
-  assert.equal(el("page-head").hidden, false);
+  assert.equal(el("page-head").hidden, true, "so does this one");
   assert.equal(go("#instances"), "environments | environments | leave project, leave environment | ", "a link from before the views had these names");
   assert.equal(go("#nothing-like-it"), "environments | environments | leave project, leave environment | ");
   assert.equal(go("#start-a-branch"), "environments | environments | leave project, leave environment, which branch, over environments | replace #environments", "Back does not ask again");
@@ -48,7 +48,7 @@ module.exports = function (ex, t) {
   // menu gives it to the button of the menu.
   const views = {}, was = doc.querySelectorAll;
   doc.querySelectorAll = (sel) => Object.keys(views).filter((v) => sel.includes(v) && sel.endsWith(" [data-key]")).flatMap((v) => views[v]);
-  const control = (key, more) => Object.assign({ dataset: { key }, isConnected: true, offsetParent: {}, focus() { doc.activeElement = this; } }, more);
+  const control = (key, more) => Object.assign({ dataset: { key }, isConnected: true, offsetParent: {}, getClientRects: () => [1], focus() { doc.activeElement = this; } }, more);
   const back = (view, key, now) => {
     const opener = ex.openerOf(control(key));
     opener.node.isConnected = false;
@@ -61,10 +61,16 @@ module.exports = function (ex, t) {
   assert.deepEqual([
     back("#view-environments", "sf-a/service/db/stop", [control("sf-a/service/db/stop")]),
     back("#engine-pop", "engine/proxy", [control("engine/proxy")]),
-    back("#view-project", "/r/co/x/menu/reset", [control("/r/co/x/menu"), control("/r/co/x/menu/reset", { offsetParent: null })]),
     back("#view-repos", "/r/wt/x/menu/reset", [control("/r/wt/x/menu")]),
     back("#view-repos", "/r/wt/x/menu/reset", [control("/r/wt/y/menu")]),
-  ], ["sf-a/service/db/stop", "engine/proxy", "/r/co/x/menu", "/r/wt/x/menu", "lost"]);
+  ], ["sf-a/service/db/stop", "engine/proxy", "/r/wt/x/menu", "lost"]);
+  go("#project/acme-web");
+  assert.equal(back("#view-project", "rp//r/x/menu/reset", [control("rp//r/x/menu"), control("rp//r/x/menu/reset", { offsetParent: null })]), "rp//r/x/menu");
+  assert.equal(back("#view-environments", "sf-a/menu/reset", [control("sf-a/menu")]), "lost", "the list has the same menu, and nobody sees it");
+  go("#environment/sf-a");
+  assert.equal(back("#view-environment", "sf-a/menu/reset", [control("sf-a/menu")]), "sf-a/menu");
+  go("#disk");
+  assert.equal(back("#view-environments", "sf-a/menu", [control("sf-a/menu")]), "sf-a/menu", "a view without branches looks in the list");
   go("#processes");
   assert.equal(back("#view-processes", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "sf-a/service/host:web/stop");
   assert.equal(back("#view-environments", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "lost", "the list has the same button, and nobody sees it");
@@ -72,11 +78,20 @@ module.exports = function (ex, t) {
 
   // the menu of a repository leads to its row in Repositories
   const row = control("/r", { scrollIntoView() {}, querySelector: (sel) => (sel === ".repo-toggle" ? control("its button") : null) }), clicks = {};
-  ["view-environments", "view-environment", "view-processes"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
+  ["view-environments", "view-environment", "view-processes", "view-project"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
   doc.querySelectorAll = (sel) => (sel === "#repos-list [data-key]" ? [control("/r2"), row] : []);
   ex.wireActions();
   clicks["view-environments"]({ target: { closest: (sel) => (sel === "[data-show-repo]" ? { dataset: { showRepo: "/r" } } : null) } });
   assert.deepEqual([el("view-repos").hidden, doc.activeElement.dataset.key], [false, "its button"]);
+  // a button that works takes no second click
+  const posts = [], start = (busy) => ({ dataset: { repoAction: "start", repo: "/r", key: "k" }, textContent: "Start", classList: { contains: () => false }, getAttribute: (k) => (k === "aria-busy" ? busy : null), setAttribute() {}, removeAttribute() {}, insertAdjacentElement() {} });
+  const wasMade = doc.createElement;
+  Object.assign(el("activity-log"), { insertBefore() {}, children: [] });
+  doc.createElement = () => ({ setAttribute() {}, querySelector: () => ({}), appendChild() {}, classList: { contains: () => false } });
+  ctx.fetch = (url) => { posts.push(url); return new Promise(() => {}); };
+  const after = (busy) => { const b = start(busy); clicks["view-environments"]({ target: { closest: (sel) => (sel === "button[data-repo-action]" ? b : null) } }); return posts.length; };
+  assert.deepEqual([after("true"), after(null)], [0, 1]);
+  doc.createElement = wasMade;
   doc.querySelectorAll = was;
 
   // the popover of the engine closes with a click elsewhere, and a question about the proxy is not elsewhere

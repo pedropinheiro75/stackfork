@@ -22,6 +22,17 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
 
+// emptyServer knows no environment and no repository.
+func emptyServer(t *testing.T) *Server {
+	t.Helper()
+	s, err := New(t.TempDir(), t.TempDir(), "test", 55513)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
 // silentDockerServer has a branch that runs and one that does not. FAKE_PS is
 // what Docker answers, and FAKE_PS_EXIT=1 makes it silent.
 func silentDockerServer(t *testing.T) *Server {

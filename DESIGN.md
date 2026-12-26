@@ -285,7 +285,7 @@ Numbers are tabular. Text is never below 11 px, and a sentence never below 12 px
 - **Notices of the page**: the dashboard does not answer (the page then fades its last state), Docker does not answer (red, no dismiss), the proxy is stopped, the Docker disk is from 85 % full (red from 95 %).
 - **Status bar**: the last thing that happened, how Docker and the proxy are, the version. A click on the left side opens **Activity**.
 - **Activity**: a panel over the lower part of the content with the results since the page opened, the last 500 at most. A command that prints more than a line opens it, with the output under the result. It lives in the page. The dashboard keeps no record of it.
-- **Back and forward** walk through the views. Each view has a hash (`#environments`, `#environment/PROJECT`, `#processes`, `#repos`, `#disk`, `#settings`, `#project/NAME`). `#instances` and `#cleanup` still work. When the focus was in the view that goes away, the name of the next one takes it.
+- **Back and forward** walk through the views. Each view has a hash (`#environments`, `#environment/PROJECT`, `#processes`, `#repos`, `#disk`, `#settings`, `#project/NAME` with its tabs). `#instances` and `#cleanup` still work. When the focus was in the view that goes away, the name of the next one takes it.
 
 | Width | What changes |
 |---|---|
@@ -495,6 +495,33 @@ v Problems 1   Servers that ended by themselves or do not answer.
 - **Nothing yet.** Without a local app the page shows what container mode and hybrid mode put where, with the way to Repositories and the command.
 - Up to 1400 px the PID goes away. Up to 940 px the branch has a line of its own under the name, and the CPU goes away. Below 720 px a row has three lines and the menu. With names in the sidebar the last two come earlier, at 1108 and 915 px.
 - **Remembered in the browser:** the groups (`stackfork:procs:GROUP`) and the order (`stackfork:procs-sort`).
+
+### The page of a repository
+
+```
+Repositories > acme-web
+[=] acme-web   o 3 of 4 running   ~/code/acme-web            Live [switch] [...] [+ Start a branch]
+Branches 6   Startup   Resources   Configuration
+( All 6 )( With a worktree 4 )( Other branches 2 )                       Fetched 2 h ago  [Fetch]
+     BRANCH                  STATE              LAST RUN           SYNC          LAST COMMIT
+|  o main                    o Running          o Succeeded        up to date    2 d ago    [Show][...]
+|    main checkout                                run 44, 2 h ago
+\--o fix/login               o Running          / Failed at seed   2 ahead       1 h ago    [Show][...]
+|    .worktrees/fix-login    / Seed failed        run 12, 4 min ago
+:..o chore/deps              o No environment   No run yet         no upstream   3 d ago    [Start][...]
+     no worktree
+```
+
+`#project/NAME` opens from the name of a repository. `/startup`, `/resources` and `/configuration` are its other tabs. It has a head of its own, and Repositories stays marked in the sidebar.
+
+- **Head**: the way back, the stack, the name, what its environments do together, the path, the switch of live mode, the menu and `Start a branch`.
+- **What waits for a person** is under the tabs, the same on each of them, one notice for each thing: nobody set it up, a plan that cannot be read, a start that would be refused, host steps that nobody trusts here, live mode that paused.
+- **Branches** has every branch, drawn as in Environments: the main checkout, the worktrees, and on a dotted line the ones without an environment. The button starts or wakes a branch where nothing runs, follows a run, or shows the page of the branch. A branch without an environment opens `Start a branch` with that one chosen. What live mode or a cleanup says of a worktree is under its row.
+- **Startup** draws a start from its first step to the address of the app. `Container | Hybrid` chooses the mode, and `Last run of` the branch whose last run is on the drawing. What that run took is a solid line in the colour of the branch. The rest is dotted: the other answer to a question, and everything after the step that failed. A card has the place of its step, its command and one state. A click opens its panel: where and when it runs, how long it took, who trusts it, the log when it failed, its last three runs, and the way to the page of the run. The other mode is dimmed beside it, and a click goes there.
+- **Resources** starts with one sentence. Memory is stacked by branch, and CPU has a line for each, over 15 minutes, one hour or six. A mark says when a branch started, stopped or fell asleep. Then come the disk of each branch and the five heaviest services. The trunk and four branches have a colour of their own here. More than that is one grey group.
+- **Configuration** has a row for each thing: what it is, what it is now, and how to change it. They are the entry, the default mode with the trust, how an edit reaches each app, live mode with its cleanup, the secrets and the startup steps.
+
+**Up to 940 px** the panel of a step comes from the foot of the window. **Up to 720 px** a row has its state and its last run under the name, and the drawing of Startup is one column.
 
 ### Repositories
 

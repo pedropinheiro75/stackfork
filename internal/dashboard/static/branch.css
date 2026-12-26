@@ -35,12 +35,10 @@
 .tabs a[aria-current] { border-bottom-color: var(--accent-text); color: var(--fg); }
 .tab-n { color: var(--fg-subtle); font-size: 12px; font-weight: 400; }
 
-/* the measures: the same charts as on the page of a project, in the colour of the branch */
-.bp-charts .rs-s1 { --key: var(--fork); }
+/* the measures: the charts of project-resources.css, in the colour of the branch */
 .rs-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); }
-.rs-three .rs-one { gap: 6px; padding: 14px var(--space-4) var(--space-3); background: var(--raised); }
-.rs-one .rs-card-head { flex-wrap: nowrap; }
-.view .rs-one .rs-title { margin: 0; font-size: 13px; line-height: 18px; font-weight: 500; }
+.rs-one { gap: 6px; }
+.rs-one .rs-card-head { flex-wrap: nowrap; justify-content: space-between; }
 .rs-one .rs-sub { color: var(--fg-subtle); text-align: right; }
 .rs-one .rs-area { fill-opacity: 0.12; }
 .rs-now { margin: 0; font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -0.012em; }
@@ -48,7 +46,6 @@
 .rs-split-vol, .rs-split-img { border-radius: var(--radius-xs); }
 .rs-split-vol { flex: none; min-width: 4px; background: var(--fork); }
 .rs-split-img { flex: 1 1 0; background: var(--line-strong); }
-.rs-key-share { --key: var(--line-strong); width: 10px; height: 10px; border-radius: 2px; }
 
 .view .bp-h { display: flex; align-items: baseline; gap: var(--space-2); margin: var(--space-5) 0 var(--space-2); }
 .bp-h .bp-note { font-weight: 400; }

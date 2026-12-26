@@ -169,7 +169,7 @@ stackfork learn record link --remove Email
 
 ## How code changes reach the app
 
-Each app (a Compose service or a host app) has one `reload` mode. The dashboard shows it as a small chip on the service row and on the Project page.
+Each app (a Compose service or a host app) has one `reload` mode. The dashboard shows it as a small tag on the service row, and in Configuration on the page of the repository.
 
 - `hot`: edits are picked up live (a dev server or watcher on the host, or in a container with the source bind-mounted: vite, next dev, nodemon, tsx watch, uvicorn --reload, air ...).
 - `restart`: the code is mounted or on the host, but the process must restart after an edit.

@@ -1,5 +1,9 @@
 {
  "range": "15m",
+ "branches": [
+  {"project": "sf-invoices", "branch": "feature/invoices", "lane": 2, "state": "running", "tiles": {"app": "node", "db": "postgres"}},
+  {"project": "sf-main", "branch": "main", "lane": 0, "state": "running", "tiles": {"app": "node", "db": "postgres"}}
+ ],
  "since": "2023-11-14T21:53:30.000Z",
  "interval_s": 10,
  "short_history": false,

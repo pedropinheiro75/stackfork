@@ -104,17 +104,39 @@ func (s *Server) handleProjectResources(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	var targets []metrics.Target
+	branches := []resourceBranch{}
 	for _, in := range inv.Instances {
-		if mine[in.Project] {
-			targets = append(targets, resourceTargets(in)...)
+		if !mine[in.Project] {
+			continue
 		}
+		targets = append(targets, resourceTargets(in)...)
+		b := resourceBranch{Project: in.Project, Branch: branchLabel(in.Branch), Lane: in.Lane, State: string(in.View.State), Tiles: map[string]string{}}
+		for _, sv := range in.Services {
+			if sv.Host == nil {
+				b.Tiles[sv.Name] = sv.Kind
+			}
+		}
+		branches = append(branches, b)
 	}
 	sm := s.sampler()
 	sm.Touch(!inv.Docker.Deferred)
 	res := sm.Snapshot(targets, rng)
 	res.DiskDeferred = inv.Docker.Deferred
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(res) //nolint:errcheck // client gone
+	json.NewEncoder(w).Encode(struct {
+		metrics.Resources
+		Branches []resourceBranch `json:"branches"`
+	}{res, branches}) //nolint:errcheck // client gone
+}
+
+// resourceBranch is what the charts know of a branch besides its measures: its colour, the
+// state that it has everywhere, and the tile of each of its containers.
+type resourceBranch struct {
+	Project string            `json:"project"`
+	Branch  string            `json:"branch"`
+	Lane    int               `json:"lane"`
+	State   string            `json:"state"`
+	Tiles   map[string]string `json:"tiles"`
 }
 
 func resourcesError(w http.ResponseWriter, code int, msg string) {

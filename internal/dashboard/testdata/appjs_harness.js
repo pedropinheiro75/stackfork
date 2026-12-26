@@ -1,4 +1,4 @@
-// Loads a script of static/ (app.js, ask.js, branch.js, logs.js, processes.js, start.js, variables.js) in a Node vm with a stub document,
+// Loads a script of static/ (app.js, ask.js, branch.js, logs.js, processes.js, repository.js, start.js, variables.js) in a Node vm with a stub document,
 // then runs a case file with the functions that the script exports.
 const fs = require("fs"), vm = require("vm"), assert = require("assert");
 
@@ -24,7 +24,7 @@ const doc = {
   readyState: "loading", addEventListener() {}, activeElement: null,
 };
 const ctx = {
-  window: { __sfExport: (e) => { ex = e; }, __sfBranchExport: (e) => { ex = e; }, __sfLogsExport: (e) => { ex = e; }, __sfVarsExport: (e) => { ex = e; }, __sfAskExport: (e) => { ex = e; }, __sfProcsExport: (e) => { ex = e; }, __sfStartExport: (e) => { ex = e; }, addEventListener() {} }, document: doc, console,
+  window: { __sfExport: (e) => { ex = e; }, __sfBranchExport: (e) => { ex = e; }, __sfLogsExport: (e) => { ex = e; }, __sfVarsExport: (e) => { ex = e; }, __sfAskExport: (e) => { ex = e; }, __sfProcsExport: (e) => { ex = e; }, __sfStartExport: (e) => { ex = e; }, __sfRepositoryExport: (e) => { ex = e; }, addEventListener() {} }, document: doc, console,
   setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {}, fetch() { return Promise.reject(new Error("no network")); },
   TextEncoder, location: { hash: "" }, navigator: {},
 };
@@ -37,6 +37,7 @@ function el(props, q) {
   const e = Object.assign({
     dataset: {}, className: "", title: "", hidden: false, textContent: "", attrs: {}, q: q || {},
     setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     removeAttribute(k) { delete this.attrs[k]; if (k === "title") this.title = ""; },
     querySelector(sel) { return (this.q[sel] || [])[0] || null; },
     querySelectorAll(sel) { return this.q[sel] || []; },

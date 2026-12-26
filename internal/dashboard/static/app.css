@@ -14,9 +14,9 @@ body {
 /* --- Base: utilities, focus, controls --- */
 .mono { font-family: var(--font-mono); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .micro { font-size: 11px; line-height: 14px; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600; }
-/* The text of a run that begins is for a screen reader in the row of a branch and on its
-   page: the state next to it says the rest. */
-.sr-only, :is(.twig-actions, .bp-actions) .row-progress {
+/* The text of a run that begins is for a screen reader in the row of a branch, on its page
+   and beside Fetch: the state or the button says the rest. */
+.sr-only, :is(.twig-actions, .bp-actions, .rp-bar) .row-progress {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
@@ -670,7 +670,8 @@ code.setting-value { display: inline-block; }
 /* Secrets table (Repos panel): names, references and status chips, never values. */
 .secrets { display: flex; flex-direction: column; gap: var(--space-2); }
 .secrets-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
-.secrets .btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+/* it waits for an answer, and keeps the focus */
+:is(.btn, .switch)[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
 .secrets-bar h3 { margin: 0; color: var(--fg-muted); }
 .secrets-bar .secrets-actions { margin-left: auto; display: flex; gap: var(--space-2); }
 .secret-head, .secret-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 1.4fr) 140px 40px; align-items: center; gap: var(--space-3); padding: 0 var(--space-2); }

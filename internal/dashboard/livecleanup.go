@@ -125,7 +125,7 @@ func (s *Server) handleLive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.unlockProject(cleanLockKey)
-	defer s.rescanAsync(false)
+	defer s.acted()
 	text, confirmed, err := s.LiveCleanup.CleanText(repo.Path, req.Path)
 	if err != nil {
 		writeActionResult(w, http.StatusOK, actionResponse{Message: err.Error() + "; nothing was deleted"})

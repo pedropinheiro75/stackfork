@@ -1,7 +1,8 @@
 // Start a branch: the dialog that picks a repository and one of its branches. Every
-// [data-start-branch] opens it, with the path of a repository or nothing. The server
-// writes it (GET /fragments/start, start.go). The click posts the action start. The dialog
-// says what happens until the environment is prepared: from then on its row does.
+// [data-start-branch] opens it, with the path of a repository or nothing. data-branch,
+// data-path and data-name say which branch is chosen in it. The server writes it
+// (GET /fragments/start, start.go). The click posts the action start. The dialog says what
+// happens until the environment is prepared: from then on its row does.
 (function () {
   "use strict";
   var LATE = 400; // ms until the dialog says that it reads: most answers are faster
@@ -22,13 +23,31 @@
   }
 
   // open shows the dialog. repo is the path of a repository, or nothing: then it is the
-  // one of last time.
-  function open(btn, repo) {
+  // one of last time. want is the branch that a person clicked, if any: branch and path as
+  // Git has them, and its name.
+  function open(btn, repo, want) {
     if (now) return;
     opener = dash().openerOf(btn);
     var q = now = { waits: false };
     q.late = setTimeout(function () { show(WAIT); $("start-cancel").focus(); }, LATE);
-    load(q, repo ? "repo=" + encodeURIComponent(repo) : "last=" + encodeURIComponent(dash().recall("stackfork:start-repo") || ""));
+    load(q, repo ? "repo=" + encodeURIComponent(repo) : "last=" + encodeURIComponent(dash().recall("stackfork:start-repo") || ""), want && function () {
+      var there = pick(want), go = $("start-do");
+      if (!there) $("start-error").textContent = want.name + " is not in this list. It can run already.";
+      (there && !go.disabled ? go : $("start-find") || $("start-cancel")).focus();
+    });
+  }
+
+  // pick chooses the checkout that a person meant, or the branch while it had none: two
+  // checkouts can have one name. When the list does not have it nothing is chosen, because
+  // Enter must not start another one.
+  function pick(want) {
+    var at = chosen(), it = all('input[name="branch"]').filter(function (i) { return i.dataset.branch === want.branch && (!want.path || i.dataset.path === want.path); })[0];
+    if (it) {
+      it.checked = true;
+      it.closest(".pick").scrollIntoView({ block: "nearest" });
+    } else if (at) at.checked = false;
+    paint();
+    return !!it;
   }
 
   // load asks for the dialog of a repository. after gets the page back to where it was.
@@ -159,7 +178,7 @@
     }).catch(function (e) { done({ ok: false, message: e.message }); });
 
     function done(o) {
-      if (!row && !o.ok) { failed(q, repo, name, what, o.message); return; }
+      if (!row && !o.ok) { failed(q, repo, { branch: d.branch, path: d.path, name: name }, what, o.message); return; }
       if (!row) end(q);
       var text = what + (o.ok ? " started" + (o.message || "").replace("started " + app, "") : " failed" + (o.failed_step ? " at step " + o.failed_step : ": " + o.message));
       dash().log(text, o.ok ? "ok" : "failed");
@@ -169,17 +188,14 @@
   }
 
   // failed is for a start that left no row to say why. The dialog is written again, because
-  // the branch can have a worktree by now, with the same choices and the reason. Without
-  // the branch in it nothing is chosen: Enter must not start another one.
-  function failed(q, repo, name, what, message) {
+  // the branch can have a worktree by now, with the same choices and the reason.
+  function failed(q, repo, want, what, message) {
     dash().log(what + ": " + message, "failed");
     if (now !== q) { dash().toast("failed", what + ": " + message); return; }
     q.waits = q.runs = false;
     load(q, "repo=" + encodeURIComponent(repo), function () {
-      var same = all('input[name="branch"]').filter(function (i) { return i.value === name; })[0], at = chosen();
-      if (same) same.checked = true; else if (at) at.checked = false;
-      paint();
-      $("start-error").textContent = dash().sentence(message) + (same ? "" : (/[.!?]$/.test(message) ? " " : ". ") + name + " is not in this list any more: look at its row in Environments.");
+      var same = pick(want);
+      $("start-error").textContent = dash().sentence(message) + (same ? "" : (/[.!?]$/.test(message) ? " " : ". ") + want.name + " is not in this list any more: look at its row in Environments.");
       (same ? $("start-do") : $("start-find") || $("start-cancel")).focus();
     });
   }
@@ -188,7 +204,7 @@
     var box = $("start");
     document.addEventListener("click", function (e) {
       var from = e.target.closest("[data-start-branch]");
-      if (from) open(from, from.dataset.startBranch);
+      if (from) open(from, from.dataset.startBranch, from.dataset.branch && from.dataset);
     });
     box.addEventListener("submit", function (e) { e.preventDefault(); if (now) go(now); });
     box.addEventListener("click", function (e) {

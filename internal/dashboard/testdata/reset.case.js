@@ -14,12 +14,16 @@ module.exports = function (ex, t) {
   ctx.TextDecoder = TextDecoder;
   doc.getElementById = (id) => (id === "status-text" ? { set textContent(v) { said.push(v); } } : id === "status-when" ? {} : id === "activity-log" ? { firstChild: null, children: [], insertBefore() {} } : /^toast-/.test(id) ? { appendChild() {} } : null);
   doc.createElement = () => ({ className: "", textContent: "", setAttribute() {}, set innerHTML(_v) {}, querySelector: (sel) => (sel === ".toast-text" ? { set textContent(v) { toasts.push(v); } } : { addEventListener() {} }), classList: { contains: () => true }, remove() { this.gone = true; } });
+  // what a script puts before an element is there until it is removed
+  const place = { get previousElementSibling() { return this.put && !this.put.gone ? this.put : null; }, insertAdjacentElement(_where, e) { this.put = e; } };
   const make = (data) => {
-    const anchor = { previousElementSibling: null, insertAdjacentElement(_where, e) { this.previousElementSibling = e; } };
-    return { anchor, dataset: data, disabled: false, textContent: "Reset", classList: { contains: (c) => c === "menu-item" }, closest: () => anchor };
+    const anchor = Object.create(place);
+    return { anchor, dataset: data, disabled: false, attrs: {}, innerHTML: "Reset", classList: { contains: (c) => c === "menu-item" }, closest: () => anchor,
+      getAttribute(k) { return this.attrs[k] || null; }, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } };
   };
   let live = [];
-  doc.querySelectorAll = (sel) => (sel === "#repos-list [data-key]" ? live : []);
+  const beside = (b) => (b.closest(".menu-anchor") || b).previousElementSibling;
+  doc.querySelectorAll = (sel) => (sel === "[data-repo-action]" ? live : sel === ".row-progress" ? live.map(beside).filter(Boolean) : []);
   ctx.fetch = (url, opts) => {
     if (url === "/api/instances") reads.push(url);
     if (url !== "/api/actions") return new Promise(() => {}); // what comes back is not under test
@@ -35,19 +39,20 @@ module.exports = function (ex, t) {
   const next = () => new Promise((r) => setImmediate(() => setImmediate(() => setImmediate(() => setImmediate(r)))));
   const asked = () => { const got = []; return { got, approved: () => got.push("approved"), refused: (o) => got.push((o.cancelled ? "cancelled " : "refused ") + o.message) }; };
   const last = () => posts[posts.length - 1], take = (a) => a.splice(0);
-  const progress = (b) => (b.anchor.previousElementSibling && !b.anchor.previousElementSibling.gone ? b.anchor.previousElementSibling.textContent : "");
+  const busy = (b) => { assert.equal(b.disabled, false, "a disabled button would lose the focus"); return b.attrs["aria-busy"] === "true"; };
+  const progress = (b) => (beside(b) ? beside(b).textContent : "");
 
   ex.state.inventory = { docker: {}, proxy: {}, instances: [{ project: "sf-a", app: "acme-web", branch: "fix/login", root: "/r" }] };
   const btn = make({ repoAction: "reset", project: "sf-a", repo: "/src/a", path: "/src/a/.worktrees/x", key: "k" });
   live = [btn];
   let q = asked();
   ex.runRepoAction(btn, q);
-  assert.deepEqual([last().body, btn.disabled, progress(btn), said], [{ action: "reset", repo: "/src/a", path: "/src/a/.worktrees/x", branch: "", project: "sf-a" }, false, "", []], "the row says nothing yet");
+  assert.deepEqual([last().body, busy(btn), progress(btn), said], [{ action: "reset", repo: "/src/a", path: "/src/a/.worktrees/x", branch: "", project: "sf-a" }, false, "", []], "the row says nothing yet");
   last().stream();
   last().send('{"ok":false,"message":"cancelled; nothing was changed","cancelled":true}\n');
   last().end();
   return next().then(() => {
-    assert.deepEqual([q.got, btn.disabled, progress(btn), said, ex.reposState.errors], [["cancelled cancelled; nothing was changed"], false, "", [], {}], "a no is no failure");
+    assert.deepEqual([q.got, busy(btn), progress(btn), said, ex.reposState.errors], [["cancelled cancelled; nothing was changed"], false, "", [], {}], "a no is no failure");
 
     // agreed: the row says what happens, in pieces that end anywhere
     q = asked();
@@ -56,12 +61,12 @@ module.exports = function (ex, t) {
     last().send('{"line":"trusted the host steps on this machine"}\n{"approved":tr'); // it asked about the commands too
     return next();
   }).then(() => {
-    assert.deepEqual([q.got, btn.disabled, take(reads).length, take(said)], [[], false, 0, ["acme-web / fix/login reset: trusted the host steps on this machine"]], "a line is no answer");
+    assert.deepEqual([q.got, busy(btn), take(reads).length, take(said)], [[], false, 0, ["acme-web / fix/login reset: trusted the host steps on this machine"]], "a line is no answer");
     last().send('ue}\n{"line":"removing sf-a with its volumes"}\n');
     return next();
   }).then(() => {
     assert.equal(take(reads).length, 1, "the page looks at once");
-    assert.deepEqual([q.got, btn.disabled, progress(btn), Object.keys(ex.reposState.starts)], [["approved"], true, "removing sf-a with its volumes", ["k"]]);
+    assert.deepEqual([q.got, busy(btn), progress(btn), Object.keys(ex.reposState.starts)], [["approved"], true, "removing sf-a with its volumes", ["k"]]);
     last().send('{"run":{"id":7,"project":"sf-a","steps":[]}}\n');
     return next();
   }).then(() => {
@@ -70,7 +75,7 @@ module.exports = function (ex, t) {
     last().end();
     return next();
   }).then(() => {
-    assert.deepEqual([q.got, btn.disabled, progress(btn), Object.keys(ex.reposState.starts)], [["approved"], false, "", []], "the question is over: the rest is on the row");
+    assert.deepEqual([q.got, busy(btn), progress(btn), Object.keys(ex.reposState.starts)], [["approved"], false, "", []], "the question is over: the rest is on the row");
     assert.deepEqual([ex.reposState.errors["/src/a"].message, ex.reposState.errors["/src/a"].log, take(said).slice(-1), take(toasts)], ["up failed", { project: "sf-a", id: 7, step: "up" }, ["acme-web / fix/login reset: failed - up failed"], ["acme-web / fix/login reset failed at step up"]]);
 
     // refused at once, a dashboard that stops, and one that does not answer
@@ -92,17 +97,17 @@ module.exports = function (ex, t) {
     last().plain(500, {});
     return next();
   }).then(() => {
-    assert.deepEqual([q.got, said.concat(toasts), btn.disabled], [["refused another action is still running", "refused the dashboard stopped before it was done", "refused network", "refused refused (status 500)"], [], false]);
+    assert.deepEqual([q.got, said.concat(toasts), busy(btn)], [["refused another action is still running", "refused the dashboard stopped before it was done", "refused network", "refused refused (status 500)"], [], false]);
 
     // without a question it begins at once, as a Start does
     ex.runRepoAction(btn);
-    assert.deepEqual([btn.disabled, progress(btn), said], [true, "resetting\u2026", ["acme-web / fix/login reset: started"]]);
+    assert.deepEqual([busy(btn), progress(btn), said], [true, "resetting\u2026", ["acme-web / fix/login reset: started"]]);
     last().stream();
     last().send('{"approved":true}\n{"ok":true,"message":"reset a"}\n');
     last().end();
     return next();
   }).then(() => {
-    assert.deepEqual([btn.disabled, take(said), take(toasts)], [false, ["acme-web / fix/login reset: started", "acme-web / fix/login reset: done - reset a"], ["acme-web / fix/login reset is done"]]);
+    assert.deepEqual([busy(btn), take(said), take(toasts)], [false, ["acme-web / fix/login reset: started", "acme-web / fix/login reset: done - reset a"], ["acme-web / fix/login reset is done"]]);
     const fetches = make({ repoAction: "fetch", repo: "/src/a", key: "f" });
     ex.runRepoAction(fetches);
     last().plain(200, { ok: true, message: "fetched a" });
@@ -170,5 +175,18 @@ module.exports = function (ex, t) {
       last().fail();
       return next();
     }).then(() => assert.deepEqual([q.got, said, reads.length], [["refused This environment is not in the list any more.", "refused network"], [], 0], "nothing began"));
+  }).then(() => {
+    // the other actions of a repository say what they do, on their button and for a screen
+    // reader. The words come back with their icon, also on a button that a poll wrote meanwhile
+    const plain = (action) => Object.defineProperty(Object.assign(Object.create(place), make({ repoAction: action, repo: "/src/a", key: action }), { innerHTML: "<svg></svg>Go", classList: { contains: () => false }, closest: () => null }), "textContent", { set(v) { this.innerHTML = v; } });
+    const looks = (b) => [b.innerHTML, busy(b), progress(b)].join();
+    const says = (action) => { const b = plain(action); live = [b]; ex.runRepoAction(b); return looks(b); };
+    assert.deepEqual(["start", "worktree-add", "fetch"].map(says), ["Starting\u2026,true,starting\u2026", "Creating\u2026,true,creating\u2026", "Fetching\u2026,true,fetching\u2026"]);
+    const written = plain("fetch");
+    live = [written];
+    ex.paintStarts();
+    assert.equal(looks(written), "Fetching\u2026,true,fetching\u2026");
+    last().plain(200, { ok: true, message: "fetched a" });
+    return next().then(() => assert.equal(looks(written), "<svg></svg>Go,false,"));
   });
 };

@@ -340,9 +340,9 @@ stays ineligible for automatic wake. If Docker does not answer, `list` shows
 If you stop the app outside Stackfork,
 reload the proxy again to remove the route and let Docker checks pause.
 
-While checks are deferred, the disk banner and Project page keep their
+While checks are deferred, the disk banner and the page of a repository keep their
 last disk readings.
-Without a previous reading, the banner stays hidden and the Project page
+Without a previous reading, the banner stays hidden and that page
 shows a dash for disk usage. The next eligible request can refresh those
 readings. Changes made outside Stackfork may stay invisible until the next
 wake. A request can wake
@@ -360,7 +360,7 @@ stackfork route add app 5173
 ### dashboard
 A local web page (127.0.0.1-only) with four views: Environments (every instance as a branch of its repository, with its state, services, ports, memory and local apps), Repositories (find a repo under your configured folders, see its branches and worktrees, Start one, turn live mode on), Disk (Docker disk use, Free space, and the prune targets) and Settings (the scanned folders and the Secrets table). A card in the sidebar shows Docker and the proxy and starts or stops the proxy. **Activity** has the results since the page opened.
 Flags: `--port`, `--open`, `--supervised`
-The Project page (`#project/NAME`, opened from a repo name in Repositories) shows one repository on one page: its checkouts with their last run, the startup workflow, resources and configuration. The workflow is a read-only canvas of the plan a Start runs, with a Container/Hybrid switch, the Mode and New data volume decisions, host apps that start together and one Ready per mode; selecting a checkout overlays its last run on it, and a step's panel shows its last three runs and, when it failed, the end of its redacted log. Resources shows memory, CPU and disk per checkout over 15 min, 1 h or 6 h; the dashboard samples every instance from the moment it starts (every 10 s while a Project page is open, every 60 s otherwise), keeps 6 h in memory, and shows "collecting samples" until the first point. A stopped period is a gap. Configuration shows the entry, secrets (names and status only), env overrides and branch cleanup. The page reads `GET /api/project?name=NAME[&path=][&checkout=KEY]` and `GET /api/project/resources?name=NAME&range=15m|1h|6h`; both are read-only.
+The page of a repository (`#project/NAME`, opened from its name in Repositories) has four tabs. Branches lists every branch with its state, last run, sync and last commit, and starts one. `/startup` is a read-only drawing of the plan a Start runs, with a Container/Hybrid switch, the Mode and New data volume decisions, host apps that start together and one Ready per mode; `Last run of` puts the last run of a branch on it, and the panel of a step shows its last three runs and, when it failed, the end of its redacted log. `/resources` shows memory, CPU and disk per branch over 15 min, 1 h or 6 h, and the heaviest services; the dashboard samples every instance from the moment it starts (every 10 s while a page looks, every 60 s otherwise), keeps 6 h in memory, and shows "Collecting samples" until the first point. A stopped period is a gap. `/configuration` shows the entry, the default mode, code changes, live mode with the branch cleanup, secrets (names and status only) and the startup steps. The page reads `GET /fragments/repository?name=NAME&tab=TAB[&path=]`, `GET /api/project?name=NAME[&path=][&checkout=KEY]` and `GET /api/project/resources?name=NAME&range=15m|1h|6h`; all are read-only.
 `--supervised` is for a parent process such as the macOS app: it listens on a port of its own (`<state>/dashboard/app-port`, never `port`), prints one JSON ready line (`url`, `port`, `token`, `pid`, `version`) as its first output instead of the `listening on` line, registers no `stackfork.localhost` route, and shuts down when standard input closes. It refuses `--port` and `--open` (exit 2).
 ```sh
 stackfork dashboard --open
