@@ -193,7 +193,7 @@ Berth is the design system of the stackfork dashboard: the place where the branc
 | `fg-muted` | `#A8ADBC` | `#535A6B` | Secondary text: addresses, states, hints. |
 | `fg-subtle` | `#8E94A6` | `#5F6678` | Headers, counts, paths. The floor for text (4.67:1 in the worst case). |
 
-`bg` and `surface-1` to `surface-3` are aliases for the pages that still have their first layout (Repositories, Project, Disk, Settings).
+`surface-1` to `surface-3` are aliases for the pages that still have their first layout (Disk, Settings).
 
 ### Accent
 
@@ -313,7 +313,7 @@ Nothing scrolls sideways at 390 px, except the filters.
  '.. > 8 stopped   chore/deps, docs/readme and 6 more                                  Show
 ```
 
-**Repository** (52 px): the stack tile, the name, how many of its branches run, `Live` when live mode is on, and the path. `+` and the menu ask which branch to start, and the menu also leads to the repository in Repositories.
+**Repository** (52 px): the stack tile, the name, which opens the page of the repository, how many of its branches run, `Live` when live mode is on, and the path. `+` and the menu ask which branch to start.
 
 **Branch** (56 px): the name in `branch`, which opens the page of the branch, then the address as a link while its app runs.
 
@@ -339,7 +339,7 @@ Nothing scrolls sideways at 390 px, except the filters.
 
 **Remembered in the browser:** the open rows (`stackfork:open:PROJECT`), the open folds (`stackfork:fold:PATH`), the order (`stackfork:sort`).
 
-**States and actions.** The server decides (`inventory.Decide`) and sends the result as `view` with each instance. Environments, the Project and Repositories pages, the macOS menu and `stackfork list` show it and decide nothing. The first row that matches wins:
+**States and actions.** The server decides (`inventory.Decide`) and sends the result as `view` with each instance. Environments, the page of a repository, the macOS menu and `stackfork list` show it and decide nothing. The first row that matches wins:
 
 | When | State | Reason | Actions, first one first |
 |---|---|---|---|
@@ -382,7 +382,7 @@ Services   3 in Docker
 
 `#environment/PROJECT` opens from the name of a branch in Environments, from Repositories and from the menu of the Mac. It has a head of its own in place of the page head, and Environments stays marked in the sidebar.
 
-- **Head**: the way back, the node in the colour of the branch, the name, the state with its reason and its problem, the address, and the actions of the row. The first action that waits for a person is the filled button, or `Open App` when the branch only runs. The others are icons.
+- **Head**: the way back to Environments and to the repository, the node in the colour of the branch, the name, the state with its reason and its problem, the address, and the actions of the row. The first action that waits for a person is the filled button, or `Open App` when the branch only runs. The others are icons.
 - **Overview** starts with the notices of the branch and its warnings. Then come memory and CPU of the last hour, in the colour of the branch, and the disk: its volumes and its share of the images. An image that other branches use too counts in equal parts. The services are the rows of Environments, with the CPU and the memory of each one. The last row has the steps of the last start and what the environment is: mode, worktree, other links, and a switch for auto sleep while the branch is awake.
 - **Logs** (`/logs`, or `/logs/app` for one service) has one line per row: time, service, text. A pill for each service has the number of its lines, and a local app has a laptop. `Find in logs` hides the other lines and marks what it found. The level leaves warnings and errors, or errors only. The page keeps the newest 2,000 lines, by their time. The foot says if it follows, how many lines there are, and that secrets stay masked.
 - **Variables** (`/variables`, or `/variables/app` for one service) starts with what differs from the project: the value of the project, the value here with its field, and the service. A flag has a switch with the word that the app gets. Under it comes what is the same, with the place that it comes from. The pills and `Find a variable` narrow both.
@@ -521,64 +521,41 @@ Branches 6   Startup   Resources   Configuration
 - **Resources** starts with one sentence. Memory is stacked by branch, and CPU has a line for each, over 15 minutes, one hour or six. A mark says when a branch started, stopped or fell asleep. Then come the disk of each branch and the five heaviest services. The trunk and four branches have a colour of their own here. More than that is one grey group.
 - **Configuration** has a row for each thing: what it is, what it is now, and how to change it. They are the entry, the default mode with the trust, how an edit reaches each app, live mode with its cleanup, the secrets and the startup steps.
 
+**Live mode** is `Off`, `Live`, `Reconciling…`, `Paused`, or `In another dashboard`, which disables the switch. To turn it on asks in macOS first, and to turn it off does not. When it pauses, a notice has the reason and `Resume`. A run of live mode that failed raises one toast, and one that succeeded none. A worktree that it could not update says so under its row: `Behind, not updated` or `Branch switched`.
+
+**A cleanup** is for a worktree whose pull request merged. The setting says if stackfork does nothing, suggests it or does it after some hours. The notice under the branch, here and in Environments, has `Clean up` and `Keep`. It counts the ignored files that go too, and macOS asks with the names of all of it. A worktree that is not ready says why.
+
+**Secrets** are names, references and a status: `Resolves`, `Missing`, `Locked`, `Unavailable`, `Error`, `Not checked`, or `Shell only` for one that only a terminal can see. No page has a field for a value. `Set value…` opens a dialog of the system.
+
+**Steps that nobody recorded**: stackfork reads them from the files. Startup draws them, and the panel of a step says where it comes from.
+
 **Up to 940 px** the panel of a step comes from the foot of the window. **Up to 720 px** a row has its state and its last run under the name, and the drawing of Startup is one column.
 
 ### Repositories
 
-Still the first layout, in the new shell. The page head has the search, `Ready only` and `Rescan`.
-
-**RepoTable** (one table, full width, header row in `micro fg-subtle`, rows 40 px, hairlines):
-
-| REPO | STATUS | WORKTREES | BRANCHES | LAST ACTIVITY | |
-|---|---|---|---|---|---|
-| ▸ **acme-web** `work/acme` | `● 1 running` | 2 | 1 | 2 d ago | `[Start…] [⋯]` |
-| ▸ **billing-api** `work/acme` | `◐ 1 partial` | 1 | 1 | 5 h ago | `[Start…] [⋯]` |
-| ▸ **notes-cli** `work/acme` | `○ Not set up` | 1 | 0 | 3 w ago | `[Set up]` ← the one filled button on this view, only on the first row that needs it |
-
-- **Sorting** (default): rows with a running or partial instance first, then by last activity (most recent commit or start), then name. Sort menu in the header: Activity · Name · Folder. The folder is a `small fg-muted` suffix under the name, not a group header; grouping by folder is a toggle in the sort menu, and a group header then reads the folder name (`Pedro`, `Backup/Work`), never `(top level)`.
-- **STATUS column** replaces the readiness badge. Vocabulary: the state that most deserves a look among its branches (`● 2 running`, `◐ 1 partial`, `? 1 unknown`), then `○ Not set up` (off; readiness `unknown` or `needs-learn`), `◔ Setup unverified` (attention; readiness `draft`), `○ 1 sleeping` and `○ Stopped` (off; instances exist, none running), `✓ Ready` (ok, no instance). The underlying reason sentence ("prepared instance … but no verified knowledge") moves to the tooltip and to the expanded panel.
-- **WORKTREES / BRANCHES** are plain counts, right-aligned, tabular. No "(s)".
-- **LAST ACTIVITY** is relative (`2 d ago`), full timestamp in `title`; the header is the label.
-- **Row actions**: one visible secondary button (`Start…` opens a small popover to pick a branch or worktree; `Set up` when not set up) plus overflow: Fetch (with freshness in the item, "Fetch · last 2 h ago"), Open in Finder, Copy path, Learn with your agent, Rescan this repo.
-- **Expanded row** (chevron or Enter): a nested panel on `surface-2` spanning the row width:
-
 ```
-  ~/code/acme-web · default main · verified 3 d ago · Fetch · 2 h ago
-  derived — not recorded; run learn to record it   [Learn with your agent]          Mode [container ▾]
-  App →         nginx:80/app                                                              recorded
-
-  LANE  BRANCH                 PATH                     AHEAD / BEHIND upstream STATE        
-  ┃     main                   main checkout            —                     ● Running    [Open App] [⋯]
-  ┣━    feature-login          .worktrees/feature-login ▮▮▮░░ 3 · 12          ○ Stopped    [Start]    [⋯]
-  ┣━    detached @ 07c0f1a     .worktrees/hotfix        ▮░░░░ 1 · 0  ● changes ○ No stack  [Start]    [⋯]
-
-  BRANCHES NOT CHECKED OUT
-  ┊     fix-invoices           —                        ▮▮░░░ 14 · 36         —            [Start]    [⋯]
+Repositories  (All 5)(Running 2)(Live 2)(Not set up 1)             [find][sort][Rescan]
+      NAME              STATE              LIVE              WORKTREES  OTHER BRANCHES  LAST COMMIT
+[=]   acme-web          o 3 of 4 running   [switch]          4          2               4 min ago    [Start...][...]
+      ~/code
+[=]   billing-api       o Stopped          [switch] Paused   1          5               2 d ago      [Start...][...]
+      ~/code/finance
+[=]   acme-docs         o Not set up                         1          0               5 d ago        [Set up][...]
+      ~/code
 ```
 
-  - **LANE** is a 24 px column of inline SVG: a vertical line in `line-strong` for the default branch, a short horizontal stub in the colour of the branch (`fg-subtle` without an environment) ending in a 6 px dot. Dashed stub for branches without a worktree. No merges, no crossing lines: the graph only says "branched from `main`". It costs one `<svg>` of two paths per row and is omitted below 720 px.
-  - **BRANCH** is a neutral `BranchPill`, mono, full name (wraps inside the cell at two lines max; truncation only below 720 px with the full name in `title`). Detached worktrees read `detached @ 07c0f1a` with a mono short SHA. The main checkout gets a `main checkout` `off` chip after the pill; uncommitted changes get `● changes` in `attention`.
-  - **PATH** is relative to the repo (`.worktrees/feature-login`); the main checkout says `main checkout`. Full path in `title` and in the overflow.
-  - **AHEAD / BEHIND** is an `AheadBehindBar`: a 56 px two-segment bar (ahead `ok`, behind `attention`, proportional to `ahead / (ahead+behind)` with a 4 px minimum segment when non-zero) followed by `3 · 12` in tabular mono. The counts are against the branch's upstream (what git tracks for it), not the default branch. Screen readers get "3 ahead, 12 behind upstream". Zero/zero shows `up to date` and a branch with no upstream shows `no upstream`, both in `fg-subtle`.
-  - **STATE** is the instance's `StatusChip`; `○ No stack` when none. Clicking it opens the page of the branch.
-  - **Actions**: one secondary button (`Start` or `Wake` when nothing runs, `View run` while a run is in progress, `Show environment` otherwise; Start is disabled with a tooltip when the repo is not set up) + overflow: Stop, Reset environment… (only when the worktree has an environment; asks first), Reset from main checkout… (a linked worktree with an environment whose main checkout has a prepared instance; asks first), Remove worktree (danger; confirmation; refuses uncommitted changes), Copy path, Open in terminal command. No red button is visible without opening the overflow.
-- **Secrets table** (expanded repo, under the plan list; shown only when the repo has a declared or mapped secret name): micro headers NAME · REFERENCE · STATUS, 40 px rows, name in `mono-strong` with the hint in `small fg-muted` under it, reference in `mono`. STATUS is a `StatusChip` with glyph and word: `● Resolves` ok, `⊘ Missing` failed, `▲ Locked` attention, `▲ Unavailable` attention (no store tool on this system), `⊘ Error` failed, `○ Not checked` off, `○ Shell only` off (an `env:` reference the dashboard cannot see). One secondary **Check** for the section. A `keychain:` row's overflow has **Set value…** where the system has a hidden-answer dialog (macOS, Windows); `secret set` and `secret map`/`unmap` are copy-only `CommandRow`s with no Run slot, by design, because a person must choose the value and the reference. Rows are keyed `repo/secret/NAME` and update in place; there is no value input in the page.
-- **LiveSwitch** (expanded repo, on the line under the setup line): a `role="switch"` button labelled `Live` (`aria-checked`) and a state chip. Turning it on posts `/api/live` and opens a native dialog that states the consent (commits on each upstream are fetched, fast-forwarded and built on this machine); turning it off and **Resume** need no dialog. Where no dialog exists, a popover shows the `stackfork live on REPO` CommandRow. Focus stays on the switch across a render. Chip states:
-  - `○ Off` (off).
-  - `● Live` (ok).
-  - `◔ Reconciling…` (busy, while a live run runs; the step is in `title`).
-  - `▲ Paused` (attention) with the reason in `small fg-muted` and a secondary **Resume**. A failed live run reads the same way: its action is **Resume**, not Retry, because it resumes live mode for the repository. The reason `plan needs trust` adds **Trust on this machine**.
-  - `○ In another dashboard` (off; the switch is disabled because another dashboard holds the live lock).
-  The collapsed repository row shows a `Live` micro tag after the name, in `attention` when paused. A succeeded live run raises no toast; a failed one raises one toast. The menu of the branch has `Last live run`.
-- **Worktree warnings** (live mode on): a `small` `attention` note under the worktree row. `Behind, not updated` plus the git reason when the fast-forward is blocked (uncommitted changes, local commits). `Branch switched` when the checkout is on another branch than the environment's; live mode takes no action.
-- **Cleanup callout** (a worktree whose branch is merged, here and under the branch in Environments): an `attention` Callout `PR merged — clean up?` (with `#42` and a link when `gh` gave one) with **Clean up** (secondary) and **Keep** (ghost). **Clean up** opens a native confirmation that names the worktree, the volumes, the branch and the ignored files. In `auto` mode with a grace period the title reads `Cleanup in N h` (`Cleanup in under 1 h` in the last hour) with **Clean up now** and **Keep**. When the worktree has ignored files that go with it, the title adds `It deletes N ignored files or folders (you see the list first).`; in `auto` mode a merged worktree that only ignored files block gets this same `suggest` callout. Warnings replace it when the worktree is not ready: `PR merged, but this worktree has uncommitted changes`, `PR closed without merge`. In Environments a branch with this notice never folds, because a person needs to see that data will be deleted.
-- **Cleanup selector** (expanded repo, next to the LiveSwitch, shown while live mode is on): a `Branch cleanup` select with `off`, `suggest` and `auto`. Choosing `auto` opens a native confirmation that lists the worktrees and volumes that a cleanup would delete today.
-- **Entry line** (under the setup line, from the main checkout's knowledge): `App → nginx:80/app` with an `ok` chip `recorded`; `App → web:3000` with an `attention` chip `entry guessed` for a proposed or missing entry, and the `stackfork learn record entry --service S --port N` command as a copy-only `CommandRow` in its overflow; `No web entry` in `fg-muted` when the entry is `none`.
-- **Derived plan list** (replaces the setup line, for a repo whose knowledge has no plan steps): the plan list shows the steps a Start would run, under `derived — not recorded; run learn to record it` in `small fg-muted` with **Learn with your agent** (ghost) on a ready repo. Each State cell is an `off` chip `derived`, and the step's source is a `small fg-subtle` line under its command and the chip's `title`. When a Start would be refused, an `attention` Callout `A Start would be refused` with the reason replaces the list, and a worktree with fewer Compose files than the main checkout adds the recipe-gap Callout. The list is built by the same code as a Start and cached until a scan or an action.
-- **Set up**: when the repo is not set up, the expanded panel starts with a `Callout` (`off` tint): "stackfork has not verified how this project starts. Set it up once with your agent." + **Set up with your agent** (the view's one primary) + overflow "Copy prompt".
-- **Error on a row** (failed start / worktree add): `Callout failed` under the worktree row: title "Start failed", stderr in `mono-log` (6 lines, scroll), a `CommandRow` with the retry command and `Run`, `Dismiss` ghost. Stays until dismissed or the next success.
-- **Empty / loading**: no folders → one centred card "Pick the folder that holds your repos" with `Add folder` (primary) and the `stackfork config add-root PATH` command row; scanning → table header + 5 skeleton rows + `Scanning folders…` in the page head; no repos found → "No git repositories under ~/code" + `Rescan` + `Change folders`.
-- **400 px**: repo rows become two lines (name + status chip; counts · activity) with `[Start…]` and `⋯` right-aligned; worktree rows become branch pill on line 1 with the state chip, path and ahead/behind text (`3 ahead · 12 behind`) on line 2, one action button right, lane column hidden.
+One row (56 px) for each repository that the scan finds in the folders of Settings. The whole row leads to its page.
+
+- **State**: the words of the head of its page. What runs or needs a look comes first, and the tooltip counts the rest. A repository that nobody set up says so before it says `Stopped`, because no branch of it can start: `Not set up`, or `Setup unverified` when nobody verified the steps. `Ready` has no environment yet.
+- **Live**: the switch of live mode, with `Paused` beside it. A repository that nobody set up has none.
+- **Button**: `Start…` opens `Start a branch` with that repository chosen. `Set up` opens the dialog of the agent, and the first one is the filled button of the view.
+- **Menu**: `Fetch`, `Copy path`, and `Verify with your agent` or `Set up with your agent`.
+- **Filters**: `All`, `Running`, `Live` and `Not set up`, when they have something to show. `Find a repository` looks in the names, the folders and the branches. A row that is there for a branch has that branch as a tag.
+- **Order**: what runs first, then the newest commit. The sort menu also has `Name`, and `Folder` with a heading for each folder. The browser remembers it (`stackfork:repos-sort`).
+- **Rescan** reads the folders and every repository again. The button is busy until the scan ends, and a toast says how many repositories there are. Without it the list is some seconds old at most.
+- **Nothing to show**: no folder yet, with `Choose a folder` and the command. No repository in the folders, with `Change the folders`. No match, with `Show all`. Who has no folder lands in Settings when the dashboard opens, once.
+
+**Up to 1100 px** the other branches and the last commit go away, and **up to 940 px** the worktrees. With names in the sidebar that comes earlier. **Up to 720 px** a row has the state under the name, then the switch or `Set up`, and an arrow. The rest is on its page.
 
 ### Disk and Settings
 
@@ -601,7 +578,7 @@ The icon is the stack of a repository. It gets an `attention` dot only when the 
 
 ## Elevation & Depth
 
-Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In Environments a row under the pointer does not change, its buttons do. The backdrop of a dialog is `backdrop`, without blur.
+Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. A row under the pointer does not change, its buttons do. In Repositories it does, because all of it is a link. The backdrop of a dialog is `backdrop`, without blur.
 
 **The Hairline Rule.** Rows are separated by a 1 px `line`, regions by `line` on `chrome`. Never a coloured border on one side of a row or a notice.
 
@@ -624,7 +601,7 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 | **Sidebar item** | `side-item` | Icon, name, count. `aria-current` marks the view. |
 | **Engine card** | `engine-card`, `engine-pop` | See Shell. |
 | **Filter** | `pill` | A dot, a word, a count, `aria-pressed`. |
-| **Repository** | `tree` | See Environments. |
+| **Repository** | `tree`, `repo` | In Environments with its branches, and in Repositories as one row. |
 | **Branch** | `twig`, `fork-0` to `fork-4`, `node-on`, `node-sleep`, `node-off` | `fork-N` sets the colour (`--fork`), on every page. |
 | **Service** | `svc` | A row under a branch. |
 | **Process** | `proc` in `procs` | A local app in a group of Processes. It has the actions of a service. |
@@ -640,9 +617,8 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 | **Dialog** | `modal` | `<dialog>`: set up with an agent, secrets. |
 | **Question** | `ask` in `modal` | Lists of lines, then what comes next, and a foot in `raised` with a hint and the buttons. The body scrolls, the foot stays. |
 | **Choice** | `pick` in `picks` | A branch in the dialog that starts one: its node, name, state and age. A radio button that takes the whole row. |
-| **Status chip** | `chip` | Shape, word and tint. On the pages that still have their first layout. |
-| **Callout** | `callout` | The older notice, on the same pages. |
-| **BranchPill, LaneGraph, AheadBehindBar, LiveSwitch, CommandRow** | | See Repositories. |
+| **Switch** | `switch` | `role="switch"`, for what is on or off at once: the proxy, live mode. |
+| **Status chip** | `chip` | Shape, word and tint. Only in Settings, which still has its first layout. |
 
 ## Motion
 
@@ -660,7 +636,7 @@ English, sentence case, short. A button names its verb, a state is a word, an er
 
 - The names of things: **environment** (a branch with its own stack), **branch**, **repository**, **service**, **local app** (a service that runs outside Docker), **engine** (Docker and the proxy). The CLI and the API say `instance` for an environment.
 - Buttons: `Start`, `Stop`, `Restart`, `Open App`, `Wake`, `Start manually`, `Retry seed`, `Clean up`, `Keep`, `Free space`, `Add folder`, `Start a branch`. Never a sentence on a button.
-- States: `Running`, `Partial`, `Stopped`, `Sleeping`, `Starting…`, `Resetting…`, `Removing…`, `Changing state`, `Not confirmed`, `Unknown`, `Unhealthy`, `Checkout missing`, `Branch missing`, `Not set up`, `Setup unverified`, `Ready`, `No stack`. Live mode adds `Live`, `Reconciling…`, `Paused`, `In another dashboard`, `Behind, not updated`, `Branch switched`, `PR merged — clean up?` and `Cleanup in N h`.
+- States: `Running`, `Partial`, `Stopped`, `Sleeping`, `Starting…`, `Resetting…`, `Removing…`, `Changing state`, `Not confirmed`, `Unknown`, `Unhealthy`, `Checkout missing`, `Branch missing`, `Not set up`, `Setup unverified`, `Ready`, `No environment`. Live mode adds `Live`, `Reconciling…`, `Paused`, `In another dashboard`, `Behind, not updated`, `Branch switched`, `PR merged — clean up?` and `Cleanup in N h`.
 - A result says what it did to what: `acme-web / fix/login stopped`.
 - Counts have real plurals: `1 warning`, `2 warnings`. Times are relative: `just now`, `5 min ago`, `2 h ago`.
 - A command is never a label. The label says what it does, and the command is under it or in the tooltip.

@@ -68,9 +68,10 @@
     });
   }
 
-  // inventory is the last answer of /api/instances; find and filter narrow the
-  // tree; misses counts the polls in a row without an answer.
-  var state = { inventory: null, find: "", filter: "all", sort: "rank", misses: 0 };
+  // view is the one on the page; inventory is the last answer of /api/instances; find and
+  // filter narrow the tree; misses counts the polls in a row without an answer. starts and
+  // secrets have what is on its way, by the data-key of its button.
+  var state = { view: "environments", inventory: null, find: "", filter: "all", sort: "rank", misses: 0, starts: {}, secrets: {} };
   var openServices = {}; // services whose details are open, by data-key
 
   function escapeHtml(s) {
@@ -134,13 +135,6 @@
     if (!err) timer = setTimeout(dismiss, TOAST_MS);
   }
 
-  var GLYPH = { ok: "●", partial: "◐", attention: "▲", failed: "⊘", busy: "◔", off: "○" };
-
-  function chipHtml(c) {
-    return '<span class="chip chip-' + c.cls + '"' + (c.title ? ' title="' + escapeHtml(c.title) + '"' : "") +
-      '><span class="chip-glyph" aria-hidden="true">' + c.glyph + "</span>" + escapeHtml(c.label) + "</span>";
-  }
-
   function plural(n, one) { return n + " " + one + (n === 1 ? "" : "s"); }
 
   // agoText must match repos.go's ago.
@@ -156,9 +150,6 @@
     if (h < 365 * 24) return Math.floor(h / (24 * 30)) + " mo ago";
     return Math.floor(h / (24 * 365)) + " y ago";
   }
-
-  // A reset is a streamed repo action like a Start (runRepoAction).
-  function isStreamAction(a) { return a === "start" || a === "reset"; }
 
   // displayName must match dot.go's displayName: the slug without its hash.
   function displayName(project) {
@@ -182,15 +173,12 @@
     for (var i = 0; i < els.length; i++) if (els[i].dataset.key === key) return els[i];
     return null;
   }
-  // The views of branches: the list, the page of one, Processes and the page of a repository.
-  // They have the same controls, so what one does shows in all of them. Only one is on the
-  // page. The other views have controls and keys of their own.
-  var BRANCHES = ["environments", "environment", "processes", "project"];
+  // The views of branches and repositories have the same controls, so what one does shows in
+  // all of them. Only one view is on the page: a key names a control of that one, or of the
+  // engine over it.
+  var BRANCHES = ["environments", "environment", "processes", "repos", "project"];
   var IN_BRANCHES = BRANCHES.map(function (v) { return "#view-" + v; }).join(", ");
-  function keyed(key) {
-    var tab = BRANCHES.indexOf(reposState.tab) >= 0 ? reposState.tab : "environments";
-    return keyedIn("#view-" + tab, key) || keyedIn(":is(#view-repos, #engine-pop)", key);
-  }
+  function keyed(key) { return keyedIn("#view-" + state.view, key) || keyedIn("#engine-pop", key); }
 
   // --- The tree, and the parts of the shell that follow it ----------------------
   // GET /fragments/environments sends every part with the id of its element.
@@ -198,6 +186,10 @@
   // One that differs writes, and puts the focus, the open menu and the scroll
   // position back, because the elements are replaced wholesale.
   var parts = {};
+  // Where the focus goes when what had it is gone, by the first word of a part: the filter
+  // that hides the row, the popover that the button was in, or the name of the page.
+  var PRESSED = ' .pill[aria-pressed="true"]';
+  var HOMES = { tree: "#tree-pills" + PRESSED, proc: "#proc-pills" + PRESSED, repos: "#repos-pills" + PRESSED, engine: "#engine-pop", branch: "#view-environment .bp-name", rp: "#view-project .bp-name" };
 
   function writePart(id, html) {
     var el = document.getElementById(id);
@@ -214,15 +206,15 @@
     if (id === "engine-body") paintPending();
     if (id.indexOf("branch-") === 0) { paintShared(el); window.sfBranch.written(id); }
     if (id.indexOf("proc-") === 0) { paintPending(); window.sfProcesses.written(); }
+    if (id.indexOf("repos-") === 0) { paintShared(el); window.sfRepositories.written(); }
     if (id.indexOf("rp-") === 0) { paintShared(el); paintSecrets(); }
     if (menuKey) {
       var trigger = keyedIn("#" + id, menuKey);
       if (inSight(trigger)) openMenu(trigger, false); // its row can be in a closed group now, or far away
     }
     if (focusKey) {
-      // last, the filter that hides the row, the popover that the button was in, the name
-      // of the branch, or the name of the view when its last row went
-      var home = id === "engine-body" ? document.getElementById("engine-pop") : document.querySelector(id.indexOf("branch-") === 0 ? "#view-environment .bp-name" : id.indexOf("rp-") === 0 ? "#view-project .bp-name" : (id.indexOf("proc-") === 0 ? "#proc-pills" : "#tree-pills") + ' .pill[aria-pressed="true"]');
+      // last, the name of the view: its last row went
+      var home = document.querySelector(HOMES[id.split("-")[0]] || "#view-title");
       var again = [keyedIn("#" + id, focusKey), besideKey(id, focusKey), home, document.getElementById("view-title")].filter(seen)[0];
       if (again && again !== document.activeElement) again.focus({ preventScroll: true });
     }
@@ -410,7 +402,7 @@
 
   // refreshPage reads again the page that shows, when it has a script of its own.
   function refreshPage() {
-    var page = { environment: window.sfBranch, project: window.sfRepository }[reposState.tab];
+    var page = { environment: window.sfBranch, repos: window.sfRepositories, project: window.sfRepository }[state.view];
     return page ? page.refresh() : null;
   }
 
@@ -765,7 +757,6 @@
         setServiceOpen(el, openServices[el.dataset.key]);
         return;
       }
-      if ((el = on("[data-show-repo]"))) { showInRepos(el.dataset.showRepo); return; }
       if ((el = on("[data-dismiss-run]"))) { dismissRun(el.dataset.project, Number(el.dataset.dismissRun)); return; }
       if ((el = on("button[data-ask]"))) { if (!isBusy(el)) window.sfAsk.open(el); return; }
       if ((el = on("button[data-repo-action]"))) { if (!isBusy(el)) runRepoAction(el); return; }
@@ -822,7 +813,7 @@
     var w = menu.offsetWidth, h = menu.scrollHeight + 2;
     var below = window.innerHeight - t.bottom - gap - edge, above = t.top - gap - edge;
     var up = h > below && above > below;
-    var left = menu.classList.contains("menu-left") ? t.left : t.right - w;
+    var left = t.right - w;
     menu.classList.toggle("menu-up", up);
     menu.style.maxHeight = Math.max(120, up ? above : below) + "px";
     menu.style.left = Math.max(edge, Math.min(left, window.innerWidth - w - edge)) + "px";
@@ -874,13 +865,7 @@
     window.addEventListener("resize", function () { closeMenus(false); });
   }
 
-  // --- Repos tab and Settings (add-repo-browser) ---------------------------
-  // The tab's HTML is rendered by the server (html/template escapes every
-  // repo and branch name); this code only swaps it in, filters it, and posts
-  // the actions. Branch and path values travel in data-* attributes.
-
-  var reposState = { tab: "environments", filter: "", readyOnly: false, autoShownSettings: false, errors: {}, open: {}, sort: "activity", group: false,
-    runs: {}, starts: {}, secrets: {} };
+  // --- Views, Settings and what the controls of a repository do ------------------
 
   // copyText writes to the clipboard and says so on the clicked element
   // itself (a button shows "Copied", anything else flashes), since the
@@ -940,7 +925,7 @@
   // walk through them; the first one of the page is not.
   function setView(view, first) {
     if (views.indexOf(view) < 0) view = "environments";
-    reposState.tab = view;
+    state.view = view;
     closeMenus(false);
     if (view !== "project" && view !== "environment" && (viewFromHash() !== view || !location.hash)) {
       try { history[first ? "replaceState" : "pushState"](null, "", "#" + view); } catch (e) { /* ignore */ }
@@ -962,7 +947,7 @@
       document.getElementById("nav-back").disabled = !window.navigation.canGoBack;
       document.getElementById("nav-forward").disabled = !window.navigation.canGoForward;
     }
-    if (view === "repos") loadRepos();
+    if (view === "repos") window.sfRepositories.refresh();
     if (view === "disk") { loadCleanup(); loadDisk(); }
     if (view === "settings") loadSettings();
     var pages = { project: window.sfRepository, environment: window.sfBranch }, at = document.activeElement;
@@ -979,124 +964,6 @@
     if (asks) try { history.replaceState(null, "", "#environments"); } catch (e) { /* ignore */ }
     setView(viewFromHash(), first);
     if (asks) window.sfStart.open();
-  }
-
-  function applyRepoFilters() {
-    var needle = reposState.filter.toLowerCase();
-    document.querySelectorAll("#repos-list .repo").forEach(function (el) {
-      var hide = (needle && el.dataset.search.indexOf(needle) === -1) || (reposState.readyOnly && el.dataset.ready !== "1");
-      el.hidden = !!hide;
-    });
-    document.querySelectorAll("#repos-list .repo-group-title").forEach(function (g) {
-      var n = g.nextElementSibling, any = false;
-      while (n && n.classList.contains("repo")) { if (!n.hidden) any = true; n = n.nextElementSibling; }
-      g.hidden = !any;
-    });
-  }
-
-  // Sort menu: Activity (the server's order: running first, then recent),
-  // Name or Folder, optionally grouped by folder. Done on the rows already
-  // in the page; the server's data-rank is the Activity order.
-  function applyRepoView() {
-    var rows = document.getElementById("repo-rows");
-    if (!rows) return;
-    rows.querySelectorAll(".repo-group-title").forEach(function (g) { g.remove(); });
-    var items = Array.prototype.slice.call(rows.querySelectorAll(".repo"));
-    var by = reposState.sort, group = reposState.group || by === "folder";
-    function str(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
-    var want = items.slice().sort(function (x, y) {
-      var c = 0;
-      if (group) c = str(x.dataset.folder.toLowerCase(), y.dataset.folder.toLowerCase());
-      if (!c && by === "activity") c = x.dataset.rank - y.dataset.rank;
-      if (!c) c = str(x.dataset.name.toLowerCase(), y.dataset.name.toLowerCase()) || x.dataset.rank - y.dataset.rank;
-      return c;
-    });
-    var same = want.every(function (el, i) { return el === items[i]; });
-    if (!same) want.forEach(function (el) { rows.appendChild(el); });
-    if (reposState.group) {
-      var last = null;
-      want.forEach(function (el) {
-        if (el.dataset.folder === last) return;
-        last = el.dataset.folder;
-        var h = document.createElement("h3");
-        h.className = "repo-group-title micro";
-        h.textContent = last || "Scan root";
-        rows.insertBefore(h, el);
-      });
-    }
-  }
-
-  // The way of a repository's menu into Repositories: switch view, and find the row once
-  // the fragment is there (it loads asynchronously).
-  function showInRepos(path) {
-    setView("repos");
-    var tries = 0;
-    (function find() {
-      var row = keyedIn("#repos-list", path);
-      if (row) {
-        row.scrollIntoView({ block: "center" });
-        var t = row.querySelector(".repo-toggle");
-        if (t) t.focus({ preventScroll: true });
-        return;
-      }
-      if (++tries < 15) setTimeout(find, 200);
-      else toast("failed", "This repository is not in the list. Check the scan folders in Settings.");
-    })();
-  }
-
-  function setRepoOpen(repo, open) {
-    repo.dataset.open = open ? "1" : "0";
-    repo.querySelector(".repo-panel").hidden = !open;
-    repo.querySelector(".repo-toggle").setAttribute("aria-expanded", String(open));
-    if (open) reposState.open[repo.dataset.key] = true; else delete reposState.open[repo.dataset.key];
-  }
-
-  // lastRepos is the fragment last written. A poll that brings the same HTML
-  // changes nothing; one that differs remembers the focused element, the
-  // open menu and the scroll position, writes, and puts them back.
-  var lastRepos = null;
-
-  function loadRepos() {
-    return fetch("/fragments/repos", { credentials: "same-origin" })
-      .then(function (r) { if (!r.ok) throw new Error("status " + r.status); return r.text(); })
-      .then(function (html) {
-        var list = document.getElementById("repos-list");
-        var meta = document.getElementById("repos-meta");
-        if (html !== lastRepos) {
-          lastRepos = html;
-          var active = document.activeElement;
-          var focusKey = active && active.closest && active.closest("#repos-list") && active.dataset ? active.dataset.key : "";
-          var menu = document.querySelector('#repos-list [aria-haspopup="menu"][aria-expanded="true"]');
-          var menuKey = menu ? menu.dataset.key : "";
-          var content = document.getElementById("content"), top = content ? content.scrollTop : 0;
-          list.innerHTML = html;
-          list.querySelectorAll(".repo").forEach(function (d) { if (reposState.open[d.dataset.key]) setRepoOpen(d, true); });
-          applyRepoView();
-          applyRepoFilters();
-          paintRuns(); // the live run and the Starts in flight survive every render
-          paintStarts();
-          paintSecrets();
-          paintCommands();
-          paintLive();
-          if (menuKey) { var tr = keyedIn("#repos-list", menuKey); if (tr) openMenu(tr, false); }
-          if (focusKey) {
-            var again = keyedIn("#repos-list", focusKey);
-            if (again && again !== document.activeElement) again.focus({ preventScroll: true });
-          }
-          if (content && content.scrollTop !== top) content.scrollTop = top;
-          meta = document.getElementById("repos-meta");
-        }
-        renderRepoErrors(); // errors change without the fragment changing (failed/dismissed action)
-        document.getElementById("count-repos").textContent = list.querySelectorAll(".repo").length || "";
-        var scanning = meta && meta.dataset.scanning === "true";
-        var n = meta ? Number(meta.dataset.count) : 0;
-        document.getElementById("scan-state").textContent = scanning ? "Scanning folders…" : "";
-        if (meta && meta.dataset.configured === "false" && !reposState.autoShownSettings) {
-          reposState.autoShownSettings = true;
-          setView("settings");
-        }
-      })
-      .catch(function () { /* keep what is shown */ });
   }
 
   function readSettings() {
@@ -1142,7 +1009,7 @@
         if (!res.ok) { err.textContent = res.body.message || "refused"; return; }
         log("settings: " + res.body.message);
         loadSettings();
-        setTimeout(loadRepos, 600);
+        window.sfRepositories.refresh(); // other folders, other repositories
       })
       .catch(function (e) { err.textContent = e.message; });
   }
@@ -1150,7 +1017,7 @@
   // --- Secrets table (design D14) ---------------------------------------------
   // Names, references and statuses only: the server never sends a value and
   // the page has no field for one. Set value... opens a native dialog on this
-  // Mac; the page only learns whether it stored. reposState.secrets holds the
+  // Mac; the page only learns whether it stored. state.secrets holds the
   // Check and Set value calls in flight by the button's data-key, and
   // paintSecrets puts their busy state back on the new button after a render.
 
@@ -1165,33 +1032,26 @@
   }
 
   function paintSecrets() {
-    Object.keys(reposState.secrets).forEach(function (key) {
-      var b = keyedIn(":is(#repos-list, #rp-config)", key);
+    Object.keys(state.secrets).forEach(function (key) {
+      var b = keyedIn("#rp-config", key);
       if (!b) return;
       b.setAttribute("aria-disabled", "true"); // not disabled: a disabled button loses the focus a render would restore
-      var want = reposState.secrets[key];
+      var want = state.secrets[key];
       if (!b.classList.contains("menu-item") && b.textContent !== want) b.textContent = want;
     });
   }
 
-  // rereadRepos is for a change of a secret: the list and the page of a repository show it.
-  function rereadRepos() {
-    lastRepos = null;
-    loadRepos();
-    refreshPage();
-  }
-
   function finishSecretCall(key, label) {
-    delete reposState.secrets[key];
-    var b = keyedIn(":is(#repos-list, #rp-config)", key);
+    delete state.secrets[key];
+    var b = keyedIn("#rp-config", key);
     if (b) { b.removeAttribute("aria-disabled"); if (!b.classList.contains("menu-item")) b.textContent = label; }
-    rereadRepos();
+    refreshPage();
   }
 
   function checkSecrets(btn) {
     var key = btn.dataset.key, repo = btn.dataset.repo, name = repo.split("/").pop();
-    if (reposState.secrets[key]) return;
-    reposState.secrets[key] = "Checking\u2026";
+    if (state.secrets[key]) return;
+    state.secrets[key] = "Checking\u2026";
     paintSecrets();
     log("secrets: checking " + name);
     postSecretCheck(repo).then(function (res) {
@@ -1208,8 +1068,8 @@
 
   function setSecretValue(btn) {
     var key = btn.dataset.key, name = btn.dataset.name, repo = btn.dataset.repo;
-    if (reposState.secrets[key]) return;
-    reposState.secrets[key] = "Set value\u2026";
+    if (state.secrets[key]) return;
+    state.secrets[key] = "Set value\u2026";
     btn.setAttribute("aria-disabled", "true");
     paintSecrets();
     log("secrets: waiting for the dialog for " + name + " on this Mac");
@@ -1261,7 +1121,7 @@
   function sdRefresh(msg) {
     toast("ok", msg);
     log("secrets: " + msg, "ok");
-    rereadRepos();
+    refreshPage();
     loadSettings(true);
   }
 
@@ -1300,7 +1160,7 @@
       .then(function (b) {
         log("secrets: " + sd.name + ": " + b.message, b.ok ? "ok" : "failed");
         toast(b.ok ? "ok" : "failed", sd.name + ": " + b.message);
-        if (b.ok) { document.getElementById("secret-dialog").close(); lastRepos = null; loadRepos(); loadSettings(true); }
+        if (b.ok) { document.getElementById("secret-dialog").close(); refreshPage(); loadSettings(true); }
         else { text.textContent = b.message; set.disabled = false; }
       })
       .catch(function (e) { text.textContent = e.message; set.disabled = false; });
@@ -1343,28 +1203,10 @@
           log("secrets: " + (res.body.message || "refused"), res.ok ? "ok" : "failed");
           toast(res.ok ? "ok" : "failed", res.body.message || "refused");
           und.close();
-          lastRepos = null; loadRepos(); loadSettings(true);
+          refreshPage(); loadSettings(true);
         })
         .catch(function (e) { toast("failed", e.message); und.close(); });
     });
-  }
-
-  function shq(v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; }
-
-  // --- the live run in the plan list (design.md D13) -------------------------
-  // reposState.runs[repoPath] holds the step states of the Start streaming
-  // from this page. paintRuns writes them onto the plan rows by data-step, in
-  // place (class and text of the chip), so a fragment render or a poll never
-  // erases them, never replaces a focused element and never moves focus.
-
-  var RUN_CHIP = {
-    running: ["busy", GLYPH.busy, "Running"], succeeded: ["ok", GLYPH.ok, "Succeeded"], failed: ["failed", GLYPH.failed, "Failed"],
-    skipped: ["off", GLYPH.off, "Skipped"], pending: ["off", GLYPH.off, "Pending"], interrupted: ["attention", GLYPH.attention, "Interrupted"],
-  };
-
-  function runChip(st, reason) {
-    var c = RUN_CHIP[st] || RUN_CHIP.pending;
-    return { cls: c[0], glyph: c[1], label: c[2], title: st === "skipped" && reason ? reason : "" };
   }
 
   // fmtDur must match dashboard/runcard.go durText: 320 ms, 41 s, 1 m 5 s (the CLI formats durations on its own).
@@ -1376,73 +1218,13 @@
     return m + " m " + (s % 60) + " s";
   }
 
-  function paintChip(chipEl, c) {
-    chipEl.className = "chip chip-" + c.cls;
-    if (c.title) chipEl.title = c.title; else chipEl.removeAttribute("title");
-    var g = chipEl.querySelector(".chip-glyph");
-    if (g.textContent !== c.glyph) g.textContent = c.glyph;
-    var t = g.nextSibling;
-    if (t && t.nodeType === 3) { if (t.nodeValue !== c.label) t.nodeValue = c.label; }
-    else chipEl.appendChild(document.createTextNode(c.label));
-  }
-
-  function paintRuns() {
-    Object.keys(reposState.runs).forEach(function (repo) {
-      var run = reposState.runs[repo];
-      var el = keyedIn("#repos-list", repo);
-      if (!el) return;
-      var shown = {};
-      el.querySelectorAll(".plan-row[data-step]").forEach(function (row) {
-        var st = run.steps[row.dataset.step];
-        if (!st) return;
-        shown[row.dataset.step] = true;
-        var c = runChip(st.state, st.reason);
-        var chipEl = row.querySelector(".plan-state .chip");
-        var sig = st.state + "|" + (st.reason || "");
-        if (chipEl && row.dataset.runSig !== sig) { paintChip(chipEl, c); row.dataset.runSig = sig; }
-        var dur = row.querySelector(".plan-dur");
-        if (dur) {
-          var txt = st.ms !== undefined ? fmtDur(st.ms) : "";
-          if (dur.textContent !== txt) dur.textContent = txt;
-          dur.hidden = !txt;
-        }
-      });
-      // the current line goes under the running step's row, else under the list
-      var live = shown[run.lineStep] ? run.lineStep : "";
-      el.querySelectorAll("[data-live-for]").forEach(function (l) {
-        var want = l.dataset.liveFor === live && run.steps[run.lineStep] && run.steps[run.lineStep].state === "running" ? run.line : "";
-        if (l.textContent !== want) l.textContent = want;
-      });
-      run.rowShown = !!shown[run.lineStep];
-    });
-  }
-
-  // onStreamObject applies one NDJSON object of a Start to reposState.runs.
-  function onStreamObject(repo, o) {
-    var run = reposState.runs[repo];
-    if (o.run && typeof o.run === "object") {
-      run = reposState.runs[repo] = { id: o.run.id, project: o.run.project, steps: {}, line: "", lineStep: "" };
-      (o.run.steps || []).forEach(function (s) { run.steps[s.id] = { state: s.state }; });
-    } else if (o.step && typeof o.step === "object" && run) {
-      var st = run.steps[o.step.id] || (run.steps[o.step.id] = {});
-      st.state = o.step.state;
-      if (o.step.reason) st.reason = o.step.reason; else delete st.reason;
-      if (st.state === "running") { st.t0 = Date.now(); delete st.ms; }
-      else if (st.state === "succeeded" || st.state === "failed") st.ms = st.t0 ? Date.now() - st.t0 : 0;
-      if (st.state !== "running" && run.lineStep === o.step.id) { run.line = ""; run.lineStep = ""; }
-    } else if (o.line !== undefined && run) {
-      if (o.step) { run.lineStep = o.step; run.line = progressText(o.line); }
-    }
-    paintRuns();
-  }
-
   // Starts in flight, by the data-key of their button. A poll can write the button again, and
   // the person can be in another view when a start ends. So paintStarts looks at all of them:
   // the ones that work, with the text beside them, and the ones that do not any more.
   function paintStarts() {
     var texts = [];
     document.querySelectorAll("[data-repo-action]").forEach(function (b) {
-      var s = reposState.starts[b.dataset.key];
+      var s = state.starts[b.dataset.key];
       working(b, s ? s.busy : "");
       if (!s) return;
       var anchor = b.closest(".menu-anchor") || b, p = anchor.previousElementSibling; // an item is hidden once its menu closes
@@ -1452,88 +1234,12 @@
         p.setAttribute("aria-live", "polite");
         anchor.insertAdjacentElement("beforebegin", p);
       }
-      var run = reposState.runs[s.repo];
-      p.hidden = !!(run && run.rowShown && run.lineStep); // the row of its step in the plan shows the line
       if (p.textContent !== s.text) p.textContent = s.text;
       texts.push(p);
     });
     document.querySelectorAll(".row-progress").forEach(function (p) { if (texts.indexOf(p) < 0) p.remove(); });
   }
 
-  // A failed start / worktree-add stays on its repo row (not only in the
-  // activity log) with the exact CLI command to retry it; it survives the
-  // list refresh until dismissed or the action succeeds.
-  function renderRepoErrors() {
-    var list = document.getElementById("repos-list");
-    list.querySelectorAll(".repo-error").forEach(function (e) { e.remove(); });
-    list.querySelectorAll(".repo").forEach(function (d) {
-      var err = reposState.errors[d.dataset.key];
-      if (!err) return;
-      var box = document.createElement("div");
-      box.className = "repo-error callout callout-failed";
-      box.setAttribute("role", "alert");
-      box.dataset.repo = d.dataset.key;
-      var glyph = document.createElement("span");
-      glyph.className = "callout-glyph";
-      glyph.setAttribute("aria-hidden", "true");
-      glyph.textContent = "⊘";
-      var body = document.createElement("div");
-      body.className = "callout-body";
-      var head = document.createElement("p");
-      head.className = "callout-title";
-      head.textContent = err.title || err.label + " failed";
-      var detail = document.createElement("p");
-      detail.className = "callout-detail";
-      detail.textContent = err.label;
-      var msg = document.createElement("pre");
-      msg.className = "repo-error-msg mono-log";
-      msg.tabIndex = 0;
-      msg.setAttribute("aria-label", "Error output");
-      msg.dataset.key = d.dataset.key + "/error/log";
-      msg.textContent = err.message;
-      var retry = document.createElement("div");
-      retry.className = "command-row";
-      retry.appendChild(document.createTextNode("Retry in a terminal: "));
-      var code = document.createElement("code");
-      code.className = "copyable mono";
-      code.dataset.copy = err.command;
-      code.title = "click to copy";
-      code.textContent = err.command;
-      retry.appendChild(code);
-      body.appendChild(head); body.appendChild(detail); body.appendChild(msg); body.appendChild(retry);
-      var actions = document.createElement("div");
-      actions.className = "callout-actions";
-      if (err.log) {
-        var view = document.createElement("a");
-        view.className = "btn";
-        view.href = runAddress(err.log.project, err.log.id, err.log.step);
-        view.dataset.key = d.dataset.key + "/error/viewlog";
-        view.textContent = "View log";
-        actions.appendChild(view);
-      }
-      var dismiss = document.createElement("button");
-      dismiss.type = "button";
-      dismiss.className = "btn btn-ghost";
-      dismiss.dataset.dismissRepo = d.dataset.key;
-      dismiss.dataset.key = d.dataset.key + "/error/dismiss";
-      dismiss.textContent = "Dismiss";
-      actions.appendChild(dismiss);
-      box.appendChild(glyph); box.appendChild(body); box.appendChild(actions);
-      d.querySelector("[data-repo-errors]").appendChild(box);
-      setRepoOpen(d, true);
-    });
-  }
-
-  function retryCommand(d, created) {
-    if (d.repoAction === "fetch") return "git -C " + shq(d.repo) + " fetch --prune";
-    if (d.repoAction === "reset") return "stackfork --root " + shq(d.path) + " reset" + (d.fromMain ? " --from-main" : "");
-    if (d.repoAction === "start" && d.path) return "stackfork start-env " + shq(d.path);
-    if (created) return "stackfork start-env " + shq(created);
-    return "stackfork worktree add " + shq(d.repo) + " " + shq(d.branch) + (d.repoAction === "start" ? " && stackfork start-env " + shq(d.repo + "/.worktrees/" + d.branch.replace(/\//g, "-")) : "");
-  }
-
-  // runRepoAction posts start / fetch / worktree-add. A start answers with
-  // newline-delimited JSON so progress lines reach the activity log live.
   // progressText turns a compose line ("Container sf-x-1-web-1 Waiting")
   // into "waiting for web to be healthy"; other lines pass through.
   function progressText(line) {
@@ -1579,8 +1285,10 @@
     });
   }
 
-  // runRepoAction posts start / fetch / worktree-add / reset. asked is the dialog that a
-  // reset comes from (ask.js): the row says nothing until the person agreed in macOS.
+  // runRepoAction posts start / fetch / worktree-add / reset. A start and a reset take
+  // minutes, and answer with a line for each thing that happens: they go to Activity and
+  // beside the button. asked is the dialog that a reset comes from (ask.js): the row says
+  // nothing until the person agreed in macOS.
   function runRepoAction(btn, asked) {
     var d = btn.dataset;
     if (d.confirm && !window.confirm(d.confirm)) return;
@@ -1590,25 +1298,10 @@
     var name = d.repo.split("/").pop();
     var what = d.branch || (d.path && d.path !== d.repo ? d.path.split("/").pop() : "");
     var label = (d.project ? branchName(d.project) : name + (what ? ":" + what : "")) + " " + d.repoAction;
-    var created = "";
-    var runRef = null; // the run this Start recorded, for the callout's View log
-    function fail(msg) {
-      reposState.errors[d.repo] = { label: label, title: ({ start: "Start", reset: "Reset", "worktree-add": "Create worktree", fetch: "Fetch" }[d.repoAction] || "Action") + " failed", message: msg, command: retryCommand(d, created),
-        log: runRef && runRef.step ? runRef : null };
-    }
     var now = null; // while it is on its way
     var busy = { start: "Starting\u2026", reset: "Resetting\u2026", fetch: "Fetching\u2026", "worktree-add": "Creating\u2026" }[d.repoAction];
-    // The latest line shows next to the button: a start can take minutes (installs, health
-    // checks). With a live plan row it moves under that row (paintRuns).
     function begin() {
-      now = reposState.starts[d.key] = { repo: d.repo, text: busy.toLowerCase(), busy: busy };
-      reposState.busy = (reposState.busy || 0) + 1;
-      delete reposState.errors[d.repo];
-      if (isStreamAction(d.repoAction) && reposState.runs[d.repo]) { // a new Start replaces the previous run's states
-        delete reposState.runs[d.repo];
-        lastRepos = null;
-        loadRepos();
-      }
+      now = state.starts[d.key] = { text: busy.toLowerCase(), busy: busy };
       log(label + ": started");
       paintStarts();
     }
@@ -1622,40 +1315,29 @@
         if (o.ok === undefined) log(label + ": " + o.line); else asked.refused(o); // then nothing happened
       } else if (o.atOnce) {
         log(label + ": " + o.message, o.ok ? "ok" : "failed");
-        if (!o.ok) fail(o.message);
         toast(o.ok ? "ok" : "failed", label + ": " + o.message);
       } else if (o.line !== undefined) {
         log(label + ": " + o.line);
         now.text = progressText(o.line);
-        if (o.line.indexOf("created ") === 0) created = o.line.slice(8).split(" (copied")[0];
-        onStreamObject(d.repo, o);
         paintStarts();
-      } else if (o.ok === undefined) { // run and step objects (design.md D12)
-        if (o.run && typeof o.run === "object") {
-          runRef = { project: o.run.project, id: o.run.id, step: "" };
-          poll(); // now with the steps of the run
-        }
-        onStreamObject(d.repo, o);
-        paintStarts();
+      } else if (o.ok === undefined) { // the run began, or one of its steps (design.md D12)
+        if (o.run) poll(); // now with the steps of the run
       } else {
         log(label + ": " + (o.ok ? "done - " : "failed - ") + o.message, o.ok ? "ok" : "failed");
-        if (runRef && o.failed_step) runRef.step = o.failed_step;
-        if (!o.ok) fail(o.message);
-        // the callout and the step log hold the detail; the toast names the step
+        // the page of the run has the step and its log; the toast names the step
         toast(o.ok ? "ok" : "failed", o.ok && d.project ? label + " is done" : o.ok || !o.failed_step ? label + ": " + o.message : label + " failed at step " + o.failed_step);
       }
     })
       .catch(function (e) {
         if (!now) { asked.refused({ ok: false, message: e.message }); return; }
-        log(label + ": " + e.message, "failed"); fail(e.message); toast("failed", label + ": " + e.message);
+        log(label + ": " + e.message, "failed");
+        toast("failed", label + ": " + e.message);
       })
       .then(function () {
         if (!now) return;
-        delete reposState.starts[d.key];
+        delete state.starts[d.key];
         paintStarts();
-        reposState.busy--;
-        loadRepos();
-        poll();
+        return poll();
       });
   }
 
@@ -1679,13 +1361,11 @@
     }).catch(function (e) {
       if (begun) tell(false, what + ": " + e.message); else asked.refused({ ok: false, message: e.message });
     }).then(function () {
-      if (!begun) return;
-      loadRepos();
-      return poll();
+      if (begun) return poll();
     });
   }
 
-  function wireRepos() {
+  function wireViews() {
     var side = document.getElementById("side");
     side.addEventListener("click", function (e) {
       var b = e.target.closest(".side-item");
@@ -1702,64 +1382,6 @@
       items[(i + step + items.length) % items.length].focus();
     });
     window.addEventListener("hashchange", function () { showAddress(); });
-    document.getElementById("repo-filter").addEventListener("input", function (e) {
-      reposState.filter = e.target.value; applyRepoFilters();
-    });
-    document.getElementById("ready-only").addEventListener("change", function (e) {
-      reposState.readyOnly = e.target.checked; applyRepoFilters();
-    });
-    function rescan() { postConfig("rescan", "").then(function () { setTimeout(loadRepos, 800); }); }
-    document.getElementById("rescan").addEventListener("click", rescan);
-    document.getElementById("repos-list").addEventListener("click", function (e) {
-      var tog = e.target.closest("[data-toggle-repo]");
-      if (tog) {
-        var repo = tog.closest(".repo");
-        var open = tog.hasAttribute("data-open-only") ? true : repo.dataset.open !== "1";
-        setRepoOpen(repo, open);
-        if (open && tog.hasAttribute("data-open-only")) {
-          var first = repo.querySelector('.repo-panel [data-repo-action="start"]');
-          if (first) { first.scrollIntoView({ block: "nearest" }); first.focus({ preventScroll: true }); }
-        }
-        return;
-      }
-      if (e.target.closest("[data-rescan]")) { rescan(); return; }
-      var row = e.target.closest(".repo-row");
-      if (row && !e.target.closest("button, a, .menu-anchor, .copyable")) { var rt = row.querySelector(".repo-toggle"); if (rt) rt.click(); return; }
-      var dis = e.target.closest("[data-dismiss-repo]");
-      if (dis) { delete reposState.errors[dis.dataset.dismissRepo]; renderRepoErrors(); return; }
-      var chk = e.target.closest("[data-secrets-check]");
-      if (chk) { checkSecrets(chk); return; }
-      var setv = e.target.closest("[data-secret-set]");
-      if (setv) { setSecretValue(setv); return; }
-      var act = e.target.closest("[data-repo-action]");
-      if (act) { if (act.dataset.ask) window.sfAsk.open(act); else if (!isBusy(act)) runRepoAction(act); return; }
-      var up = e.target.closest("button[data-action]"); // a branch's own action, as in Environments
-      if (up) { up.disabled = true; runAction(up.dataset.action, up.dataset.project).then(function () { up.disabled = false; loadRepos(); poll(); }); return; }
-      var copy = e.target.closest(".copyable, .menu-item[data-copy]");
-      if (copy) {
-        e.preventDefault();
-        var lbl = copy.querySelector(".menu-label");
-        copyText(copy.dataset.copy, copy.dataset.label || (lbl || copy).textContent.trim(), copy);
-      }
-    });
-    document.getElementById("repos-list").addEventListener("change", function (e) {
-      var sel = e.target.closest("select[data-mode-for]");
-      if (!sel) return;
-      post("/api/config", { op: "set-mode", value: sel.dataset.modeFor + "=" + sel.value })
-        .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
-        .then(function (res) {
-          if (!res.ok) toast("failed", "mode: " + (res.body.message || "refused"));
-          else log("mode: " + sel.value);
-          loadRepos();
-        })
-        .catch(function (err) { toast("failed", "mode: " + err.message); loadRepos(); });
-    });
-    document.querySelectorAll('input[name="repo-sort"]').forEach(function (r) {
-      r.addEventListener("change", function () { reposState.sort = r.value; applyRepoView(); applyRepoFilters(); });
-    });
-    document.getElementById("repo-group").addEventListener("change", function (e) {
-      reposState.group = e.target.checked; applyRepoView(); applyRepoFilters();
-    });
     var panel = document.getElementById("view-settings");
     panel.addEventListener("click", function (e) {
       var rm = e.target.closest("button[data-config-op]");
@@ -1773,10 +1395,7 @@
       if (form) postConfig(form.dataset.configOp, form.elements.value.value);
     });
     showAddress(true);
-    loadRepos(); // fills the count in the sidebar even when another view is open
-    setInterval(function () {
-      if (document.visibilityState === "visible" && reposState.tab === "repos") loadRepos();
-    }, 3000);
+    if (state.view !== "repos") window.sfRepositories.refresh(); // for the count in the sidebar
   }
 
   // A button with data-run posts its command to /api/run. The server checks it
@@ -1816,7 +1435,6 @@
         delete inFlight[cmd];
         paintCommands();
         poll();
-        if (typeof loadRepos === "function" && reposState.tab === "repos") loadRepos();
       });
   }
 
@@ -1838,23 +1456,17 @@
   }
 
   function afterLive() {
-    lastRepos = null; // a cancelled dialog leaves the control as the server has it
-    forgetPart("rp-config");
+    forgetPart("rp-config"); // a cancelled dialog leaves the control as the server has it
     poll();
-    loadRepos();
   }
 
-  function finishLive(res, repo, label) {
+  function finishLive(res) {
     var msg = res.message || (res.ok ? "done" : "refused"), fine = res.ok || /^cancelled/.test(msg);
     log("live: " + msg, fine ? "ok" : "failed", !fine && res.command); // the way without a dialog
     if (fine) toast("ok", msg);
     else {
       msg = msg.split("\n")[0];
       toast("failed", res.command ? msg.replace(/\.$/, "") + ". Activity has the command for a terminal." : msg);
-      if (res.command && repo) {
-        reposState.errors[repo] = { title: label + " not done", label: "", message: res.message, command: res.command };
-        renderRepoErrors();
-      }
     }
   }
 
@@ -1867,7 +1479,7 @@
     if (d.path) body.path = d.path;
     return post("/api/live", body)
       .then(function (r) { return r.text().then(function (t) { try { return JSON.parse(t); } catch (e) { return { message: t }; } }); })
-      .then(function (res) { finishLive(res, d.repo, d.liveOp === "on" ? "Turning live mode on" : d.liveOp === "off" ? "Turning live mode off" : d.liveOp === "resume" ? "Resume" : d.liveOp === "keep" ? "Keep" : "Clean up"); })
+      .then(finishLive)
       .catch(function (err) { log("live: " + err.message, "failed"); toast("failed", err.message); })
       .then(function () {
         delete liveBusy[of];
@@ -1888,7 +1500,7 @@
     if (del) body.delete_branch = del.checked;
     return post("/api/live", body)
       .then(function (r) { return r.text().then(function (t) { try { return JSON.parse(t); } catch (e) { return { message: t }; } }); })
-      .then(function (res) { finishLive(res, body.repo, "Cleanup setting"); })
+      .then(finishLive)
       .catch(function (err) { toast("failed", "cleanup: " + err.message); })
       .then(afterLive);
   }
@@ -1897,10 +1509,6 @@
     document.addEventListener("click", function (e) {
       var b = e.target.closest("[data-live-op]");
       if (b) liveOp(b);
-    });
-    document.getElementById("repos-list").addEventListener("change", function (e) {
-      var ctl = e.target.closest("select[data-cleanup-for], input[data-cleanup-grace], input[data-cleanup-delete]");
-      if (ctl) postCleanup(ctl);
     });
   }
 
@@ -1995,7 +1603,7 @@
     wireMenus();
     wireCleanup();
     wireShell();
-    wireRepos();
+    wireViews();
     wireSecretDialogs();
     wireLive();
     loadDisk();
@@ -2015,9 +1623,8 @@
   // The script tests load this file in Node and ask for the functions they
   // exercise; a browser never defines __sfExport.
   if (typeof window.__sfExport === "function") {
-    window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
-      paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, loadSettings: loadSettings, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
+    window.__sfExport({ state: state, fmtDur: fmtDur, paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, paintSecrets: paintSecrets,
+      runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, loadSettings: loadSettings, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

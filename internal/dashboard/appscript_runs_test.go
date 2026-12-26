@@ -32,12 +32,6 @@ func TestPageAssertionsAreStrict(t *testing.T) {
 	runAppJS(t, "harness.case.js")
 }
 
-// The live run in the plan list is written onto the rows and written again
-// after every render (design D13).
-func TestPlanListLiveRunSurvivesARender(t *testing.T) {
-	runAppJS(t, "runs_live.case.js")
-}
-
 // The page of a branch: its addresses, an answer that is late, a branch that is
 // gone, and the log of a step across renders.
 func TestBranchPageScript(t *testing.T) {
@@ -78,8 +72,7 @@ func TestResetStreamsLikeStart(t *testing.T) {
 }
 
 // Live mode on the page: a failed live run toasts once and a succeeded one
-// not at all; the Live switch keeps focus across a render; the switch and the
-// cleanup buttons post one call each (add-live-mode D14).
+// not at all; the switch and the cleanup buttons post one call each (add-live-mode D14).
 func TestLiveModeOnThePage(t *testing.T) {
 	runAppJS(t, "live_ui.case.js")
 }
@@ -116,4 +109,10 @@ func TestVariablesScript(t *testing.T) {
 // and what each tab does with a choice.
 func TestRepositoryScript(t *testing.T) {
 	runScript(t, "repository.js", "repository.case.js")
+}
+
+// The list of repositories: what a person chose stays while the server writes the rows again,
+// and Rescan ends when the scan does.
+func TestRepositoriesScript(t *testing.T) {
+	runScript(t, "repositories.js", "repositories.case.js")
 }

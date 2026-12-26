@@ -94,7 +94,14 @@ func TestBranchPageHead(t *testing.T) {
 	} {
 		lacks(t, name, branchHTML(t, "overview", c.in), c.want...)
 	}
-	lacks(t, "the name keeps the focus over a poll", branchHTML(t, "overview", runInst(nil, nil)), `<h1 class="bp-name mono" tabindex="-1" data-key="P/name"`)
+	// the way to its repository, when its record says which one that is
+	of := func(repo, root string) string {
+		return branchHTML(t, "overview", runInst(nil, func(i *inventory.Instance) { i.App, i.Repo, i.Root = "acme web", repo, root }))
+	}
+	lacks(t, "its repository", of("/src/acme web", "/w/one"), `<a href="#project/acme%20web?path=%2Fsrc%2Facme&#43;web" data-key="P/crumb/repo">acme web</a>`, `tabindex="-1" data-key="P/name" title="/w/one">`)
+	if got := of("", ""); strings.Contains(got, "crumb/repo") || !strings.Contains(got, "<span>acme web</span>") {
+		t.Errorf("a record without a folder:\n%s", got)
+	}
 	// a branch that sleeps must wake before its auto sleep can change
 	if got := branchHTML(t, "overview", runInst(nil, func(i *inventory.Instance) { i.Sleeping, i.IdleMinutes = true, 30 })); strings.Contains(got, `role="switch"`) {
 		t.Errorf("a switch that stackfork refuses:\n%s", got)

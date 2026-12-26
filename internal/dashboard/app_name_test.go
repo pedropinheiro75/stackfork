@@ -52,7 +52,7 @@ func TestTreeUsesTheAppName(t *testing.T) {
 	}
 	body := rec.Body.String()
 
-	if !regexp.MustCompile(`<h2 class="tree-name" id="[^"]*">export-user-portal</h2>`).MatchString(body) {
+	if !regexp.MustCompile(`<h2 class="tree-name" id="[^"]*"><a href="#project/export-user-portal\?path=[^"]*" data-key="[^"]*">export-user-portal</a></h2>`).MatchString(body) {
 		t.Errorf("expected the app name as the heading:\n%s", body)
 	}
 	if strings.Count(body, ">export-user-portal<") != 1 {

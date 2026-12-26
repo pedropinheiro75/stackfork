@@ -22,13 +22,13 @@ func TestHiddenAlwaysHides(t *testing.T) {
 	}
 }
 
-// The name of a branch in the list goes to its page. It reads as a name: without a rule
-// of its own the browser made it blue and underlined.
-func TestTheNameOfABranchIsNoPlainLink(t *testing.T) {
+// The name of a branch and of a repository go to their pages. They read as names: without a
+// rule of their own the browser made them blue and underlined.
+func TestANameIsNoPlainLink(t *testing.T) {
 	srv := newTestServer(t)
 	css := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil).Body.String()
-	if !strings.Contains(css, "\n.twig-branch a { color: inherit; text-decoration: none; }\n") {
-		t.Error("app.css needs a rule for the link in the name of a branch")
+	if !strings.Contains(css, "\n:is(.tree-name, .twig-branch, .repo-title h2) a { color: inherit; text-decoration: none; }\n") {
+		t.Error("app.css needs a rule for the link in a name")
 	}
 }
 
@@ -229,15 +229,6 @@ func TestThemeInitIsExternalScript(t *testing.T) {
 	}
 	if rec := doRequest(srv, "GET", "/static/theme-init.js", "127.0.0.1:55123", nil); rec.Code != 200 {
 		t.Errorf("theme-init.js status %d", rec.Code)
-	}
-}
-
-// A person without a folder lands on Settings, whatever view is open.
-func TestNoFolderYetOpensSettings(t *testing.T) {
-	srv := newTestServer(t)
-	js := doRequest(srv, "GET", "/static/app.js", "127.0.0.1:55123", nil).Body.String()
-	if !strings.Contains(js, "autoShownSettings = true;\n          setView(\"settings\");") {
-		t.Error("loadRepos must show Settings once, whatever view is open")
 	}
 }
 

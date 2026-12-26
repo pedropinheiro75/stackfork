@@ -1,0 +1,49 @@
+{{/* The list of repositories, in parts (repositories.go). app.js puts the ones that changed in
+the element with that id. As in the other lists, line breaks and indents do not reach the page. */}}
+
+{{define "repositories-parts"}}
+<div data-part="repos-pills">{{range .Pills}}<button type="button" class="pill" data-repos-filter="{{.Key}}" data-key="repos/filter/{{.Key}}" aria-pressed="{{eq .Key "all"}}">{{with .Dot}}<span class="led led-{{.}}" aria-hidden="true"></span>{{end}}{{.Label}}<span class="pill-n">{{.N}}</span></button>{{end}}</div>
+<div data-part="repos-scan">{{if .Scanning}}Scanning the folders&hellip;{{end}}</div>
+<div data-part="repos-list">{{template "repositories-list" .}}</div>
+<div data-part="count-repos">{{with len .Rows}}{{.}}{{end}}</div>
+{{end}}
+
+{{define "repositories-list"}}
+{{if not .Configured}}
+<div class="empty" id="repos-first"><h2>Where are your repositories?</h2>
+<p>Choose the folder that has them. stackfork finds each Git repository in it and shows its branches here.</p>
+<p><button type="button" class="btn btn-primary" data-goto="settings" data-key="repos/choose">Choose a folder</button></p>
+<p class="empty-or">Or run this in a terminal:</p>
+<p class="command-row"><code class="mono">stackfork config add-root PATH</code><button type="button" class="btn btn-ghost" data-copy="stackfork config add-root PATH" data-key="repos/copy">Copy</button></p></div>
+{{else if not .Rows}}
+<div class="empty"><h2>No repository in your folders</h2>
+<p>stackfork looked in the folders that you chose and found no Git repository.</p>
+<p><button type="button" class="btn" data-goto="settings" data-key="repos/change">Change the folders</button></p></div>
+{{else}}
+<div class="repo-cols" aria-hidden="true"><span data-col="name">Name</span><span data-col="state">State</span><span data-col="live">{{if .Live}}Live{{end}}</span><span data-col="trees">Worktrees</span><span data-col="other">Other branches</span><span data-col="last">Last commit</span></div>
+<div id="repo-rows">{{range .Rows}}{{template "repositories-row" .}}{{end}}</div>
+<p id="repos-none" class="none" hidden>No repository matches. <button type="button" class="btn btn-small" data-repos-all data-key="repos/all">Show all</button></p>
+{{end}}
+{{end}}
+
+{{define "repositories-row"}}{{$p := .Path}}{{$c := .Chip}}{{$paused := eq .Live.State "paused"}}
+<article class="repo" data-in="{{.Filters}}" data-at="{{.At}}" data-name="{{.Name}}" data-folder="{{.Folder}}" data-search="{{.Search}}" data-branches="{{.BranchNames}}" aria-label="{{.Name}}">
+<span class="tree-tile" aria-hidden="true"><svg class="tree-stack" focusable="false"><use href="#i-stack"/></svg></span>
+<div data-col="name"><div class="repo-title"><h2><a href="{{repoHref .Name $p "branches"}}" data-key="{{$p}}/page" title="{{$p}}">{{.Name}}</a></h2><span class="tag repo-hit"></span>{{if $paused}}<span class="tag tag-attention narrow-only">Live paused</span>{{end}}</div><span class="repo-folder mono" title="{{$p}}">{{.Folder}}</span></div>
+<div data-col="state"><span class="state state-{{$c.Class}}"{{with $c.Title}} title="{{.}}"{{end}}>{{glyph $c}}{{$c.Label}}</span></div>
+<div data-col="live" class="repo-live">{{if .HasLive}}{{template "live-switch" (liveSwitch .Live "" (print $p "/live") .Name)}}{{if $paused}}<span class="tag tag-attention wide-only" title="{{.Live.Reason}}">Paused</span>{{end}}{{end}}</div>
+<div data-col="trees" class="repo-n">{{len .Worktrees}}<span class="sr-only"> {{if eq (len .Worktrees) 1}}worktree{{else}}worktrees{{end}}</span></div>
+<div data-col="other" class="repo-n">{{len .Branches}}<span class="sr-only"> other {{if eq (len .Branches) 1}}branch{{else}}branches{{end}}</span></div>
+<div data-col="last" class="repo-last" title="{{stamp .LastCommit}}"><span class="sr-only">Last commit </span>{{ago .LastCommit}}</div>
+<div class="repo-actions">
+{{if .Ready}}<button type="button" class="btn btn-small" data-key="{{$p}}/start" data-start-branch="{{$p}}" aria-label="Start a branch of {{.Name}}">Start&hellip;</button>
+{{else}}<button type="button" class="btn btn-small{{if .First}} btn-primary{{end}} learn-btn" data-key="{{$p}}/setup" data-repo="{{$p}}" data-name="{{.Name}}" data-prompt="{{prompt .Name $p .DefaultBranch}}" aria-label="Set up {{.Name}}">{{icon "wrench"}}Set up</button>{{end}}
+<div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$p}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{.Name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/fetch" data-repo-action="fetch" data-repo="{{$p}}" title="git fetch --prune, in this repository only">{{icon "refresh"}}<span class="menu-label">Fetch</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/path" data-copy="{{$p}}" title="{{$p}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
+<button type="button" role="menuitem" class="menu-item learn-btn" tabindex="-1" data-key="{{$p}}/menu/learn" data-repo="{{$p}}" data-name="{{.Name}}" data-prompt="{{prompt .Name $p .DefaultBranch}}">{{icon "wrench"}}<span class="menu-label">{{if .Ready}}Verify{{else}}Set up{{end}} with your agent&hellip;</span></button>
+</div></div>
+<span class="repo-in" aria-hidden="true">{{icon "right"}}</span>
+</div>
+</article>
+{{end}}

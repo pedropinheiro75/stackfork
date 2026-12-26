@@ -1,55 +1,14 @@
 package dashboard
 
 import (
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/repos"
 )
-
-func repoWith(readiness string, states ...string) repos.Repo {
-	r := repos.Repo{Name: "x", Readiness: readiness}
-	for _, s := range states {
-		i := decided(inventory.Instance{Root: "/x", State: s})
-		if s == "sleeping" {
-			i = decided(inventory.Instance{Root: "/x", State: inventory.StateStopped, Sleeping: true, WakeURL: "http://x.localhost"})
-		}
-		r.Worktrees = append(r.Worktrees, repos.Worktree{Instance: &inventory.InstanceRef{Project: "sf-x", State: i.State, View: i.View}})
-		if s == inventory.StateRunning || s == inventory.StatePartial {
-			r.Running++
-		}
-	}
-	return r
-}
-
-func TestRepoStatusVocabulary(t *testing.T) {
-	for _, c := range []struct {
-		name         string
-		repo         repos.Repo
-		state, label string
-	}{
-		{"running", repoWith(repos.Ready, inventory.StateRunning), "ok", "1 running"},
-		{"two running", repoWith(repos.Ready, inventory.StateRunning, inventory.StateRunning), "ok", "2 running"},
-		{"partial", repoWith(repos.Ready, inventory.StatePartial), "attention", "1 partial"},
-		{"stopped", repoWith(repos.Ready, inventory.StateStopped), "off", "Stopped"},
-		{"sleeping", repoWith(repos.Ready, inventory.StateStopped, "sleeping"), "off", "1 sleeping"},
-		{"not set up says so before it sleeps", repoWith(repos.NeedsLearn, "sleeping"), "off", "Not set up"},
-		{"Docker is silent", repoWith(repos.Draft, inventory.StateUnknown), "attention", "1 unknown"},
-		{"needs-learn", repoWith(repos.NeedsLearn), "off", "Not set up"},
-		{"unknown", repoWith(repos.Unknown), "off", "Not set up"},
-		{"draft", repoWith(repos.Draft), "attention", "Setup unverified"},
-		{"ready, no instance", repoWith(repos.Ready), "ok", "Ready"},
-	} {
-		if got := repoChip(c.repo); got.Class != c.state || got.Label != c.label {
-			t.Errorf("%s: got (%s, %s), want (%s, %s)", c.name, got.Class, got.Label, c.state, c.label)
-		}
-	}
-}
 
 func TestSortReposRunningThenRecent(t *testing.T) {
 	now := time.Now()
@@ -110,73 +69,16 @@ func TestRelPath(t *testing.T) {
 	}
 }
 
-func TestAheadBehindText(t *testing.T) {
-	for _, c := range []struct {
-		a, b     int
-		upstream string
-		want     string
-	}{
-		{3, 12, "origin/x", "3 ahead, 12 behind upstream"},
-		{0, 0, "origin/x", "up to date"},
-		{0, 0, "", "no upstream"},
-		{2, 0, "origin/x", "2 ahead, 0 behind upstream"},
-	} {
-		if got := aheadBehindText(c.a, c.b, c.upstream); got != c.want {
-			t.Errorf("aheadBehindText(%d,%d,%q) = %q, want %q", c.a, c.b, c.upstream, got, c.want)
-		}
+// stateOf is what the rule says of an environment: one of the states of Docker, or sleeping.
+func stateOf(s string) inventory.View {
+	if s == "sleeping" {
+		return decided(inventory.Instance{Root: "/x", State: inventory.StateStopped, Sleeping: true, WakeURL: "http://x.localhost"}).View
 	}
+	return decided(inventory.Instance{Root: "/x", State: s}).View
 }
 
-func TestRepoChipTitleExplainsPartialInstances(t *testing.T) {
-	c := repoChip(repoWith(repos.Ready, inventory.StateRunning, inventory.StatePartial, inventory.StateRunning))
-	if c.Label != "2 running" || c.Title != "2 running, 1 partial" {
-		t.Errorf("got %q / %q", c.Label, c.Title)
-	}
-	if c := repoChip(repoWith(repos.Ready, inventory.StateRunning)); c.Title != "" {
-		t.Errorf("no partial, no title: %q", c.Title)
-	}
-}
-
-// The Repositories row sends the request that Environments sends. Only a stopped
-// checkout starts with its plan.
-func TestRepoRowSendsTheRequestOfTheRule(t *testing.T) {
-	s := resourcesServer(t)
-	defer s.Close()
-	s.cache.last.Docker.Reachable, s.repos.res.Configured = true, true
-	row := func(mutate func(*inventory.Instance)) string {
-		t.Helper()
-		in := inventory.Instance{Project: "sf-a", Root: "/r/acme", Branch: "main", State: inventory.StateStopped}
-		mutate(&in)
-		in = decided(in)
-		r := &s.repos.res.Repos[0]
-		r.Readiness = repos.Ready
-		r.Worktrees = []repos.Worktree{{Path: "/r/acme", Branch: "main", Main: true, Instance: &inventory.InstanceRef{Project: in.Project, State: in.State, View: in.View}}}
-		req := httptest.NewRequest("GET", "/fragments/repos", nil)
-		req.Host = "127.0.0.1:55512"
-		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, req)
-		_, actions, _ := strings.Cut(rec.Body.String(), `<span class="wt-actions">`)
-		actions, _, _ = strings.Cut(actions, `<div class="menu-anchor">`)
-		return strings.TrimSpace(actions)
-	}
-	for name, c := range map[string]struct {
-		mutate func(*inventory.Instance)
-		want   string
-	}{
-		"stopped":                          {func(*inventory.Instance) {}, `data-repo-action="start" data-repo="/r/acme" data-path="/r/acme" data-branch="main">Start</button>`},
-		"sleeping without an address":      {func(i *inventory.Instance) { i.Sleeping = true }, `data-action="up" data-project="sf-a">Start manually</button>`},
-		"sleeping":                         {func(i *inventory.Instance) { i.Sleeping, i.WakeURL = true, "http://a.localhost" }, `href="http://a.localhost" target="_blank" rel="noopener" data-key="/r/acme/wt//r/acme/wake">Wake</a>`},
-		"a run in progress":                {func(i *inventory.Instance) { i.LastRun = &inventory.LastRun{ID: 7, Outcome: "running"} }, `href="#environment/sf-a/runs/7">View run</a>`},
-		"partial, Environments has it all": {func(i *inventory.Instance) { i.State = inventory.StatePartial }, `>Show environment</a>`},
-	} {
-		if got := row(c.mutate); !strings.HasSuffix(got, c.want) || strings.Count(got, "class=\"btn") != 1 {
-			t.Errorf("%s: got %s, want %s", name, got, c.want)
-		}
-	}
-}
-
-// A worktree's row starts or wakes a branch where nothing runs, or follows its
-// run. For every other state Environments has the actions.
+// A row starts or wakes a branch where nothing runs, or follows its run. For every other
+// state the page of the branch has the actions.
 func TestRowActionFollowsTheRule(t *testing.T) {
 	for state, want := range map[string]string{
 		"": "Start", "sleeping": "Wake", inventory.StateStopped: "Start",
@@ -184,7 +86,7 @@ func TestRowActionFollowsTheRule(t *testing.T) {
 	} {
 		var ref *inventory.InstanceRef
 		if state != "" {
-			ref = repoWith(repos.Ready, state).Worktrees[0].Instance
+			ref = &inventory.InstanceRef{View: stateOf(state)}
 		}
 		if got := rowAction(ref); got.Label != want {
 			t.Errorf("%q: %+v, want %q", state, got, want)

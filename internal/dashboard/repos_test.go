@@ -325,7 +325,8 @@ func TestWorktreeAddAndFetchActions(t *testing.T) {
 	}
 }
 
-func TestRepoFragmentEscapesHostileNamesAndOffersNoDestructiveButton(t *testing.T) {
+// The names of folders and branches are what somebody typed: they are text on the page.
+func TestRepositoriesEscapeHostileNames(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows forbids < > \" in folder and branch names, so these names cannot exist there")
 	}
@@ -333,79 +334,44 @@ func TestRepoFragmentEscapesHostileNamesAndOffersNoDestructiveButton(t *testing.
 	hostile := scratchRepoAt(t, filepath.Join(e.root, `<img src=x onerror=alert(1)>`))
 	gitIn(t, hostile, "branch", `x"onmouseover="alert(2)`)
 	gitIn(t, hostile, "branch", `<b>bold</b>`)
-	ready := e.readyRepo("ready")
-	gitIn(t, ready, "worktree", "add", "-q", "-b", "wt", filepath.Join(ready, ".worktrees", "wt"))
-	e.needsLearnRepo("adapted")
-
-	body := e.get("/fragments/repos").Body.String()
-	for _, raw := range []string{"<img src=x", `x"onmouseover=`, "<b>bold</b>", "onerror=alert(1)>"} {
-		if strings.Contains(body, raw) {
-			t.Errorf("unescaped hostile text %q in:\n%s", raw, body)
-		}
-	}
-	for _, want := range []string{"&lt;img src=x", "&lt;b&gt;bold&lt;/b&gt;", "Learn with your agent", `data-repo-action="start"`, "Not set up", "Ready"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("missing %q", want)
-		}
-	}
-	// one learn button per repo that is not ready (hostile + adapted), not per row, plus the one in the ready repo's derived plan
-	if n := strings.Count(body, ">Learn with your agent<"); n != 3 {
-		t.Errorf("want one learn button per non-ready repo, got %d", n)
-	}
-	// unknown and needs-learn repos get no Start button; ready ones do
-	if strings.Count(body, `data-repo-action="start"`) != 2 { // ready: main checkout + wt
-		t.Errorf("expected Start only for the ready repo's two worktrees:\n%s", body)
-	}
-	// removing a worktree is a Run command (native confirmation), never a repo action
-	if !strings.Contains(body, "worktree remove") || strings.Contains(body, `data-repo-action="remove`) || strings.Contains(body, "worktree-remove") {
-		t.Errorf("remove must go through the confirmed Run path")
+	for what, body := range map[string]string{"the list": e.list(), "its page": e.page(hostile, "branches")} {
+		has(t, what, body, []string{"&lt;img src=x", "&lt;b&gt;bold&lt;/b&gt;", "x&#34;onmouseover="}, []string{"<img src=x", `x"onmouseover=`, "<b>bold</b>", "onerror=alert(1)>"})
 	}
 }
 
-// DESIGN.md Repos view: no red button is visible without opening an overflow
-// menu, and at most one filled primary on the whole view.
-func TestRepoRowHasOneVisibleActionAndRemoveOnlyInMenu(t *testing.T) {
+// A repository that nobody set up has the way to do it. The others start a branch. What
+// deletes something is in a menu, asks in macOS, and one button of a view is filled.
+func TestRepositoryActions(t *testing.T) {
 	e := newBrowserEnv(t)
 	ready := e.readyRepo("ready")
 	gitIn(t, ready, "worktree", "add", "-q", "-b", "wt", filepath.Join(ready, ".worktrees", "wt"))
-	e.needsLearnRepo("adapted-a")
-	e.needsLearnRepo("adapted-b")
-	body := e.get("/fragments/repos").Body.String()
-
-	// strip every role="menu" block; what is left is what a user sees
-	visible := regexp.MustCompile(`(?s)<div class="menu" role="menu"[^>]*>.*?</div>`).ReplaceAllString(body, "")
-	if strings.Contains(visible, "menu-item-danger") || strings.Contains(visible, "danger") {
-		t.Errorf("a danger control is visible outside an overflow menu:\n%s", visible)
-	}
-	if !strings.Contains(body, `menu-item menu-item-danger`) || !strings.Contains(body, "Remove worktree") {
-		t.Error("Remove worktree must exist as a danger menu item")
-	}
-	if n := strings.Count(body, "btn-primary"); n != 1 {
-		t.Errorf("want exactly one primary button on the Repos view, got %d", n)
-	}
-	// ahead/behind is relative to the upstream, never to main
-	if strings.Contains(body, "behind main") || strings.Contains(body, "ahead of main") {
-		t.Error("ahead/behind must say upstream, not main")
-	}
-	if !strings.Contains(body, "no upstream") {
-		t.Error("a branch without an upstream must say so")
+	one, two := e.needsLearnRepo("adapted-a"), e.needsLearnRepo("adapted-b")
+	e.rescan()
+	list, page := e.list(), e.page(ready, "branches")
+	has(t, "the list", list, []string{`data-start-branch="` + ready + `"`, `learn-btn" data-key="` + one + `/setup"`, `learn-btn" data-key="` + two + `/setup"`, "Not set up", "Ready</span>"},
+		[]string{`data-start-branch="` + one + `"`, `data-key="` + ready + `/setup"`, "worktree remove"})
+	has(t, "the page", page, []string{`menu-item menu-item-danger" tabindex="-1" data-key="rp/` + ready + `/` + ready + `/.worktrees/wt/menu/remove-tree" data-run="git -C `, "no upstream"}, []string{`data-repo-action="remove`})
+	menus := regexp.MustCompile(`(?s)<div class="menu" role="menu"[^>]*>.*?</div>`)
+	for what, body := range map[string]string{"the list": list, "the page": page} {
+		if visible := menus.ReplaceAllString(body, ""); strings.Contains(visible, "danger") {
+			t.Errorf("%s: a danger control outside of a menu:\n%s", what, visible)
+		}
+		if n := strings.Count(body, "btn-primary"); n != 1 {
+			t.Errorf("%s: want one filled button, got %d", what, n)
+		}
 	}
 }
 
-func TestFirstRunShowsSettingsHintAndAddFolderField(t *testing.T) {
+// Before somebody chose a folder the list says how, and an empty folder is another thing.
+func TestRepositoriesWithoutAny(t *testing.T) {
 	installFakeDocker(t)
 	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
 	srv, _ := dashboard.New(t.TempDir(), t.TempDir(), "test", reposPort)
 	t.Cleanup(srv.Wait)
 	e := &browserEnv{srv: srv, t: t}
-	body := e.get("/fragments/repos").Body.String()
-	if !strings.Contains(body, `data-configured="false"`) || !strings.Contains(body, "stackfork config add-root PATH") {
-		t.Fatalf("empty state:\n%s", body)
-	}
-	settings := e.get("/fragments/settings").Body.String()
-	if !strings.Contains(settings, "Add folder") || !strings.Contains(settings, "stackfork config add-root PATH") {
-		t.Fatalf("settings:\n%s", settings)
-	}
+	has(t, "no folder", e.list(), []string{`<div class="empty" id="repos-first">`, `data-goto="settings" data-key="repos/choose"`, `data-copy="stackfork config add-root PATH" data-key="repos/copy"`, `<div data-part="repos-pills"></div>`, `<div data-part="count-repos"></div>`}, []string{"repo-rows"})
+	has(t, "settings", e.get("/fragments/settings").Body.String(), []string{"Add folder", "stackfork config add-root PATH", "None yet."}, nil)
+	has(t, "an empty folder", newBrowserEnv(t).list(), []string{`<div class="empty">`, "No repository in your folders", `data-goto="settings" data-key="repos/change"`}, []string{"repos-first", "repo-rows"})
 }
 
 // A folder that somebody adds or removes is there at the next look, with what is in it.
@@ -460,6 +426,14 @@ func TestAChangeOfTheFoldersShowsAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	has(t, "a broken file", settings(), []string{"None yet."}, []string{other})
+}
+
+// The list is what is there now: a browser keeps no copy of it.
+func TestRepositoriesAnswer(t *testing.T) {
+	rec := newBrowserEnv(t).get("/fragments/repos")
+	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("%d %v", rec.Code, rec.Header())
+	}
 }
 
 func TestConfigAPIValidationAndSecurity(t *testing.T) {

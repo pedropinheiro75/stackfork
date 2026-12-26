@@ -328,7 +328,7 @@ func TestProjectCheckoutKeysAreUnique(t *testing.T) {
 	}
 }
 
-// The Repos list links to the project by an encoded name and the repo path, so
+// The list links to the page of a repository by an encoded name and its path, so
 // two repos with one name, and names with % or ?, open the right page.
 func TestReposLinkEncodesNameAndPath(t *testing.T) {
 	e := newBrowserEnv(t)
@@ -337,10 +337,9 @@ func TestReposLinkEncodesNameAndPath(t *testing.T) {
 		name, enc = "50%#odd", "50%25%23odd"
 	}
 	odd := e.readyRepo(name)
-	frag := e.get("/fragments/repos").Body.String()
 	want := `#project/` + enc + `?path=` + url.QueryEscape(odd)
-	if n := strings.Count(frag, `href="`+want+`"`); n != 2 {
-		t.Errorf("want 2 links (name and Open project) to %s, got %d", want, n)
+	if n := strings.Count(e.list(), `href="`+want+`"`); n != 1 {
+		t.Errorf("want a link to %s, got %d", want, n)
 	}
 }
 

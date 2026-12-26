@@ -12,17 +12,12 @@ import (
 
 const hostileHint = `paste it <script>alert(1)</script> "quoted" & 'single' {{.}}`
 
-// secretsFragment is the Repos fragment of a repo with declared and mapped
-// secrets, and the part of it that is the Secrets section.
-func secretsFragment(t *testing.T, e *browserEnv, repo string) (page, section string) {
+// secretsOf is the configuration of a repository with declared and mapped secrets, and the
+// part of it that has them.
+func secretsOf(t *testing.T, e *browserEnv, repo string) (page, section string) {
 	t.Helper()
-	rec := e.get("/fragments/repos")
-	if rec.Code != 200 {
-		t.Fatalf("fragment: %d", rec.Code)
-	}
-	page = rec.Body.String()
-	m := regexp.MustCompile(`(?s)<section class="secrets".*?</section>`).FindString(page)
-	return page, m
+	page = e.page(repo, "configuration")
+	return page, regexp.MustCompile(`(?s)<section class="rp-set" aria-labelledby="rp-secrets-h">.*?</section>`).FindString(page)
 }
 
 func TestSecretsSectionRendersRowsWithoutValuesOrInputs(t *testing.T) {
@@ -33,11 +28,12 @@ func TestSecretsSectionRendersRowsWithoutValuesOrInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	stubDialog(t, true, "", nil)
-	page, section := secretsFragment(t, e, repo)
+	page, section := secretsOf(t, e, repo)
 	if section == "" {
-		t.Fatal("no Secrets section in the fragment")
+		t.Fatal("no Secrets section on the page")
 	}
-	noValues(t, "fragment", page)
+	noValues(t, "page", page)
+	noValues(t, "list", e.get("/fragments/repos").Body.String())
 	for _, bad := range []string{"<input", "<textarea", `type="password"`, "<script>alert(1)"} {
 		if strings.Contains(section, bad) {
 			t.Errorf("section contains %q", bad)
@@ -49,7 +45,7 @@ func TestSecretsSectionRendersRowsWithoutValuesOrInputs(t *testing.T) {
 	for _, want := range []string{
 		"NPM_TOKEN", "STRIPE_KEY", "UNMAPPED_KEY", "keychain:acme-npm-token", "op://Dev/acme-stripe/test-key",
 		"Resolves", "Not checked", "Shell only", "Missing", `data-secrets-check`, `data-secret-set`,
-		`data-key="` + repo + `/secret/NPM_TOKEN"`,
+		`data-key="rp/` + repo + `/secret/NPM_TOKEN/menu"`,
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("section lacks %q", want)
@@ -68,7 +64,7 @@ func TestSecretsSectionRendersRowsWithoutValuesOrInputs(t *testing.T) {
 func TestSecretsSectionOffersCommandsWhenThereIsNoDialog(t *testing.T) {
 	e, repo, _ := secretsEnv(t)
 	stubDialog(t, false, "", nil)
-	_, section := secretsFragment(t, e, repo)
+	_, section := secretsOf(t, e, repo)
 	if strings.Contains(section, "data-secret-set") {
 		t.Error("Set value offered without a dialog")
 	}
@@ -86,38 +82,28 @@ func TestSecretsHostileNameNeverRenders(t *testing.T) {
 	if code := cli.Run([]string{"secret", "map", repo, `"><img src=x onerror=alert(1)>=keychain:acme-x`}, &out, &errBuf); code == 0 {
 		t.Fatal("map accepted a hostile name")
 	}
-	page := e.get("/fragments/repos").Body.String()
-	if strings.Contains(page, "onerror") {
+	if page := e.page(repo, "configuration"); strings.Contains(page, "onerror") {
 		t.Fatal("hostile name reached the page")
 	}
 }
 
-// The live plan list carries the preflight as its first row, so a Start that
-// fails at step secrets has a row to turn Failed (add-plan-runs D13).
-func TestPlanListHasASecretsRowFirstWhenTheRepoHasSecrets(t *testing.T) {
+// A start resolves the secrets before anything else, so they are its first step.
+func TestStartupBeginsWithTheSecrets(t *testing.T) {
 	e, repo, _ := secretsEnv(t)
+	has(t, "steps that nobody recorded", e.page(repo, "configuration"), []string{"3 steps, read from the files"}, nil)
 	hybridPlan(t, repo, "app")
-	frag := e.get("/fragments/repos").Body.String()
-	i := strings.Index(frag, `data-step="secrets"`)
-	if i < 0 {
-		t.Fatalf("no secrets row in the plan list:\n%s", frag)
+	if n := e.steps(repo)["secrets"]; n.Command != "resolve secrets" || n.SkipReason != "" {
+		t.Errorf("%+v", n)
 	}
-	if j := strings.Index(frag, `data-step="up"`); j >= 0 && j < i {
-		t.Error("the secrets row is not first")
-	}
-	if !strings.Contains(frag[i:i+400], "resolve secrets") {
-		t.Errorf("secrets row text: %s", frag[i:i+400])
-	}
-}
-
-func TestPlanListHasNoSecretsRowWithoutSecrets(t *testing.T) {
-	e := newBrowserEnv(t)
+	has(t, "a step more", e.page(repo, "configuration"), []string{"2 steps, "}, nil)
+	e = newBrowserEnv(t)
 	fakeKeychain(t, nil)
-	repo := e.readyRepo("acme-api")
+	repo = e.readyRepo("acme-api")
 	hybridPlan(t, repo, "app")
-	if frag := e.get("/fragments/repos").Body.String(); strings.Contains(frag, `data-step="secrets"`) {
-		t.Fatal("a repo with no secrets lists a secrets row")
+	if n := e.steps(repo)["secrets"]; n.SkipReason != "no secrets" {
+		t.Errorf("a repository without secrets: %+v", n)
 	}
+	has(t, "nothing to resolve", e.page(repo, "configuration"), []string{"1 step, "}, nil)
 }
 
 // R4: a folder row names its source and folder, and the unmap command it
@@ -133,7 +119,7 @@ func TestSecretsSectionShowsFolderSource(t *testing.T) {
 	if code := cli.Run([]string{"secret", "map", folder, "FOLDER_TOK=keychain:acme-tok"}, &out, &errBuf); code != 0 {
 		t.Fatal(errBuf.String())
 	}
-	_, section := secretsFragment(t, e, repo)
+	_, section := secretsOf(t, e, repo)
 	if !strings.Contains(section, `title="folder: `+folder+`"`) {
 		t.Errorf("no folder source: %s", section)
 	}

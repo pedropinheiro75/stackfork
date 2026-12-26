@@ -10,7 +10,7 @@ in the list, line breaks and indents do not reach the page. */}}
 {{else if eq .Tab "configuration"}}<div data-part="rp-config">{{template "repository-config" .}}</div>{{end}}
 {{end}}
 
-{{define "live-switch"}}<button type="button" role="switch" class="switch" aria-checked="{{.Live.Enabled}}" data-live-op="{{if .Live.Enabled}}off{{else}}on{{end}}" data-repo="{{.Live.Repo}}" data-key="{{.Key}}"{{if eq .Live.State "elsewhere"}} disabled title="Another dashboard runs live mode"{{end}} aria-label="Live mode"><span class="switch-label">{{.Word}}</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>{{end}}
+{{define "live-switch"}}<button type="button" role="switch" class="switch" aria-checked="{{.Live.Enabled}}" data-live-op="{{if .Live.Enabled}}off{{else}}on{{end}}" data-repo="{{.Live.Repo}}" data-key="{{.Key}}"{{if eq .Live.State "elsewhere"}} disabled title="Another dashboard runs live mode"{{end}} aria-label="Live mode{{with .Of}} of {{.}}{{end}}"><span class="switch-label">{{.Word}}</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>{{end}}
 
 {{define "repository-head"}}
 {{$r := .Repo}}{{$p := $r.Path}}{{$k := print "rp/" $p}}{{$tab := .Tab}}
@@ -18,10 +18,10 @@ in the list, line breaks and indents do not reach the page. */}}
 <div class="bp-title">
 <span class="tree-tile" aria-hidden="true"><svg class="tree-stack" focusable="false"><use href="#i-stack"/></svg></span>
 <h1 class="bp-name" tabindex="-1" data-key="{{$k}}/name" data-name="{{$r.Name}}" data-ready="{{if .Ready}}1{{end}}">{{$r.Name}}</h1>
-<div class="bp-state">{{with .Chip}}<span class="state state-{{.Class}}">{{glyph .}}{{.Label}}</span>{{end}}</div>
+<div class="bp-state">{{with .Chip}}<span class="state state-{{.Class}}"{{with .Title}} title="{{.}}"{{end}}>{{glyph .}}{{.Label}}</span>{{end}}</div>
 <span class="bp-address"><span class="mono" title="{{$p}}">{{tilde $p}}</span></span>
 <div class="bp-actions">
-{{if .Live.Show}}{{template "live-switch" (liveSwitch .Live "Live" (print $k "/live"))}}{{end}}
+{{if .Live.Show}}{{template "live-switch" (liveSwitch .Live "Live" (print $k "/live") "")}}{{end}}
 <div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$k}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$r.Name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/fetch" data-repo-action="fetch" data-repo="{{$p}}" title="git fetch --prune, in this repository only">{{icon "refresh"}}<span class="menu-label">Fetch</span></button>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/path" data-copy="{{$p}}" title="{{$p}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
@@ -123,7 +123,7 @@ in the list, line breaks and indents do not reach the page. */}}
 <section class="rp-set" aria-labelledby="rp-reload-h"><div><h2 id="rp-reload-h">Code changes</h2><p>How an edit reaches each running app.</p></div><div class="rp-now rp-list">
 {{range .Reload}}<p>{{template "service-tile" .Kind}}<span>{{.Service}}</span><span class="tag" title="{{.Hint}}">{{.Label}}</span><span class="bp-note">{{.From}}{{with .Note}}. {{.}}{{end}}</span></p>{{else}}<span class="muted">Not known yet. Your agent records it with the startup steps.</span>{{end}}</div></section>
 {{with .Live}}{{if .Show}}<section class="rp-set" aria-labelledby="rp-live-h"><div><h2 id="rp-live-h">Live mode</h2><p>Follows the pull requests of this repository. A push updates the environment, and a merge can remove it.</p></div><div class="rp-now rp-live">
-<p>{{template "live-switch" (liveSwitch . "" (print $k "/config/live"))}}{{with .Chip}}<span class="state state-{{.Class}}"{{if .Title}} title="{{.Title}}"{{end}}>{{glyph .}}{{.Label}}</span>{{end}}</p>
+<p>{{template "live-switch" (liveSwitch . "" (print $k "/config/live") "")}}{{with .Chip}}<span class="state state-{{.Class}}"{{if .Title}} title="{{.Title}}"{{end}}>{{glyph .}}{{.Label}}</span>{{end}}</p>
 {{if .Enabled}}{{$set := .Setting}}<p class="live-cleanup"><label><span class="bp-note">When a pull request merges</span> <span class="select"><select data-cleanup-for="{{$p}}" data-key="{{$k}}/cleanup">{{range $.CleanupModes}}<option value="{{.Value}}"{{if eq .Value $set.Mode}} selected{{end}}>{{.Text}}</option>{{end}}</select>{{icon "right"}}</span></label>
 {{if eq $set.Mode "auto"}}<label><span class="bp-note">after</span> <input type="number" min="1" max="720" value="{{$set.GraceHours}}" data-cleanup-grace data-key="{{$k}}/cleanup/grace" aria-label="Hours until the cleanup"> <span class="bp-note">hours</span></label>{{end}}
 {{if ne $set.Mode "off"}}<label><input type="checkbox" data-cleanup-delete data-key="{{$k}}/cleanup/delete"{{if $set.DeleteBranch}} checked{{end}}> <span class="bp-note">delete the branch too</span></label>{{end}}</p>{{end}}</div></section>{{end}}{{end}}
@@ -140,6 +140,6 @@ in the list, line breaks and indents do not reach the page. */}}
 </div></div></td></tr>{{end}}</tbody></table>{{else}}<p class="muted">No secrets. Add one to map a name that this project needs to a keychain item or a 1Password reference.</p>{{end}}
 <p><button type="button" class="btn" data-secret-add data-repo="{{$p}}" data-name="{{$r.Name}}" data-key="{{$k}}/secret/add">{{icon "key"}}Add secret</button>{{if .Secrets}}<button type="button" class="btn btn-ghost" data-secrets-check data-repo="{{$p}}" data-key="{{$k}}/secret/check" title="Reads each reference once. 1Password may ask you to unlock it">Check</button>{{end}}</p></div></section>
 <section class="rp-set" aria-labelledby="rp-steps-h"><div><h2 id="rp-steps-h">Startup steps</h2><p>Saved in the repository, in <code>.stackfork</code>. Your agent records them. You read and trust them.</p></div><div class="rp-now">
-<span class="bp-note">{{with .Plan}}{{plural (len .Steps) "step"}}, {{end}}{{with .Plan}}{{or .From $.SetUp}}{{else}}{{.SetUp}}{{end}}</span><a class="btn btn-ghost" href="{{.Href "startup"}}" data-key="{{$k}}/steps/open">Open Startup</a>
+<span class="bp-note">{{if and .Plan (not .Plan.LoadError)}}{{plural .Plan.Steps "step"}}, {{or .Plan.From .SetUp}}{{else}}{{.SetUp}}{{end}}</span><a class="btn btn-ghost" href="{{.Href "startup"}}" data-key="{{$k}}/steps/open">Open Startup</a>
 <button type="button" class="btn btn-ghost learn-btn" data-key="{{$k}}/steps/learn" data-repo="{{$p}}" data-name="{{$r.Name}}" data-prompt="{{prompt $r.Name $p $r.DefaultBranch}}">{{icon "wrench"}}{{if .Ready}}Verify{{else}}Set up{{end}} with your agent</button></div></section>
 {{end}}

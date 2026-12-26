@@ -28,13 +28,17 @@ import (
 
 // repositoryPage is what one of its tabs shows.
 type repositoryPage struct {
-	repoView
+	repos.Repo
+	Plan  *planView
+	Entry *entryView
+	Live  liveView
 	Tab   string    // branches, startup, resources or configuration
-	Chip  chipView  // what its environments do together
+	Chip  chipView  // what it does, as in the list
 	Ready bool      // stackfork knows how it starts
 	Rows  []repoRow // of the tab branches
 
 	// of the tab configuration
+	Secrets      []secretView
 	Reload       []repoReload
 	SetUp        string // when somebody verified the startup steps, or that nobody did
 	CleanupModes []cleanupMode
@@ -82,10 +86,14 @@ func (s *Server) handleRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg, _ := config.Load()
-	p := repositoryPage{repoView: repoView{Repo: *repo, Plan: s.repoPlan(*repo, cfg), Entry: repoEntry(*repo), Live: s.liveViews([]repos.Repo{*repo}, cfg)[repo.Path]},
+	p := repositoryPage{Repo: *repo, Plan: s.repoPlan(*repo, cfg), Entry: repoEntry(*repo), Live: s.liveViews([]repos.Repo{*repo}, cfg)[repo.Path],
 		Tab: q.Get("tab"), Ready: repo.Readiness == repos.Ready}
 	envs := slices.DeleteFunc(slices.Clone(inv.Instances), func(i inventory.Instance) bool { return mainOf(i) != repo.Path })
-	p.Chip = repoState(envs)
+	views := make([]inventory.View, len(envs))
+	for i, e := range envs {
+		views[i] = e.View
+	}
+	p.Chip = repoState(*repo, views)
 	switch p.Tab {
 	case "branches":
 		p.Rows = s.repoRows(*repo, envs, inv.Docker, p.Live)
@@ -123,20 +131,28 @@ func (s *Server) repoNamed(name, path string) (repo *repos.Repo, code int, probl
 	return repo, http.StatusOK, ""
 }
 
-// repoState says what the environments of a repository do, as in Environments.
-func repoState(envs []inventory.Instance) chipView {
-	if len(envs) == 0 {
-		return chipView{Class: "off", Glyph: glyphOff, Label: "No environment yet"}
-	}
-	views := make([]inventory.View, len(envs))
-	for i, e := range envs {
-		views[i] = e.View
-	}
-	c := chipView{Class: "off", Glyph: glyphOff}
-	if counts := stateCounts(views); len(counts) > 0 {
+// repoState says what a repository does, on its page and in the list. What runs or needs a
+// look comes first, as in Environments. One that nobody set up says that before it says
+// Stopped: no branch of it can start.
+func repoState(repo repos.Repo, views []inventory.View) chipView {
+	c, counts := chipView{Class: "off", Glyph: glyphOff, Label: "Ready"}, stateCounts(views)
+	switch {
+	case len(counts) > 0 && counts[0].Class != "off":
 		c = counts[0]
+		if c.Label = summaryOf(views); len(counts) > 1 { // it names only what comes first
+			var all []string
+			for _, n := range counts {
+				all = append(all, n.Label)
+			}
+			c.Title = strings.Join(all, ", ")
+		}
+	case repo.Readiness == repos.Draft:
+		c = chipView{Class: "attention", Glyph: glyphAttention, Label: "Setup unverified", Title: repo.ReadinessReason}
+	case repo.Readiness != repos.Ready:
+		c.Label, c.Title = "Not set up", repo.ReadinessReason
+	case len(views) > 0:
+		c.Label = summaryOf(views)
 	}
-	c.Label = summaryOf(views)
 	return c
 }
 
@@ -252,11 +268,11 @@ func rowIn(repo repos.Repo, ready bool, row repoRow, key string) rowOf {
 }
 
 type switchOf struct {
-	Live      liveView
-	Word, Key string
+	Live          liveView
+	Word, Key, Of string // Of is the repository, where a page has more than one
 }
 
-func liveSwitch(v liveView, word, key string) switchOf { return switchOf{v, word, key} }
+func liveSwitch(v liveView, word, key, of string) switchOf { return switchOf{v, word, key, of} }
 
 // syncText is where a branch is against the one that it tracks.
 func syncText(ahead, behind int, upstream string) string {
@@ -288,12 +304,19 @@ func (p repositoryPage) N(filter string) int {
 func (p repositoryPage) Total() int { return len(p.Worktrees) + len(p.Branches) }
 
 // Href is the address of one of its tabs.
-func (p repositoryPage) Href(tab string) template.URL {
-	at := "#project/" + url.PathEscape(p.Name)
+func (p repositoryPage) Href(tab string) template.URL { return repoHref(p.Name, p.Path, tab) }
+
+// repoAt is the address of the page of the repository with its main checkout there.
+func repoAt(root string) template.URL { return repoHref(filepath.Base(root), root, "branches") }
+
+// repoHref is the address of a tab of a repository. The path says which one of two with the
+// same name.
+func repoHref(name, path, tab string) template.URL {
+	at := "#project/" + url.PathEscape(name)
 	if tab != "branches" {
 		at += "/" + tab
 	}
-	return template.URL(at + "?path=" + url.QueryEscape(p.Path))
+	return template.URL(at + "?path=" + url.QueryEscape(path))
 }
 
 // Fetched says when Git last asked the remote for news: it writes FETCH_HEAD then.

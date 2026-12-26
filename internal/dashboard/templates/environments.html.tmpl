@@ -53,14 +53,14 @@ of this file do not reach the page (parseIndexTemplate). */}}
 <section class="tree" id="repo-{{$id}}" data-app="{{$app}}" data-repo="{{.Root}}" data-rank="{{.Rank}}" data-used="{{.Used}}" aria-labelledby="repo-{{$id}}-h">
 <header class="tree-head">
 <span class="tree-tile" aria-hidden="true"><svg class="tree-stack" focusable="false"><use href="#i-stack"/></svg></span>
-<h2 class="tree-name" id="repo-{{$id}}-h">{{$app}}</h2>
+<h2 class="tree-name" id="repo-{{$id}}-h"><a href="{{repoAt .Root}}" data-key="{{$key}}/page">{{$app}}</a></h2>
 <span class="tree-sum">{{.Summary}}</span>
 {{with .Live}}<span class="tag tag-{{.Class}}"{{if .Title}} title="{{.Title}}"{{end}}>{{.Label}}</span>{{end}}
 <span class="tree-path mono" title="{{.Root}}">{{.Path}}</span>
 <button type="button" class="icon-btn tree-add" data-key="{{$key}}/add" data-start-branch="{{.Root}}" aria-label="Start a branch of {{$app}}" title="Start a branch">{{icon "plus"}}</button>
 <div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$app}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/start" data-start-branch="{{.Root}}">{{icon "plus"}}<span class="menu-label">Start a branch&hellip;</span></button>
-<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/repos" data-show-repo="{{.Root}}">{{icon "repo"}}<span class="menu-label">Show in Repositories</span></button>
+<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/page" href="{{repoAt .Root}}">{{icon "repo"}}<span class="menu-label">Show repository</span></a>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/path" data-copy="{{.Root}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
 </div></div>
 </header>

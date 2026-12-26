@@ -280,14 +280,10 @@ module.exports = function (ex, t) {
     change({ name: "something else" });
     click("[data-secrets-check]");
     click("[data-secret-set]");
-    click("[data-rescan]");
     click("the text");
     return next();
   }).then(() => {
-    assert.deepEqual([said, posts, timers.length], [["cleanup grace", "check [data-secrets-check]", "set [data-secret-set]", "ok scanning the folders", "forget rp-config"], ['/api/config {"op":"rescan","value":""}'], 0]);
-    return answer(200, "from before the click").then(() => answer(200, "api"));
-  }).then(() => {
-    assert.deepEqual(timers.map((t) => t[1]), [800], "a scan of the folders takes a moment, so it looks once more");
+    assert.deepEqual([said, posts, timers.length], [["cleanup grace", "check [data-secrets-check]", "set [data-secret-set]"], [], 0]);
 
     // who left hears nothing any more
     ctx.setInterval = () => 7;
@@ -296,9 +292,9 @@ module.exports = function (ex, t) {
     ex.leave();
     held = [];
     ex.refresh();
-    click("[data-rescan]");
+    click("[data-secrets-check]");
     change({ dataset: { modeFor: "/r/api" }, value: "hybrid" });
-    assert.deepEqual([urls(), posts.length, doc.title, stopped !== 0], [[], 1, "stackfork", true]);
+    assert.deepEqual([urls(), posts.length, said.length, doc.title, stopped !== 0], [[], 0, 3, "stackfork", true]);
     let began = 0;
     ctx.setInterval = () => ++began;
     go("#project/api");

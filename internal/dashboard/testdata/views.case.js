@@ -13,6 +13,7 @@ module.exports = function (ex, t) {
   const mine = (name) => ({ enter: () => calls.push("enter " + name), leave: () => calls.push("leave " + name) });
   ctx.window.sfRepository = mine("project");
   ctx.window.sfBranch = mine("environment");
+  ctx.window.sfRepositories = { refresh: () => calls.push("read the list") };
   ctx.window.sfStart = { open: () => calls.push("which branch, over " + (el("view-environments").hidden ? "?" : "environments")) };
   // go follows an address and says what shows, what is marked and who was told
   const go = (hash, first) => {
@@ -34,6 +35,8 @@ module.exports = function (ex, t) {
   assert.equal(go("#settings"), "settings | settings | leave project, leave environment | ");
   assert.equal(go("#processes"), "processes | processes | leave project, leave environment | ");
   assert.equal(el("view-title").textContent, "Processes");
+  assert.equal(go("#repos"), "repos | repos | read the list, leave project, leave environment | ");
+  assert.equal(el("page-head").hidden, false);
 
   // the focus: a link that is still there keeps it, and the name of the view takes it when
   // its place went away with the last view. The pages with a script do that themselves.
@@ -44,8 +47,8 @@ module.exports = function (ex, t) {
     ["stays", "view-title", "view-title", "stays", "stays"]);
 
   // a dialog gives the focus back to what opened it, also when a poll wrote that again: in
-  // the list, on the page of a project, in the popover of the engine. An item of a closed
-  // menu gives it to the button of the menu.
+  // the list, on the page of a repository, in Settings, in the popover of the engine. An item
+  // of a closed menu gives it to the button of the menu.
   const views = {}, was = doc.querySelectorAll;
   doc.querySelectorAll = (sel) => Object.keys(views).filter((v) => sel.includes(v) && sel.endsWith(" [data-key]")).flatMap((v) => views[v]);
   const control = (key, more) => Object.assign({ dataset: { key }, isConnected: true, offsetParent: {}, getClientRects: () => [1], focus() { doc.activeElement = this; } }, more);
@@ -61,35 +64,34 @@ module.exports = function (ex, t) {
   assert.deepEqual([
     back("#view-environments", "sf-a/service/db/stop", [control("sf-a/service/db/stop")]),
     back("#engine-pop", "engine/proxy", [control("engine/proxy")]),
-    back("#view-repos", "/r/wt/x/menu/reset", [control("/r/wt/x/menu")]),
-    back("#view-repos", "/r/wt/x/menu/reset", [control("/r/wt/y/menu")]),
-  ], ["sf-a/service/db/stop", "engine/proxy", "/r/wt/x/menu", "lost"]);
+    back("#view-environments", "sf-a/menu/reset", [control("sf-a/menu")]),
+    back("#view-environments", "sf-a/menu/reset", [control("sf-b/menu")]),
+  ], ["sf-a/service/db/stop", "engine/proxy", "sf-a/menu", "lost"]);
   go("#project/acme-web");
   assert.equal(back("#view-project", "rp//r/x/menu/reset", [control("rp//r/x/menu"), control("rp//r/x/menu/reset", { offsetParent: null })]), "rp//r/x/menu");
   assert.equal(back("#view-environments", "sf-a/menu/reset", [control("sf-a/menu")]), "lost", "the list has the same menu, and nobody sees it");
   go("#environment/sf-a");
   assert.equal(back("#view-environment", "sf-a/menu/reset", [control("sf-a/menu")]), "sf-a/menu");
-  go("#disk");
-  assert.equal(back("#view-environments", "sf-a/menu", [control("sf-a/menu")]), "sf-a/menu", "a view without branches looks in the list");
+  go("#repos");
+  assert.equal(back("#view-repos", "/r/setup", [control("/r/setup")]), "/r/setup");
+  go("#settings");
+  assert.equal(back("#view-settings", "settings/secrets/add", [control("settings/secrets/add")]), "settings/secrets/add");
   go("#processes");
   assert.equal(back("#view-processes", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "sf-a/service/host:web/stop");
   assert.equal(back("#view-environments", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "lost", "the list has the same button, and nobody sees it");
   doc.querySelectorAll = was;
 
-  // the menu of a repository leads to its row in Repositories
-  const row = control("/r", { scrollIntoView() {}, querySelector: (sel) => (sel === ".repo-toggle" ? control("its button") : null) }), clicks = {};
-  ["view-environments", "view-environment", "view-processes", "view-project"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
-  doc.querySelectorAll = (sel) => (sel === "#repos-list [data-key]" ? [control("/r2"), row] : []);
-  ex.wireActions();
-  clicks["view-environments"]({ target: { closest: (sel) => (sel === "[data-show-repo]" ? { dataset: { showRepo: "/r" } } : null) } });
-  assert.deepEqual([el("view-repos").hidden, doc.activeElement.dataset.key], [false, "its button"]);
   // a button that works takes no second click
+  const clicks = {};
+  ["view-environments", "view-environment", "view-processes", "view-repos", "view-project"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
+  doc.querySelectorAll = () => [];
+  ex.wireActions();
   const posts = [], start = (busy) => ({ dataset: { repoAction: "start", repo: "/r", key: "k" }, textContent: "Start", classList: { contains: () => false }, getAttribute: (k) => (k === "aria-busy" ? busy : null), setAttribute() {}, removeAttribute() {}, insertAdjacentElement() {} });
   const wasMade = doc.createElement;
   Object.assign(el("activity-log"), { insertBefore() {}, children: [] });
   doc.createElement = () => ({ setAttribute() {}, querySelector: () => ({}), appendChild() {}, classList: { contains: () => false } });
   ctx.fetch = (url) => { posts.push(url); return new Promise(() => {}); };
-  const after = (busy) => { const b = start(busy); clicks["view-environments"]({ target: { closest: (sel) => (sel === "button[data-repo-action]" ? b : null) } }); return posts.length; };
+  const after = (busy) => { const b = start(busy); clicks["view-repos"]({ target: { closest: (sel) => (sel === "button[data-repo-action]" ? b : null) } }); return posts.length; };
   assert.deepEqual([after("true"), after(null)], [0, 1]);
   doc.createElement = wasMade;
   doc.querySelectorAll = was;
@@ -99,4 +101,7 @@ module.exports = function (ex, t) {
   Object.assign(el("engine-card"), { setAttribute() {} });
   const click = (inside) => { ex.leaveEngine({ target: { closest: (sel) => (sel.split(", ").includes(inside) ? {} : null) } }); return el("engine-pop").hidden; };
   assert.deepEqual([click(".engine"), click("dialog"), click("#content")], [false, false, true]);
+
+  // how long something took, as the page of a run says it (runcard.go)
+  assert.deepEqual([320, 41000, 65000].map(ex.fmtDur), ["320 ms", "41 s", "1 m 5 s"]);
 };

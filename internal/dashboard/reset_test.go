@@ -217,14 +217,14 @@ func TestResetIsGuardedLikeStart(t *testing.T) {
 	}
 }
 
-// Reset environment is in the menu of the worktree in Repositories and in
-// Environments, only where an environment exists.
+// Reset environment is in the menu of the branch in Environments and on the page of its
+// repository, only where an environment exists.
 func TestResetMenuItems(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
 	gitIn(t, repo, "worktree", "add", "-q", "-b", "wt", filepath.Join(repo, ".worktrees", "wt"))
 	writeFixtureInstance(t, e.newDir, "sf-ready-1", repo, "main", "web")
-	body := e.get("/fragments/repos").Body.String()
+	body := e.page(repo, "branches")
 	if n := strings.Count(body, `data-ask="reset" data-project="sf-ready-1" data-repo-action="reset"`); n != 1 || strings.Count(body, `data-repo-action="reset"`) != 1 {
 		t.Fatalf("want one Reset item (the worktree with an environment), got %d:\n%s", n, body)
 	}

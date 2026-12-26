@@ -11,7 +11,6 @@ import (
 	"html/template"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,45 +31,12 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
-//go:embed templates/repos.html.tmpl templates/cleanup.html.tmpl
-var reposTemplateSrc embed.FS
+//go:embed templates/settings.html.tmpl
+var settingsTemplateSrc embed.FS
 
-var reposFuncs = template.FuncMap{
-	// projectHref is the Project page link: the name as a path segment and the
-	// checkout path as a query value, so same-named repos stay apart.
-	"projectHref": func(name, path string) template.URL {
-		return template.URL("#project/" + url.PathEscape(name) + "?path=" + url.QueryEscape(path))
-	},
-	"entryCommand": entryCommand,
-	"date": func(t time.Time) string {
-		if t.IsZero() {
-			return "-"
-		}
-		return t.Format("2006-01-02")
-	},
-	// shq single-quotes a value for the copyable shell commands.
-	"shq":        shq,
-	"prompt":     repos.Prompt,
-	"worktreeAt": repos.WorktreeDir,
-	"rowAction":  rowAction,
+var settingsTemplate = template.Must(template.ParseFS(settingsTemplateSrc, "templates/settings.html.tmpl"))
 
-	"relPath":         relPath,
-	"tilde":           tildePath,
-	"ago":             ago,
-	"stamp":           stamp,
-	"repoChip":        repoChip,
-	"rowChip":         rowChip,
-	"aheadBehindText": aheadBehindText,
-	"bar":             bar,
-	"detached":        func(branch string) bool { return strings.HasPrefix(branch, "detached-") },
-	"shortSha":        shortSha,
-	"isLast":          func(i, n int) bool { return i == n-1 },
-	"unixSec":         func(t time.Time) int64 { return t.Unix() },
-	"folder":          func(r repos.Repo) string { return r.Group },
-	"firstSetup":      firstSetup,
-}
-
-// relPath is a worktree's path as the Repos table shows it: the main checkout
+// relPath is a worktree's path as a row shows it: the main checkout
 // says so, a path inside the repo is relative to it (.worktrees/x), anything
 // else is absolute with the home folder written as ~.
 func relPath(repo, path string) string {
@@ -127,40 +93,6 @@ func stamp(t time.Time) string {
 	return t.Local().Format("2006-01-02 15:04")
 }
 
-// repoChip is the STATUS column. What its branches do beats everything; a
-// repo that is not set up says so before it says Sleeping or Stopped, because
-// Start is refused for it. The title counts every state when there are more.
-func repoChip(r repos.Repo) chipView {
-	var views []inventory.View
-	for _, w := range r.Worktrees {
-		if w.Instance != nil {
-			views = append(views, w.Instance.View)
-		}
-	}
-	counts := stateCounts(views)
-	switch {
-	case len(counts) > 0 && counts[0].Class != "off":
-		c := counts[0]
-		if len(counts) > 1 {
-			var all []string
-			for _, n := range counts {
-				all = append(all, n.Label)
-			}
-			c.Title = strings.Join(all, ", ")
-		}
-		return c
-	case r.Readiness == repos.NeedsLearn || r.Readiness == repos.Unknown:
-		return chipView{Class: "off", Glyph: glyphOff, Label: "Not set up"}
-	case r.Readiness == repos.Draft:
-		return chipView{Class: "attention", Glyph: glyphBusy, Label: "Setup unverified"}
-	case len(counts) > 0:
-		return counts[0]
-	case len(views) > 0:
-		return chipView{Class: "off", Glyph: glyphOff, Label: "Stopped"}
-	}
-	return chipView{Class: "ok", Glyph: "\u2713", Label: "Ready"}
-}
-
 // rowAction is what a worktree's row offers instead of Show environment: to
 // start or wake a branch where nothing runs, or to follow its run. The zero
 // Action means that Environments has the rest.
@@ -177,43 +109,6 @@ func rowAction(ref *inventory.InstanceRef) inventory.Action {
 	return inventory.Action{}
 }
 
-// aheadBehindText is the screen-reader / title text of the AheadBehindBar.
-// The counts are against the branch's upstream, never against main.
-func aheadBehindText(ahead, behind int, upstream string) string {
-	switch {
-	case upstream == "":
-		return "no upstream"
-	case ahead == 0 && behind == 0:
-		return "up to date"
-	}
-	return fmt.Sprintf("%d ahead, %d behind upstream", ahead, behind)
-}
-
-// barView is the two segment widths (px) of the 56 px AheadBehindBar.
-type barView struct{ Ahead, Behind int }
-
-// bar splits 56 px in proportion to ahead / (ahead + behind), with a 4 px
-// minimum for a non-zero side.
-func bar(ahead, behind int) barView {
-	const total, min = 56, 4
-	switch {
-	case ahead <= 0 && behind <= 0:
-		return barView{}
-	case behind <= 0:
-		return barView{Ahead: total}
-	case ahead <= 0:
-		return barView{Behind: total}
-	}
-	a := total * ahead / (ahead + behind)
-	if a < min {
-		a = min
-	}
-	if a > total-min {
-		a = total - min
-	}
-	return barView{Ahead: a, Behind: total - a}
-}
-
 // detachedAt is the name of a checkout on a commit and on no branch: detached-SHA. A branch
 // can have a name that begins like that.
 var detachedAt = regexp.MustCompile(`^detached-([0-9a-f]{7})[0-9a-f]*$`)
@@ -224,14 +119,6 @@ func branchLabel(branch string) string {
 		return "detached @ " + m[1]
 	}
 	return branch
-}
-
-func shortSha(branch string) string {
-	sha := strings.TrimPrefix(branch, "detached-")
-	if len(sha) > 7 {
-		sha = sha[:7]
-	}
-	return sha
 }
 
 // sortRepos orders the table: repos with a running or partial instance first,
@@ -250,20 +137,6 @@ func sortRepos(in []repos.Repo) []repos.Repo {
 	})
 	return out
 }
-
-// firstSetup is the path of the first repo (in table order) that is not set
-// up: the one row that gets the view's filled "Set up" button.
-func firstSetup(rs []repoView) string {
-	for _, r := range rs {
-		if r.Readiness != repos.Ready {
-			return r.Path
-		}
-	}
-	return ""
-}
-
-var reposTemplate = template.Must(
-	template.New("repos.html.tmpl").Funcs(reposFuncs).ParseFS(reposTemplateSrc, "templates/repos.html.tmpl", "templates/cleanup.html.tmpl"))
 
 // StartFunc starts the instance of one checkout, writing progress lines to
 // out. The CLI supplies it (cli.StartEnv), so the page and the command run
@@ -319,7 +192,8 @@ type reposState struct {
 	// asked counts the actions that can have changed a repository, and seen is how many of
 	// them res knows. While they differ, a request waits for the scan (currentRepos).
 	asked, seen int
-	full        bool // the next scan also looks for new repositories
+	full        bool // the next scan reads also the repositories that did not change
+	whole       bool // the one on its way does
 	insts       []inventory.Instance
 	// derived caches DerivePlan per repo path. It is dropped when a scan
 	// replaces res and when somebody asks for one (rescan).
@@ -360,7 +234,7 @@ const scanWait = 2 * time.Second
 func (s *Server) scan() {
 	s.repos.mu.Lock()
 	asked, full := s.repos.asked, s.repos.full
-	s.repos.full = false
+	s.repos.whole, s.repos.full = full, false
 	s.repos.mu.Unlock()
 	cfg, err := config.Load()
 	if err != nil {
@@ -386,7 +260,7 @@ func (s *Server) scanned(res repos.Result, insts []inventory.Instance, asked int
 	defer s.repos.mu.Unlock()
 	s.repos.res, s.repos.at, s.repos.seen = &res, time.Now(), asked
 	s.repos.insts, s.repos.derived = insts, nil
-	s.repos.scanning = false
+	s.repos.scanning, s.repos.whole = false, false
 	if asked != s.repos.asked || s.repos.full {
 		s.goScan()
 	}
@@ -435,6 +309,14 @@ func (s *Server) withDoing(res repos.Result) repos.Result {
 // rescanAsync forces a refresh now, after a change of the settings.
 func (s *Server) rescanAsync(full bool) { s.rescan(full, 0) }
 
+// rescanning says that a full scan is on its way. A person asked for that one. The others
+// run every few seconds, and nobody has to know.
+func (s *Server) rescanning() bool {
+	s.repos.mu.Lock()
+	defer s.repos.mu.Unlock()
+	return s.repos.full || s.repos.whole
+}
+
 // acted is for the end of an action, or a change of the folders. It can have changed what
 // the scan reads, so the next request waits for a new one.
 func (s *Server) acted() { s.rescan(false, 1) }
@@ -458,44 +340,6 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 	w.Write(s.reposJSON(res, cfg)) //nolint:errcheck // client gone
 }
 
-type repoView struct {
-	repos.Repo
-	Search  string
-	Plan    *planView
-	Entry   *entryView
-	Secrets []secretView
-	Live    liveView
-}
-
-type reposPage struct {
-	repos.Result
-	Rows       []repoView
-	FirstSetup string
-	Scanning   bool
-	// CleanupModes are the options of the cleanup selector.
-	CleanupModes []string
-}
-
-func (s *Server) handleReposFragment(w http.ResponseWriter, r *http.Request) {
-	res, scanning := s.currentRepos()
-	page := reposPage{Result: res, Scanning: scanning, CleanupModes: []string{config.CleanupOff, config.CleanupSuggest, config.CleanupAuto}}
-	cfg, _ := config.Load()
-	lives := s.liveViews(res.Repos, cfg)
-	for _, repo := range sortRepos(res.Repos) {
-		var b strings.Builder
-		b.WriteString(repo.Group + " " + repo.Name)
-		for _, br := range repo.Branches {
-			b.WriteString(" " + br.Name)
-		}
-		for _, w := range repo.Worktrees {
-			b.WriteString(" " + w.Branch)
-		}
-		page.Rows = append(page.Rows, repoView{Repo: repo, Search: strings.ToLower(b.String()), Plan: s.repoPlan(repo, cfg), Entry: repoEntry(repo), Secrets: s.repoSecrets(repo, cfg), Live: lives[repo.Path]})
-	}
-	page.FirstSetup = firstSetup(page.Rows)
-	s.renderFragment(w, "repos", page)
-}
-
 func (s *Server) handleSettingsFragment(w http.ResponseWriter, r *http.Request) {
 	res, _ := s.currentRepos()
 	path, _ := config.Path()
@@ -503,7 +347,8 @@ func (s *Server) handleSettingsFragment(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		cfg = &config.Config{}
 	}
-	s.renderFragment(w, "settings", struct {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := settingsTemplate.Execute(w, struct {
 		Roots      []repos.RootInfo
 		Exclude    []string
 		MaxDepth   int
@@ -511,7 +356,9 @@ func (s *Server) handleSettingsFragment(w http.ResponseWriter, r *http.Request) 
 		Secrets    []mappingView
 		Resume     bool
 		Addresses  []addressOption
-	}{foldersOf(cfg, res), cfg.Exclude, cfg.Depth(), path, s.secretMappings(cfg), cfg.ResumeEnabled(), addressOptions(cfg)})
+	}{foldersOf(cfg, res), cfg.Exclude, cfg.Depth(), path, s.secretMappings(cfg), cfg.ResumeEnabled(), addressOptions(cfg)}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 // foldersOf are the folders that somebody chose, with how many repositories the last scan
@@ -565,13 +412,6 @@ func addressOptions(cfg *config.Config) []addressOption {
 		out = append(out, addressOption{cur, cur + ": " + example(cur), true})
 	}
 	return out
-}
-
-func (s *Server) renderFragment(w http.ResponseWriter, name string, data interface{}) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := reposTemplate.ExecuteTemplate(w, name, data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
 }
 
 // --- POST /api/config ------------------------------------------------------

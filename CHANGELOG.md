@@ -49,6 +49,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The page of a repository now has four tabs. **Branches** has every branch with its state, its last run and where it is against its upstream. **Startup** draws the steps of a start, with the last run of the branch that you choose. **Resources** has the memory, the CPU and the disk in the colours of the branches, and the heaviest services. **Configuration** has the entry, the default mode, live mode and the secrets. Links to the page from before still work. `GET /api/project` now sends only what Startup reads: the secrets, the variables and the settings are not in it any more.
 
+- **Repositories** is now a list with one row for each repository: its state, live mode, how many branches it has and its last commit. A click opens its page, which has what the panel of a row had. There are filters for what runs, what has live mode on and what is not set up. A search looks in the branches too, and says which one it found. **Rescan** says when it is done. The name of a repository in **Environments** also opens its page.
+
 - For a repository whose startup steps nobody recorded, **Startup** now says where each step comes from.
 
 - A folder that you add, remove or skip in **Settings** now shows in the list at once. Before, you had to come back to the page.

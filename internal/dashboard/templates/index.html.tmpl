@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/branch.css">
 <link rel="stylesheet" href="/static/processes.css">
+<link rel="stylesheet" href="/static/repositories.css">
 <link rel="stylesheet" href="/static/repository.css">
 <link rel="stylesheet" href="/static/project-workflow.css">
 <link rel="stylesheet" href="/static/project-resources.css">
@@ -75,11 +76,16 @@
     </div></div>
   </div>
   <div class="page-tools" data-for="repos" hidden>
-    <span id="scan-state" class="page-note"></span>
+    <div class="pills" id="repos-pills" role="group" aria-label="Filter the repositories"></div>
     <span class="page-gap"></span>
-    <label class="check"><input id="ready-only" type="checkbox"> Ready only</label>
-    <label class="find"><span class="sr-only">Search repositories and branches</span>{{icon "search"}}<input id="repo-filter" type="search" placeholder="Search repositories and branches" autocomplete="off" spellcheck="false"></label>
-    <button type="button" id="rescan" class="btn" aria-label="Rescan" title="Walk the folders again and read every repository again">{{icon "refresh"}}<span class="btn-word">Rescan</span></button>
+    <span id="repos-scan" class="page-note" role="status"></span>
+    <label class="find"><span class="sr-only">Find a repository or a branch</span>{{icon "search"}}<input id="repos-find" type="search" placeholder="Find a repository" autocomplete="off" spellcheck="false"></label>
+    <div class="menu-anchor"><button type="button" id="repos-sort" class="icon-btn icon-btn-line" data-key="repos/sort" aria-haspopup="menu" aria-expanded="false" aria-label="Sort repositories" title="Sort">{{icon "sort"}}</button><div class="menu menu-narrow" role="menu" hidden>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-repos-sort="at" aria-checked="true">{{icon "check"}}<span class="menu-label">Running first</span></button>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-repos-sort="name" aria-checked="false">{{icon "check"}}<span class="menu-label">Name</span></button>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-repos-sort="folder" aria-checked="false">{{icon "check"}}<span class="menu-label">Folder</span></button>
+    </div></div>
+    <button type="button" id="rescan" class="btn" data-rescan data-key="repos/rescan" aria-label="Rescan" title="Read the folders and every repository again">{{icon "refresh"}}<span class="btn-word">Rescan</span></button>
   </div>
 </header>
 
@@ -153,16 +159,8 @@
   <div id="branch-gone" class="empty" hidden><h1 id="branch-gone-title" tabindex="-1"></h1><p id="branch-gone-text"></p><p><a id="branch-gone-link" class="btn" href="#environments">Show Environments</a></p></div>
 </main>
 
-<main id="view-repos" class="view" hidden>
-  <div class="repo-viewbar">
-    <fieldset class="segmented"><legend class="sr-only">Sort repos by</legend>
-      <label><input type="radio" name="repo-sort" value="activity" checked><span>Activity</span></label>
-      <label><input type="radio" name="repo-sort" value="name"><span>Name</span></label>
-      <label><input type="radio" name="repo-sort" value="folder"><span>Folder</span></label>
-    </fieldset>
-    <label><input type="checkbox" id="repo-group"> Group by folder</label>
-  </div>
-  <div id="repos-list" aria-live="polite"></div>
+<main id="view-repos" class="view view-wide" hidden>
+  <div id="repos-list"><p id="repos-wait" class="none" role="status">Scanning the folders&hellip;</p></div>
 </main>
 
 <main id="view-disk" class="view" hidden>
@@ -268,6 +266,7 @@
 <script src="/static/processes.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>
+<script src="/static/repositories.js"></script>
 <script src="/static/repository.js"></script>
 <script src="/static/logs.js"></script>
 <script src="/static/variables.js"></script>

@@ -30,7 +30,7 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/repository.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/repository.html.tmpl templates/repositories.html.tmpl
 var indexTemplateSrc embed.FS
 
 // indexFuncs are the view helpers that the page needs beyond plain fields.
@@ -64,6 +64,8 @@ var indexFuncs = template.FuncMap{
 	"relPath":         relPath,
 	"liveSwitch":      liveSwitch,
 	"rowIn":           rowIn,
+	"repoHref":        repoHref,
+	"repoAt":          repoAt,
 }
 
 var indexTemplate = parseIndexTemplate()
@@ -73,7 +75,7 @@ var indexTemplate = parseIndexTemplate()
 // and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
 	t := template.New("dashboard").Funcs(indexFuncs)
-	for _, name := range []string{"index", "icons", "environments", "branch", "ask", "processes", "start", "repository"} {
+	for _, name := range []string{"index", "icons", "environments", "branch", "ask", "processes", "start", "repository", "repositories"} {
 		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
 		if err != nil {
 			panic(err)
