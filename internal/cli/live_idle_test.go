@@ -134,7 +134,10 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 	release()
 	release = nil
 	wait(func() bool { return sleeping(0) })
-	if sleeping(1) || get(0, "health") != "503 Environment unavailable. Check Stackfork and try again." || !sleeping(0) {
+	// Both the host proxy and the sleeping gateway can return 503. Only
+	// the gateway's response shows that the new route is serving traffic.
+	const sleepingReply = "503 Environment unavailable. Check Stackfork and try again."
+	if sleeping(1) || get(0, "health") != sleepingReply || !sleeping(0) {
 		t.Fatal("health check woke the stack or pin failed")
 	}
 	envs[1].run(t, "idle", "unpin")
@@ -163,11 +166,14 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 	} else {
 		srv = watch()
 	}
-	wait(func() bool { return lifecycle.GatewayPort(base) > 0 && strings.HasPrefix(get(0, "health"), "503 ") })
+	wait(func() bool { return lifecycle.GatewayPort(base) > 0 && get(0, "health") == sleepingReply })
 	envs[0].run(t, "resume")
 	if hostProxy {
 		saved := [][]byte{savedSleep(t, dirs[0]), savedSleep(t, dirs[1])}
 		child.crash(t, base)
+		if got := get(0, "health"); got != "503 Wake unavailable. Check the Stackfork dashboard and try again." {
+			t.Fatal("expected host refusal before watcher takeover", got)
+		}
 		checkSleepingCLI(t, envs, dirs, hosts, port, false)
 		checkSavedSleep(t, dirs, saved)
 		checkStopped(0)
@@ -185,8 +191,8 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 		}()
 		// No explicit reload or resume after the crash.
 		child = startLiveWatcher(t, envs[0])
-		wait(func() bool { return lifecycle.GatewayPort(base) > 0 && strings.HasPrefix(get(0, "health"), "503 ") })
-		if !strings.HasPrefix(get(1, "health"), "503 ") {
+		wait(func() bool { return lifecycle.GatewayPort(base) > 0 && get(0, "health") == sleepingReply })
+		if get(1, "health") != sleepingReply {
 			t.Fatal("second sleeping route did not recover")
 		}
 		checkSleepingCLI(t, envs, dirs, hosts, port, true)
@@ -230,7 +236,7 @@ func liveIdleWake(t *testing.T, hostProxy bool) {
 		envs[0].run(t, "stop", "web")
 		child.crash(t, base)
 		child = startLiveWatcher(t, envs[0])
-		wait(func() bool { return lifecycle.GatewayPort(base) > 0 && strings.HasPrefix(get(1, "health"), "503 ") })
+		wait(func() bool { return lifecycle.GatewayPort(base) > 0 && get(1, "health") == sleepingReply })
 		// Routes are published before the first watcher poll. Keep checking
 		// through two five-second intervals. StartedAt also catches a brief
 		// restart that finishes between samples.

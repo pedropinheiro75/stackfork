@@ -172,7 +172,8 @@ func ServeHost(base, generation string) error {
 	if err != nil || cfg.Generation != generation || generation == "" {
 		return errors.New("stale host proxy configuration")
 	}
-	handler, err := HostHandler(cfg.Port, cfg.Routes)
+	gatewayPort := func() int { return GatewayPort(base) }
+	handler, err := hostHandler(cfg.Port, cfg.Routes, gatewayPort)
 	if err != nil {
 		return err
 	}
@@ -241,7 +242,7 @@ func ServeHost(base, generation string) error {
 			if next.Port != cfg.Port {
 				return errors.New("host proxy port changed")
 			}
-			h, err := HostHandler(next.Port, next.Routes)
+			h, err := hostHandler(next.Port, next.Routes, gatewayPort)
 			if err != nil {
 				return err
 			}

@@ -52,6 +52,28 @@ func CaddyfilePath(stateBase string) string { return filepath.Join(Dir(stateBase
 
 func portFilePath(stateBase string) string { return filepath.Join(Dir(stateBase), "port") }
 
+// GatewayPort returns zero until the watcher owns both locks. A new
+// watcher may hold the election lock while the old port is still on disk.
+func GatewayPort(base string) int {
+	if !state.Held(filepath.Join(base, "watch.lock")) || !state.Held(filepath.Join(base, "idle-gateway.lock")) {
+		return 0
+	}
+	return ListenerPort(filepath.Join(base, "idle-port"))
+}
+
+// ListenerPort reads a saved loopback port, returning zero for a missing or invalid record.
+func ListenerPort(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n < 1 || n > 65535 {
+		return 0
+	}
+	return n
+}
+
 // ReadPort returns the persisted proxy port, or DefaultPort if none was ever
 // configured (task 9.1: "the port must be configurable and stored").
 func ReadPort(stateBase string) (int, error) {
