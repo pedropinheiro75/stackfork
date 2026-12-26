@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -43,23 +42,9 @@ func RegisterGateway(base string, port int) (func() error, error) {
 	}), nil
 }
 
+// GatewayPort returns the registered idle gateway shared with the host proxy.
 func GatewayPort(base string) int {
-	if !state.Held(filepath.Join(base, "watch.lock")) || !state.Held(filepath.Join(base, "idle-gateway.lock")) {
-		return 0
-	}
-	return listenerPort(filepath.Join(base, "idle-port"))
-}
-
-func listenerPort(path string) int {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || n < 1 || n > 65535 {
-		return 0
-	}
-	return n
+	return proxy.GatewayPort(base)
 }
 
 // HostProxyUp keeps Caddy available until the host backend is explicitly selected.
@@ -288,7 +273,7 @@ func gatherProxyRoutes(base, legacy, mode string, deferStopped bool) ([]proxy.Ro
 	routes, err := gatherRoutes(base, legacy, mode, deferStopped)
 	dir := filepath.Join(base, "dashboard")
 	if err == nil && state.Held(filepath.Join(dir, "route.lock")) {
-		if port := listenerPort(filepath.Join(dir, "route-port")); port != 0 {
+		if port := proxy.ListenerPort(filepath.Join(dir, "route-port")); port != 0 {
 			routes = append(routes, proxy.Route{Hostname: identity.ReservedHostname, Target: proxy.HostTarget(mode, port)})
 		}
 	}

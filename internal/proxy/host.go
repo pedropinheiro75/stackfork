@@ -18,6 +18,10 @@ import (
 // HostHandler compiles a complete routing table before it becomes visible.
 // Neither a URL nor any client header can select an upstream address.
 func HostHandler(port int, routes []Route) (http.Handler, error) {
+	return hostHandler(port, routes, nil)
+}
+
+func hostHandler(port int, routes []Route, gatewayPort func() int) (http.Handler, error) {
 	if port < 1 || port > 65535 {
 		return nil, errors.New("invalid proxy port")
 	}
@@ -48,6 +52,13 @@ func HostHandler(port int, routes []Route) (http.Handler, error) {
 		route, ok := table[host]
 		if !ok || r.URL.IsAbs() || r.Method == http.MethodConnect {
 			http.NotFound(w, r)
+			return
+		}
+		// The detached host can outlive the dashboard that installed this
+		// route. A successor may register a new port before it reloads us.
+		if route.IdleProject != "" && gatewayPort != nil && route.Target != HostTarget("host", gatewayPort()) {
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "Wake unavailable. Check the Stackfork dashboard and try again.", http.StatusServiceUnavailable)
 			return
 		}
 		rp := httputil.ReverseProxy{

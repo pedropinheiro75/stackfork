@@ -366,6 +366,14 @@ Use Docker Compose with `start --wait`, a stable port and a Compose HTTP entry.
    An open connection alone cannot confirm the app is ready. Add a Compose health
    check if the app needs more time before it can serve requests.
 
+If the dashboard quits, the host proxy can still have its old wake route.
+Before forwarding a new request on that route, the proxy checks that the
+watcher and gateway still hold their locks and the registered port matches.
+If the check fails, the proxy returns HTTP 503 without forwarding the request.
+This can briefly affect an awake branch with auto sleep on while the dashboard
+closes. For a sleeping branch, reopen the dashboard and wait for the wake URL
+to appear again. The gateway can still close after the check.
+
 If you lose the reply to a write during wake, check the app before sending
 the request again. The app can still save the write after you disconnect.
 Retrying it can create a duplicate.
