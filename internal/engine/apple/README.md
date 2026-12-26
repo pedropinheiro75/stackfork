@@ -37,9 +37,10 @@ directory behind. This delivery method is suitable for disposable tests only.
 
 The build status program has its own executable and image digests.
 The loader checks both and discards the staged files. A separate supervisor
-boots this program only in the VM test. The CLI can
+boots this program in the VM test and in the local
+[create-status trial](#store-one-build-status-record). The normal CLI can
 [prepare and check a checkout](#prepare-a-build-status-checkout) for it,
-but no CLI command starts it.
+but no normal CLI command starts it.
 
 On Apple silicon with Go 1.26.10, run these checks from the repository
 root. They need no kernel, disk image or Docker daemon.
@@ -80,8 +81,9 @@ same owner, record and image across all three boots.
 The host side of a boot is in `status_session_darwin_arm64.go`, behind the
 `enginevm` tag. The caller supplies one record. The guest input, the
 identity and the reply checks all use it. A matching reply shows that the
-guest returned that record. It does not verify the build. No command uses
-this code yet. The VM test supplies a synthetic record.
+guest returned that record. It does not verify the build. The VM test
+supplies a synthetic record. The create-status trial uses the same code
+with a record from its caller.
 
 Run this command on Apple silicon to check the encoding, invalid input,
 bad replies, crossed routes, lost replies and cancellation. It uses local
@@ -106,7 +108,7 @@ scripts/build-guest-trial.sh --status "$status" "$STACKFORK_VM_MKE2FS" || exit 1
 ```
 
 The script builds the status program, Linux init, Swift launcher and a
-helper that only checks status inputs. It also formats a blank 32 MiB
+helper with only the two status commands. It also formats a blank 32 MiB
 disk. On success the helper prints `verified local status files`. It
 checks the program against the source pin and the other three files
 against digests recorded at build time. Discard partial output on error.
@@ -147,6 +149,83 @@ Both commands accept only the pinned source, image, target port 18081,
 resource limits and the `status.localhost` name. They refuse the API
 sample. The API commands refuse the status sample and its state.
 These commands do not start the build status program.
+
+### Store one build status record
+
+This experimental trial boots one private VM. It stores one record on a
+new disk, reads it back with a fresh challenge and shuts the VM down.
+Only the helper from the `--status` build has this command. The normal
+CLI has no option for it.
+
+You need the [status build](#build-and-verify-the-status-files) and an
+unused [preparation](#prepare-a-build-status-checkout). Trust the local
+build and the kernel files. Keep the bundle outside the checkout and the
+state directory. Keep other writers out of all three.
+
+1. Set `record` to the 32 lowercase hex characters that
+   `buildstatus.Record.Encode` returns. For a synthetic failed build, use
+   `01020f1e2d3c4b5a0001117100000000`.
+2. Run the following in Bash. Send exactly 32 bytes and EOF within five
+   seconds. The command refuses a trailing newline.
+
+   ```sh
+   printf '%s' "$record" |
+     "$status/stackfork-guest" create-status -boot-inputs "$inputs" "$root" "$state"
+   ```
+
+3. Expect exit status zero and only `status record stored and read back`.
+   The output never includes the record. The whole command has a
+   60-second limit.
+
+The result means that the guest stored the supplied record, returned it
+and released the disk. It does not show that a build ran or that the
+result is true.
+
+The error message tells you if the preparation is still usable.
+
+- `guest status create refused` means that this call did not start an
+  attempt. Correct the input, the files or a busy port and run it again.
+  A preparation that already has a `guest-status` directory always gets
+  this answer. Make a new preparation in that case.
+- `guest status create failed, do not retry this preparation` means that
+  the attempt started and its outcome is unknown. The disk may or may not
+  hold the record. Keep the directory as evidence or remove the whole
+  state directory. Use a new preparation for the next trial.
+
+The helper checks the bundle, kernel files, checkout, manifest and private
+directories. It reserves the saved port, checks the preparation again and
+creates `guest-status` in the prepared project directory. That directory
+is the only claim. The helper never removes it, so a lost reply cannot lead
+to a second write. A copy of the whole state directory is a separate
+preparation with its own disk.
+
+The port stays reserved during the attempt and serves nothing. The guest
+runs one job. A changed checkout, an unexpected reply, a signal or host
+sleep ends the attempt and stops the launcher.
+
+On success `guest-status` holds three files.
+
+- `volume.img` is the detached disk. The helper checks that it is the
+  original file with no other link, and hashes it after the launcher exits.
+- `volume-00000001` is the launch journal. It says stopped after both a
+  success and a controlled failure.
+- `stored.json` appears only after a success. It has the digests of the
+  manifest and the disk, and one digest over the owner, record and image.
+  Without this file, treat the attempt as unfinished.
+
+No command reads this disk again yet. The VM test boots a copy of it to
+check that the record survives. A forced kill of the helper can leave boot
+files, including the boot keys, in `guest-status/boot`. Check that the
+launcher has exited before you remove them. This trial does not cover host
+power loss, a crash during a write, traffic on the port or wake on demand.
+
+`TestStatusCreateHelper` runs the real helper and needs the VM inputs.
+The other cases use a stand-in for the launcher and start no VM. Run them
+on Apple silicon with Go 1.26.10.
+
+```sh
+go test -race -tags enginevm -count=1 -run '^TestStatusCreate(Refusals|Identity|Once|Unfinished)$' ./internal/engine/apple
+```
 
 ## Live Docker handoff
 
