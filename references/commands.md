@@ -472,6 +472,11 @@ sleep record, the response asks you to check the branch and run
 `stackfork up`. It omits `Retry-After` because another visit cannot
 recreate a missing service. The dashboard also offers **Start manually**.
 
+If Compose lists no containers for a branch in confirmed sleep, Stackfork
+checks Docker for any container in that project, including stopped ones.
+If Docker also finds none, the proxy asks you to run `stackfork up`.
+If the check fails or the listings disagree, the proxy keeps the retry advice.
+
 For a temporary failure, retry after five seconds. If you changed the
 checkout or inputs, check the branch before starting it manually.
 Wake never builds, seeds, runs host steps or prompts for credentials.

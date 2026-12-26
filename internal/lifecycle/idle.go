@@ -360,6 +360,14 @@ func IdleTransition(parent context.Context, dir string, action IdleAction, last 
 	if err != nil {
 		return err
 	}
+	// Compose can print no lines or an empty array. PublicStatus also
+	// skips non-object rows, so don't infer absence from its count.
+	if action == IdleWake && p.Sleeping() && (raw == "" || raw == "[]") {
+		ids, err := docker(ctx, "ps", "--all", "--filter", "label=com.docker.compose.project="+m.Project, "--quiet")
+		if err == nil && ids == "" && ctx.Err() == nil {
+			return ErrIdleChanged
+		}
+	}
 	rows, err := compose.PublicStatus(raw)
 	if err != nil || len(rows) == 0 {
 		return errors.New("cannot verify containers")
