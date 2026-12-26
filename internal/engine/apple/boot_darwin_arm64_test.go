@@ -62,13 +62,13 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 	}
 	must(os.Chmod(private, 0700))
 	entries := []string{"init", "boot-key"}
+	if !status.admits(t.Context(), disk, phase) || status != nil && (disconnect || gate != nil || paired != nil) {
+		t.Fatal("invalid status boot")
+	}
+	var relayKey [32]byte
 	if status != nil {
-		if disconnect || gate != nil || paired != nil || !status.admits(t.Context(), disk, phase) {
-			t.Fatal("invalid status boot")
-		}
-		entries = append(entries, status.pack(t, private)...)
-	} else if strings.HasPrefix(phase, "status:") {
-		t.Fatal("missing status boot identity")
+		relayKey = relay.NewKey()
+		entries = append(entries, status.pack(t, private, relayKey)...)
 	}
 	if paired != nil {
 		if gate != nil || disk == "" || disconnect || paired.stop == nil {
@@ -90,7 +90,6 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 		must(os.WriteFile(fileKeyPath, keys[:], 0600))
 		entries = append(entries, "file-keys")
 	}
-	var relayKey [32]byte
 	relayPath := filepath.Join(private, "relay")
 	pairedHTTP := paired != nil && probe.PairRoutes(phase)
 	if pairedHTTP {
@@ -190,6 +189,9 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 	must(archive.Close())
 	must(err)
 	must(os.Remove(keyPath))
+	if status != nil {
+		must(os.Remove(filepath.Join(private, "status-trial")))
+	}
 	if gate != nil || pairedHTTP {
 		must(os.Remove(relayPath))
 	}
@@ -279,6 +281,7 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 	}
 	var stream control.Stream = conn
 	var pairLink *relay.Projects
+	var statusLink *relay.Link
 	var client *control.Client
 	if supervised {
 		if !replacing {
@@ -288,6 +291,11 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 		client, err = process.Connect(key, relayKey, gate.warmProbe)
 		clear(relayKey[:])
 		must(err)
+	} else if status != nil {
+		statusLink, err = probe.OpenStatus(phase, status.identity(), conn, relay.Host, relayKey)
+		clear(relayKey[:])
+		must(err)
+		stream = statusLink
 	} else if pairedHTTP {
 		pairLink, err = paired.owners.Open(phase, conn, relay.Host, relayKey)
 		clear(relayKey[:])
@@ -330,6 +338,11 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 		must(err)
 		if s.Running != wantRunning || s.MemoryBytes == 0 || s.MemoryBytes > 512<<20 {
 			t.Fatalf("unexpected status: %+v", s)
+		}
+		if i == 0 && status != nil {
+			started := time.Now()
+			must(status.exchange(ctx, statusLink))
+			t.Logf("host verified %s replies in %s", phase, time.Since(started))
 		}
 		if i == 0 && pairedHTTP {
 			paired.serve(ctx, pairLink, client)

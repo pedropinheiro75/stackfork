@@ -60,10 +60,23 @@ input and output fixture without running it.
 The first job stores a synthetic build result on a fresh ext4 disk and
 reads it back. After shutdown the host copies the disk. The second job
 reads the original. The third reads a restored copy 32 times. Each boot
-has one job, a read-only root and a private data mount. Guest init checks
-each reply before accepting the host control connection. The host checks
-the job count and guest memory and requests shutdown. It gets no build
-result through that connection.
+has one job, a read-only root and a private data mount.
+
+After the first authenticated status check the host sends the build
+record on relay slot 1 during creation only. It waits for the reply
+before reading on slot 2. Each read carries a fresh host challenge.
+The supervisor and the host both check the full 110-byte reply against
+the request and expected build. An interrupted write has an unknown
+outcome. The host never retries it. The host checks the job count and
+guest memory on the control stream before and after the calls, then
+requests shutdown.
+
+Each boot uses a fresh relay key. The route binds the trial owner, build
+record, image digest and launch generation. The disk marker binds the
+same owner, record and image across all three boots. Run
+`go test -race -tags enginevm -run '^TestStatusRelay$' ./internal/engine/apple`
+on Apple silicon to check bad replies, crossed routes and cancellation
+over local pipes without booting a VM.
 
 This covers clean shutdown and restart. It does not cover a crash during
 a write, a project build or automatic wake of this workload.

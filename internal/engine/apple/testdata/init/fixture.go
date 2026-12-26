@@ -396,6 +396,11 @@ func exercise(s *guest.Supervisor, budget guest.Budget, phase string, projects *
 	if _, err := s.Start("forced", budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EBUSY) {
 		panic("unexpected stale mount admission")
 	}
+	for _, mode := range []string{"status", "status:create"} {
+		if _, err := s.Start(mode, budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
+			panic("status launch without status supervisor")
+		}
+	}
 	if job != nil {
 		for _, mode := range []string{"api", "api:peer", "api:verify", "api:create", "api:partial", "api:resume", "api:restore"} {
 			if _, err := s.Start(mode, budget, os.Stdout, guest.NoVolume); !errors.Is(err, syscall.EINVAL) {
