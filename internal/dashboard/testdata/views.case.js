@@ -13,11 +13,12 @@ module.exports = function (ex, t) {
   const mine = (name) => ({ enter: () => calls.push("enter " + name), leave: () => calls.push("leave " + name) });
   ctx.window.sfProject = mine("project");
   ctx.window.sfBranch = mine("environment");
+  ctx.window.sfStart = { open: () => calls.push("which branch, over " + (el("view-environments").hidden ? "?" : "environments")) };
   // go follows an address and says what shows, what is marked and who was told
   const go = (hash, first) => {
     calls.length = made.length = 0;
     ctx.location.hash = hash;
-    ex.setView(ex.viewFromHash(), first);
+    ex.showAddress(first);
     const shows = Object.keys(page).filter((id) => id.startsWith("view-") && page[id].hidden === false).map((id) => id.slice(5));
     assert.equal(el("content").dataset.view, shows.join(), "the styles follow the view");
     return [shows.join(), items.filter((i) => i.attrs["aria-current"]).map((i) => i.dataset.view).join(), calls.join(", "), made.join()].join(" | ");
@@ -29,6 +30,7 @@ module.exports = function (ex, t) {
   assert.equal(el("page-head").hidden, false);
   assert.equal(go("#instances"), "environments | environments | leave project, leave environment | ", "a link from before the views had these names");
   assert.equal(go("#nothing-like-it"), "environments | environments | leave project, leave environment | ");
+  assert.equal(go("#start-a-branch"), "environments | environments | leave project, leave environment, which branch, over environments | replace #environments", "Back does not ask again");
   assert.equal(go("#settings"), "settings | settings | leave project, leave environment | ");
   assert.equal(go("#processes"), "processes | processes | leave project, leave environment | ");
   assert.equal(el("view-title").textContent, "Processes");
@@ -66,6 +68,15 @@ module.exports = function (ex, t) {
   go("#processes");
   assert.equal(back("#view-processes", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "sf-a/service/host:web/stop");
   assert.equal(back("#view-environments", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "lost", "the list has the same button, and nobody sees it");
+  doc.querySelectorAll = was;
+
+  // the menu of a repository leads to its row in Repositories
+  const row = control("/r", { scrollIntoView() {}, querySelector: (sel) => (sel === ".repo-toggle" ? control("its button") : null) }), clicks = {};
+  ["view-environments", "view-environment", "view-processes"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
+  doc.querySelectorAll = (sel) => (sel === "#repos-list [data-key]" ? [control("/r2"), row] : []);
+  ex.wireActions();
+  clicks["view-environments"]({ target: { closest: (sel) => (sel === "[data-show-repo]" ? { dataset: { showRepo: "/r" } } : null) } });
+  assert.deepEqual([el("view-repos").hidden, doc.activeElement.dataset.key], [false, "its button"]);
   doc.querySelectorAll = was;
 
   // the popover of the engine closes with a click elsewhere, and a question about the proxy is not elsewhere

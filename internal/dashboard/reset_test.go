@@ -168,7 +168,7 @@ func TestResetAsksAboutUntrustedHostCommands(t *testing.T) {
 	if len(asked) != 2 || !strings.Contains(asked[0], "sf-x_db-data") || !strings.HasPrefix(asked[1], "Reset ready?\n\nIts plan runs host commands nobody approved on this machine.") || !strings.Contains(asked[1], "bun run db:seed") {
 		t.Fatalf("%q", asked)
 	}
-	if body != `{"ok":false,"message":"cancelled; nothing ran","cancelled":true}`+"\n" || len(*calls) != 0 {
+	if _, final := ndjson(t, body); final["message"] != "cancelled; nothing ran" || final["cancelled"] != true || strings.Contains(body, "approved") || len(*calls) != 0 {
 		t.Errorf("a no to the commands: %s, calls %v", body, *calls)
 	}
 	if asked, body = reset(true, true); len(asked) != 2 || !strings.Contains(body, `{"approved":true}`) || len(*calls) != 1 {

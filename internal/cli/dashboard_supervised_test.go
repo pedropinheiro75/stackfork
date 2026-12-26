@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -325,11 +326,11 @@ func TestSupervisedShutdownWaitsForRunningAction(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	started := make(chan struct{})
+	started := make(chan StartOptions, 1)
 	release := make(chan struct{})
 	old := dashboardStartEnv
 	dashboardStartEnv = func(out, errOut io.Writer, o StartOptions) error {
-		close(started)
+		started <- o
 		<-release
 		return nil
 	}
@@ -344,7 +345,7 @@ func TestSupervisedShutdownWaitsForRunningAction(t *testing.T) {
 	r := startSupervised(t, t.TempDir())
 	rl := r.ready(t)
 
-	body := `{"action":"start","repo":` + strconv.Quote(repo) + `,"path":` + strconv.Quote(repo) + `}`
+	body := `{"action":"start","repo":` + strconv.Quote(repo) + `,"path":` + strconv.Quote(repo) + `,"mode":"container"}`
 	postDone := make(chan int, 1)
 	go func() {
 		for i := 0; i < 100; i++ {
@@ -359,7 +360,10 @@ func TestSupervisedShutdownWaitsForRunningAction(t *testing.T) {
 		postDone <- 403
 	}()
 	select {
-	case <-started:
+	case o := <-started:
+		if got := []string{o.Checkout, o.Branch, o.Repo, o.Mode, o.Trigger}; !slices.Equal(got, []string{repo, "main", repo, "container", "dashboard"}) {
+			t.Errorf("the start is about %q", got)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatalf("start never ran; stderr=%s", r.stderr.String())
 	}

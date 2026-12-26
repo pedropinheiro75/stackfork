@@ -40,6 +40,11 @@ type actionRequest struct {
 	// Also: what the page said would stop together with a service, or restart
 	// with a stop of the proxy, nil when it did not look.
 	Also *[]string `json:"also,omitempty"`
+	// Mode is container or hybrid, for this start only, and "" is the one of the
+	// repository. Sleep turns auto sleep on or off when the branch runs, nil when the
+	// page did not ask.
+	Mode  string `json:"mode,omitempty"`
+	Sleep *bool  `json:"sleep,omitempty"`
 	// App is the local app that a removal is about (inventory.HostInfo.ID): one with its
 	// name can have come and gone since the page showed it.
 	App string `json:"app,omitempty"`
@@ -163,19 +168,8 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runAction(req actionRequest) actionResponse {
 	switch req.Action {
 	case "idle-on", "idle-off", "idle-pin", "idle-unpin":
-		dir, _, _, _, err := s.resolveInstance(req.Project)
-		if err != nil {
+		if err := s.setIdle(req.Project, strings.TrimPrefix(req.Action, "idle-")); err != nil {
 			return actionResponse{Message: err.Error()}
-		}
-		if err = lifecycle.ConfigureIdle(dir, strings.TrimPrefix(req.Action, "idle-"), 30); err != nil {
-			return actionResponse{Message: err.Error()}
-		}
-		if req.Action == "idle-on" || req.Action == "idle-off" {
-			var warnings bytes.Buffer
-			lifecycle.ReloadProxyIfRunning(&warnings, s.NewStateBase, s.LegacyStateBase)
-			if warnings.Len() > 0 {
-				return actionResponse{Message: "Saved. Reload the proxy to apply the change."}
-			}
 		}
 		return actionResponse{OK: true, Message: "Sleep settings saved"}
 	case "up", "down", "restart", "service-start", "service-stop", "host-remove", "host-clear":
@@ -223,7 +217,7 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 			if cur, _ := exec.Command("git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD").Output(); strings.TrimSpace(string(cur)) != branch {
 				return actionResponse{Message: fmt.Sprintf("%s is now on %s, not %s; switch back or start it from Repositories", root, strings.TrimSpace(string(cur)), branch)}
 			}
-			if err := s.StartEnv(&out, &out, root, TriggerDashboard, nil); err != nil {
+			if err := s.StartEnv(&out, &out, StartRequest{Checkout: root, Branch: branch, Trigger: TriggerDashboard}); err != nil {
 				return actionResponse{Message: err.Error()}
 			}
 			return actionResponse{OK: true, Message: "up complete"}
@@ -358,6 +352,25 @@ func (s *Server) restartTargets(project string) (services, apps []string, err er
 		return nil, nil, errors.New("nothing runs here to restart; use Start")
 	}
 	return services, apps, nil
+}
+
+// setIdle changes when an environment sleeps (lifecycle.ConfigureIdle), and tells the proxy.
+func (s *Server) setIdle(project, op string) error {
+	dir, _, _, _, err := s.resolveInstance(project)
+	if err != nil {
+		return err
+	}
+	if err := lifecycle.ConfigureIdle(dir, op, 30); err != nil {
+		return err
+	}
+	if op == "on" || op == "off" {
+		var warnings bytes.Buffer
+		lifecycle.ReloadProxyIfRunning(&warnings, s.NewStateBase, s.LegacyStateBase)
+		if warnings.Len() > 0 {
+			return errors.New("Saved. Reload the proxy to apply the change.") //nolint:staticcheck // a sentence for the page
+		}
+	}
+	return nil
 }
 
 // restartForProxy restarts the host apps the proxy change moved, under each

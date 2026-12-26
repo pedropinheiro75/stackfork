@@ -270,7 +270,7 @@ func TestWhatMakesTheListOld(t *testing.T) {
 		obs(runs.Event{Project: "sf-up", Run: 1, Step: "up", State: runs.StepRunning})
 		return nil
 	}
-	s.StartEnv = func(_, _ io.Writer, _, _ string, obs func(runs.Event)) error { return step(obs) }
+	s.StartEnv = func(_, _ io.Writer, r StartRequest) error { return step(r.Observer) }
 	s.ResetEnv = func(_, _ io.Writer, _ lifecycle.ResetPreview, obs func(runs.Event)) error { return step(obs) }
 	s.ResetPreview = func(context.Context, string, bool, bool) (lifecycle.ResetPreview, error) {
 		return lifecycle.ResetPreview{Project: "sf-up"}, nil
@@ -295,7 +295,7 @@ func TestWhatMakesTheListOld(t *testing.T) {
 		"a read":                 {send("GET", "/api/instances", s.Token), false},
 		"a page without a token": {send("POST", "/api/actions", ""), false},
 		"an action":              {send("POST", "/api/actions", s.Token), true},
-		"a step of a start":      {func() { s.streamStart(httptest.NewRecorder(), repo, repo.Path, "") }, true},
+		"a step of a start":      {func() { s.streamStart(httptest.NewRecorder(), repo, repo.Path, "", actionRequest{}, new(string)) }, true},
 		"a step of a reset":      {func() { s.streamReset(httptest.NewRecorder(), repo, repo.Path, "sf-up", false) }, true},
 	} {
 		if got := old(c.do); got != c.want {

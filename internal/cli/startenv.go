@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,8 @@ var syncRepo = repos.Sync
 // struct the CLI does, so both run one code path (design.md D6).
 type StartOptions struct {
 	Checkout        string
+	Branch          string // the one that the caller means at the top of Checkout, or "": the start refuses what is there instead
+	Repo            string // with Branch: the main checkout of the repository that the caller means, or ""
 	NewStateBase    string
 	LegacyStateBase string
 	Global          []string // extra global flags (--npmrc, --secret) to forward
@@ -120,6 +123,15 @@ func learnRefusal(root, instanceDir string, insts func() []inventory.Instance, p
 	return fmt.Sprintf("warning: %s has not been learned (%s); going on anyway because of --force", filepath.Base(main), reason), nil
 }
 
+// movedCheckout is the refusal of a start whose checkout is not the one that it is about.
+func movedCheckout(o StartOptions, checkout, branch string) error {
+	left := "started"
+	if o.Reset {
+		left = "deleted"
+	}
+	return fmt.Errorf("%s does not have %s checked out any more. Nothing was %s", checkout, branch, left)
+}
+
 // StartEnv prepares (only when needed) and starts the instance of one
 // checkout, writing progress lines to out. It refuses a project stackfork
 // does not know how to run (design.md D3/D6).
@@ -139,9 +151,13 @@ func StartEnv(out, errOut io.Writer, o StartOptions) (retErr error) {
 	if err != nil {
 		return err
 	}
-	main := repos.MainRepoOf(root)
-	if main == "" {
-		main = root
+	main := repos.MainOrSelf(root)
+	if o.Branch != "" {
+		want, err := identity.ResolvePath(o.Checkout)
+		repo, _ := identity.ResolvePath(cmp.Or(o.Repo, main)) //nolint:errcheck // another path is a refusal
+		if err != nil || want != root || branch != o.Branch || repo != main {
+			return movedCheckout(o, o.Checkout, o.Branch)
+		}
 	}
 	var mainP *mainPlan // reset --from-main: checked before anything runs or moves
 	if o.FromMain {
@@ -282,6 +298,12 @@ func StartEnv(out, errOut io.Writer, o StartOptions) (retErr error) {
 	}
 	runValues.Store(inRunKey(instanceDir), vals)
 	defer runValues.Delete(inRunKey(instanceDir))
+
+	// The upstream and a person who approves a secret can take their time, and somebody can
+	// switch the checkout meanwhile. Nothing is made or deleted before this line.
+	if now, err := currentBranch(root); err != nil || now != branch || repos.MainOrSelf(root) != main {
+		return movedCheckout(o, root, branch)
+	}
 
 	if o.Reset {
 		if err := resetDown(rec, o.ClearEnv, root, branch, project, instanceDir, o.NewStateBase, o.LegacyStateBase, o.Approved); err != nil {

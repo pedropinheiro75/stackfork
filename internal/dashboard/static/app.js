@@ -497,6 +497,10 @@
     return el && el !== document.body ? { node: el, key: el.dataset.key || "" } : null;
   }
 
+  // sentence is a message as a person reads it: the words of a tool begin small. A path
+  // stays as it is.
+  function sentence(text) { return /^[a-z]/.test(text) ? text.charAt(0).toUpperCase() + text.slice(1) : text; }
+
   function focusBack(o) {
     if (!o) return;
     var el = o.node.isConnected ? o.node : o.key && keyed(o.key);
@@ -732,7 +736,7 @@
         setServiceOpen(el, openServices[el.dataset.key]);
         return;
       }
-      if ((el = on("[data-project-action]"))) { showInRepos(el.dataset.repo, el.dataset.projectAction === "start"); return; }
+      if ((el = on("[data-show-repo]"))) { showInRepos(el.dataset.showRepo); return; }
       if ((el = on("[data-dismiss-run]"))) { dismissRun(el.dataset.project, Number(el.dataset.dismissRun)); return; }
       if ((el = on("button[data-ask]"))) { if (!isBusy(el)) window.sfAsk.open(el); return; }
       if ((el = on("button[data-repo-action]"))) { if (!el.disabled) runRepoAction(el); return; }
@@ -938,6 +942,16 @@
     else if (!first && (at === document.body || !seen(at))) document.getElementById("view-title").focus({ preventScroll: true }); // what had the focus went away with the last view
   }
 
+  // showAddress shows the view of the address. #start-a-branch is no view: it opens that
+  // dialog over Environments. The menu of the Mac goes there. No element has it as its id,
+  // so the browser leaves the focus alone.
+  function showAddress(first) {
+    var asks = location.hash === "#start-a-branch";
+    if (asks) try { history.replaceState(null, "", "#environments"); } catch (e) { /* ignore */ }
+    setView(viewFromHash(), first);
+    if (asks) window.sfStart.open();
+  }
+
   function applyRepoFilters() {
     var needle = reposState.filter.toLowerCase();
     document.querySelectorAll("#repos-list .repo").forEach(function (el) {
@@ -983,19 +997,14 @@
     }
   }
 
-  // The project menu's way into Repos: switch view, find the repo row once
-  // the fragment is there (it loads asynchronously) and open its panel.
-  function showInRepos(path, start) {
+  // The way of a repository's menu into Repositories: switch view, and find the row once
+  // the fragment is there (it loads asynchronously).
+  function showInRepos(path) {
     setView("repos");
     var tries = 0;
     (function find() {
       var row = keyedIn("#repos-list", path);
       if (row) {
-        if (start) {
-          setRepoOpen(row, true);
-          var first = row.querySelector('.repo-panel [data-repo-action="start"]');
-          if (first) { first.scrollIntoView({ block: "nearest" }); first.focus({ preventScroll: true }); return; }
-        }
         row.scrollIntoView({ block: "center" });
         var t = row.querySelector(".repo-toggle");
         if (t) t.focus({ preventScroll: true });
@@ -1669,7 +1678,7 @@
       e.preventDefault();
       items[(i + step + items.length) % items.length].focus();
     });
-    window.addEventListener("hashchange", function () { setView(viewFromHash()); });
+    window.addEventListener("hashchange", function () { showAddress(); });
     document.getElementById("repo-filter").addEventListener("input", function (e) {
       reposState.filter = e.target.value; applyRepoFilters();
     });
@@ -1740,7 +1749,7 @@
       var form = e.target.closest("form[data-config-op]");
       if (form) postConfig(form.dataset.configOp, form.elements.value.value);
     });
-    setView(viewFromHash(), true);
+    showAddress(true);
     loadRepos(); // fills the count in the sidebar even when another view is open
     setInterval(function () {
       if (document.visibilityState === "visible" && reposState.tab === "repos") loadRepos();
@@ -1983,7 +1992,7 @@
   }
 
   // The Project page (project.js) reuses these helpers instead of posting on its own.
-  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
+  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
     openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
@@ -1991,7 +2000,7 @@
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, wireActions: wireActions, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
+      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, wireActions: wireActions, clickAction: clickAction, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

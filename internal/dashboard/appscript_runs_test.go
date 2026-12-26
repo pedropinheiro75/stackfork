@@ -90,6 +90,12 @@ func TestAskScript(t *testing.T) {
 	runScript(t, "ask.js", "ask.case.js")
 }
 
+// Start a branch (start.go): what the search and the other choices mean, what the click
+// sends, and a start that fails before it begins.
+func TestStartScript(t *testing.T) {
+	runScript(t, "start.js", "start.case.js")
+}
+
 // Processes: what a person chose stays while the server writes the rows again.
 func TestProcessesScript(t *testing.T) {
 	runScript(t, "processes.js", "processes.case.js")

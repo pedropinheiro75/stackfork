@@ -313,7 +313,7 @@ Nothing scrolls sideways at 390 px, except the filters.
  '.. > 8 stopped   chore/deps, docs/readme and 6 more                                  Show
 ```
 
-**Repository** (52 px): the stack tile, the name, how many of its branches run, `Live` when live mode is on, and the path. `+` and the menu open Repositories at this repository.
+**Repository** (52 px): the stack tile, the name, how many of its branches run, `Live` when live mode is on, and the path. `+` and the menu ask which branch to start, and the menu also leads to the repository in Repositories.
 
 **Branch** (56 px): the name in `branch`, which opens the page of the branch, then the address as a link while its app runs.
 
@@ -441,6 +441,37 @@ Services   3 in Docker
 
 The server writes the dialog (`GET /fragments/ask`) from what is there at that moment. It reads again what goes before the window of macOS opens, and once more before it deletes: one more volume, or another branch in the checkout, stops it. A stop of a service or of the proxy looks again too. When it would take more along than the dialog said, it changes nothing and says so. While a run of the branch is in progress there is no question, only a sentence that says so.
 
+### Start a branch
+
+```
++----------------------------------------------------------------+
+| Start a branch                                             [x] |
+| It gets its own ports, database and address. ...               |
+| Repository                                                     |
+| [ acme-web                                                 v ] |
+| Branch                                                         |
+| [ Find a branch                                              ] |
+| [ : chore/deps       not checked out               3 d ago   ] |
+|   : docs/readme      not checked out               6 d ago     |
+|   o fix/old          stopped                       1 w ago     |
+|   ( spike/search     sleeping                wakes instead     |
+| Run the app in ( Container | Hybrid )  Sleep after 30 idle min |
+| ( Will open at   acme-web-chore-deps.localhost )               |
++----------------------------------------------------------------+
+| Creates .worktrees/chore-deps     [Cancel] [Start chore/deps]  |
++----------------------------------------------------------------+
+```
+
+One dialog for every place that starts a branch: the button of Environments, `+` and the menu of a repository, and the menu of the Mac (`#start-a-branch`). With no repository named, it has the one of last time.
+
+- **Only what can start.** The branches that run are not there. First the ones without a worktree, the newest commit first, then the worktrees that never started, the stopped ones and the sleeping ones. A repository that nobody set up has the way to set it up in place of its branches.
+- **The keyboard is enough.** The focus is in `Find a branch`, the first match is chosen, and `Enter` starts it. A branch that the search hides never starts. After a start that failed, `Enter` tries the same branch again. When that one is not in the list any more, nothing is chosen.
+- **It says what will happen.** The address, what the start creates or uses, and the name of the branch in the button.
+- **The mode is for one start.** It shows only when the plan of that branch has both, and another one than the usual says `Only this time`. A branch with an environment shows its own auto sleep. For a new one the browser remembers the last choice. A hybrid start turns auto sleep off, as the switch says, because a branch with local apps cannot sleep. A sleeping branch has both already.
+- **The dialog waits, then the row does.** It says what happens until the environment is prepared: `Creating .worktrees/chore-deps…`, or that macOS asks about a command. What fails before that shows in the dialog with the same choices, because there is no row yet that could say it. Then it closes, and the row of the branch has the steps. From the moment that the run begins, `Cancel` is `Close`, and the start goes on without the dialog.
+
+The server writes the dialog (`GET /fragments/start`) from the last scan and from what runs at that moment.
+
 ### Processes
 
 ```
@@ -533,7 +564,7 @@ A panel under the icon in the menu bar (`desktop/macos/Sources/Stackfork/MenuVie
 - **Head** (48 px): the logo, how many environments run, and the settings.
 - **Engine** (30 px, `raised`): Docker and the proxy. A notice shows above it, or in its place, when something is wrong with the whole: `The dashboard stopped` with `Restart dashboard` and `Show log`, or `Docker does not answer` with `Open Docker` when the Mac has only one app for it.
 - **Tree**: the repositories, the branches, the order, the fold and the words of Environments. `GET /api/environments` sends them and the app decides nothing. A row has 32 px, and 48 px when a second line says what is wrong.
-- **Commands** (30 px each, `raised`): `Open dashboard`, `Start a branch`, `Quit stackfork`.
+- **Commands** (30 px each, `raised`): `Open dashboard`, `Start a branch`, which opens the dialog there, and `Quit stackfork`.
 
 A row shows its buttons under the pointer or the keyboard: Start or Wake with their word, Open App and Stop as icons. `More actions` shows when the branch has an action without a button, and opens a menu of the system. When the name of the branch needs the space, the word of the state goes away. Its shape stays, in the text colour of the state, because the dot colours have too little contrast alone. A click opens the page of the branch in the dashboard (`#environment/PROJECT`). The secondary click has every action that the menu can do. Restart, a run in progress and a cleanup are in the dashboard only.
 
@@ -581,6 +612,7 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 | **Step** | `run-dot` in `run-line`, `run-dots` and `run-steps` | A node of a run: `data-node` is `done`, `failed`, `stopped`, `busy` or `open`. |
 | **Dialog** | `modal` | `<dialog>`: set up with an agent, secrets. |
 | **Question** | `ask` in `modal` | Lists of lines, then what comes next, and a foot in `raised` with a hint and the buttons. The body scrolls, the foot stays. |
+| **Choice** | `pick` in `picks` | A branch in the dialog that starts one: its node, name, state and age. A radio button that takes the whole row. |
 | **Status chip** | `chip` | Shape, word and tint. On the pages that still have their first layout. |
 | **Callout** | `callout` | The older notice, on the same pages. |
 | **BranchPill, LaneGraph, AheadBehindBar, LiveSwitch, CommandRow** | | See Repositories. |

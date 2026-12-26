@@ -183,7 +183,7 @@
             {{else if and $w.Instance $w.Instance.View.Blocked}}<button type="button" class="btn" data-key="{{$r.Path}}/wt/{{$w.Path}}/start" disabled title="{{$w.Instance.View.Blocked}}">{{$a.Label}}</button>
             {{else if eq $a.ID "wake"}}<a class="btn" href="{{$a.URL}}" target="_blank" rel="noopener" data-key="{{$r.Path}}/wt/{{$w.Path}}/wake">{{$a.Label}}</a>
             {{else if and $w.Instance (ne $w.Instance.View.State "stopped")}}<button type="button" class="btn" data-key="{{$r.Path}}/wt/{{$w.Path}}/up" data-action="{{$a.ID}}" data-project="{{$w.Instance.Project}}">{{$a.Label}}</button>
-            {{else if $ready}}<button type="button" class="btn" data-key="{{$r.Path}}/wt/{{$w.Path}}/start" data-repo-action="start" data-repo="{{$r.Path}}" data-path="{{$w.Path}}">{{$a.Label}}</button>
+            {{else if $ready}}<button type="button" class="btn" data-key="{{$r.Path}}/wt/{{$w.Path}}/start" data-repo-action="start" data-repo="{{$r.Path}}" data-path="{{$w.Path}}" data-branch="{{$w.Branch}}">{{$a.Label}}</button>
             {{else}}<button type="button" class="btn" disabled title="Set up this repo first">Start</button>{{end}}
             <div class="menu-anchor"><button type="button" class="btn btn-ghost btn-icon" data-key="{{$r.Path}}/wt/{{$w.Path}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$w.Branch}}" title="More actions"><span aria-hidden="true">&#8943;</span></button><div class="menu" role="menu" hidden>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$r.Path}}/wt/{{$w.Path}}/menu/path" data-copy="{{$w.Path}}"><span class="menu-label">Copy path</span><span class="menu-cmd mono">{{tilde $w.Path}}</span></button>

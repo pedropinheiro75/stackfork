@@ -170,7 +170,7 @@ O app de barra de menus do macOS é o `.dmg` da página de Releases. Veja [docs/
 </picture>
 </a>
 
-3. **Peça um ambiente ao seu agente.** Por exemplo: "crie um ambiente do stackfork para a feature de faturas". Você recebe uma cópia completa do app para aquela branch. Você também pode apertar **Start** na página Repositories.
+3. **Peça um ambiente ao seu agente.** Por exemplo: "crie um ambiente do stackfork para a feature de faturas". Você recebe uma cópia completa do app para aquela branch. Você também pode apertar **Start a branch** no dashboard.
 
 <a href="docs/screenshots/repos-dark.png">
 <picture>

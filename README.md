@@ -168,7 +168,7 @@ The macOS menu bar app is the `.dmg` on the Releases page. See [docs/macos-app.m
 </picture>
 </a>
 
-3. **Ask your agent for an environment.** For example: "create a stackfork environment for the invoices feature". You get a full copy of the app for that branch. You can also press **Start** on the Repositories page.
+3. **Ask your agent for an environment.** For example: "create a stackfork environment for the invoices feature". You get a full copy of the app for that branch. You can also press **Start a branch** in the dashboard.
 
 <a href="docs/screenshots/repos-dark.png">
 <picture>

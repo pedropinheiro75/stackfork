@@ -57,10 +57,10 @@ of this file do not reach the page (parseIndexTemplate). */}}
 <span class="tree-sum">{{.Summary}}</span>
 {{with .Live}}<span class="tag tag-{{.Class}}"{{if .Title}} title="{{.Title}}"{{end}}>{{.Label}}</span>{{end}}
 <span class="tree-path mono" title="{{.Root}}">{{.Path}}</span>
-<button type="button" class="icon-btn tree-add" data-key="{{$key}}/add" data-project-action="start" data-repo="{{.Root}}" aria-label="Start a branch of {{$app}}" title="Start a branch">{{icon "plus"}}</button>
+<button type="button" class="icon-btn tree-add" data-key="{{$key}}/add" data-start-branch="{{.Root}}" aria-label="Start a branch of {{$app}}" title="Start a branch">{{icon "plus"}}</button>
 <div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$app}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
-<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/start" data-project-action="start" data-repo="{{.Root}}">{{icon "plus"}}<span class="menu-label">Start a branch&hellip;</span></button>
-<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/repos" data-project-action="repos" data-repo="{{.Root}}">{{icon "repo"}}<span class="menu-label">Show in Repositories</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/start" data-start-branch="{{.Root}}">{{icon "plus"}}<span class="menu-label">Start a branch&hellip;</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/repos" data-show-repo="{{.Root}}">{{icon "repo"}}<span class="menu-label">Show in Repositories</span></button>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/path" data-copy="{{.Root}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
 </div></div>
 </header>
@@ -120,9 +120,9 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{end}}
 
 {{define "run-retry"}}
-{{$p := .B.Project}}{{$v := .B.View}}{{$root := .B.Root}}{{$cls := .Class}}{{with .Run}}
+{{$p := .B.Project}}{{$v := .B.View}}{{$root := .B.Root}}{{$branch := .B.Branch}}{{$cls := .Class}}{{with .Run}}
 {{if .RetryLive}}<button type="button" class="{{$cls}}" data-live-op="resume" data-repo="{{.Repo}}" data-key="{{$p}}/run/retry" title="Resume live mode">Resume</button>
-{{else if .RetryStart}}<button type="button" class="{{$cls}}"{{if eq .RetryAction "reset"}} data-ask="reset{{if .FromMain}}-main{{end}}" data-project="{{$p}}"{{end}} data-repo-action="{{.RetryAction}}"{{if .FromMain}} data-from-main="1"{{end}} data-repo="{{.Repo}}" data-path="{{$root}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.RetryTitle}}"{{end}}>Retry</button>
+{{else if .RetryStart}}<button type="button" class="{{$cls}}"{{if eq .RetryAction "reset"}} data-ask="reset{{if .FromMain}}-main{{end}}" data-project="{{$p}}"{{end}} data-repo-action="{{.RetryAction}}"{{if .FromMain}} data-from-main="1"{{end}} data-repo="{{.Repo}}" data-path="{{$root}}" data-branch="{{$branch}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.RetryTitle}}"{{end}}>Retry</button>
 {{else if .CanRetry}}<button type="button" class="{{$cls}}" data-run="{{.Retry}}" data-key="{{$p}}/run/retry"{{if $v.Blocked}} disabled title="{{$v.Blocked}}"{{else}} title="{{.Retry}}"{{end}}>Retry</button>{{end}}{{end}}
 {{end}}
 

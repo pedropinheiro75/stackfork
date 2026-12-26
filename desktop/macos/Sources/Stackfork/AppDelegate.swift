@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func perform(_ command: MenuCommand) {
         switch command {
         case .openDashboard: window.show()
-        case .startBranch: show(at: "repos")
+        case .startBranch: show(at: "start-a-branch")
         case .show(let project): show(at: "environment/\(project)")
         case .run(let action, let project): Task { if let outcome = await menu.run(action, project: project) { report(outcome) } }
         case .visit(let url): NSWorkspace.shared.open(url)

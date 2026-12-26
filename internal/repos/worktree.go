@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,7 +92,9 @@ func AddWorktree(repo, branch, from string) (WorktreeResult, error) {
 	if _, err := os.Lstat(dest); err == nil {
 		return res, fmt.Errorf("%s already exists; nothing changed", dest)
 	}
-	if at := checkedOutAt(repo, branch); at != "" {
+	if at, gone := CheckedOutAt(repo, branch); gone {
+		return res, fmt.Errorf("git still has a worktree of branch %q at %s, and that folder is gone; run `git -C %s worktree prune`, then try again", branch, at, shellArg(repo))
+	} else if at != "" {
 		return res, fmt.Errorf("branch %q is already checked out at %s; start it there with `stackfork start-env %s` (uncommitted changes there do not block it), or pass a new branch name with --from %s", branch, at, shellArg(at), branch)
 	}
 	var args []string
@@ -119,24 +122,26 @@ func AddWorktree(repo, branch, from string) (WorktreeResult, error) {
 	return res, nil
 }
 
-// checkedOutAt is the checkout that has branch checked out, or "".
-func checkedOutAt(repo, branch string) string {
+// CheckedOutAt is the checkout that has branch checked out, or "". Git keeps one whose
+// folder somebody deleted, until a prune: that is gone. So is one with something else in
+// its folder by now, also when that is only an empty folder.
+func CheckedOutAt(repo, branch string) (path string, gone bool) {
 	out, err := gitRun(repo, "worktree", "list", "--porcelain")
 	if err != nil {
-		return ""
+		return "", false
 	}
-	path := ""
-	for _, l := range strings.Split(out, "\n") {
-		if p, ok := strings.CutPrefix(l, "worktree "); ok {
-			path = filepath.FromSlash(p)
-		} else if l == "branch refs/heads/"+branch {
-			if r, err := filepath.EvalSymlinks(path); err == nil {
-				return r
-			}
-			return path
+	for _, block := range strings.Split(out, "\n\n") {
+		lines := strings.Split(strings.TrimSpace(block), "\n")
+		if !slices.Contains(lines, "branch refs/heads/"+branch) {
+			continue
 		}
+		path = filepath.FromSlash(strings.TrimPrefix(lines[0], "worktree "))
+		if r, err := filepath.EvalSymlinks(path); err == nil && MainRepoOf(r) != "" && sameDir(MainRepoOf(r), repo) {
+			return r, false
+		}
+		return path, true
 	}
-	return ""
+	return "", false
 }
 
 // shellArg quotes s for a copy-pasted shell command when it needs it.

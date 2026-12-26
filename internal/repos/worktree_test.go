@@ -174,6 +174,42 @@ func TestAddWorktreeBranchAlreadyCheckedOut(t *testing.T) {
 	}
 }
 
+// Git keeps a worktree whose folder somebody deleted. The error says how to end that, and
+// the learn prompt does not send an agent to a folder that is not there.
+func TestAddWorktreeWhoseFolderIsGone(t *testing.T) {
+	repo, _ := mkWithOrigin(t)
+	git(t, repo, "branch", "feature")
+	wt, err := AddWorktree(repo, "feature", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(wt.Path, wt.Path+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddWorktree(repo, "feature", ""); err == nil || !strings.Contains(err.Error(), "that folder is gone; run `git -C "+shellArg(repo)+" worktree prune`") {
+		t.Errorf("%v", err)
+	}
+	if p := Prompt("proj", repo, "feature"); !strings.Contains(p, "stackfork worktree add") {
+		t.Errorf("there is no checkout to go to:\n%s", p)
+	}
+	if err := os.Mkdir(wt.Path, 0o755); err != nil { // Git would find the main checkout there
+		t.Fatal(err)
+	}
+	if at, gone := CheckedOutAt(repo, "feature"); at == "" || !gone {
+		t.Errorf("an empty folder is no checkout: %q %v", at, gone)
+	}
+	if err := os.Remove(wt.Path); err != nil {
+		t.Fatal(err)
+	}
+	if at, gone := CheckedOutAt(repo, "main"); gone || !sameDir(at, repo) {
+		t.Errorf("the main checkout is one: %q %v", at, gone)
+	}
+	git(t, repo, "worktree", "prune")
+	if _, err := AddWorktree(repo, "feature", ""); err != nil {
+		t.Errorf("after the prune: %v", err)
+	}
+}
+
 // The learn prompt sends an agent to the checkout that already has the branch
 // instead of asking it to create a worktree that git would refuse.
 func TestPromptUsesTheCheckoutThatHasTheBranch(t *testing.T) {
