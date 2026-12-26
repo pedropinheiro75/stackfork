@@ -17,6 +17,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-handoff --read-url` keeps one private read address across idle shutdowns of the experimental API. Add `--recoverable` for a single-use receipt at the second sleep.
 
+- On Apple silicon, add `--checkpoint-after N` to `doctor --guest-handoff --read-url` to keep the sample disk after N sessions. Use `doctor --guest-checkpoint` to check the receipt, resume for one read or cancel before returning to Docker.
+
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.

@@ -88,6 +88,8 @@ func registerTopFlags(top *flag.FlagSet) (root, npmrc, stateDir, legacyStateDir 
 type guestTrial struct {
 	mode                 string
 	readURL, recoverable bool
+	checkpointAfter      uint32
+	checkpointAction     string
 }
 
 // Parse only the fixed CLI forms. Never pass caller-supplied flags to the helper.
@@ -95,7 +97,9 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	trial := guestTrial{mode: mode}
 	usage := mode
 	if mode == "--guest-handoff" {
-		usage += " [--read-url] [--recoverable]"
+		usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
+	} else if mode == "--guest-checkpoint" {
+		usage += " verify|resume|cancel"
 	}
 	invalid := func() (int, error) {
 		return 2, fmt.Errorf("usage: stackfork doctor %s ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS", usage)
@@ -104,7 +108,19 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 		return invalid()
 	}
 	args = args[2:]
-	if mode == "--guest-handoff" {
+	switch mode {
+	case "--guest-checkpoint":
+		if len(args) == 0 {
+			return invalid()
+		}
+		switch args[0] {
+		case "verify", "resume", "cancel":
+			trial.checkpointAction = args[0]
+			args = args[1:]
+		default:
+			return invalid()
+		}
+	case "--guest-handoff":
 		if len(args) > 0 && args[0] == "--read-url" {
 			trial.readURL = true
 			args = args[1:]
@@ -112,6 +128,13 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 		if len(args) > 0 && args[0] == "--recoverable" {
 			trial.recoverable = true
 			args = args[1:]
+		} else if trial.readURL && len(args) >= 2 && args[0] == "--checkpoint-after" {
+			n, err := strconv.ParseUint(args[1], 10, 32)
+			if err != nil || n < 2 {
+				return invalid()
+			}
+			trial.checkpointAfter = uint32(n)
+			args = args[2:]
 		}
 	}
 	if len(args) != 5 || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[1]) ||
@@ -150,7 +173,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	// The guest trial must see the original paths, before state resolution
 	// follows symlinks. Never combine it with the ordinary doctor probes.
 	if action == "doctor" {
-		for _, mode := range []string{"--guest-probe", "--guest-idle", "--guest-recoverable", "--guest-recover", "--guest-handoff"} {
+		for _, mode := range []string{"--guest-probe", "--guest-idle", "--guest-recoverable", "--guest-recover", "--guest-handoff", "--guest-checkpoint"} {
 			if !slices.Contains(args, mode) {
 				continue
 			}

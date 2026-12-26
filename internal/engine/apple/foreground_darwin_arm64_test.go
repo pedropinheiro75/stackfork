@@ -157,14 +157,33 @@ func TestGuestRecoveryCommands(t *testing.T) {
 		{RecoverableHandoffTrial, []string{"handoff", "-recoverable"}, 175, true, os.Stdin},
 		{RecoverableReadURLTrial, []string{"handoff", "-read-url", "-recoverable"}, 175, true, os.Stdin},
 		{RecoveryTrial, []string{"recover"}, 150, false, os.Stdin},
+		{VerifyCheckpointTrial, []string{"verify-checkpoint"}, 150, false, os.Stdin},
+		{ResumeCheckpointTrial, []string{"resume"}, 150, false, os.Stdin},
+		{CancelCheckpointTrial, []string{"cancel-checkpoint"}, 150, false, os.Stdin},
 	} {
-		op, err := tc.mode.command()
+		op, err := tc.mode.command(0)
 		if err != nil || !slices.Equal(op.args, tc.args) || op.limit != tc.seconds*time.Second ||
 			op.template != tc.template || op.stdin != tc.stdin {
 			t.Fatalf("unexpected command for trial %d", tc.mode)
 		}
+		if tc.mode != ReadURLTrial {
+			if _, err := tc.mode.command(2); err == nil {
+				t.Fatalf("trial %d accepted a checkpoint count", tc.mode)
+			}
+		}
 	}
-	if _, err := GuestTrial(0).command(); err == nil {
+	if _, err := GuestTrial(0).command(0); err == nil {
 		t.Fatal("missing trial selection accepted")
+	}
+}
+
+func TestGuestCheckpointCommand(t *testing.T) {
+	if _, err := ReadURLTrial.command(1); err == nil {
+		t.Fatal("accepted a single session")
+	}
+	op, err := ReadURLTrial.command(3)
+	if err != nil || !slices.Equal(op.args, []string{"handoff", "-read-url", "-checkpoint-after", "3"}) ||
+		op.limit != 175*time.Second || !op.template || op.stdin != os.Stdin {
+		t.Fatal("unexpected checkpoint handoff")
 	}
 }

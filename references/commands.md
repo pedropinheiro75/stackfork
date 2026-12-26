@@ -602,6 +602,10 @@ To supply one synthetic value to a fresh trial, run `stackfork doctor --guest-ha
 
 To keep [one private read URL](../internal/engine/apple/README.md#keep-one-read-url-across-two-idle-shutdowns) across wakes, add `--read-url` immediately after `--guest-handoff`. Keep the URL out of logs. A HEAD request checks the next available read without waking the VM. For a recovery receipt at the second sleep, add `--recoverable` before `ROOT`, after `--read-url` if present. Recovery issues a new one-use URL. Only a handoff without `--recoverable` can renew read sessions.
 
+To [keep a checkpoint](../internal/engine/apple/README.md#keep-a-checkpoint-for-one-later-read), use `stackfork doctor --guest-handoff --read-url --checkpoint-after N ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS`. Choose at least two sessions and follow the v2 read sequence. Omit `--recoverable`. Keep the final receipt private.
+
+Run `stackfork doctor --guest-checkpoint ACTION ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS` with the original build and preparation. Send just the receipt code and a newline on standard input, then close it. Use `verify` to check the receipt without claiming it, `resume` for one GET on a fresh URL or `cancel` to give up the read. Resume consumes the receipt before it prints the URL. Cancel an unused checkpoint before preparing Docker again.
+
 For a [recoverable sample](../internal/engine/apple/README.md#recover-after-losing-the-sleeping-owner), use `--guest-recoverable` instead of `--guest-idle` from the start. Keep the receipt private. If the helper dies while waiting for the final wake, run `stackfork doctor --guest-recover ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS` with the same trusted build. Send the receipt code and a newline on standard input, then close it. A manual stop cancels recovery. Losing the CLI alone does not prove that the helper has exited.
 
 ### version

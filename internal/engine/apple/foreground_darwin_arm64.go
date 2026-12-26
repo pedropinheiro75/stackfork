@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -29,6 +30,9 @@ const (
 	RecoverableHandoffTrial
 	ReadURLTrial
 	RecoverableReadURLTrial
+	VerifyCheckpointTrial
+	ResumeCheckpointTrial
+	CancelCheckpointTrial
 )
 
 type trialCommand struct {
@@ -38,7 +42,10 @@ type trialCommand struct {
 	stdin    *os.File
 }
 
-func (trial GuestTrial) command() (trialCommand, error) {
+func (trial GuestTrial) command(checkpointAfter uint32) (trialCommand, error) {
+	if checkpointAfter != 0 && (trial != ReadURLTrial || checkpointAfter < 2) {
+		return trialCommand{}, errProbeBundle
+	}
 	// Leave ten seconds beyond each owner's deadline.
 	switch trial {
 	case ProbeTrial:
@@ -59,14 +66,25 @@ func (trial GuestTrial) command() (trialCommand, error) {
 		if trial == RecoverableHandoffTrial || trial == RecoverableReadURLTrial {
 			op.args = append(op.args, "-recoverable")
 		}
+		if checkpointAfter != 0 {
+			op.args = append(op.args, "-checkpoint-after", strconv.FormatUint(uint64(checkpointAfter), 10))
+		}
 		if trial != HandoffTrial {
 			op.limit = 175 * time.Second
 		}
 		return op, nil
-	case RecoveryTrial:
-		// Only the replacement owner reads the receipt. It enforces
-		// the input deadline and never provisions another disk.
-		return trialCommand{args: []string{"recover"}, limit: 150 * time.Second, stdin: os.Stdin}, nil
+	case RecoveryTrial, VerifyCheckpointTrial, ResumeCheckpointTrial, CancelCheckpointTrial:
+		// These operations check a receipt against an existing disk.
+		command := "recover"
+		switch trial {
+		case VerifyCheckpointTrial:
+			command = "verify-checkpoint"
+		case ResumeCheckpointTrial:
+			command = "resume"
+		case CancelCheckpointTrial:
+			command = "cancel-checkpoint"
+		}
+		return trialCommand{args: []string{command}, limit: 150 * time.Second, stdin: os.Stdin}, nil
 	default:
 		return trialCommand{}, errProbeBundle
 	}
@@ -76,7 +94,7 @@ func (trial GuestTrial) command() (trialCommand, error) {
 // digest from a trusted build, independently of the checkout and state.
 // The child rechecks the preparation, boot files and port under its own
 // launch policy. It owns the VM, journal and shutdown.
-func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, trial GuestTrial, out io.Writer) (result error) {
+func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, trial GuestTrial, checkpointAfter uint32, out io.Writer) (result error) {
 	p, err := readPrepared(root, base)
 	if err != nil || !filepath.IsAbs(inputs) || filepath.Clean(inputs) != inputs || !outsidePreparation(bundle, root, base) {
 		return errProbeBundle
@@ -89,7 +107,7 @@ func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte,
 	if err := stageProbe(bundle, dir, pin); err != nil {
 		return err
 	}
-	op, err := trial.command()
+	op, err := trial.command(checkpointAfter)
 	if err != nil {
 		return err
 	}

@@ -45,12 +45,24 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 		}
 	case "--guest-recover":
 		trial, failure = apple.RecoveryTrial, "guest API recovery failed"
+	case "--guest-checkpoint":
+		failure = "guest API checkpoint failed"
+		switch opts.checkpointAction {
+		case "verify":
+			trial = apple.VerifyCheckpointTrial
+		case "resume":
+			trial = apple.ResumeCheckpointTrial
+		case "cancel":
+			trial = apple.CancelCheckpointTrial
+		default:
+			return 2, errors.New("invalid checkpoint action")
+		}
 	default:
 		return 2, errors.New("invalid guest trial")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 	defer stop()
-	if err := apple.RunGuestProbe(ctx, root, base, bundle, pin, inputs, trial, stdout); err != nil {
+	if err := apple.RunGuestProbe(ctx, root, base, bundle, pin, inputs, trial, opts.checkpointAfter, stdout); err != nil {
 		return 1, errors.New(failure)
 	}
 	return 0, nil

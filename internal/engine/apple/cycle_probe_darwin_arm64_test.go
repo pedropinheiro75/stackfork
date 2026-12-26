@@ -116,8 +116,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	// The loss case kills the owner itself, so start it directly and
 	// recover through the CLI. The manual case uses the CLI throughout.
 	manualHandoff := mode == "handoff-reads-stop" || mode == "foreground-manual"
-	recoverCLI := mode == "repeat-recover" || mode == "repeat-manual" || handoffRecovery
-	handoffCLI := invocation == "handoff" && !checkpoint && (!handoffRecovery || manualHandoff)
+	recoverCLI := mode == "repeat-recover" || mode == "repeat-manual" || handoffRecovery || checkpoint
+	handoffCLI := invocation == "handoff" && (!handoffRecovery || manualHandoff)
 	throughCLI := handoffCLI || mode == "repeat-idle" || mode == "repeat-active" || mode == "repeat-idle-stop" || mode == "repeat-manual"
 	var helperPin string
 	failure := "guest probe failed\n"
@@ -150,6 +150,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			if handoffCLI && recoverable {
 				args = append(args, "--recoverable")
 			}
+			if checkpoint {
+				args = append(args, "--checkpoint-after", "3")
+			}
 			args = append(args, f.root, base, bundle, helperPin, inputs)
 			cmd := exec.CommandContext(ctx, f.cli, args...)
 			if handoffCLI {
@@ -160,9 +163,6 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			return cmd
 		}
 		args := []string{invocation}
-		if checkpoint {
-			args = append(args, "-checkpoint-after", "3")
-		}
 		if readURL {
 			args = append(args, "-read-url")
 		}
@@ -188,8 +188,12 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			{"-read-url", "-checkpoint-after", "2", "-recoverable"},
 			{"-read-url", "-checkpoint-after", "2", "-checkpoint-after", "3"},
 		} {
-			c := command()
-			c.Args = append(append([]string{c.Path, "handoff"}, flags...), "-boot-inputs", inputs, f.root, base)
+			// Keep testing the standalone helper's parser independently.
+			args := append([]string{"handoff"}, flags...)
+			args = append(args, "-boot-inputs", inputs, f.root, base)
+			c := exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), args...)
+			c.Dir, c.Env = f.dir, []string{}
+			c.Stdin = strings.NewReader(record)
 			if out, err := c.CombinedOutput(); err == nil || c.ProcessState == nil || c.ProcessState.ExitCode() != 2 || !bytes.HasPrefix(out, []byte("usage:")) {
 				t.Fatal("accepted invalid checkpoint flags", flags)
 			}
@@ -476,6 +480,10 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if recoverCLI && reopen == "recover" {
 			c = exec.CommandContext(ctx, f.cli, "doctor", "--guest-recover", f.root, base, bundle, helperPin, inputs)
 			c.Dir = f.root
+		} else if checkpoint {
+			action := strings.TrimSuffix(reopen, "-checkpoint")
+			c = exec.CommandContext(ctx, f.cli, "doctor", "--guest-checkpoint", action, f.root, base, bundle, helperPin, inputs)
+			c.Dir = f.root
 		} else {
 			c = exec.CommandContext(ctx, filepath.Join(bundle, "stackfork-guest"), reopen, "-boot-inputs", inputs, f.root, base)
 			c.Dir = f.dir
@@ -490,6 +498,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		want := "guest probe failed\n"
 		if recoverCLI && reopen == "recover" {
 			want = "stackfork: guest API recovery failed\n"
+		} else if checkpoint {
+			want = "stackfork: guest API checkpoint failed\n"
 		}
 		if out, err := c.CombinedOutput(); err == nil || c.ProcessState.ExitCode() != 1 || string(out) != want {
 			t.Fatalf("unexpected recovery result %v", err)

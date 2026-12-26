@@ -212,7 +212,7 @@ func TestGuestRecoveryAndHandoffArguments(t *testing.T) {
 				out, stderr, code := runCLI(t, args...)
 				usage := flag
 				if flag == "--guest-handoff" {
-					usage += " [--read-url] [--recoverable]"
+					usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
 				}
 				want := "stackfork: usage: stackfork doctor " + usage + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 				if code == 0 || out != "" || stderr != want {
@@ -261,7 +261,6 @@ func TestGuestHandoffOptions(t *testing.T) {
 		args("--guest-handoff", "--read-url", "--read-url"),
 		args("--guest-handoff", "--recoverable", "--recoverable"),
 		args("--guest-handoff", "--recoverable", "--read-url"),
-		args("--guest-handoff", "--read-url", "--checkpoint-after", "2"),
 		args("--guest-handoff", "--read-url", "--guest-idle"),
 		args("--guest-handoff", "--read-url")[:7],
 		args("--guest-handoff", "--read-url", "--recoverable")[:8],
@@ -274,6 +273,55 @@ func TestGuestHandoffOptions(t *testing.T) {
 	} {
 		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor --guest-") {
 			t.Errorf("unexpected handoff syntax accepted: %d %q %q", code, out, stderr)
+		}
+	}
+}
+
+func TestGuestCheckpointOptions(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", "")
+	args := func(flags ...string) []string {
+		return append(append([]string{"doctor"}, flags...), dir, dir, dir, fmt.Sprintf("%064x", 1), dir)
+	}
+	for _, invocation := range [][]string{
+		args("--guest-handoff", "--read-url", "--checkpoint-after", "2"),
+		args("--guest-handoff", "--read-url", "--checkpoint-after", "4294967295"),
+		args("--guest-checkpoint", "verify"),
+		args("--guest-checkpoint", "resume"),
+		args("--guest-checkpoint", "cancel"),
+	} {
+		want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
+		if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+			want = "stackfork: guest API checkpoint failed\n"
+			if invocation[1] == "--guest-handoff" {
+				want = "stackfork: guest API handoff failed\n"
+			}
+		}
+		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || stderr != want {
+			t.Errorf("checkpoint options: %d %q %q", code, out, stderr)
+		}
+	}
+	invalid := [][]string{
+		args("--guest-handoff", "--checkpoint-after", "2"),
+		args("--guest-handoff", "--read-url", "--checkpoint-after"),
+		args("--guest-handoff", "--read-url", "--checkpoint-after", "2", "--recoverable"),
+		args("--guest-handoff", "--read-url", "--recoverable", "--checkpoint-after", "2"),
+		args("--guest-handoff", "--read-url", "--checkpoint-after", "2", "--checkpoint-after", "3"),
+		args("--guest-checkpoint"),
+		args("--guest-checkpoint", "private-input"),
+		args("--guest-checkpoint", "recover"),
+		args("--guest-checkpoint", "verify", "resume"),
+		args("--guest-checkpoint", "resume")[:7],
+		append(args("--guest-checkpoint", "cancel"), "private-input"),
+		args("--guest-recover", "cancel"),
+	}
+	for _, n := range []string{"", "-1", "0", "1", "2.5", "4294967296", "--read-url"} {
+		invalid = append(invalid, args("--guest-handoff", "--read-url", "--checkpoint-after", n))
+	}
+	for _, invocation := range invalid {
+		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor --guest-") || strings.Contains(stderr, "private-input") {
+			t.Errorf("unexpected checkpoint syntax result: %d %q %q", code, out, stderr)
 		}
 	}
 }
