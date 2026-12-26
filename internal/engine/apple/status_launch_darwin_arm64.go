@@ -39,8 +39,8 @@ type statusLaunch struct {
 }
 
 // run boots the disk once from a new private directory. It returns the
-// identity of the written image after a clean guest shutdown, launcher
-// exit and detach. Any error leaves the outcome of the write unknown.
+// identity of the image after a clean guest shutdown, launcher exit and
+// detach. During creation any error leaves the outcome of the write unknown.
 func (l statusLaunch) run(ctx context.Context, dir string) (stored recovery.Disk, result error) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return recovery.Disk{}, err
@@ -132,13 +132,30 @@ func (l statusLaunch) pack(ctx context.Context, dir string, service relay.Key, b
 	return nil
 }
 
+// route matches the one that probe.OpenStatus selects for the phase. These
+// generations count boots of the record. The saved journal has its own.
+func (l statusLaunch) route() (relay.Route, error) {
+	route := relay.Route{Project: l.session.identity(), Service: 1}
+	switch l.session.phase {
+	case "status:create":
+		route.Generation = 1
+	case "status:resume":
+		route.Generation = 2
+	default:
+		return relay.Route{}, errStatusSession
+	}
+	return route, nil
+}
+
 // boot returns nil only after the guest reported a clean unmount and the
 // launcher exited with status zero.
 func (l statusLaunch) boot(ctx context.Context, dir string, service relay.Key, key control.Key) (result error) {
 	ctx, cancel := context.WithTimeout(ctx, statusLifetime)
 	defer cancel()
-	// This is the route that probe.OpenStatus uses for creation.
-	route := relay.Route{Project: l.session.identity(), Generation: 1, Service: 1}
+	route, err := l.route()
+	if err != nil {
+		return err
+	}
 	wire, peer, err := l.socket(route, cancel)
 	if err != nil {
 		return err
@@ -205,8 +222,8 @@ func (l statusLaunch) socket(route relay.Route, interrupt func()) (*powerConn, *
 	return wire, peer, nil
 }
 
-// converse authenticates the guest, stores the record once, reads it back
-// and asks for shutdown. The caller must still wait for the launcher.
+// converse authenticates the guest, runs the calls of this phase once and
+// asks for shutdown. The caller must still wait for the launcher.
 func (l statusLaunch) converse(ctx context.Context, wire *powerConn, dir string, service relay.Key, key control.Key) error {
 	link, err := probe.OpenStatus(l.session.phase, l.session.identity(), wire, relay.Host, service)
 	if err != nil {

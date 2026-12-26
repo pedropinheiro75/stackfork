@@ -42,6 +42,8 @@ boots this program in the VM test and in the local
 [prepare and check a checkout](#prepare-a-build-status-checkout) for it.
 One explicit option can
 [store a record](#store-a-record-with-the-normal-cli) through the helper.
+Only the helper itself can
+[read that record again](#read-a-stored-build-status-record).
 
 On Apple silicon with Go 1.26.10, run these checks from the repository
 root. They need no kernel, disk image or Docker daemon.
@@ -83,8 +85,8 @@ The host side of a boot is in `status_session_darwin_arm64.go`, behind the
 `enginevm` tag. The caller supplies one record. The guest input, the
 identity and the reply checks all use it. A matching reply shows that the
 guest returned that record. It does not verify the build. The VM test
-supplies a synthetic record. The create-status trial uses the same code
-with a record from its caller.
+supplies a synthetic record. The create-status and read-status trials use
+the same code with a record from their caller.
 
 Run this command on Apple silicon to check the encoding, invalid input,
 bad replies, crossed routes, lost replies and cancellation. It uses local
@@ -109,7 +111,7 @@ scripts/build-guest-trial.sh --status "$status" "$STACKFORK_VM_MKE2FS" || exit 1
 ```
 
 The script builds the status program, Linux init, Swift launcher and a
-helper with only the two status commands. It also formats a blank 32 MiB
+helper with only the three status commands. It also formats a blank 32 MiB
 disk. On success the helper prints `verified local status files`. It
 checks the program against the source pin and the other three files
 against digests recorded at build time. Discard partial output on error.
@@ -225,8 +227,8 @@ On success `guest-status` holds three files.
   manifest and the disk, and one digest over the owner, record and image.
   Without this file, treat the attempt as unfinished.
 
-No command reads this disk again yet. The VM test boots a copy of it to
-check that the record survives. A forced kill of the helper can leave boot
+The [read-status trial](#read-a-stored-build-status-record) checks this
+disk later. A forced kill of the helper can leave boot
 files, including the boot keys, in `guest-status/boot`. Check that the
 launcher has exited before you remove them. This trial does not cover host
 power loss, a crash during a write, traffic on the port or wake on demand.
@@ -238,6 +240,82 @@ on Apple silicon with Go 1.26.10.
 ```sh
 go test -race -tags enginevm -count=1 -run '^TestStatusCreate(Refusals|Identity|Once|Unfinished|Reservation)$' ./internal/engine/apple
 ```
+
+### Read a stored build status record
+
+This experimental trial confirms a stored record after the writer has
+exited. It boots a new private VM on a copy of the disk. Use it only with
+a disposable preparation on Apple silicon. Only the helper from the
+`--status` build has this command.
+
+You need a preparation with a finished `create-status` attempt, its
+unchanged checkout, and the same record. Trust the local build, the kernel
+files and the state directory. Keep other writers out of all of them. The
+[normal CLI](#store-a-record-with-the-normal-cli) can also be the writer.
+
+1. Set `record` to the 32 characters that you stored.
+2. Run the following in Bash. The input rules match `create-status`: exactly
+   32 bytes and EOF within five seconds.
+
+   ```sh
+   printf '%s' "$record" |
+     "$status/stackfork-guest" read-status -boot-inputs "$inputs" "$root" "$state"
+   ```
+
+3. Expect exit status zero and only `status record verified`. The work has
+   a 60-second limit.
+4. Run it again if you want. Each run is a new process, VM and challenge.
+
+The result means that a new guest found your record on a copy of the disk
+and returned it. It does not show that a build ran or that the result is
+true. The digests in `stored.json` find damage and mixed files. They do not
+prove who wrote them.
+
+Every failure prints `status record not verified` with exit status 1. This
+covers a wrong record, a changed checkout, unfinished or changed files, a
+running writer or reader, and a failed or interrupted boot. It does not
+mean that the record is gone. The helper never retries or repairs anything.
+Correct the cause and run the command again.
+
+Before the boot the helper takes the lock on `guest-status` and holds it
+until the end. It accepts only this state:
+
+- The directory holds exactly the three files of a finished attempt. All
+  are private regular files with one link.
+- The journal says stopped, for this owner, in generation two. Creation
+  saves generation one and its only boot uses generation two.
+- `stored.json` has the exact bytes that the writer produces for this
+  manifest, record and disk.
+
+The helper copies the disk to a new `/private/tmp/sf-read-PID-*` directory,
+where `PID` is its process ID. Only that copy gets a link in the boot
+directory. The guest mounts it for writing, so its filesystem metadata can
+change. The read uses the relay's resume route and one read slot. It never
+opens the write slot.
+
+The guest must unmount the copy and the launcher must exit without an
+error. The helper then checks the checkout and the three original files
+again. Their bytes, inodes, link counts and modification times must be the
+same. It removes the copy before it reports success. It never writes to the
+preparation.
+
+The read opens no listener. It does not check or reserve the saved port,
+and it works while another process uses that port.
+
+A signal during the work stops the launcher and removes the copy. A forced
+kill can leave the copy and its boot keys behind. Check that no helper has
+that process ID and that the launcher has exited, then remove the directory.
+The original files stay as they were.
+
+`TestStatusCreateHelper` also covers this command with the real helper and
+VM. The other cases use a stand-in for the launcher and start no VM.
+
+```sh
+go test -race -tags enginevm -count=1 -run '^TestStatusRead' ./internal/engine/apple
+```
+
+This trial has no normal CLI option yet. It does not cover restoring the
+disk, wake on demand or traffic. Docker stays the default.
 
 ### Store a record with the normal CLI
 
@@ -302,7 +380,8 @@ the CLI itself, the helper can finish alone and its copy stays in a
 launcher have exited before you remove it.
 
 The CLI never retries, removes a claim or starts this trial from another
-command. `stackfork up` still uses Docker. No command reads the disk back.
+command. `stackfork up` still uses Docker. To check the record later, use
+the helper's [read command](#read-a-stored-build-status-record).
 
 These tests use stand-ins for the helper and start no VM.
 

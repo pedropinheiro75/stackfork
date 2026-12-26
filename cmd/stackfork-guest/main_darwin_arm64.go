@@ -38,12 +38,16 @@ func main() {
 	if len(os.Args) > 1 {
 		command = os.Args[1]
 	}
-	if workload == "status" && command == "create-status" {
+	if workload == "status" && (command == "create-status" || command == "read-status") {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
-			fmt.Fprintln(os.Stderr, "usage: stackfork-guest create-status -boot-inputs DIR ROOT STATE_DIR")
+			fmt.Fprintf(os.Stderr, "usage: stackfork-guest %s -boot-inputs DIR ROOT STATE_DIR\n", command)
 			os.Exit(2)
 		}
-		os.Exit(createStatus(check.Arg(0), check.Arg(1), kernel))
+		run := createStatus
+		if command == "read-status" {
+			run = readStatus
+		}
+		os.Exit(run(check.Arg(0), check.Arg(1), kernel))
 	}
 	if workload != "api" {
 		if workload != "status" || command != "check-status-inputs" || check.Parse(os.Args[2:]) != nil || check.NArg() != 0 {
@@ -191,20 +195,7 @@ func main() {
 // record. They separate a refusal, which leaves the preparation unused,
 // from an attempt with an unknown outcome.
 func createStatus(root, base, kernel string) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	exe, err := os.Executable()
-	var entry string
-	if err == nil {
-		entry, err = readEntry(ctx)
-	}
-	if err == nil {
-		err = apple.CreateStatus(ctx, root, base, filepath.Dir(exe), kernel, entry)
-	}
-	// The deadline covers only the work above. Restore the signals before
-	// printing, so that they can end a write to a full or closed pipe.
-	cancel()
-	stop()
+	err := runStatus(apple.CreateStatus, root, base, kernel)
 	if errors.Is(err, apple.ErrStatusAttempt) {
 		fmt.Fprintln(os.Stderr, "guest status create failed, do not retry this preparation")
 		return 1
@@ -218,6 +209,39 @@ func createStatus(root, base, kernel string) int {
 		return 1
 	}
 	return 0
+}
+
+// readStatus returns the exit code. A read changes nothing under the
+// preparation, so one message covers a refusal and a failed boot.
+func readStatus(root, base, kernel string) int {
+	if err := runStatus(apple.ReadStatus, root, base, kernel); err != nil {
+		fmt.Fprintln(os.Stderr, "status record not verified")
+		return 1
+	}
+	if _, err := fmt.Println("status record verified"); err != nil {
+		fmt.Fprintln(os.Stderr, "status record verified, but the result was not printed")
+		return 1
+	}
+	return 0
+}
+
+// runStatus passes the record from stdin to one operation of this bundle.
+// The deadline covers only that work. The signals are back to normal on
+// return, so that they can end a write to a full or closed pipe.
+func runStatus(run func(ctx context.Context, root, base, bundle, kernel, entry string) error, root, base, kernel string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	entry, err := readEntry(ctx)
+	if err != nil {
+		return err
+	}
+	return run(ctx, root, base, filepath.Dir(exe), kernel, entry)
 }
 
 // Read exactly one small record and EOF. A blocked stdin must not prevent

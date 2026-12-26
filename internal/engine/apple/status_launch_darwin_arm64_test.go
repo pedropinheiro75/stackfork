@@ -36,11 +36,16 @@ const (
 	fakeUnclean          // exits with an error after shutdown
 	fakeUnwritten        // replies without writing the disk
 	fakeReplaced         // leaves another file at the disk's name
+
+	// Added to a mode, this stores the record normally and applies the
+	// mode when a later boot reads it.
+	fakeOnRead uint32 = 100
 )
 
 const (
-	fakeReceived = "received"    // launcher PID, in the boot directory once the write arrives
-	fakeFault    = "guest-fault" // in the journal, only for test output
+	fakeReceived = "received"    // launcher PID, in the boot directory once the first call arrives
+	fakeFault    = "guest-fault" // only for test output, in the journal or beside fakeReads
+	fakeReads    = "guest-reads" // challenges of read boots, beside their private copies
 )
 
 // The test binary also acts as the pinned launcher. This exercises the
@@ -51,7 +56,11 @@ func init() {
 	}
 	dir := filepath.Dir(os.Args[0])
 	if err := fakeStatusGuest(dir, os.Args[2]); err != nil {
-		os.WriteFile(filepath.Join(filepath.Dir(dir), fakeFault), []byte(err.Error()), 0600)
+		where := filepath.Dir(dir)
+		if os.Args[2] == "status:resume" {
+			where = filepath.Dir(where) // the private copy goes away
+		}
+		os.WriteFile(filepath.Join(where, fakeFault), []byte(err.Error()), 0600)
 		os.Exit(3)
 	}
 	os.Exit(0)
@@ -112,7 +121,15 @@ func fakeStatusGuest(dir, phase string) error {
 	if err != nil {
 		return err
 	}
-	mode := record.Build
+	mode, creating := record.Build, phase == "status:create"
+	switch {
+	case creating && mode > fakeOnRead:
+		mode = fakeStored
+	case !creating && mode > fakeOnRead:
+		mode -= fakeOnRead
+	case !creating:
+		mode = fakeStored
+	}
 
 	wire := os.NewFile(3, "host")
 	conn, err := net.FileConn(wire)
@@ -127,38 +144,54 @@ func fakeStatusGuest(dir, phase string) error {
 	}
 	defer link.Close()
 	volume := filepath.Join(dir, "volume.img")
-	serve := func() error {
-		err := link.Respond(ctx, 1, func(call context.Context, request []byte) ([]byte, error) {
-			if string(request) != entry {
-				return nil, errors.New("wrong create request")
-			}
-			if mode != fakeUnwritten {
-				if err := writeFakeRecord(volume, request); err != nil {
-					return nil, err
-				}
-			}
-			if err := os.WriteFile(filepath.Join(dir, fakeReceived), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
-				return nil, err
-			}
-			switch mode {
-			case fakeSilent:
-				<-call.Done()
-				return nil, call.Err()
-			case fakeLost:
-				os.Exit(0)
-			case fakeOther:
-				record.Result = "passed"
-			}
-			return buildstatus.Reply(string(request), record)
-		})
-		if err != nil {
-			return err
+	// The first call of a boot carries the selected fault.
+	first := func(call context.Context, request []byte) ([]byte, error) {
+		if err := os.WriteFile(filepath.Join(dir, fakeReceived), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+			return nil, err
 		}
-		return link.Respond(ctx, 2, func(_ context.Context, request []byte) ([]byte, error) {
+		switch mode {
+		case fakeSilent:
+			<-call.Done()
+			return nil, call.Err()
+		case fakeLost:
+			os.Exit(0)
+		case fakeOther:
+			record.Result = "passed"
+		}
+		return buildstatus.Reply(string(request), record)
+	}
+	serve := func() error {
+		if creating {
+			err := link.Respond(ctx, 1, func(call context.Context, request []byte) ([]byte, error) {
+				if string(request) != entry {
+					return nil, errors.New("wrong create request")
+				}
+				if mode != fakeUnwritten {
+					if err := writeFakeRecord(volume, request); err != nil {
+						return nil, err
+					}
+				}
+				return first(call, request)
+			})
+			if err != nil {
+				return err
+			}
+		}
+		// A read boot serves only this slot, so any write request fails.
+		return link.Respond(ctx, 2, func(call context.Context, request []byte) ([]byte, error) {
 			if string(request) == entry {
 				return nil, errors.New("read without a fresh challenge")
 			}
-			return buildstatus.Reply(string(request), record)
+			if creating {
+				return buildstatus.Reply(string(request), record)
+			}
+			if err := mountFakeDisk(volume, entry, mode != fakeUnwritten); err != nil {
+				return nil, err
+			}
+			if err := appendFakeRead(filepath.Join(dir, "..", "..", fakeReads), request); err != nil {
+				return nil, err
+			}
+			return first(call, request)
 		})
 	}
 	running := uint32(1)
@@ -203,6 +236,33 @@ func writeFakeRecord(volume string, record []byte) error {
 	}
 	_, err = disk.WriteAt(record, 4096)
 	return errors.Join(err, disk.Close())
+}
+
+// mountFakeDisk requires the record from the create boot. A real mount
+// also changes filesystem metadata, which touch imitates.
+func mountFakeDisk(volume, entry string, touch bool) error {
+	disk, err := os.OpenFile(volume, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	got := make([]byte, len(entry))
+	_, err = disk.ReadAt(got, 4096)
+	if err == nil && string(got) != entry {
+		err = errors.New("disk without the stored record")
+	}
+	if err == nil && touch {
+		_, err = disk.WriteAt([]byte("mounted"), 8192)
+	}
+	return errors.Join(err, disk.Close())
+}
+
+func appendFakeRead(path string, challenge []byte) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(append(challenge, '\n'))
+	return errors.Join(err, file.Close())
 }
 
 // Compile the pinned program once. These tests never run in parallel.
@@ -256,10 +316,10 @@ func fakeStatusBundle(t *testing.T) (bundle, kernel string) {
 	return bundle, kernel
 }
 
-// Build the real helper and run it on disposable checkouts. The last read
-// boots a copy of the disk in another VM with the test's own launcher.
+// Build the real helper and run it on disposable checkouts. Each command is
+// a new process. One more read uses the test's own launcher on a backup.
 func TestStatusCreateHelper(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	kernel, err := filepath.EvalSymlinks(os.Getenv("STACKFORK_VM_INPUTS"))
 	if err != nil {
@@ -289,6 +349,9 @@ func TestStatusCreateHelper(t *testing.T) {
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || stdout.String() != wantOut || stderr.String() != wantErr {
 			t.Fatalf("status helper: %v %q %q", err, stdout, stderr)
 		}
+		if left := helperCopies(t, cmd); len(left) != 0 {
+			t.Fatal("helper kept its copy of the disk", left)
+		}
 	}
 	const (
 		usage   = "usage: stackfork-guest create-status -boot-inputs DIR ROOT STATE_DIR\n"
@@ -296,9 +359,16 @@ func TestStatusCreateHelper(t *testing.T) {
 		failed  = "guest status create failed, do not retry this preparation\n"
 		stored  = "status record stored and read back\n"
 		silent  = "status record stored, but the result was not printed\n"
+
+		readUsage  = "usage: stackfork-guest read-status -boot-inputs DIR ROOT STATE_DIR\n"
+		verified   = "status record verified\n"
+		unverified = "status record not verified\n"
 	)
 	create := func(s statusTrial) []string {
 		return []string{"create-status", "-boot-inputs", kernel, s.root, s.base}
+	}
+	read := func(s statusTrial) []string {
+		return []string{"read-status", "-boot-inputs", kernel, s.root, s.base}
 	}
 
 	t.Run("refusals", func(t *testing.T) {
@@ -478,6 +548,95 @@ func TestStatusCreateHelper(t *testing.T) {
 			if s.tree(t) != before {
 				t.Fatal("a later attempt or read changed the stored state")
 			}
+
+			evidence := s.evidence(t)
+			unchanged := func(t *testing.T) {
+				t.Helper()
+				if s.evidence(t) != evidence {
+					t.Fatal("read changed the preparation")
+				}
+			}
+			t.Run("read", func(t *testing.T) {
+				for range 2 {
+					run(t, strings.NewReader(claim.encoded), 0, verified, "", read(s)...)
+					unchanged(t)
+				}
+				for _, other := range statusClaims {
+					if other.encoded != claim.encoded {
+						run(t, strings.NewReader(other.encoded), 1, "", unverified, read(s)...)
+						unchanged(t)
+					}
+				}
+			})
+			if claim.name != "passed" {
+				return
+			}
+
+			t.Run("read refusals", func(t *testing.T) {
+				entry := claim.encoded
+				run(t, strings.NewReader(entry), 2, "", readUsage, "read-status", s.root, s.base)
+				run(t, strings.NewReader(entry), 2, "", readUsage, "read-status", "-boot-inputs", kernel, s.root, s.base, entry)
+				run(t, strings.NewReader(""), 1, "", unverified, read(s)...)
+				run(t, strings.NewReader(entry+"\n"), 1, "", unverified, read(s)...)
+				run(t, strings.NewReader(entry), 1, "", unverified, "read-status", "-boot-inputs", work, s.root, s.base)
+				unused := newStatusTrial(t)
+				run(t, strings.NewReader(entry), 1, "", unverified, read(unused)...)
+				unused.unclaimed(t)
+				owner, err := recovery.OpenCommitted(s.journal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				run(t, strings.NewReader(entry), 1, "", unverified, read(s)...)
+				if err := owner.Close(); err != nil {
+					t.Fatal(err)
+				}
+				unchanged(t)
+			})
+
+			t.Run("read interrupted", func(t *testing.T) {
+				cmd, stdout, stderr := command(strings.NewReader(claim.encoded), read(s)...)
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				exit := make(chan error, 1)
+				go func() { exit <- cmd.Wait() }()
+				// Wait for the packed boot files, right before the launch.
+				for booting := false; !booting; {
+					for _, dir := range helperCopies(t, cmd) {
+						_, err := os.Lstat(filepath.Join(dir, "boot", "volume.img"))
+						booting = booting || err == nil
+					}
+					select {
+					case err := <-exit:
+						t.Fatalf("exited before the boot: %v %q", err, stderr)
+					case <-time.After(5 * time.Millisecond):
+					}
+				}
+				if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				<-exit
+				if cmd.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || stderr.String() != unverified {
+					t.Fatalf("interrupted read: %v %q %q", cmd.ProcessState, stdout, stderr)
+				}
+				if left := helperCopies(t, cmd); len(left) != 0 {
+					t.Fatal("interrupted read kept its copy of the disk", left)
+				}
+				unchanged(t)
+				run(t, strings.NewReader(claim.encoded), 0, verified, "", read(s)...)
+				unchanged(t)
+			})
 		})
 	}
+}
+
+// helperCopies lists the private copies of a disk that one helper process
+// still has.
+func helperCopies(t *testing.T, cmd *exec.Cmd) []string {
+	t.Helper()
+	left, err := filepath.Glob("/private/tmp/sf-read-" + strconv.Itoa(cmd.Process.Pid) + "-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return left
 }

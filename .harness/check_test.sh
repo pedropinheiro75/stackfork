@@ -96,7 +96,14 @@ case "$*" in
         TestStatusCreateReservation/late_wait TestStatusCreateReservation/late_close TestStatusCreateReservation/clean_close \
         TestStatusCreateHelper TestStatusCreateHelper/refusals TestStatusCreateHelper/interrupted \
         TestStatusCreateHelper/blocked_output TestStatusCreateHelper/closed_output \
-        TestStatusCreateHelper/passed TestStatusCreateHelper/failed; do
+        TestStatusCreateHelper/passed TestStatusCreateHelper/failed \
+        TestStatusCreateHelper/passed/read TestStatusCreateHelper/passed/read_refusals \
+        TestStatusCreateHelper/passed/read_interrupted TestStatusCreateHelper/failed/read \
+        TestStatusReadRoute TestStatusRead TestStatusRead/changed_copy TestStatusRead/unchanged_copy \
+        TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures \
+        TestStatusReadFailures/cancel TestStatusReadFailures/suspend TestStatusReadFailures/changed_checkout \
+        TestStatusReadFailures/replaced_source TestStatusReadFailures/lost_reply TestStatusReadFailures/other_record \
+        TestStatusReadFailures/extra_job TestStatusReadFailures/unclean_exit TestStatusReadFailures/replaced_copy; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done ;;
   *' -run '*)
@@ -140,7 +147,14 @@ for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate 
     TestStatusCreateReservation/late_wait TestStatusCreateReservation/late_close TestStatusCreateReservation/clean_close \
     TestStatusCreateHelper TestStatusCreateHelper/refusals TestStatusCreateHelper/interrupted \
     TestStatusCreateHelper/blocked_output TestStatusCreateHelper/closed_output \
-    TestStatusCreateHelper/passed TestStatusCreateHelper/failed; do
+    TestStatusCreateHelper/passed TestStatusCreateHelper/failed \
+    TestStatusCreateHelper/passed/read TestStatusCreateHelper/passed/read_refusals \
+    TestStatusCreateHelper/passed/read_interrupted TestStatusCreateHelper/failed/read \
+    TestStatusReadRoute TestStatusRead TestStatusRead/changed_copy TestStatusRead/unchanged_copy \
+    TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures \
+    TestStatusReadFailures/cancel TestStatusReadFailures/suspend TestStatusReadFailures/changed_checkout \
+    TestStatusReadFailures/replaced_source TestStatusReadFailures/lost_reply TestStatusReadFailures/other_record \
+    TestStatusReadFailures/extra_job TestStatusReadFailures/unclean_exit TestStatusReadFailures/replaced_copy; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1

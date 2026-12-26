@@ -103,7 +103,14 @@ case ${1:-} in
         TestStatusCreateReservation/late_wait TestStatusCreateReservation/late_close TestStatusCreateReservation/clean_close
         TestStatusCreateHelper TestStatusCreateHelper/refusals TestStatusCreateHelper/interrupted
         TestStatusCreateHelper/blocked_output TestStatusCreateHelper/closed_output
-        TestStatusCreateHelper/passed TestStatusCreateHelper/failed' \
+        TestStatusCreateHelper/passed TestStatusCreateHelper/failed
+        TestStatusCreateHelper/passed/read TestStatusCreateHelper/passed/read_refusals
+        TestStatusCreateHelper/passed/read_interrupted TestStatusCreateHelper/failed/read
+        TestStatusReadRoute TestStatusRead TestStatusRead/changed_copy TestStatusRead/unchanged_copy
+        TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures
+        TestStatusReadFailures/cancel TestStatusReadFailures/suspend TestStatusReadFailures/changed_checkout
+        TestStatusReadFailures/replaced_source TestStatusReadFailures/lost_reply TestStatusReadFailures/other_record
+        TestStatusReadFailures/extra_job TestStatusReadFailures/unclean_exit TestStatusReadFailures/replaced_copy' \
         -race -tags enginevm ./internal/engine/apple
     fi
     exit 0
