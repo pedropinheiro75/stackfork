@@ -191,8 +191,37 @@ module.exports = function (ex, t) {
     return after();
   }).then(() => {
     assert.equal(said.pop(), "proxy stopped; restarted 2 local apps", "an answer with more to tell goes as it is");
-    return polls(ex, t);
-  });
+
+    // --- a command that a button runs: every button with the same one says so, also one that
+    // a poll writes meanwhile. A second click does not ask again, and at the end each of them
+    // has its words back
+    const runs = [];
+    const command = (run, words, item) => {
+      const b = Object.assign(button({ run }), { innerHTML: words, classList: { contains: (c) => c === "menu-item" && !!item }, closest: () => null });
+      runs.push(b);
+      return Object.defineProperty(b, "textContent", { get: () => b.innerHTML, set: (v) => { b.innerHTML = v; } });
+    };
+    const trust = command("stackfork plan --trust", "Trust"), head = fill("branch-head"), at = doc.getElementById;
+    command("stackfork plan --trust", "<i></i>Trust them", true);
+    command("git worktree remove x", "Remove");
+    head.querySelectorAll = () => [];
+    doc.getElementById = (id) => (id === "branch-head" ? head : at(id));
+    doc.querySelectorAll = (sel) => (sel === "[data-run]" ? runs : []);
+    asked.length = 0;
+    ctx.fetch = (url, opts) => {
+      asked.push(url + (opts && opts.body ? " " + opts.body : ""));
+      const body = { "/api/run": { ok: true, message: "trusted" } }[url];
+      return body ? Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body)) }) : new Promise(() => {});
+    };
+    ex.runCommand(trust);
+    const looks = () => runs.map((b) => [b.innerHTML, b.attrs["aria-busy"], b.disabled].join());
+    assert.deepEqual(looks(), ["Running\u2026,true,false", "<i></i>Trust them,true,false", "Remove,,false"], "a disabled button would lose the focus");
+    ex.runCommand(command("stackfork plan --trust", "Trust\u2026"));
+    ex.writePart("branch-head", "written again");
+    assert.deepEqual(asked, ['/api/run {"command":"stackfork plan --trust","project":""}']);
+    assert.equal(looks().pop(), "Running\u2026,true,false");
+    return after().then(after).then(() => assert.deepEqual([looks(), said.pop()], [["Trust,,false", "<i></i>Trust them,,false", "Remove,,false", "Trust\u2026,,false"], "run: trusted"]));
+  }).then(() => polls(ex, t));
 };
 
 // The polls: an answer that is late, a dashboard that is gone, and one that was

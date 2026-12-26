@@ -278,7 +278,7 @@
     hideDismissed(el);
     el.querySelectorAll("[data-toggle-service]").forEach(function (b) { setServiceOpen(b, !!openServices[b.dataset.key]); });
     paintStarts(); // a Retry of a Start in flight stays disabled
-    Object.keys(inFlight).forEach(function (k) { var el = keyed(k); if (el) markRunning(el); });
+    paintCommands();
     paintPending();
     paintLive();
   }
@@ -441,6 +441,14 @@
     ["aria-busy", "aria-disabled"].forEach(function (a) { if (busy) btn.setAttribute(a, "true"); else btn.removeAttribute(a); });
   }
   function isBusy(btn) { return btn.disabled || btn.getAttribute("aria-busy") === "true"; }
+  // working puts a word on a button while what it does is on its way. Without one it is
+  // done, and the button has its own words back, with the icon. An item of a menu keeps them.
+  function working(btn, word) {
+    if (!!word === (btn.getAttribute("aria-busy") === "true")) return;
+    setBusy(btn, !!word);
+    if (btn.classList.contains("menu-item")) return;
+    if (word) { btn.dataset.was = btn.innerHTML; btn.textContent = word; } else btn.innerHTML = btn.dataset.was;
+  }
   function operation(d) { return [d.action, d.project || "", d.service || ""].join(" "); }
 
   function paintPending() {
@@ -739,7 +747,7 @@
       if ((el = on("[data-show-repo]"))) { showInRepos(el.dataset.showRepo); return; }
       if ((el = on("[data-dismiss-run]"))) { dismissRun(el.dataset.project, Number(el.dataset.dismissRun)); return; }
       if ((el = on("button[data-ask]"))) { if (!isBusy(el)) window.sfAsk.open(el); return; }
-      if ((el = on("button[data-repo-action]"))) { if (!el.disabled) runRepoAction(el); return; }
+      if ((el = on("button[data-repo-action]"))) { if (!isBusy(el)) runRepoAction(el); return; }
       if ((el = on("button[data-action]"))) { clickAction(el); return; }
       if ((el = on("[data-copy]"))) copyFrom(el);
     }
@@ -1047,6 +1055,7 @@
           paintRuns(); // the live run and the Starts in flight survive every render
           paintStarts();
           paintSecrets();
+          paintCommands();
           paintLive();
           if (menuKey) { var tr = keyedIn("#repos-list", menuKey); if (tr) openMenu(tr, false); }
           if (focusKey) {
@@ -1379,34 +1388,16 @@
     paintRuns();
   }
 
-  // Starts in flight, by the Start button's data-key: a render replaces the
-  // button and the floating progress text, so paintStarts puts them back.
-  // startEl finds a Start's button: in the Repos list, or the Retry of a branch.
-  function startEl(key) { return keyedIn("#repos-list", key) || keyed(key); }
-
-  // finishStart forgets one Start and removes only its own progress text; the
-  // others in flight keep theirs. It returns the Start's current button.
-  function finishStart(key) {
-    var s = reposState.starts[key];
-    if (!s) return null;
-    delete reposState.starts[key];
-    var b = startEl(key);
-    var anchor = b && (s.inMenu ? b.closest(".menu-anchor") : b);
-    var p = anchor && anchor.previousElementSibling;
-    if (p && p.classList.contains("row-progress")) p.remove();
-    return b;
-  }
-
+  // Starts in flight, by the data-key of their button. A poll can write the button again, and
+  // the person can be in another view when a start ends. So paintStarts looks at all of them:
+  // the ones that work, with the text beside them, and the ones that do not any more.
   function paintStarts() {
-    Object.keys(reposState.starts).forEach(function (key) {
-      var b = startEl(key);
-      if (!b) return;
-      var s = reposState.starts[key];
-      b.disabled = true;
-      var busyText = s.reset ? "Resetting\u2026" : "Starting\u2026";
-      if (!s.inMenu && b.textContent !== busyText) { b.dataset.was = b.textContent; b.textContent = busyText; }
-      var anchor = s.inMenu ? b.closest(".menu-anchor") : b;
-      var p = anchor.previousElementSibling;
+    var texts = [];
+    document.querySelectorAll("[data-repo-action]").forEach(function (b) {
+      var s = reposState.starts[b.dataset.key];
+      working(b, s ? s.busy : "");
+      if (!s) return;
+      var anchor = b.closest(".menu-anchor") || b, p = anchor.previousElementSibling; // an item is hidden once its menu closes
       if (!p || !p.classList.contains("row-progress")) {
         p = document.createElement("span");
         p.className = "row-progress";
@@ -1414,11 +1405,11 @@
         anchor.insertAdjacentElement("beforebegin", p);
       }
       var run = reposState.runs[s.repo];
-      // with a plan row showing the line, the floating text stays out
-      var hide = !!(run && run.rowShown && run.lineStep);
-      p.hidden = hide;
+      p.hidden = !!(run && run.rowShown && run.lineStep); // the row of its step in the plan shows the line
       if (p.textContent !== s.text) p.textContent = s.text;
+      texts.push(p);
     });
+    document.querySelectorAll(".row-progress").forEach(function (p) { if (texts.indexOf(p) < 0) p.remove(); });
   }
 
   // A failed start / worktree-add stays on its repo row (not only in the
@@ -1557,22 +1548,12 @@
       reposState.errors[d.repo] = { label: label, title: ({ start: "Start", reset: "Reset", "worktree-add": "Create worktree", fetch: "Fetch" }[d.repoAction] || "Action") + " failed", message: msg, command: retryCommand(d, created),
         log: runRef && runRef.step ? runRef : null };
     }
-    // A menu item keeps its label (it is hidden once the menu closes); the
-    // progress text goes next to the row's overflow button instead.
-    var inMenu = btn.classList.contains("menu-item");
-    var btnText = btn.textContent, startKey = btn.dataset.key || "", progress = null;
-    // The latest progress line shows next to the button: a start can take
-    // minutes (installs, health checks) and the log is at the page bottom.
-    // With a live plan row it moves under that row (paintRuns).
+    var now = null; // while it is on its way
+    var busy = { start: "Starting\u2026", reset: "Resetting\u2026", fetch: "Fetching\u2026", "worktree-add": "Creating\u2026" }[d.repoAction];
+    // The latest line shows next to the button: a start can take minutes (installs, health
+    // checks). With a live plan row it moves under that row (paintRuns).
     function begin() {
-      btn.disabled = true;
-      if (!inMenu) btn.textContent = d.repoAction === "start" ? "Starting\u2026" : d.repoAction === "reset" ? "Resetting\u2026" : btnText + "\u2026";
-      progress = document.createElement("span");
-      progress.className = "row-progress";
-      progress.setAttribute("aria-live", "polite");
-      progress.textContent = d.repoAction === "reset" ? "resetting\u2026" : "starting\u2026";
-      (inMenu ? btn.closest(".menu-anchor") : btn).insertAdjacentElement("beforebegin", progress);
-      if (startKey) reposState.starts[startKey] = { inMenu: inMenu, repo: d.repo, text: progress.textContent, reset: d.repoAction === "reset" };
+      now = reposState.starts[d.key] = { repo: d.repo, text: busy.toLowerCase(), busy: busy };
       reposState.busy = (reposState.busy || 0) + 1;
       delete reposState.errors[d.repo];
       if (isStreamAction(d.repoAction) && reposState.runs[d.repo]) { // a new Start replaces the previous run's states
@@ -1586,10 +1567,10 @@
     if (!asked) begin();
     return postLines(body, function (o) {
       if (o.approved) {
-        if (!progress) begin();
+        if (!now) begin();
         if (asked) asked.approved();
         poll(); // the state of the branch says it
-      } else if (!progress) {
+      } else if (!now) {
         if (o.ok === undefined) log(label + ": " + o.line); else asked.refused(o); // then nothing happened
       } else if (o.atOnce) {
         log(label + ": " + o.message, o.ok ? "ok" : "failed");
@@ -1597,8 +1578,7 @@
         toast(o.ok ? "ok" : "failed", label + ": " + o.message);
       } else if (o.line !== undefined) {
         log(label + ": " + o.line);
-        progress.textContent = progressText(o.line);
-        if (reposState.starts[startKey]) reposState.starts[startKey].text = progress.textContent;
+        now.text = progressText(o.line);
         if (o.line.indexOf("created ") === 0) created = o.line.slice(8).split(" (copied")[0];
         onStreamObject(d.repo, o);
         paintStarts();
@@ -1618,18 +1598,13 @@
       }
     })
       .catch(function (e) {
-        if (!progress) { asked.refused({ ok: false, message: e.message }); return; }
+        if (!now) { asked.refused({ ok: false, message: e.message }); return; }
         log(label + ": " + e.message, "failed"); fail(e.message); toast("failed", label + ": " + e.message);
       })
       .then(function () {
-        if (!progress) return;
-        var live = startKey && finishStart(startKey);
-        [btn, live].forEach(function (b) {
-          if (!b) return;
-          b.disabled = false;
-          if (!inMenu) b.textContent = b.dataset.was || btnText; // a render may have made it another button
-        });
-        progress.remove();
+        if (!now) return;
+        delete reposState.starts[d.key];
+        paintStarts();
         reposState.busy--;
         loadRepos();
         poll();
@@ -1709,7 +1684,7 @@
       var setv = e.target.closest("[data-secret-set]");
       if (setv) { setSecretValue(setv); return; }
       var act = e.target.closest("[data-repo-action]");
-      if (act) { if (act.dataset.ask) window.sfAsk.open(act); else runRepoAction(act); return; }
+      if (act) { if (act.dataset.ask) window.sfAsk.open(act); else if (!isBusy(act)) runRepoAction(act); return; }
       var up = e.target.closest("button[data-action]"); // a branch's own action, as in Environments
       if (up) { up.disabled = true; runAction(up.dataset.action, up.dataset.project).then(function () { up.disabled = false; loadRepos(); poll(); }); return; }
       var copy = e.target.closest(".copyable, .menu-item[data-copy]");
@@ -1758,25 +1733,22 @@
 
   // A button with data-run posts its command to /api/run. The server checks it
   // against its allowlist, and a native dialog asks before anything that deletes
-  // data. inFlight has the commands still running, by the button's data-key. A
-  // poll can replace the button, so paintTree puts this state on the new one: a
-  // second click cannot start the same command twice.
+  // data. inFlight has the commands still running. Every button with the same one is
+  // busy until it ends, also one that a poll writes meanwhile: a second click cannot
+  // start it twice.
   var inFlight = {};
 
-  function markRunning(btn) {
-    btn.disabled = true;
-    if (!btn.classList.contains("menu-item")) btn.textContent = "Running\u2026";
+  function paintCommands() {
+    document.querySelectorAll("[data-run]").forEach(function (b) { working(b, inFlight[b.dataset.run] ? "Running\u2026" : ""); });
   }
 
   function runCommand(btn) {
-    var key = btn.dataset.key || "";
-    if (key && inFlight[key]) return;
+    var cmd = btn.dataset.run;
+    if (inFlight[cmd]) return;
     var row = btn.closest("[data-project]");
     var project = row ? row.dataset.project : "";
-    var cmd = btn.dataset.run;
-    var label = btn.innerHTML; // with its icon
-    if (key) inFlight[key] = { label: label };
-    markRunning(btn);
+    inFlight[cmd] = true;
+    paintCommands();
     log("run: " + cmd);
     post("/api/run", { command: cmd, project: project })
       .then(function (r) { return r.text().then(function (t) { try { return JSON.parse(t); } catch (e) { return { message: t }; } }); })
@@ -1793,32 +1765,27 @@
       })
       .catch(function (err) { log("run: " + err.message, "failed"); toast("failed", cmd + ": " + err.message); })
       .then(function () {
-        if (key) delete inFlight[key];
-        // the button may have been replaced by a re-render: find the live one
-        var live = key ? keyed(key) : btn;
-        [btn, live].forEach(function (el) {
-          if (!el) return;
-          el.disabled = false;
-          if (!el.classList.contains("menu-item")) el.innerHTML = label;
-        });
+        delete inFlight[cmd];
+        paintCommands();
         poll();
         if (typeof loadRepos === "function" && reposState.tab === "repos") loadRepos();
       });
   }
 
   // --- Live mode (add-live-mode D14, D20, D21) -------------------------------
-  // Every [data-live-op] button posts /api/live: the Live switch, Resume, the
+  // Every [data-live-op] button posts /api/live: a Live switch, Resume, the
   // cleanup callouts' Clean up and Keep. The server opens the native dialogs;
   // a refusal or a missing dialog comes back as a message (and, for turning
-  // live mode on, the command to run in a terminal). liveBusy holds the calls
-  // in flight by the button's data-key: a render replaces the button, and a
-  // second click must not post the same call twice.
+  // live mode on, the command to run in a terminal). liveBusy holds the calls in
+  // flight by what they are about: a page can have two switches for one
+  // repository, and only one of them asks. As for the other actions, a busy
+  // button is not disabled: it would lose the focus.
   var liveBusy = {};
+  function liveOf(d) { return d.repo + "\n" + (d.path || ""); }
 
   function paintLive() {
-    Object.keys(liveBusy).forEach(function (key) {
-      var b = keyedIn("#repos-list", key) || keyedIn("#view-environments", key);
-      if (b) b.disabled = true;
+    document.querySelectorAll("[data-live-op]").forEach(function (b) {
+      if (liveBusy[liveOf(b.dataset)]) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
     });
   }
 
@@ -1842,10 +1809,10 @@
   }
 
   function liveOp(btn) {
-    var d = btn.dataset, key = d.key || "";
-    if (btn.disabled || (key && liveBusy[key])) return;
-    if (key) liveBusy[key] = true;
-    btn.disabled = true;
+    var d = btn.dataset, of = liveOf(d);
+    if (btn.disabled || liveBusy[of]) return;
+    liveBusy[of] = true;
+    paintLive();
     var body = { repo: d.repo, op: d.liveOp };
     if (d.path) body.path = d.path;
     return post("/api/live", body)
@@ -1853,8 +1820,8 @@
       .then(function (res) { finishLive(res, d.repo, d.liveOp === "on" ? "Turning live mode on" : d.liveOp === "off" ? "Turning live mode off" : d.liveOp === "resume" ? "Resume" : d.liveOp === "keep" ? "Keep" : "Clean up"); })
       .catch(function (err) { log("live: " + err.message, "failed"); toast("failed", err.message); })
       .then(function () {
-        if (key) delete liveBusy[key];
-        btn.disabled = false;
+        delete liveBusy[of];
+        paintLive();
         afterLive();
       });
   }
@@ -1959,7 +1926,7 @@
     });
     document.addEventListener("click", function (e) {
       var btn = e.target.closest("[data-run]");
-      if (btn && !btn.disabled) runCommand(btn);
+      if (btn) runCommand(btn);
     });
   }
 
@@ -1999,8 +1966,8 @@
   // exercise; a browser never defines __sfExport.
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
-      paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, wireActions: wireActions, clickAction: clickAction, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
+      paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, paintSecrets: paintSecrets,
+      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

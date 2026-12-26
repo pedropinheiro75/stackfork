@@ -54,15 +54,28 @@ module.exports = function (ex, t) {
     assert.match(written, /role="switch"/);
     assert.equal(newSwitch.focused, true, "the new switch takes the focus the old one had");
 
-    // --- a switch click posts the op for its repo; a second click while it is in flight does nothing
-    const btn = el({ dataset: { key, liveOp: "on", repo: "/src/acme-web" }, disabled: false });
+    // --- a switch click posts the op for its repo; a second click while it is in flight does
+    // nothing, also on a button that a poll wrote again meanwhile
+    const live = [], button = (d) => { const b = el({ dataset: d, disabled: false }); live.push(b); return b; };
+    doc.querySelectorAll = (sel) => (sel === "[data-live-op]" ? live : []);
+    const btn = button({ key, liveOp: "on", repo: "/src/acme-web" }), other = button({ key: "/src/shop/live", liveOp: "on", repo: "/src/shop" });
+    const twin = button({ key: "rp//src/acme-web/config/live", liveOp: "on", repo: "/src/acme-web" }), tree = button({ key: "/w/cleanup/clean", liveOp: "clean", repo: "/src/acme-web", path: "/w" });
     const first = ex.liveOp(btn);
+    assert.equal(btn.attrs["aria-disabled"], "true", "it says at once that it works");
     ex.liveOp(btn);
-    assert.equal(posts.length, 1, "one call in flight per button");
+    const again = button({ key, liveOp: "on", repo: "/src/acme-web" });
+    fakes["branch-head"] = Object.assign(el({}), { contains: () => false });
+    ctx.window.sfBranch = { written() {} };
+    ex.writePart("branch-head", "written again");
+    ex.liveOp(again);
+    ex.liveOp(twin);
+    assert.equal(posts.length, 1, "one call in flight for a repository, also from the other switch of its page");
     assert.deepEqual(posts[0], ["/api/live", { repo: "/src/acme-web", op: "on" }]);
-    assert.equal(btn.disabled, true);
+    assert.deepEqual([btn, again, twin, other, tree].map((b) => [b.attrs["aria-disabled"], b.disabled]), [["true", false], ["true", false], ["true", false], [undefined, false], [undefined, false]], "a disabled button would lose the focus");
     return first.then(() => {
-      assert.equal(btn.disabled, false, "enabled again once the call ends");
+      assert.deepEqual([btn, again].map((b) => b.attrs["aria-disabled"]), [undefined, undefined], "enabled again once the call ends");
+      ex.liveOp(el({ dataset: { key, liveOp: "on", repo: "/src/acme-web" }, disabled: true }));
+      assert.equal(posts.length, 1, "another dashboard runs live mode");
       const clean = el({ dataset: { key: "/w/cleanup/clean", liveOp: "clean", repo: "/src/acme-web", path: "/w" }, disabled: false });
       return ex.liveOp(clean).then(() => assert.deepEqual(posts[posts.length - 1][1], { repo: "/src/acme-web", op: "clean", path: "/w" }));
     });

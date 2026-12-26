@@ -37,6 +37,7 @@ function el(props, q) {
   const e = Object.assign({
     dataset: {}, className: "", title: "", hidden: false, textContent: "", attrs: {}, q: q || {},
     setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
     removeAttribute(k) { delete this.attrs[k]; if (k === "title") this.title = ""; },
     querySelector(sel) { return (this.q[sel] || [])[0] || null; },
     querySelectorAll(sel) { return this.q[sel] || []; },

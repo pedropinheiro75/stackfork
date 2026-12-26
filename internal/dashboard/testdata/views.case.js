@@ -77,6 +77,15 @@ module.exports = function (ex, t) {
   ex.wireActions();
   clicks["view-environments"]({ target: { closest: (sel) => (sel === "[data-show-repo]" ? { dataset: { showRepo: "/r" } } : null) } });
   assert.deepEqual([el("view-repos").hidden, doc.activeElement.dataset.key], [false, "its button"]);
+  // a button that works takes no second click
+  const posts = [], start = (busy) => ({ dataset: { repoAction: "start", repo: "/r", key: "k" }, textContent: "Start", classList: { contains: () => false }, getAttribute: (k) => (k === "aria-busy" ? busy : null), setAttribute() {}, removeAttribute() {}, insertAdjacentElement() {} });
+  const wasMade = doc.createElement;
+  Object.assign(el("activity-log"), { insertBefore() {}, children: [] });
+  doc.createElement = () => ({ setAttribute() {}, querySelector: () => ({}), appendChild() {}, classList: { contains: () => false } });
+  ctx.fetch = (url) => { posts.push(url); return new Promise(() => {}); };
+  const after = (busy) => { const b = start(busy); clicks["view-environments"]({ target: { closest: (sel) => (sel === "button[data-repo-action]" ? b : null) } }); return posts.length; };
+  assert.deepEqual([after("true"), after(null)], [0, 1]);
+  doc.createElement = wasMade;
   doc.querySelectorAll = was;
 
   // the popover of the engine closes with a click elsewhere, and a question about the proxy is not elsewhere
