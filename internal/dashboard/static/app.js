@@ -448,8 +448,8 @@
     });
   }
 
-  // clickAction runs the action of a button and asks for the new state at once.
-  // clickAction runs the action of a button. also is what the question about a stop named.
+  // clickAction runs the action of a button and asks for the new state at once. also is
+  // what the question about a stop named.
   function clickAction(btn, also) {
     var d = btn.dataset, what = operation(d);
     if (btn.disabled || pending[what]) return;

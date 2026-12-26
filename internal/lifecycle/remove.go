@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
@@ -51,7 +52,9 @@ var namelessID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 func ProjectVolumes(ctx context.Context, project string) ([]string, error) {
 	label := "label=com.docker.compose.project=" + project
 	run := func(args ...string) (string, error) {
-		out, err := exec.CommandContext(ctx, "docker", args...).Output()
+		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd.WaitDelay = time.Second // a child of it can keep the pipe open
+		out, err := cmd.Output()
 		if err != nil {
 			if ctx.Err() != nil || silentDocker(err) {
 				err = errors.New("Docker does not answer")

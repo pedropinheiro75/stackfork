@@ -801,8 +801,23 @@ const lastLook = 30 * time.Second
 
 // previewReset is what a reset of project would do now. A checkout has an environment for
 // each branch that it was on, and a reset is always the one of the branch that it is on.
-func (s *Server) previewReset(ctx context.Context, checkout, project string, fromMain, sync bool) (lifecycle.ResetPreview, error) {
-	p, err := s.ResetPreview(ctx, checkout, fromMain, sync)
+// It only reads, so a look that does not come back in time stays behind.
+func (s *Server) previewReset(ctx context.Context, checkout, project string, fromMain, sync bool) (p lifecycle.ResetPreview, err error) {
+	type answer struct {
+		p   lifecycle.ResetPreview
+		err error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		p, err := s.ResetPreview(ctx, checkout, fromMain, sync)
+		got <- answer{p, err}
+	}()
+	select {
+	case a := <-got:
+		p, err = a.p, a.err
+	case <-ctx.Done():
+		return p, errors.New("git or Docker did not answer in time. Try again")
+	}
 	if err == nil && p.Project != project {
 		err = fmt.Errorf("the checkout is on %s now. Switch it back to the branch of this environment to reset it", p.Branch)
 	}

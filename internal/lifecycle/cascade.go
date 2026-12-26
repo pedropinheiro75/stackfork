@@ -171,11 +171,18 @@ func cascadeLine(targets, dependents []string) string {
 }
 
 // StopHostCascadeLocked is StopHostLocked that, with stop_cascade on, first
-// stops the running host apps that depend on name. It returns their names.
-func StopHostCascadeLocked(stderr io.Writer, root, instanceDir, name, newBase, legacyBase string) ([]string, error) {
+// stops the running host apps that depend on name. It returns their names. check is the
+// last word before that, with the lock held, or nil.
+func StopHostCascadeLocked(stderr io.Writer, root, instanceDir, name, newBase, legacyBase string, check func() error) ([]string, error) {
 	lock, err := state.AcquireLock(filepath.Join(instanceDir, ".lock"))
 	if err != nil {
 		return nil, err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			lock.Release()
+			return nil, err
+		}
 	}
 	_, hosts := CascadeFor(root, instanceDir, []string{hostPrefix + name})
 	stopped, err := stopRunningHosts(stderr, instanceDir, hosts)

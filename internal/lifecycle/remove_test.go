@@ -30,15 +30,20 @@ func TestProjectVolumes(t *testing.T) {
 		"other words":           {"echo 'op://vault/item/field TOKEN=abc' >&2; exit 1", "exit 0", failed + "exit status 1", nil},
 		"containers unknown":    {"printf 'sf-a_data\\n'", "echo 'TOKEN=abc' >&2; exit 3", failed + "exit status 3", nil},
 		"silence":               {"exec sleep 20", "exit 0", failed + "Docker does not answer", nil},
+		"silence of a child":    {"sleep 20; exit 0", "exit 0", failed + "Docker does not answer", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withDocker(t, `case "$1" in volume) `+c.volumes+` ;; ps) `+c.ps+` ;; *) exit 9 ;; esac`)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if name == "silence" {
+			if strings.HasPrefix(name, "silence") {
 				ctx, cancel = context.WithTimeout(context.Background(), 300*time.Millisecond)
 			}
 			defer cancel()
+			began := time.Now()
 			got, err := ProjectVolumes(ctx, "sf-a")
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("a page waits for this, and it took %v", took)
+			}
 			if c.err == "" && err != nil || c.err != "" && (err == nil || err.Error() != c.err) {
 				t.Errorf("%v, want %q", err, c.err)
 			}

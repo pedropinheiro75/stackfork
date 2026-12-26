@@ -437,7 +437,7 @@ Services   3 in Docker
 - **No question without a reason.** A stop that takes nothing along happens at once. An answer that needs more than 400 ms has a dialog that says that it reads.
 - After the yes the state of the branch is `Resetting…` or `Removing…`, on every page and in the menu of the Mac.
 
-The server writes the dialog (`GET /fragments/ask`) from what is there at that moment. It reads again what goes before the window of macOS opens, and once more before it deletes: one more volume, or another branch in the checkout, stops it. A stop looks again too, and asks a person to look when it would take more along than the dialog said. While a run of the branch is in progress there is no question, only a sentence that says so.
+The server writes the dialog (`GET /fragments/ask`) from what is there at that moment. It reads again what goes before the window of macOS opens, and once more before it deletes: one more volume, or another branch in the checkout, stops it. A stop of a service or of the proxy looks again too. When it would take more along than the dialog said, it changes nothing and says so. While a run of the branch is in progress there is no question, only a sentence that says so.
 
 ### Repositories
 

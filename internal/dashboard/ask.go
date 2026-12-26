@@ -37,7 +37,7 @@ type askView struct {
 	Hint        string
 	Do          string // the word on the button
 	Danger      bool
-	Also        []string // what stops together with a service: the page sends it with the stop
+	Also        []string // what stops with a service, or restarts with the proxy: the page sends it back
 }
 
 type askList struct {
@@ -75,9 +75,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	var v *askView
 	if q.Get("what") == "proxy" {
-		apps := lifecycle.ProxyApps(s.NewStateBase, s.LegacyStateBase)
-		maps.DeleteFunc(apps, func(project string, _ []string) bool { return s.ActionLocked(project) }) // it leaves them alone
-		v = askProxy(inv, apps)
+		v = askProxy(inv, s.proxyApps())
 	} else {
 		at := slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == q.Get("project") })
 		if at < 0 {
@@ -351,6 +349,25 @@ func askStop(in inventory.Instance, dir, service string) *askView {
 	return &v
 }
 
+// proxyApps are the local apps that a stop of the proxy restarts now, by project. It leaves
+// a branch alone while an action or a run of it is in progress.
+func (s *Server) proxyApps() map[string][]string {
+	apps := lifecycle.ProxyApps(s.NewStateBase, s.LegacyStateBase)
+	maps.DeleteFunc(apps, func(project string, _ []string) bool { return s.ActionLocked(project) })
+	return apps
+}
+
+// proxyNames is the same as a list: "PROJECT/web".
+func proxyNames(apps map[string][]string) []string {
+	names := []string{}
+	for _, project := range slices.Sorted(maps.Keys(apps)) {
+		for _, app := range apps[project] {
+			names = append(names, project+"/"+app)
+		}
+	}
+	return names
+}
+
 // askProxy has what notices that the proxy stops: the local apps that restart, by project,
 // and the branches that sleep. Nil says that nothing does.
 func askProxy(inv inventory.Inventory, apps map[string][]string) *askView {
@@ -366,7 +383,7 @@ func askProxy(inv inventory.Inventory, apps map[string][]string) *askView {
 	if len(restart)+len(asleep) == 0 {
 		return nil
 	}
-	v := askView{Title: "Stop the proxy?", Text: "Addresses that end in .localhost do not open until it is back. Ports still work.", Do: "Stop proxy"}
+	v := askView{Title: "Stop the proxy?", Text: "Addresses that end in .localhost do not open until it is back. Ports still work.", Do: "Stop proxy", Also: proxyNames(apps)}
 	if len(restart) > 0 {
 		v.Lists = append(v.Lists, askList{"Restarts now, because the address changes", restart})
 	}

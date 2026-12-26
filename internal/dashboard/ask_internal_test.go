@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
@@ -503,7 +506,7 @@ func TestAStopThatGrew(t *testing.T) {
 		want string
 	}{
 		"the page showed both":     {&[]string{"web", "api"}, ""},
-		"one of two":               {&[]string{"api"}, "web runs now and would stop too. Nothing stopped: look at the question again"},
+		"one of two":               {&[]string{"api"}, "web runs now and would stop too. Nothing changed. Try again: the question names it now"},
 		"it said that db is alone": {&[]string{}, "api runs now"},
 		"nobody looked":            {nil, ""},
 	} {
@@ -512,7 +515,173 @@ func TestAStopThatGrew(t *testing.T) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 	}
-	if got := s.runAction(actionRequest{Action: "service-stop", Project: "sf-up", Service: "db", Also: &[]string{}}); got.OK || !strings.Contains(got.Message, "Nothing stopped") {
+	if got := s.runAction(actionRequest{Action: "service-stop", Project: "sf-up", Service: "db", Also: &[]string{}}); got.OK || !strings.Contains(got.Message, "Nothing changed") {
 		t.Errorf("%+v", got)
+	}
+}
+
+// aliveApp is a local app that runs. It shares the process group of the test, so a stop of it
+// fails and sends no signal.
+func aliveApp(t *testing.T) state.HostProc {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no process groups")
+	}
+	child := exec.Command("sleep", "60")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { child.Process.Kill(); child.Wait() }) //nolint:errcheck // it is ours
+	start, err := state.ProcStart(child.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.HostProc{PID: child.Process.Pid, StartedAt: start, Cmdline: child.Args, Restart: []string{"--", "vite", "--origin", "{{url}}"}}
+}
+
+// withApps writes the local apps of an instance.
+func withApps(t *testing.T, dir string, apps map[string]state.HostProc) {
+	t.Helper()
+	path := filepath.Join(dir, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil || m == nil {
+		t.Fatal(m, err)
+	}
+	m.HostProcs = apps
+	if err := state.WritePrivate(path, m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The last look comes with the lock that a start needs too, so nothing starts between the
+// two. Here web starts while the stop waits for its turn.
+func TestAStopLooksWithTheLock(t *testing.T) {
+	app := aliveApp(t)
+	for service, c := range map[string]struct {
+		before, after map[string]state.HostProc
+		want          string
+	}{
+		"db":       {nil, map[string]state.HostProc{"api": app}, "api runs now and would stop too"},
+		"host:api": {map[string]state.HostProc{"api": app}, map[string]state.HostProc{"api": app, "web": app}, "web runs now and would stop too"},
+	} {
+		t.Run(service, func(t *testing.T) {
+			s := silentDockerServer(t)
+			dir, root, _, _, err := s.resolveInstance("sf-up")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cascadePlan(t, root, true)
+			withApps(t, dir, c.before)
+			lock, err := state.AcquireLock(filepath.Join(dir, ".lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan actionResponse, 1)
+			go func() {
+				done <- s.runAction(actionRequest{Action: "service-stop", Project: "sf-up", Service: service, Also: &[]string{}})
+			}()
+			select {
+			case got := <-done:
+				t.Errorf("it did not wait: %+v", got)
+				done <- got
+			case <-time.After(700 * time.Millisecond): // a look before the lock is over now
+			}
+			withApps(t, dir, c.after)
+			lock.Release() //nolint:errcheck // a test
+			if got := <-done; got.OK || !strings.HasPrefix(got.Message, c.want) {
+				t.Errorf("%+v, want %q", got, c.want)
+			}
+			if lock, err = state.TryLock(filepath.Join(dir, ".lock")); err != nil {
+				t.Fatalf("the next action waits for ever: %v", err)
+			}
+			lock.Release() //nolint:errcheck // a test
+		})
+	}
+}
+
+// A stop of the proxy restarts the local apps that the question named and no other one.
+func TestAStopOfTheProxyThatGrew(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
+	t.Setenv("STACKFORK_PROXY_NAME", "sf-proxy-test-grew")
+	t.Setenv("DOCKER_HOST", "unix:///x") // the docker of the test has no context
+	t.Setenv("DOCKER_CONTEXT", "")
+	app := aliveApp(t)
+	s := silentDockerServer(t)
+	dir, _, _, _, err := s.resolveInstance("sf-up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withApps(t, dir, map[string]state.HostProc{"web": app})
+	req := httptest.NewRequest("GET", "/fragments/ask?what=proxy", nil)
+	req.Host = "127.0.0.1:55513"
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), ` data-also="sf-up/web"`) {
+		t.Errorf("the page sends back what it showed: %d\n%s", rec.Code, rec.Body)
+	}
+	stop := func(also ...string) string {
+		got := s.runAction(actionRequest{Action: "proxy-down", Also: &also})
+		return fmt.Sprint(got.OK, " ", got.Message)
+	}
+	const all, failed = "true proxy stopped", "; host apps did not all restart: sf-up: host app web: " // this app cannot stop
+	if got := stop(); got != "false web runs now and would restart too. Nothing changed. Try again: the question names it now" {
+		t.Error(got)
+	}
+	if got := stop("sf-other/web"); !strings.HasPrefix(got, "false web runs now") {
+		t.Error(got)
+	}
+	if got := stop("sf-up/web"); !strings.HasPrefix(got, all+failed) {
+		t.Error(got)
+	}
+	if got := s.restartForProxy("proxy down", nil); !strings.HasPrefix(got, failed) {
+		t.Errorf("nobody asked: %q", got)
+	}
+	if got := s.restartForProxy("proxy down", &[]string{"sf-upper/web"}); got != "" {
+		t.Errorf("the name of another project: %q", got)
+	}
+
+	// an app of a run in progress stays as it is, also when the run ends while the proxy stops
+	run, err := runs.Begin(dir, runs.Meta{Command: "start-env"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := t.TempDir()
+	testsupport.FakeExe(t, filepath.Join(at, "docker"), `#!/bin/sh
+[ "$1" = rm ] || exit 0
+: > "`+at+`/stops"
+while [ ! -e "`+at+`/go" ]; do sleep 0.02; done
+`)
+	t.Setenv("PATH", at+string(os.PathListSeparator)+os.Getenv("PATH"))
+	done := make(chan string, 1)
+	go func() { done <- stop() }()
+	for began := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(at, "stops")); err == nil {
+			break
+		}
+		if time.Since(began) > 20*time.Second {
+			t.Fatal("the proxy does not stop:", <-done)
+		}
+	}
+	run.Finish(nil)
+	if err := os.WriteFile(filepath.Join(at, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-done; got != all {
+		t.Error(got)
+	}
+}
+
+// Nothing in a preview may keep the page waiting, also not a git that hangs.
+func TestAPreviewOfAResetHasAnEnd(t *testing.T) {
+	hangs := make(chan struct{})
+	defer close(hangs)
+	s := &Server{ResetPreview: func(context.Context, string, bool, bool) (lifecycle.ResetPreview, error) {
+		<-hangs
+		return lifecycle.ResetPreview{}, nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := s.previewReset(ctx, "/x", "sf-x", false, true); err == nil || err.Error() != "git or Docker did not answer in time. Try again" {
+		t.Errorf("%v", err)
 	}
 }
