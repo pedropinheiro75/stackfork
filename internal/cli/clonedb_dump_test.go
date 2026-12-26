@@ -131,10 +131,14 @@ func TestCloneDBDumpBeforeReset(t *testing.T) {
 		}
 		return buf.Bytes()
 	}
+	const bom = "\uFEFF"
 	const sql = "SELECT 1;\n"
 	const custom = "PGDMP\x00data"
 	large := strings.Repeat(sql, 10000)
 	padded := strings.Repeat(" ", 65536) + sql
+	// Each gzip member delivers one byte of the leading BOM in a separate read.
+	splitBOM := bytes.Join([][]byte{compress("\xef"), compress("\xbb"), compress("\xbf")}, nil)
+	padding := strings.Repeat("\x00 \t\r\n\v\f", 10000)
 	bad := compress(large)
 	bad[len(bad)-8] ^= 1 // Invalid CRC after several buffers of valid SQL.
 	for _, tc := range []struct {
@@ -146,26 +150,39 @@ func TestCloneDBDumpBeforeReset(t *testing.T) {
 	}{
 		{"empty", ".sql", nil, "1", true, "reading dump", "", ""},
 		{"blank", ".sql", []byte(" \n\t\r"), "1", true, "reading dump", "", ""},
+		{"BOM", ".sql", []byte(bom), "1", true, "empty dump", "", ""},
+		{"NUL", ".sql", []byte("\x00\x00"), "1", true, "empty dump", "", ""},
+		{"padded BOM", ".sql", []byte(bom + padding), "1", true, "empty dump", "", ""},
+		{"NUL gzip", ".gz", compress("\x00"), "1", true, "empty dump", "", ""},
+		{"split BOM gzip", "", splitBOM, "1", true, "empty dump", "", ""},
 		{"empty gzip", ".gz", compress(""), "1", true, "reading dump", "", ""},
 		{"checksum", ".gz", bad, "1", true, "reading dump", "", ""},
 		{"truncated", ".gz", bad[:len(bad)-8], "1", true, "reading dump", "", ""},
 		{"unnamed checksum", "", bad, "1", true, "reading dump", "", ""},
 		{"unnamed empty", "", compress(""), "1", true, "reading dump", "", ""},
-		{"unnamed gzip", ".sql", compress(sql), "1", true, "", "reset psql", sql},
-		{"unnamed custom", "", compress(custom), "1", true, "", "reset pg_restore", custom},
+		{"unnamed gzip", ".sql", compress(sql), "1", true, "", "count reset psql", sql},
+		{"unnamed custom", "", compress(custom), "1", true, "", "count reset pg_restore", custom},
 		{"empty target", ".gz", bad, "0", false, "reading dump", "", ""},
-		{"protected", ".sql", []byte(sql), "1", false, "not empty", "", ""},
-		{"plain", ".sql", []byte(sql), "1", true, "", "reset psql", sql},
-		{"short", ".sql", []byte("\\dt\n"), "0", false, "", "psql", "\\dt\n"},
-		{"padded", ".sql", []byte(padded), "0", false, "", "psql", padded},
-		{"gzip", ".GZ", compress(large), "0", false, "", "psql", large},
-		{"custom", ".gz", compress(custom), "1", true, "", "reset pg_restore", custom},
+		{"protected", ".sql", []byte(sql), "1", false, "not empty", "count", ""},
+		{"BOM SQL", ".sql", []byte(bom + sql), "1", true, "", "count reset psql", bom + sql},
+		{"split BOM SQL", ".gz", append(splitBOM, compress(sql)...), "1", true, "", "count reset psql", bom + sql},
+		{"partial BOM", ".sql", []byte("\xef\xbb"), "0", false, "", "count psql", "\xef\xbb"},
+		{"plain", ".sql", []byte(sql), "1", true, "", "count reset psql", sql},
+		{"short", ".sql", []byte("\\dt\n"), "0", false, "", "count psql", "\\dt\n"},
+		{"padded", ".sql", []byte(padded), "0", false, "", "count psql", padded},
+		{"gzip", ".GZ", compress(large), "0", false, "", "count psql", large},
+		{"custom", ".gz", compress(custom), "1", true, "", "count reset pg_restore", custom},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const project = "sf-target-1"
 			base, bin := t.TempDir(), t.TempDir()
 			writeCloneDBFixture(t, base, project, base, "main", cloneDBFixtureCompose)
 			dir := filepath.Join(base, project)
+			manifest := filepath.Join(dir, "manifest.json")
+			before, err := os.ReadFile(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
 			dump := filepath.Join(base, "input"+tc.suffix)
 			if err := os.WriteFile(dump, tc.data, 0o600); err != nil {
 				t.Fatal(err)
@@ -174,7 +191,7 @@ func TestCloneDBDumpBeforeReset(t *testing.T) {
 set -eu
 case "$*" in
   ps*) echo "$ROW" ;;
-  *"select count("* ) echo "$TABLES" ;;
+  *"select count("* ) echo count >> "$CALLS"; echo "$TABLES" ;;
   *"DROP SCHEMA"*) echo reset >> "$CALLS" ;;
   *" pg_restore "*) echo pg_restore >> "$CALLS"; /bin/cat > "$RESTORED" ;;
   *" psql "*) echo psql >> "$CALLS"; /bin/cat > "$RESTORED" ;;
@@ -191,7 +208,7 @@ esac
 				args = append(args, "--replace")
 			}
 			var out bytes.Buffer
-			_, err := cmdCloneDB(&out, args, base, project, dir, base, base)
+			_, err = cmdCloneDB(&out, args, base, project, dir, base, base)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -207,8 +224,15 @@ esac
 			if err != nil && !os.IsNotExist(err) || strings.Join(strings.Fields(string(calls)), " ") != tc.calls {
 				t.Errorf("expected calls %q, got %q (%v)", tc.calls, calls, err)
 			}
-			m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
-			if err != nil || m == nil || (m.Seeded != nil && *m.Seeded) != (tc.wantErr == "") {
+			if tc.wantErr != "" {
+				after, err := os.ReadFile(manifest)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Errorf("manifest changed on refusal (read error %v)", err)
+				}
+				return
+			}
+			m, err := state.ReadManifest(manifest)
+			if err != nil || m == nil || m.Seeded == nil || !*m.Seeded {
 				t.Errorf("unexpected seed marker: %v", err)
 			}
 		})
