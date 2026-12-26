@@ -194,7 +194,7 @@ func TestRepositoryHead(t *testing.T) {
 		p.Worktrees, p.Branches = make([]repos.Worktree, 2), make([]repos.Branch, 3)
 		p.Live = liveView{Show: true, Enabled: true, State: "ok", Repo: p.Path}
 	}))
-	lacks(t, "the head", html, `<div data-part="rp-head">`, `<a href="#repos" data-key="rp/R/crumb">Repositories</a>`, `<h1 class="bp-name" tabindex="-1" data-name="acme web" data-ready="1">acme web</h1>`,
+	lacks(t, "the head", html, `<div data-part="rp-head">`, `<a href="#repos" data-key="rp/R/crumb">Repositories</a>`, `<h1 class="bp-name" tabindex="-1" data-key="rp/R/name" data-name="acme web" data-ready="1">acme web</h1>`,
 		`<span class="state state-off">No environment yet</span>`, `<span class="mono" title="R">R</span>`, `role="switch" class="switch" aria-checked="true" data-live-op="off" data-repo="R" data-key="rp/R/live" aria-label="Live mode"`,
 		`data-repo-action="fetch" data-repo="R"`, `data-copy="R"`, `data-rescan>`, `Verify with your agent&hellip;`, `class="btn btn-primary" data-key="rp/R/start" data-start-branch="R">Start a branch</button>`,
 		`<a href="#project/acme%20web?path=%2Fsrc%2Facme&#43;web" data-key="rp/R/tab/branches">Branches <span class="tab-n">5</span></a>`, `<a href="#project/acme%20web/startup?path=%2Fsrc%2Facme&#43;web" data-key="rp/R/tab/startup" aria-current="page">Startup</a>`)

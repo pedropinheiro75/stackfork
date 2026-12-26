@@ -27,12 +27,12 @@ changes when a step does. */}}
 <div class="bp-title">
 <span class="bp-node fork-{{.Lane}} node-{{.Node}}" data-fork="fork-{{.Lane}}" data-branch="{{.Branch}}" data-state="{{$v.State}}" aria-hidden="true"></span>
 {{with .Run}}
-<h1 class="bp-name" tabindex="-1">Run {{.ID}}</h1>
+<h1 class="bp-name" tabindex="-1" data-key="{{$p}}/name">Run {{.ID}}</h1>
 {{$c := .Chip}}<span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span>
 <span class="bp-note" title="{{stamp .StartedAt}}">{{.Verb}} {{.From}}, {{.When}}</span>
 <div class="bp-actions">{{template "run-actions" $}}</div>
 {{else}}
-<h1 class="bp-name mono" tabindex="-1" title="{{.Root}}">{{.Branch}}</h1>
+<h1 class="bp-name mono" tabindex="-1" data-key="{{$p}}/name" title="{{.Root}}">{{.Branch}}</h1>
 <div class="bp-state">{{$c := viewChip $v}}<span class="state state-{{if eq $v.State "unknown"}}unknown{{else}}{{$c.Class}}{{end}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span>
 {{if $v.Reason}}<span class="bp-note">{{$v.Reason}}</span>{{end}}
 {{if $v.Problem}}<span class="state state-failed"><svg class="g g-failed" aria-hidden="true" focusable="false"><use href="#g-slash"/></svg>{{$v.Problem}}</span>{{end}}</div>

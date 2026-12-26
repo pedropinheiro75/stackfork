@@ -17,7 +17,7 @@ in the list, line breaks and indents do not reach the page. */}}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="#repos" data-key="{{$k}}/crumb">Repositories</a>{{icon "right"}}<span aria-current="page">{{$r.Name}}</span></nav>
 <div class="bp-title">
 <span class="tree-tile" aria-hidden="true"><svg class="tree-stack" focusable="false"><use href="#i-stack"/></svg></span>
-<h1 class="bp-name" tabindex="-1" data-name="{{$r.Name}}" data-ready="{{if .Ready}}1{{end}}">{{$r.Name}}</h1>
+<h1 class="bp-name" tabindex="-1" data-key="{{$k}}/name" data-name="{{$r.Name}}" data-ready="{{if .Ready}}1{{end}}">{{$r.Name}}</h1>
 <div class="bp-state">{{with .Chip}}<span class="state state-{{.Class}}">{{glyph .}}{{.Label}}</span>{{end}}</div>
 <span class="bp-address"><span class="mono" title="{{$p}}">{{tilde $p}}</span></span>
 <div class="bp-actions">
