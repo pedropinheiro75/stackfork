@@ -174,8 +174,8 @@ state directory. Keep other writers out of all three.
    ```
 
 3. Expect exit status zero and only `status record stored and read back`.
-   The output never includes the record. The whole command has a
-   60-second limit.
+   The output never includes the record. The work has a 60-second limit.
+   Printing the result comes after it and has no limit.
 
 The result means that the guest stored the supplied record, returned it
 and released the disk. It does not show that a build ran or that the
@@ -192,6 +192,13 @@ The error message tells you if the preparation is still usable.
   hold the record. Keep the directory as evidence or remove the whole
   state directory. Use a new preparation for the next trial.
 
+The helper catches signals only during the work. If nobody reads its
+output, a signal such as Ctrl-C ends it. A closed output pipe can end it
+too. In both cases the exit status is not zero and the message may be
+missing. Look in the prepared project directory. Without a `guest-status`
+directory, no attempt started. With `guest-status/stored.json`, the only
+attempt stored its record. Otherwise treat the attempt as unfinished.
+
 The helper checks the bundle, kernel files, checkout, manifest and private
 directories. It reserves the saved port, checks the preparation again and
 creates `guest-status` in the prepared project directory. That directory
@@ -199,9 +206,13 @@ is the only claim. The helper never removes it, so a lost reply cannot lead
 to a second write. A copy of the whole state directory is a separate
 preparation with its own disk.
 
-The port stays reserved during the attempt and serves nothing. The guest
-runs one job. A changed checkout, an unexpected reply, a signal or host
-sleep ends the attempt and stops the launcher.
+The helper holds the port until the launcher exits and the disk is
+detached. The port serves nothing. The guest runs one job. A changed
+checkout, an unexpected reply, a signal, host sleep or a failed port
+listener ends the attempt and stops the launcher.
+
+The helper then closes the port and writes the receipt only if the listener
+closed without an error. The receipt does not reserve the port.
 
 On success `guest-status` holds three files.
 
@@ -224,7 +235,7 @@ The other cases use a stand-in for the launcher and start no VM. Run them
 on Apple silicon with Go 1.26.10.
 
 ```sh
-go test -race -tags enginevm -count=1 -run '^TestStatusCreate(Refusals|Identity|Once|Unfinished)$' ./internal/engine/apple
+go test -race -tags enginevm -count=1 -run '^TestStatusCreate(Refusals|Identity|Once|Unfinished|Reservation)$' ./internal/engine/apple
 ```
 
 ## Live Docker handoff

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/buildstatus"
@@ -83,8 +84,9 @@ func (p preparedStatus) owner() [32]byte {
 
 // statusReceipt is the last file of a finished attempt. It says that the
 // guest stored the caller's record, returned it and released this disk.
-// It does not say that the build ran. Identity covers the owner, record
-// and image, so the receipt never spells out the record.
+// It does not say that the build ran or that the port is still reserved.
+// Identity covers the owner, record and image, so the receipt never
+// spells out the record.
 type statusReceipt struct {
 	Version    int    `json:"version"`
 	Manifest   string `json:"manifest_sha256"`
@@ -93,15 +95,26 @@ type statusReceipt struct {
 	DiskSHA256 string `json:"disk_sha256"`
 }
 
+// statusPort is the reservation held by one attempt. Wait returns when the
+// listener fails or Close stops it.
+type statusPort interface {
+	Wait() error
+	Close(context.Context) error
+}
+
+func reserveStatus(service forward.Service, port int) (statusPort, error) {
+	return forward.Reserve(service, port)
+}
+
 // CreateStatus boots the pinned status program once on a prepared checkout,
 // stores the record in entry on a new private disk and reads it back.
 // The disk and journal stay under the preparation. Each preparation gets
 // one attempt, whatever its outcome.
 func CreateStatus(ctx context.Context, root, base, bundle, kernel, entry string) error {
-	return createStatus(ctx, root, base, bundle, kernel, entry, macPower)
+	return createStatusWith(ctx, root, base, bundle, kernel, entry, macPower, reserveStatus)
 }
 
-func createStatus(ctx context.Context, root, base, bundle, kernel, entry string, power func() (powerState, error)) (result error) {
+func createStatusWith(ctx context.Context, root, base, bundle, kernel, entry string, power func() (powerState, error), reserve func(forward.Service, int) (statusPort, error)) (result error) {
 	record, err := buildstatus.ParseRecord(entry)
 	if err != nil {
 		return err
@@ -137,17 +150,30 @@ func createStatus(ctx context.Context, root, base, bundle, kernel, entry string,
 			result = errors.Join(ErrStatusAttempt, result)
 		}
 	}()
-	// Hold the allocation for the whole attempt. Without a route the
+	// Hold the allocation until the disk is detached. Without a route the
 	// listener closes every connection.
-	port, err := forward.Reserve(forward.Service{Project: session.owner, Slot: 1}, p.manifest.Ports[0].Host)
+	port, err := reserve(forward.Service{Project: session.owner, Slot: 1}, p.manifest.Ports[0].Host)
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, port.Close(context.Background())) }()
+	// A listener failure frees the port, so it must interrupt the work.
+	// Only ctx tells whether the caller canceled, because an ordinary close
+	// ends work too.
+	work, interrupt := context.WithCancel(ctx)
+	waited := make(chan error, 1)
+	go func() {
+		err := port.Wait()
+		interrupt()
+		waited <- err
+	}()
+	release := sync.OnceValue(func() error {
+		return errors.Join(port.Close(context.Background()), <-waited)
+	})
+	defer func() { result = errors.Join(result, release()) }()
 	if err := p.current(root, base); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := work.Err(); err != nil {
 		return err
 	}
 
@@ -178,7 +204,7 @@ func createStatus(ctx context.Context, root, base, bundle, kernel, entry string,
 			result = errors.Join(result, save(recovery.Stopped))
 		}
 	}()
-	disk, err := newStatusDisk(ctx, bundle, journal, blank)
+	disk, err := newStatusDisk(work, bundle, journal, blank)
 	if err != nil {
 		return err
 	}
@@ -190,8 +216,13 @@ func createStatus(ctx context.Context, root, base, bundle, kernel, entry string,
 		power: power, save: save,
 		current: func() error { return p.current(root, base) },
 	}
-	stored, err := launch.run(ctx, filepath.Join(journal, "boot"))
+	stored, err := launch.run(work, filepath.Join(journal, "boot"))
 	if err != nil {
+		return err
+	}
+	// The launcher has exited. Any listener failure up to here must prevent
+	// the receipt, even one that came too late to interrupt the work.
+	if err := release(); err != nil {
 		return err
 	}
 	if err := p.current(root, base); err != nil {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -38,7 +39,7 @@ const (
 )
 
 const (
-	fakeReceived = "received"    // in the boot directory once the write arrives
+	fakeReceived = "received"    // launcher PID, in the boot directory once the write arrives
 	fakeFault    = "guest-fault" // in the journal, only for test output
 )
 
@@ -136,7 +137,7 @@ func fakeStatusGuest(dir, phase string) error {
 					return nil, err
 				}
 			}
-			if err := os.WriteFile(filepath.Join(dir, fakeReceived), nil, 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, fakeReceived), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 				return nil, err
 			}
 			switch mode {
@@ -294,6 +295,7 @@ func TestStatusCreateHelper(t *testing.T) {
 		refused = "guest status create refused\n"
 		failed  = "guest status create failed, do not retry this preparation\n"
 		stored  = "status record stored and read back\n"
+		silent  = "status record stored, but the result was not printed\n"
 	)
 	create := func(s statusTrial) []string {
 		return []string{"create-status", "-boot-inputs", kernel, s.root, s.base}
@@ -357,6 +359,91 @@ func TestStatusCreateHelper(t *testing.T) {
 		run(t, strings.NewReader(statusClaims[0].encoded), 1, "", refused, create(s)...)
 		if s.tree(t) != before {
 			t.Fatal("second attempt changed the evidence")
+		}
+	})
+
+	// Without a reader for the refusal, only a signal can end the helper.
+	t.Run("blocked output", func(t *testing.T) {
+		s := newStatusTrial(t)
+		before := s.tree(t)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+		if err := w.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		filled, err := w.Write(make([]byte, 1<<20))
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal("expected a full pipe", filled, err)
+		}
+		path := filepath.Join(physicalTemp(t), "record")
+		writeTrialFile(t, path, []byte(statusClaims[0].encoded+"\n"))
+		input, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer input.Close()
+		cmd, stdout, _ := command(input, create(s)...)
+		cmd.Stderr = w
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		exit := make(chan error, 1)
+		go func() { exit <- cmd.Wait() }()
+		limit := time.After(20 * time.Second)
+		for running := true; running; {
+			// The helper shares this offset. It catches signals before it
+			// reads, so an earlier signal would prove nothing. One during
+			// the work only cancels it, so keep sending.
+			if at, err := input.Seek(0, io.SeekCurrent); err == nil && at > 0 {
+				cmd.Process.Signal(syscall.SIGTERM)
+			}
+			select {
+			case <-exit:
+				running = false
+			case <-limit:
+				cmd.Process.Kill()
+				<-exit
+				t.Fatal("no exit on a signal during blocked output")
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		if status := cmd.ProcessState.Sys().(syscall.WaitStatus); !status.Signaled() || status.Signal() != syscall.SIGTERM || stdout.Len() != 0 {
+			t.Fatalf("blocked helper: %v %q", cmd.ProcessState, stdout)
+		}
+		w.Close()
+		if data, err := io.ReadAll(r); err != nil || !bytes.Equal(data, make([]byte, filled)) {
+			t.Fatal("helper wrote to a full pipe", len(data), filled, err)
+		}
+		s.unclaimed(t)
+		if s.tree(t) != before {
+			t.Fatal("refusal changed the preparation")
+		}
+	})
+
+	t.Run("closed output", func(t *testing.T) {
+		s := newStatusTrial(t)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		r.Close()
+		cmd, _, stderr := command(strings.NewReader(statusClaims[0].encoded), create(s)...)
+		cmd.Stdout = w
+		err = cmd.Run()
+		// SIGPIPE may end the helper before it can report the lost output.
+		if cmd.ProcessState == nil || cmd.ProcessState.Success() || stderr.Len() != 0 && stderr.String() != silent {
+			t.Fatalf("closed output: %v %q", err, stderr)
+		}
+		s.checkStored(t, statusClaims[0].encoded)
+		before := s.tree(t)
+		run(t, strings.NewReader(statusClaims[0].encoded), 1, "", refused, create(s)...)
+		if s.tree(t) != before {
+			t.Fatal("second attempt changed the stored state")
 		}
 	})
 

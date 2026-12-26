@@ -192,9 +192,7 @@ func main() {
 // from an attempt with an unknown outcome.
 func createStatus(root, base, kernel string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
-	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
 	exe, err := os.Executable()
 	var entry string
 	if err == nil {
@@ -203,6 +201,10 @@ func createStatus(root, base, kernel string) int {
 	if err == nil {
 		err = apple.CreateStatus(ctx, root, base, filepath.Dir(exe), kernel, entry)
 	}
+	// The deadline covers only the work above. Restore the signals before
+	// printing, so that they can end a write to a full or closed pipe.
+	cancel()
+	stop()
 	if errors.Is(err, apple.ErrStatusAttempt) {
 		fmt.Fprintln(os.Stderr, "guest status create failed, do not retry this preparation")
 		return 1
