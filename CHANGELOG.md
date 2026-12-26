@@ -49,6 +49,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Two environments that are prepared at the same time no longer get the same address. Before, two names such as `feat.one` and `feat-one` could both get `app-feat-one.localhost`, and the proxy refused them.
 
+- Stackfork now finds the saved manifests and the hostname reservations in a state directory with `[`, `]`, `*` or `?` in its path. Before, these two scans read the path as a pattern: with `--state-dir 'state[1]'` they missed what was there and could use what was in `state1`. Two branches could then get the same address.
+
 - After an action, the dashboard now shows the new state at once. Before, the list could have the old one for some seconds.
 
 - The logs in the dashboard now also mask the values that a container or a local app still has after its secret changed, and a value that is new since a start in a terminal. Before, such a value could show.

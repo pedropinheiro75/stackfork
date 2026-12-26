@@ -58,8 +58,7 @@ func ComposeSecrets(root string, files []string, envFile string) map[string]stri
 func RecipeFiles(root, newBase, legacyBase string) (files []string, envFile string) {
 	want, _ := filepath.EvalSymlinks(root)
 	for _, base := range []string{newBase, legacyBase} {
-		paths, _ := filepath.Glob(filepath.Join(base, "*", "manifest.json"))
-		for _, p := range paths {
+		for _, p := range state.AllManifests(base) {
 			m, err := state.ReadManifest(p)
 			if err != nil || m == nil || len(m.Files) == 0 {
 				continue
