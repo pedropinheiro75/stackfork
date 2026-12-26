@@ -49,7 +49,7 @@
 
 <div class="content" id="content" data-view="environments">
 <header class="page-head" id="page-head">
-  <h1 id="view-title" class="page-title">Environments</h1>
+  <h1 id="view-title" class="page-title" tabindex="-1">Environments</h1>
   <div class="page-tools" data-for="environments">
     <div class="pills" id="tree-pills" role="group" aria-label="Filter by state">{{template "tree-pills" .}}</div>
     <span class="page-gap"></span>
@@ -235,7 +235,10 @@
   <div class="modal-foot"><button type="button" id="ud-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="ud-confirm" class="btn btn-danger">Unmap</button></div>
 </dialog>
 
+<dialog id="ask" class="modal ask" aria-labelledby="ask-title" aria-describedby="ask-text" tabindex="-1"></dialog>
+
 <script src="/static/app.js"></script>
+<script src="/static/ask.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>
 <script src="/static/project.js"></script>

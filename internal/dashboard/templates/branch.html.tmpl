@@ -50,7 +50,7 @@ changes when a step does. */}}
 <a href="{{$at}}/runs" data-key="{{$p}}/tab/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Runs <span class="tab-n">{{len .Runs}}</span></a>
 </nav>
 {{if eq .Tab "overview"}}{{template "branch-notices" $b}}
-{{if .Warnings}}<div class="notice notice-attention" data-notice="warnings">{{icon "warning"}}<ul class="notice-list">{{range .Warnings}}<li>{{withCode .}}</li>{{end}}</ul>{{if .RecipeGap}}<div class="notice-actions"><button type="button" class="btn btn-small" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" data-key="{{$p}}/warnings/resetmain" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">Reset from main&hellip;</button></div>{{end}}</div>{{end}}{{end}}
+{{if .Warnings}}<div class="notice notice-attention" data-notice="warnings">{{icon "warning"}}<ul class="notice-list">{{range .Warnings}}<li>{{withCode .}}</li>{{end}}</ul>{{if .RecipeGap}}<div class="notice-actions"><button type="button" class="btn btn-small" data-ask="reset-main" data-project="{{.Project}}" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" data-key="{{$p}}/warnings/resetmain" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">Reset from main&hellip;</button></div>{{end}}</div>{{end}}{{end}}
 {{end}}
 {{end}}
 

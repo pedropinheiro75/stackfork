@@ -38,16 +38,17 @@ type StartOptions struct {
 	LegacyStateBase string
 	Global          []string // extra global flags (--npmrc, --secret) to forward
 	ProfileDirs     []string
-	Force           bool             // start a project without verified knowledge (CLI only)
-	Mode            string           // container or hybrid; empty = the machine's configured mode
-	Trigger         string           // who started it: cli (default) or dashboard; recorded in the run
-	Reset           bool             // throw the environment away and start it from zero (command reset)
-	Fingerprint     string           // FromMain: the confirmed recipe and move list; the run refuses when they changed
-	FromMain        bool             // Reset: prepare with the main checkout's recipe, the worktree's own adapter files moved aside
-	ClearEnv        bool             // Reset: also drop the instance's env overrides
-	Current         bool             // Reset: go on with the current code when it is behind and cannot be updated
-	Live            *live.Job        // a live reconcile: run only the steps of this job (command live, trigger live)
-	Observer        func(runs.Event) // receives the run's state changes, may be nil
+	Force           bool                    // start a project without verified knowledge (CLI only)
+	Mode            string                  // container or hybrid; empty = the machine's configured mode
+	Trigger         string                  // who started it: cli (default) or dashboard; recorded in the run
+	Reset           bool                    // throw the environment away and start it from zero (command reset)
+	Fingerprint     string                  // FromMain: the confirmed recipe and move list; the run refuses when they changed
+	FromMain        bool                    // Reset: prepare with the main checkout's recipe, the worktree's own adapter files moved aside
+	ClearEnv        bool                    // Reset: also drop the instance's env overrides
+	Current         bool                    // Reset: go on with the current code when it is behind and cannot be updated
+	Approved        *lifecycle.ResetPreview // Reset: what the person agreed to, nil for --yes; the run refuses another environment and more volumes
+	Live            *live.Job               // a live reconcile: run only the steps of this job (command live, trigger live)
+	Observer        func(runs.Event)        // receives the run's state changes, may be nil
 }
 
 // startPlan is the plan of a checkout and the mode it starts in.
@@ -171,6 +172,9 @@ func StartEnv(out, errOut io.Writer, o StartOptions) (retErr error) {
 	if err != nil {
 		return err
 	}
+	if o.Approved != nil && o.Approved.Project != project {
+		return fmt.Errorf("the checkout is on %s now, and you agreed to reset %s; nothing was changed", branch, o.Approved.Branch)
+	}
 	head := []string{"--state-dir", o.NewStateBase, "--legacy-state-dir", o.LegacyStateBase, "--root", root}
 	base := append(slices.Clone(head), o.Global...)
 	// The references a sibling worktree contributes, computed once: the
@@ -280,7 +284,7 @@ func StartEnv(out, errOut io.Writer, o StartOptions) (retErr error) {
 	defer runValues.Delete(inRunKey(instanceDir))
 
 	if o.Reset {
-		if err := resetDown(rec, o.ClearEnv, root, branch, project, instanceDir, o.NewStateBase, o.LegacyStateBase); err != nil {
+		if err := resetDown(rec, o.ClearEnv, root, branch, project, instanceDir, o.NewStateBase, o.LegacyStateBase, o.Approved); err != nil {
 			return err
 		}
 	}

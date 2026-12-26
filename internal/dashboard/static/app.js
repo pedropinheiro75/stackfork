@@ -182,8 +182,11 @@
     for (var i = 0; i < els.length; i++) if (els[i].dataset.key === key) return els[i];
     return null;
   }
-  // The list and the page of a branch have the same controls. Only one of them shows.
-  function keyed(key) { return keyedIn(reposState.tab === "environment" ? "#view-environment" : "#view-environments", key); }
+  // The list and the page of a branch have the same controls. Only one of them shows. The
+  // others have keys of their own.
+  function keyed(key) {
+    return keyedIn(reposState.tab === "environment" ? "#view-environment" : "#view-environments", key) || keyedIn(":is(#view-repos, #view-project, #engine-pop)", key);
+  }
 
   // --- The tree, and the parts of the shell that follow it ----------------------
   // GET /fragments/environments sends every part with the id of its element.
@@ -445,13 +448,14 @@
     });
   }
 
-  // clickAction runs the action of a button and asks for the new state at once.
-  function clickAction(btn) {
+  // clickAction runs the action of a button and asks for the new state at once. also is
+  // what the question about a stop named.
+  function clickAction(btn, also) {
     var d = btn.dataset, what = operation(d);
     if (btn.disabled || pending[what]) return;
     pending[what] = true;
     paintPending();
-    return runAction(d.action, d.project || "", d.service).then(function () {
+    return runAction(d.action, d.project || "", d.service, also).then(function () {
       delete pending[what];
       paintPending();
       return poll();
@@ -461,10 +465,10 @@
   // DONE says that an action worked. An answer with more to tell goes as it is.
   var DONE = { up: "started", down: "stopped", restart: "restarted", "service-start": "started", "service-stop": "stopped", "host-remove": "removed" };
 
-  function runAction(action, project, service) {
+  function runAction(action, project, service, also) {
     var what = project ? branchName(project) + (service ? " " + service.replace(/^host:/, "") : "") : "";
     function tell(ok, text) { log(text, ok ? "ok" : "failed"); toast(ok ? "ok" : "failed", text); }
-    return post("/api/actions", { action: action, project: project, service: service || "" })
+    return post("/api/actions", { action: action, project: project, service: service || "", also: also })
       .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
       .then(function (result) {
         var ok = result.ok && result.body.ok !== false, msg = result.body.message || "";
@@ -493,11 +497,11 @@
 
   function focusBack(o) {
     if (!o) return;
-    var el = o.node.isConnected ? o.node : o.key && (keyed(o.key) || keyedIn("#view-repos", o.key));
+    var el = o.node.isConnected ? o.node : o.key && keyed(o.key);
     // an item inside a closed menu cannot take focus: use the menu's button
     if ((!el || !el.offsetParent) && o.key) {
       var menuKey = o.key.replace(/\/menu\/[^/]+$/, "/menu");
-      el = keyed(menuKey) || keyedIn("#view-repos", menuKey) || el;
+      el = keyed(menuKey) || el;
     }
     if (el) el.focus();
   }
@@ -542,7 +546,7 @@
         return;
       }
       var act = e.target.closest(".banners [data-action], #engine-pop [data-action]");
-      if (act) { clickAction(act); return; }
+      if (act) { if (act.dataset.ask && !isBusy(act)) window.sfAsk.open(act); else clickAction(act); return; }
       var resume = e.target.closest("[data-resume]");
       if (resume && !isBusy(resume)) {
         setBusy(resume, true);
@@ -587,6 +591,10 @@
     return true;
   }
 
+  // A click elsewhere closes it. The question before a stop of the proxy is not elsewhere:
+  // the switch gets the focus back.
+  function leaveEngine(e) { if (!e.target.closest(".engine, dialog")) closeEngine(false); }
+
   function showActivity(open, returnFocus) {
     var panel = document.getElementById("activity");
     if (panel.hidden === !open) return false;
@@ -618,9 +626,7 @@
       var text = Array.prototype.map.call($("activity-log").children, function (li) { return li.textContent; }).join("\n");
       copyText(text, "activity", e.currentTarget);
     });
-    document.addEventListener("click", function (e) {
-      if (!e.target.closest(".engine")) closeEngine(false);
-    });
+    document.addEventListener("click", leaveEngine);
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
       if (closeEngine(true) || showActivity(false, true)) e.preventDefault();
@@ -726,6 +732,7 @@
       }
       if ((el = on("[data-project-action]"))) { showInRepos(el.dataset.repo, el.dataset.projectAction === "start"); return; }
       if ((el = on("[data-dismiss-run]"))) { dismissRun(el.dataset.project, Number(el.dataset.dismissRun)); return; }
+      if ((el = on("button[data-ask]"))) { if (!isBusy(el)) window.sfAsk.open(el); return; }
       if ((el = on("button[data-repo-action]"))) { if (!el.disabled) runRepoAction(el); return; }
       if ((el = on("button[data-action]"))) { clickAction(el); return; }
       if ((el = on("[data-copy]"))) copyFrom(el);
@@ -923,9 +930,10 @@
     if (view === "repos") loadRepos();
     if (view === "disk") { loadCleanup(); loadDisk(); }
     if (view === "settings") loadSettings();
-    var pages = { project: window.sfProject, environment: window.sfBranch };
+    var pages = { project: window.sfProject, environment: window.sfBranch }, at = document.activeElement;
     Object.keys(pages).forEach(function (p) { if (p !== view && pages[p]) pages[p].leave(); });
     if (pages[view]) pages[view].enter();
+    else if (!first && (at === document.body || !seen(at))) document.getElementById("view-title").focus({ preventScroll: true }); // what had the focus went away with the last view
   }
 
   function applyRepoFilters() {
@@ -1486,14 +1494,52 @@
     return verbs[m[2]] || m[1] + " " + m[2].toLowerCase();
   }
 
-  function runRepoAction(btn) {
+  // postLines posts an action. A long one answers with an object for each thing that
+  // happens (newline-delimited JSON), the last one with ok. The others have only that one.
+  // A line before the person agreed is no answer: it only goes to the log.
+  function postLines(body, each) {
+    return post("/api/actions", body).then(function (r) {
+      if ((r.headers.get("Content-Type") || "").indexOf("ndjson") === -1) {
+        return r.json().then(function (b) {
+          var ok = r.ok && b.ok !== false;
+          each({ ok: ok, atOnce: true, message: b.message || (ok ? "ok" : "refused (status " + r.status + ")") });
+        });
+      }
+      var reader = r.body.getReader(), dec = new TextDecoder(), buf = "", ended = false;
+      function one(line) {
+        if (!line.trim()) return;
+        var o = JSON.parse(line);
+        ended = o.ok !== undefined;
+        each(o);
+      }
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) {
+            one(buf);
+            if (!ended) throw new Error("the dashboard stopped before it was done");
+            return;
+          }
+          buf += dec.decode(res.value, { stream: true });
+          var i;
+          while ((i = buf.indexOf("\n")) >= 0) { one(buf.slice(0, i)); buf = buf.slice(i + 1); }
+          return pump();
+        });
+      }
+      return pump();
+    });
+  }
+
+  // runRepoAction posts start / fetch / worktree-add / reset. asked is the dialog that a
+  // reset comes from (ask.js): the row says nothing until the person agreed in macOS.
+  function runRepoAction(btn, asked) {
     var d = btn.dataset;
     if (d.confirm && !window.confirm(d.confirm)) return;
     var body = { action: d.repoAction, repo: d.repo, path: d.path || "", branch: d.branch || "" };
     if (d.fromMain) body.from_main = true;
+    if (d.project) body.project = d.project; // the checkout can be on another branch by now
     var name = d.repo.split("/").pop();
     var what = d.branch || (d.path && d.path !== d.repo ? d.path.split("/").pop() : "");
-    var label = name + (what ? ":" + what : "") + " " + d.repoAction;
+    var label = (d.project ? branchName(d.project) : name + (what ? ":" + what : "")) + " " + d.repoAction;
     var created = "";
     var runRef = null; // the run this Start recorded, for the callout's View log
     function fail(msg) {
@@ -1503,75 +1549,69 @@
     // A menu item keeps its label (it is hidden once the menu closes); the
     // progress text goes next to the row's overflow button instead.
     var inMenu = btn.classList.contains("menu-item");
-    var anchor = inMenu ? btn.closest(".menu-anchor") : btn;
-    btn.disabled = true;
-    var btnText = btn.textContent;
-    if (!inMenu) btn.textContent = d.repoAction === "start" ? "Starting\u2026" : d.repoAction === "reset" ? "Resetting\u2026" : btnText + "\u2026";
+    var btnText = btn.textContent, startKey = btn.dataset.key || "", progress = null;
     // The latest progress line shows next to the button: a start can take
     // minutes (installs, health checks) and the log is at the page bottom.
     // With a live plan row it moves under that row (paintRuns).
-    var progress = document.createElement("span");
-    progress.className = "row-progress";
-    progress.setAttribute("aria-live", "polite");
-    progress.textContent = d.repoAction === "reset" ? "resetting\u2026" : "starting\u2026";
-    anchor.insertAdjacentElement("beforebegin", progress);
-    var startKey = btn.dataset.key || "";
-    if (startKey) reposState.starts[startKey] = { inMenu: inMenu, repo: d.repo, text: progress.textContent, reset: d.repoAction === "reset" };
-    reposState.busy = (reposState.busy || 0) + 1;
-    delete reposState.errors[d.repo];
-    if (isStreamAction(d.repoAction) && reposState.runs[d.repo]) { // a new Start replaces the previous run's states
-      delete reposState.runs[d.repo];
-      lastRepos = null;
-      loadRepos();
+    function begin() {
+      btn.disabled = true;
+      if (!inMenu) btn.textContent = d.repoAction === "start" ? "Starting\u2026" : d.repoAction === "reset" ? "Resetting\u2026" : btnText + "\u2026";
+      progress = document.createElement("span");
+      progress.className = "row-progress";
+      progress.setAttribute("aria-live", "polite");
+      progress.textContent = d.repoAction === "reset" ? "resetting\u2026" : "starting\u2026";
+      (inMenu ? btn.closest(".menu-anchor") : btn).insertAdjacentElement("beforebegin", progress);
+      if (startKey) reposState.starts[startKey] = { inMenu: inMenu, repo: d.repo, text: progress.textContent, reset: d.repoAction === "reset" };
+      reposState.busy = (reposState.busy || 0) + 1;
+      delete reposState.errors[d.repo];
+      if (isStreamAction(d.repoAction) && reposState.runs[d.repo]) { // a new Start replaces the previous run's states
+        delete reposState.runs[d.repo];
+        lastRepos = null;
+        loadRepos();
+      }
+      log(label + ": started");
+      paintStarts();
     }
-    log(label + ": started");
-    return post("/api/actions", body)
-      .then(function (r) {
-        if ((r.headers.get("Content-Type") || "").indexOf("ndjson") === -1) {
-          return r.json().then(function (b) {
-            log(label + ": " + (b.message || (r.ok ? "ok" : "failed")), r.ok && b.ok !== false ? "ok" : "failed");
-            if (!r.ok || b.ok === false) { fail(b.message || "refused (status " + r.status + ")"); toast("failed", label + ": " + (b.message || "refused")); }
-            else toast("ok", label + ": " + (b.message || "ok"));
-          });
+    if (!asked) begin();
+    return postLines(body, function (o) {
+      if (o.approved) {
+        if (!progress) begin();
+        if (asked) asked.approved();
+        poll(); // the state of the branch says it
+      } else if (!progress) {
+        if (o.ok === undefined) log(label + ": " + o.line); else asked.refused(o); // then nothing happened
+      } else if (o.atOnce) {
+        log(label + ": " + o.message, o.ok ? "ok" : "failed");
+        if (!o.ok) fail(o.message);
+        toast(o.ok ? "ok" : "failed", label + ": " + o.message);
+      } else if (o.line !== undefined) {
+        log(label + ": " + o.line);
+        progress.textContent = progressText(o.line);
+        if (reposState.starts[startKey]) reposState.starts[startKey].text = progress.textContent;
+        if (o.line.indexOf("created ") === 0) created = o.line.slice(8).split(" (copied")[0];
+        onStreamObject(d.repo, o);
+        paintStarts();
+      } else if (o.ok === undefined) { // run and step objects (design.md D12)
+        if (o.run && typeof o.run === "object") {
+          runRef = { project: o.run.project, id: o.run.id, step: "" };
+          poll(); // now with the steps of the run
         }
-        var reader = r.body.getReader();
-        var dec = new TextDecoder();
-        var buf = "";
-        function handle(line) {
-          if (!line.trim()) return;
-          var o = JSON.parse(line);
-          if (o.line !== undefined) {
-            log(label + ": " + o.line);
-            progress.textContent = progressText(o.line);
-            if (reposState.starts[startKey]) reposState.starts[startKey].text = progress.textContent;
-            if (o.line.indexOf("created ") === 0) created = o.line.slice(8).split(" (copied")[0];
-            onStreamObject(d.repo, o);
-            paintStarts();
-          } else if (o.ok === undefined) { // run and step objects (design.md D12)
-            if (o.run && typeof o.run === "object") runRef = { project: o.run.project, id: o.run.id, step: "" };
-            onStreamObject(d.repo, o);
-            paintStarts();
-          } else {
-            log(label + ": " + (o.ok ? "done - " : "failed - ") + o.message, o.ok ? "ok" : "failed");
-            if (runRef && o.failed_step) runRef.step = o.failed_step;
-            if (!o.ok) fail(o.message);
-            // the callout and the step log hold the detail; the toast names the step
-            toast(o.ok ? "ok" : "failed", o.ok || !o.failed_step ? label + ": " + o.message : label + " failed at step " + o.failed_step);
-          }
-        }
-        function pump() {
-          return reader.read().then(function (res) {
-            if (res.done) { handle(buf); return; }
-            buf += dec.decode(res.value, { stream: true });
-            var i;
-            while ((i = buf.indexOf("\n")) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
-            return pump();
-          });
-        }
-        return pump();
+        onStreamObject(d.repo, o);
+        paintStarts();
+      } else {
+        log(label + ": " + (o.ok ? "done - " : "failed - ") + o.message, o.ok ? "ok" : "failed");
+        if (runRef && o.failed_step) runRef.step = o.failed_step;
+        if (!o.ok) fail(o.message);
+        // the callout and the step log hold the detail; the toast names the step
+        toast(o.ok ? "ok" : "failed", o.ok && d.project ? label + " is done" : o.ok || !o.failed_step ? label + ": " + o.message : label + " failed at step " + o.failed_step);
+      }
+    })
+      .catch(function (e) {
+        if (!progress) { asked.refused({ ok: false, message: e.message }); return; }
+        log(label + ": " + e.message, "failed"); fail(e.message); toast("failed", label + ": " + e.message);
       })
-      .catch(function (e) { log(label + ": " + e.message, "failed"); fail(e.message); toast("failed", label + ": " + e.message); })
       .then(function () {
+        if (!progress) return;
         var live = startKey && finishStart(startKey);
         [btn, live].forEach(function (b) {
           if (!b) return;
@@ -1583,6 +1623,32 @@
         loadRepos();
         poll();
       });
+  }
+
+  // removeBranch removes an environment with its data. While it goes, the server says so
+  // in the state of the branch.
+  function removeBranch(btn, asked) {
+    var project = btn.dataset.project, what = branchName(project), begun = false;
+    function tell(ok, text) { log(text, ok ? "ok" : "failed"); toast(ok ? "ok" : "failed", text); }
+    return postLines({ action: "remove", project: project }, function (o) {
+      if (o.approved) {
+        begun = true;
+        asked.approved();
+        poll();
+      } else if (o.line !== undefined) log(what + ": " + o.line);
+      else if (!begun) asked.refused(o);
+      else if (!o.ok) tell(false, what + " was not removed: " + o.message);
+      else {
+        tell(true, what + " removed, with its data");
+        if (location.hash.indexOf("#environment/" + encodeURIComponent(project)) === 0) location.hash = "#environments"; // its page is gone too
+      }
+    }).catch(function (e) {
+      if (begun) tell(false, what + ": " + e.message); else asked.refused({ ok: false, message: e.message });
+    }).then(function () {
+      if (!begun) return;
+      loadRepos();
+      return poll();
+    });
   }
 
   function wireRepos() {
@@ -1632,7 +1698,7 @@
       var setv = e.target.closest("[data-secret-set]");
       if (setv) { setSecretValue(setv); return; }
       var act = e.target.closest("[data-repo-action]");
-      if (act) { runRepoAction(act); return; }
+      if (act) { if (act.dataset.ask) window.sfAsk.open(act); else runRepoAction(act); return; }
       var up = e.target.closest("button[data-action]"); // a branch's own action, as in Environments
       if (up) { up.disabled = true; runAction(up.dataset.action, up.dataset.project).then(function () { up.disabled = false; loadRepos(); poll(); }); return; }
       var copy = e.target.closest(".copyable, .menu-item[data-copy]");
@@ -1915,7 +1981,7 @@
   }
 
   // The Project page (project.js) reuses these helpers instead of posting on its own.
-  window.sfDash = { post: post, toast: toast, log: log, poll: poll, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
+  window.sfDash = { post: post, toast: toast, log: log, poll: poll, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
     openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
@@ -1923,7 +1989,7 @@
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView });
+      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

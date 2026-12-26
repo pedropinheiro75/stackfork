@@ -141,7 +141,7 @@ func TestResetFromMainConfirmationText(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("answering no must not succeed: %s", out)
 	}
-	pv, _ := PreviewReset(e.wt, e.base[1], e.base[3], true)
+	pv, _ := PreviewReset(t.Context(), e.wt, e.base[1], e.base[3], true, true)
 	want := "Reset the environment of " + pv.Project + " (feat-a)?\n" +
 		"These Docker volumes and their data will be deleted:\n  sf-feat-a-data\n" +
 		"Uses the main checkout's recipe: -f compose.yaml -f .stackfork/dev.compose.yaml --env-file .stackfork/runtime.env\n" +
@@ -368,7 +368,7 @@ func TestResetFromMainAppliesNoOtherRecipe(t *testing.T) {
 func TestResetFromMainRefusesARecipeThatChangedSinceConfirmation(t *testing.T) {
 	e := newFromMainEnv(t)
 	log := installFakeDocker(t)
-	pv, err := PreviewReset(e.wt, e.base[1], e.base[3], true)
+	pv, err := PreviewReset(t.Context(), e.wt, e.base[1], e.base[3], true, true)
 	if err != nil || pv.Fingerprint == "" {
 		t.Fatalf("%v %+v", err, pv)
 	}
@@ -436,7 +436,7 @@ func TestResetFromMainWithATrackedRootEnvFile(t *testing.T) {
 func TestReuseMainRecipeRefusesWhenTheRecipeChangedDuringTheReset(t *testing.T) {
 	e := newFromMainEnv(t)
 	installFakeDocker(t)
-	pv, err := PreviewReset(e.wt, e.base[1], e.base[3], true)
+	pv, err := PreviewReset(t.Context(), e.wt, e.base[1], e.base[3], true, true)
 	if err != nil {
 		t.Fatal(err)
 	}

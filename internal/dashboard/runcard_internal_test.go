@@ -147,30 +147,30 @@ var rowCases = []struct {
 		i.Services = []inventory.Service{{Name: "web", Kind: "web", Image: "nginx", State: "stopped"}}
 	}), []string{`data-to="environment/P/variables"`, `data-to="environment/P/variables/web"`}, []string{"envchip", "changed</span>", "override"}},
 	{"stopped", runInst(nil, nil), []string{"node-off", ">Stopped</span>", `data-action="up" data-project="P" data-key="P/up">Start</button>`,
-		`data-repo-action="reset" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login"`, "Reset environment&hellip;",
-		`data-key="P/menu/remove" data-run="stackfork down --instance P --volumes --forget"`,
+		`data-ask="reset" data-project="P" data-repo-action="reset" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login"`, "Reset environment&hellip;",
+		`data-key="P/menu/remove" data-ask="remove" data-project="P"`,
 		`data-copy="stackfork down --instance P --volumes"`},
 		[]string{`class="notice`, "Last start", "Starting", "Reset from main", `data-action="down"`}},
 	{"worktree with a main instance", runInst(nil, func(i *inventory.Instance) { i.FromMain = true }),
-		[]string{`data-repo-action="reset" data-from-main="1" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login"`, "Reset from main&hellip;", "Reset environment&hellip;"},
+		[]string{`data-ask="reset-main" data-project="P" data-repo-action="reset" data-from-main="1" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login"`, "Reset from main&hellip;", "Reset environment&hellip;"},
 		[]string{`class="notice`, "P/warnings/resetmain"}},
 	{"recipe gap", runInst(nil, func(i *inventory.Instance) {
 		i.FromMain, i.RecipeGap = true, true
 		i.Warnings = []string{"warning: this worktree prepares with 1 Compose file (a.yaml); the main checkout's last prepare used 2 (b.yaml, a.yaml). Missing: b.yaml. To reuse the main checkout's recipe: stackfork --root /src/acme-web/.worktrees/feature-login reset --from-main"}
-	}), []string{">1 warning</button>", `data-notice="warnings"`, "Missing: b.yaml", `<div class="notice-actions"><button type="button" class="btn btn-small" data-repo-action="reset" data-from-main="1" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login" data-key="P/warnings/resetmain"`, ">Reset from main&hellip;</button>"},
+	}), []string{">1 warning</button>", `data-notice="warnings"`, "Missing: b.yaml", `<div class="notice-actions"><button type="button" class="btn btn-small" data-ask="reset-main" data-project="P" data-repo-action="reset" data-from-main="1" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login" data-key="P/warnings/resetmain"`, ">Reset from main&hellip;</button>"},
 		[]string{"Run command", "Copy command"}},
 	{"a warning names a command", runInst(nil, func(i *inventory.Instance) {
 		i.Warnings = []string{"port 5432 is busy - `stackfork prepare --reassign-ports` picks another", "db exited - try `stackfork restart db`"}
 	}), []string{">2 warnings</button>", "<code>stackfork restart db</code>", `data-run="stackfork restart db"><span class="menu-label">Run command</span><span class="menu-cmd mono">stackfork restart db</span>`}, []string{"warnings/resetmain", "Reset from main"}},
 	{"failed reset from main", runInst(&inventory.LastRun{ID: 14, Command: "reset", Trigger: "dashboard", Outcome: "failed", FailedStep: "prepare", StartedAt: ago5(), EndedAt: ago5(),
 		Retry: "stackfork --root /src/acme-web/.worktrees/feature-login reset --yes --from-main", Tail: "boom"}, nil),
-		[]string{`Reset failed at step <code class="mono">prepare</code>`, `data-repo-action="reset" data-from-main="1" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login" data-key="P/run/retry" title="Reset again"`},
+		[]string{`Reset failed at step <code class="mono">prepare</code>`, `data-ask="reset-main" data-project="P" data-repo-action="reset" data-from-main="1" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login" data-key="P/run/retry" title="Reset again"`},
 		[]string{`data-run="stackfork --root`}},
 	{"resetting", runInst(&inventory.LastRun{ID: 12, Command: "reset", Trigger: "dashboard", Outcome: "running", Step: "down", StepN: 3, StepTotal: 8, StartedAt: ago5()}, nil),
 		[]string{`title="step 3 of 8: down"`, "Resetting…"}, []string{"Starting…", `class="notice`}},
 	{"failed reset", runInst(&inventory.LastRun{ID: 13, Command: "reset", Trigger: "dashboard", Outcome: "failed", FailedStep: "up", StartedAt: ago5(), EndedAt: ago5(),
 		Retry: "stackfork --root /src/acme-web/.worktrees/feature-login reset --yes", Tail: "no space left"}, nil),
-		[]string{`Reset failed at step <code class="mono">up</code>`, `data-repo-action="reset" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login" data-key="P/run/retry" title="Reset again"`, "no space left"},
+		[]string{`Reset failed at step <code class="mono">up</code>`, `data-ask="reset" data-project="P" data-repo-action="reset" data-repo="/src/acme-web" data-path="/src/acme-web/.worktrees/feature-login" data-key="P/run/retry" title="Reset again"`, "no space left"},
 		[]string{"Start failed", `data-repo-action="start"`, `data-run="stackfork --root`}},
 	{"failed env change", runInst(&inventory.LastRun{ID: 14, Command: "env", Trigger: "dashboard", Outcome: "failed", FailedStep: "restart-api", StartedAt: ago5(), EndedAt: ago5(),
 		Retry: "stackfork --instance P host restart api", Tail: "Error: boom"}, nil),
@@ -260,6 +260,25 @@ var (
 	logsLink = regexp.MustCompile(`<a [^>]*data-key="([^"]*/logs)"[^>]*href="#environment/[^"/]+/logs[^"]*"[^>]*>|<a [^>]*href="#environment/[^"/]+/logs[^"]*" data-key="([^"]*/logs)"[^>]*>`)
 )
 
+var takesAway = regexp.MustCompile(`<button [^>]*data-(?:repo-action="reset"|action="service-stop")[^>]*>`)
+
+// asksFirst says that each button that takes something away has its question (ask.js).
+func asksFirst(t *testing.T, what, got string) {
+	t.Helper()
+	for _, b := range takesAway.FindAllString(got, -1) {
+		ask := `data-ask="stop"`
+		if strings.Contains(b, "data-repo-action") {
+			ask = `data-ask="reset"`
+		}
+		if strings.Contains(b, "data-from-main") {
+			ask = `data-ask="reset-main"`
+		}
+		if !strings.Contains(b, ask+" ") || !strings.Contains(b, `data-project="P"`) {
+			t.Errorf("%s: no question before %s", what, b)
+		}
+	}
+}
+
 // Every state has its words and its actions. A key names one control of a row:
 // the page finds the focus and the open menu again by it.
 func TestBranchRow(t *testing.T) {
@@ -283,6 +302,7 @@ func TestBranchRow(t *testing.T) {
 			}
 			seen[k[1]] = true
 		}
+		asksFirst(t, c.name, got)
 	}
 }
 

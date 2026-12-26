@@ -29,14 +29,11 @@ func lockPath(dir string) string { return filepath.Join(dir, ".run.lock") }
 // id, applies retention and writes the new run. Call Finish to release the lock.
 func Begin(dir string, m Meta) (*Run, error) {
 	lock := m.Held
-	if err := os.MkdirAll(runsDir(dir), 0o700); err != nil {
-		if lock != nil {
-			lock.Release()
-		}
-		return nil, err
-	}
 	deadline := time.Now().Add(lockWait)
 	for lock == nil {
+		if err := os.MkdirAll(runsDir(dir), 0o700); err != nil {
+			return nil, err
+		}
 		l, err := state.TryLock(lockPath(dir))
 		if err == nil {
 			lock = l
@@ -49,6 +46,11 @@ func Begin(dir string, m Meta) (*Run, error) {
 			return nil, busyError(dir)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	// Who held the lock until now can have removed the instance, and the directory with it.
+	if err := os.MkdirAll(runsDir(dir), 0o700); err != nil {
+		lock.Release()
+		return nil, err
 	}
 	ids := listIDs(dir)
 	m.executionProofs = map[string]string{}

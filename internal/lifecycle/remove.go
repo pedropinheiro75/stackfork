@@ -1,0 +1,189 @@
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/identity"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
+	"github.com/pedropinheiro75/stackfork/internal/state"
+)
+
+// CheckoutInstance is the environment of a checkout on a branch, prepared or not, and its
+// state directory. One that was made before the project names changed keeps its name.
+func CheckoutInstance(root, branch, newBase, legacyBase string) (project, instanceDir string, err error) {
+	project, err = identity.ProjectName(root, branch)
+	if err != nil {
+		return "", "", err
+	}
+	old, err := identity.LegacyProjectName(root, branch)
+	if err != nil {
+		return "", "", err
+	}
+	m, err := state.ReadManifest(filepath.Join(legacyBase, old, "manifest.json"))
+	if err != nil {
+		return "", "", err
+	}
+	if m != nil {
+		return old, filepath.Join(legacyBase, old), nil
+	}
+	return project, filepath.Join(newBase, project), nil
+}
+
+// Nameless marks a volume that belongs to a container and has no name of its own.
+const Nameless = ", without a name"
+
+var namelessID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// ProjectVolumes lists the Docker volumes that `down --volumes` deletes: the ones with the
+// label of the project, which is exact on the value and unique to the instance, and the
+// ones without a name that its containers have ("db, without a name (93a8438dbc29)").
+// An error never has the words of Docker, which can hold anything: a page shows it.
+func ProjectVolumes(ctx context.Context, project string) ([]string, error) {
+	label := "label=com.docker.compose.project=" + project
+	run := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd.WaitDelay = time.Second // a child of it can keep the pipe open
+		out, err := cmd.Output()
+		if err != nil {
+			if ctx.Err() != nil || silentDocker(err) {
+				err = errors.New("Docker does not answer")
+			}
+			return "", fmt.Errorf("could not list the Docker volumes of %s: %w", project, err)
+		}
+		return string(out), nil
+	}
+	named, err := run("volume", "ls", "--filter", label, "--format", "{{.Name}}")
+	if err != nil {
+		return nil, err
+	}
+	v := strings.Fields(named)
+	slices.Sort(v)
+	mounts, err := run("ps", "-a", "--no-trunc", "--filter", label, "--format", `{{.Label "com.docker.compose.service"}}{{"\t"}}{{.Mounts}}`)
+	if err != nil {
+		return nil, err
+	}
+	var nameless []string
+	for _, line := range strings.Split(mounts, "\n") {
+		service, list, _ := strings.Cut(line, "\t")
+		for _, m := range strings.Split(list, ",") {
+			if namelessID.MatchString(m) {
+				nameless = append(nameless, fmt.Sprintf("%s%s (%s)", service, Nameless, m[:12]))
+			}
+		}
+	}
+	slices.Sort(nameless)
+	return append(v, slices.Compact(nameless)...), nil
+}
+
+// silentDocker says that the engine did not answer, from what the docker command wrote.
+func silentDocker(err error) bool {
+	exit := new(exec.ExitError)
+	if !errors.As(err, &exit) {
+		return false
+	}
+	said := strings.ToLower(string(exit.Stderr))
+	return strings.Contains(said, "docker daemon") || strings.Contains(said, "connect to the docker api")
+}
+
+// NoMoreVolumes fails when a deletion would take a volume that the person did not agree
+// to. Call it right before the deletion, with the locks held.
+func NoMoreVolumes(ctx context.Context, project string, confirmed []string) error {
+	now, err := ProjectVolumes(ctx, project)
+	if err != nil {
+		return err
+	}
+	if extra := slices.DeleteFunc(now, func(v string) bool { return slices.Contains(confirmed, v) }); len(extra) > 0 {
+		return fmt.Errorf("more Docker volumes than you confirmed (%s)", strings.Join(extra, ", "))
+	}
+	return nil
+}
+
+// Remove is `down --volumes --forget`: the containers, the volumes and the record of an
+// instance go. No run of it can be in progress, and none can begin before the end. check
+// is the last word before the deletion, nil when nobody was asked.
+func Remove(stdout, stderr io.Writer, root, branch, project, instanceDir, newBase, legacyBase string, check func() error) (int, error) {
+	run, err := runs.Hold(instanceDir) // before the instance lock, as in every run
+	if err != nil {
+		return 0, err
+	}
+	defer run.Release()
+	lock, err := state.AcquireLock(filepath.Join(instanceDir, ".lock"))
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Release()
+	if check != nil {
+		if err := check(); err != nil {
+			return 0, err
+		}
+	}
+	code, err := Execute(stdout, stderr, "down", root, branch, project, instanceDir, newBase, legacyBase, Options{Volumes: true, Locked: true})
+	if err != nil || code != 0 {
+		return code, err
+	}
+	if err := ForgetInstance(stderr, instanceDir, newBase, legacyBase, lock, run); err != nil {
+		return 1, err
+	}
+	fmt.Fprintf(stdout, "removed %s\n", project)
+	return 0, nil
+}
+
+// ForgetInstance removes an instance's state directory (manifest, snapshot,
+// runs, port records) and reloads the proxy so its route goes, the same
+// removal `gc --apply` and `prune` do for each instance. Callers run it only
+// after `down --volumes` succeeded. held are the locks of the instance that the caller has.
+//
+// The secret references the instance recorded stay behind in
+// state.KeptSecrets while its checkout exists: they are where the person said
+// a secret comes from, not data, and a later Start of the same checkout and
+// branch records them again instead of starting without them.
+func ForgetInstance(stderr io.Writer, instanceDir, newStateBase, legacyStateBase string, held ...*state.Lock) error {
+	var keep map[string]string
+	if m, _ := state.ReadManifest(filepath.Join(instanceDir, "manifest.json")); m != nil {
+		if _, err := os.Stat(m.Root); err == nil { // ponytail: an orphan's refs go with it; nothing can prepare it again
+			keep = m.ResolvedSecrets()
+		}
+	}
+	entries, err := os.ReadDir(instanceDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("state removal failed: %w", err)
+	}
+	var locks []string
+	for _, e := range entries {
+		path := filepath.Join(instanceDir, e.Name())
+		if e.Name() == ".lock" || e.Name() == ".run.lock" {
+			locks = append(locks, path)
+		} else if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("state removal failed: %w", err)
+		}
+	}
+	if len(keep) > 0 {
+		if err := state.WritePrivate(filepath.Join(instanceDir, state.KeptSecrets), keep); err != nil {
+			return fmt.Errorf("keeping the secret references failed: %w", err)
+		}
+	}
+	// The files of the locks go last: until then the caller keeps every other process out.
+	// Whoever comes after that begins a new instance, and what it wrote stays.
+	if runtime.GOOS == "windows" { // an open file cannot go there
+		for _, l := range held {
+			l.Release() //nolint:errcheck // it only closes
+		}
+	}
+	for _, path := range locks {
+		os.Remove(path) //nolint:errcheck // a file without a use
+	}
+	os.Remove(instanceDir) //nolint:errcheck // not empty: the kept references, or a new instance
+	ReloadProxyIfRunning(stderr, newStateBase, legacyStateBase)
+	return nil
+}

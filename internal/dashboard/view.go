@@ -12,7 +12,8 @@ import (
 
 // inventory.Decide chooses the state and the actions of a branch. This file
 // gives it what only a running dashboard knows (what Docker said before it
-// went silent, a sleep or a wake that failed) and shows the answer.
+// went silent, a sleep or a wake that failed, what it does to the branch now)
+// and shows the answer.
 
 // sighting is what Docker last said of a branch, and when.
 type sighting struct {
@@ -52,7 +53,9 @@ func (s *Server) decide(inv inventory.Inventory, now time.Time) []inventory.Inst
 func (s *Server) view(in inventory.Instance, docker inventory.DockerStatus, now time.Time) inventory.View {
 	seen := s.cache.sighting(in.Project)
 	problem, _ := s.idleProblem(&in)
-	return inventory.Decide(in, inventory.Facts{Docker: docker, Now: now, Seen: seen.at, SeenRunning: seen.up, IdleProblem: problem})
+	word, _ := s.doing.Load(in.Project)
+	doing, _ := word.(string)
+	return inventory.Decide(in, inventory.Facts{Docker: docker, Now: now, Seen: seen.at, SeenRunning: seen.up, IdleProblem: problem, Doing: doing})
 }
 
 // viewChip is the state of a branch. project.js builds it from the same View.

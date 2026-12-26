@@ -434,10 +434,10 @@ func TestEngineParts(t *testing.T) {
 		not  []string
 	}{
 		"running": {pageOf(inventory.Inventory{Docker: inventory.DockerStatus{Reachable: true}, Proxy: inventory.ProxyStatus{Running: true, Port: 28080}, Instances: one}, nil),
-			[]string{"Docker running", "1 of 1 running", ":28080", `role="switch" aria-checked="true" aria-labelledby="proxy-switch-label"`, `data-action="proxy-down"`, "Proxy :28080", `data-state="ok"`},
+			[]string{"Docker running", "1 of 1 running", ":28080", `role="switch" aria-checked="true" aria-labelledby="proxy-switch-label"`, `data-ask="proxy" data-action="proxy-down"`, "Proxy :28080", `data-state="ok"`},
 			[]string{"Try again", "Proxy stopped"}},
 		"idle": {pageOf(inventory.Inventory{Docker: inventory.DockerStatus{Deferred: true}, Instances: one}, nil),
-			[]string{"Docker idle", "Measures are paused", "nothing asks it", "Proxy stopped", `data-action="proxy-up"`}, []string{"Try again", "does not answer"}},
+			[]string{"Docker idle", "Measures are paused", "nothing asks it", "Proxy stopped", `data-action="proxy-up"`}, []string{"Try again", "does not answer", `data-ask="proxy"`}},
 		"silent": {pageOf(inventory.Inventory{Docker: inventory.DockerStatus{}, Instances: one}, nil),
 			[]string{"Not answering", "Docker does not answer", "last known state", "data-docker-retry", `data-state="failed"`}, []string{"Docker running"}},
 		"loading": {pageView{Loading: true, Docker: inventory.DockerStatus{Reachable: true}},

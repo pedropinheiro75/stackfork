@@ -55,6 +55,13 @@ func TestDecide(t *testing.T) {
 		live  bool
 		acts  string
 	}{
+		{"it goes away, whatever else it is", Instance{State: StateRunning, Services: []Service{db, web}, LastRun: &LastRun{Outcome: "succeeded"}, Apps: apps}, with(up, func(f *Facts) { f.Doing = "Removing…" }),
+			"removing", "busy", true, ""},
+		{"it goes away and its folder is gone", Instance{State: StateMissingCheckout}, with(up, func(f *Facts) { f.Doing = "Removing…" }),
+			"removing", "busy", false, ""},
+		{"a reset has a run", Instance{State: StateStopped, LastRun: &LastRun{ID: 8, Command: "reset", Outcome: "running", Step: "down", StepN: 2, StepTotal: 5}}, with(up, func(f *Facts) { f.Doing = "Resetting…" }),
+			"resetting (step 2 of 5)", "busy", false, "run=View run"},
+
 		{"folder gone wins over a failed seed", Instance{State: StateMissingCheckout, SeedCommand: "x", Sleeping: true}, up,
 			"checkout missing (its folder is gone; seed failed)", "failed", false, "clean=Clean up"},
 		{"branch gone", Instance{State: StateMissingBranch}, up,

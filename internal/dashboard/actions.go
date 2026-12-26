@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/proxy"
@@ -35,6 +37,9 @@ type actionRequest struct {
 	Branch string `json:"branch,omitempty"`
 	// FromMain: reset rebuilds the worktree from the main checkout's recipe.
 	FromMain bool `json:"from_main,omitempty"`
+	// Also: what the page said would stop together with a service, or restart
+	// with a stop of the proxy, nil when it did not look.
+	Also *[]string `json:"also,omitempty"`
 
 	// trigger labels the run an "up" records; "" is the dashboard. "resume" also
 	// takes the plain up path (no re-prepare, no plan steps) even for a hybrid plan.
@@ -50,6 +55,9 @@ type actionResponse struct {
 	// Command is what a person runs in a terminal when the page cannot
 	// (no native dialog): the page shows it to copy.
 	Command string `json:"command,omitempty"`
+	// Cancelled says that a person did not agree in the native dialog: that is
+	// no failure.
+	Cancelled bool `json:"cancelled,omitempty"`
 }
 
 // validActions is design.md D4's whole action set. Nothing outside this
@@ -61,6 +69,37 @@ var validActions = map[string]bool{
 	"proxy-up": true, "proxy-down": true, "proxy-reload": true,
 	"free-space": true, "idle-on": true, "idle-off": true, "idle-pin": true, "idle-unpin": true,
 }
+
+// grown says what else a stop would take along now, when it is more than the page showed:
+// a service that needs this one can start while a person reads the question. A stop of the
+// proxy restarts local apps.
+func (s *Server) grown(req actionRequest, instanceDir string) error {
+	if req.Also == nil { // not from a page that asked
+		return nil
+	}
+	now, does := []string(nil), "stop"
+	if req.Action == "proxy-down" {
+		now, does = proxyNames(s.proxyApps()), "restart"
+	} else {
+		s.cache.stale()
+		inv, err := s.collect()
+		if err != nil {
+			return err
+		}
+		if at := slices.IndexFunc(inv.Instances, func(in inventory.Instance) bool { return in.Project == req.Project }); at >= 0 {
+			now = stopsWith(inv.Instances[at], instanceDir, req.Service)
+		}
+	}
+	for _, name := range now {
+		if !slices.Contains(*req.Also, name) {
+			return fmt.Errorf("%s runs now and would %s too. Nothing changed. Try again: the question names it now", name[strings.LastIndexAny(name, ":/")+1:], does)
+		}
+	}
+	return nil
+}
+
+// stillRunning is the answer to a second action on the same branch, or on the proxy.
+const stillRunning = "another action is still running"
 
 // proxyLockKey is the mutex key for the three proxy-* actions, which are
 // not scoped to one project.
@@ -90,6 +129,10 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
 		s.handleRepoAction(w, req)
 		return
 	}
+	if req.Action == "remove" { // not one of validActions: those never delete a volume
+		s.handleRemove(w, req.Project)
+		return
+	}
 	if !validActions[req.Action] {
 		http.Error(w, "unknown action", http.StatusBadRequest)
 		return
@@ -105,7 +148,7 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
 		lockKey = proxyLockKey
 	}
 	if !s.tryLockProject(lockKey) {
-		writeActionResult(w, http.StatusConflict, actionResponse{Message: "an action is already running for this instance"})
+		writeActionResult(w, http.StatusConflict, actionResponse{Message: stillRunning})
 		return
 	}
 	defer s.unlockProject(lockKey)
@@ -190,6 +233,11 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 				return 0, err
 			}
 			defer lock.Release()
+			if req.Action == "service-stop" { // with the lock: nobody starts one more meanwhile
+				if err := s.grown(req, instanceDir); err != nil {
+					return 0, err
+				}
+			}
 			return lifecycle.Execute(so, se, lifecycleAction, root, branch, req.Project, instanceDir,
 				s.NewStateBase, s.LegacyStateBase, opts)
 		}
@@ -267,12 +315,15 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 			return actionResponse{Message: err.Error()}
 		}
 		msg := fmt.Sprintf("proxy running on port %d", info.Port)
-		return actionResponse{OK: true, Message: msg + s.restartForProxy("proxy up")}
+		return actionResponse{OK: true, Message: msg + s.restartForProxy("proxy up", nil)}
 	case "proxy-down":
+		if err := s.grown(req, ""); err != nil {
+			return actionResponse{Message: err.Error()}
+		}
 		if _, err := lifecycle.ProxyDown(s.NewStateBase); err != nil {
 			return actionResponse{Message: err.Error()}
 		}
-		return actionResponse{OK: true, Message: "proxy stopped" + s.restartForProxy("proxy down")}
+		return actionResponse{OK: true, Message: "proxy stopped" + s.restartForProxy("proxy down", req.Also)}
 	case "proxy-reload":
 		if err := lifecycle.ProxyReload(s.NewStateBase, s.LegacyStateBase); err != nil {
 			return actionResponse{Message: err.Error()}
@@ -307,11 +358,13 @@ func (s *Server) restartTargets(project string) (services, apps []string, err er
 }
 
 // restartForProxy restarts the host apps the proxy change moved, under each
-// project's action lock, and says what went wrong (empty when nothing did).
-func (s *Server) restartForProxy(what string) string {
+// project's action lock, and says what went wrong (empty when nothing did). also is what
+// the question named: a branch whose run ended since then keeps its apps as they are.
+func (s *Server) restartForProxy(what string, also *[]string) string {
 	var out bytes.Buffer
 	err := lifecycle.RestartHostAppsForProxy(&out, what, s.NewStateBase, s.LegacyStateBase, func(project string) (func(), bool) {
-		if !s.tryLockProject(project) {
+		named := also == nil || slices.ContainsFunc(*also, func(name string) bool { return strings.HasPrefix(name, project+"/") })
+		if !named || !s.tryLockProject(project) {
 			return nil, false
 		}
 		return func() { s.unlockProject(project) }, true
@@ -360,7 +413,7 @@ func (s *Server) hostAction(req actionRequest, name, instanceDir, root string) a
 	switch req.Action {
 	case "service-stop":
 		var dependents []string
-		dependents, err = lifecycle.StopHostCascadeLocked(&errBuf, root, instanceDir, name, s.NewStateBase, s.LegacyStateBase)
+		dependents, err = lifecycle.StopHostCascadeLocked(&errBuf, root, instanceDir, name, s.NewStateBase, s.LegacyStateBase, func() error { return s.grown(req, instanceDir) })
 		if err == nil && len(dependents) > 0 {
 			return actionResponse{OK: true, Message: fmt.Sprintf("stopped %s and its dependents: %s", name, strings.Join(dependents, ", "))}
 		}

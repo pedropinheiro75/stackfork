@@ -11,7 +11,7 @@ func TestResetFromMainReachesPreviewAndRun(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
 	e.get("/api/repos")
-	asked, calls := e.withReset(t, "Reset sf-x?", false, true)
+	asked, calls := e.withReset(t, false, true)
 	rec := e.post("/api/actions", map[string]any{"action": "reset", "repo": repo, "path": repo, "from_main": true}, reqOpts{})
 	_, final := ndjson(t, rec.Body.String())
 	if rec.Code != 200 || final["ok"] != true {
@@ -29,7 +29,7 @@ func TestResetFromMainCancelStartsNoRun(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
 	e.get("/api/repos")
-	_, calls := e.withReset(t, "Reset?", false, false)
+	_, calls := e.withReset(t, false, false)
 	_, final := ndjson(t, e.post("/api/actions", map[string]any{"action": "reset", "repo": repo, "path": repo, "from_main": true}, reqOpts{}).Body.String())
 	if final["ok"] != false || !strings.Contains(final["message"].(string), "cancelled") || len(*calls) != 0 {
 		t.Fatalf("%v %v", final, *calls)
@@ -41,7 +41,7 @@ func TestResetFromMainValidation(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
 	e.get("/api/repos")
-	_, calls := e.withReset(t, "Reset?", false, true)
+	_, calls := e.withReset(t, false, true)
 	if rec := e.post("/api/actions", map[string]any{"action": "start", "repo": repo, "path": repo, "from_main": true}, reqOpts{}); rec.Code != 400 {
 		t.Errorf("from_main with start: %d", rec.Code)
 	}
@@ -70,13 +70,13 @@ func TestResetFromMainMenuItems(t *testing.T) {
 	if n := strings.Count(body, `data-from-main="1"`); n != 1 {
 		t.Fatalf("want one item in the Repos panel (the linked worktree), got %d:\n%s", n, body)
 	}
-	if !strings.Contains(body, `data-repo-action="reset" data-from-main="1" data-repo="`+repo+`" data-path="`+wt+`"`) || !strings.Contains(body, "Reset from main checkout&hellip;") {
+	if !strings.Contains(body, `data-ask="reset-main" data-project="sf-ready-wt-1" data-repo-action="reset" data-from-main="1" data-repo="`+repo+`" data-path="`+wt+`"`) || !strings.Contains(body, "Reset from main checkout&hellip;") {
 		t.Error("the Repos item must name its worktree and be labelled")
 	}
 	if n := strings.Count(page, `data-from-main="1"`); n != 1 {
 		t.Fatalf("want one item in the menu of the linked worktree (not the main checkout's), got %d", n)
 	}
-	if !strings.Contains(page, `data-repo-action="reset" data-from-main="1" data-repo="`+repo+`" data-path="`+wt+`"`) {
+	if !strings.Contains(page, `data-ask="reset-main" data-project="sf-ready-wt-1" data-repo-action="reset" data-from-main="1" data-repo="`+repo+`" data-path="`+wt+`"`) {
 		t.Error("the item of Environments must name its worktree")
 	}
 }

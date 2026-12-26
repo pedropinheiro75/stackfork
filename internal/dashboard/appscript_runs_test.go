@@ -84,6 +84,12 @@ func TestLiveModeOnThePage(t *testing.T) {
 	runAppJS(t, "live_ui.case.js")
 }
 
+// The question before a reset, a removal or a stop (ask.go): when it opens, what it waits
+// for, and what a person hears when nothing happened.
+func TestAskScript(t *testing.T) {
+	runScript(t, "ask.js", "ask.case.js")
+}
+
 // The variables of a branch: drafts against what the server sends, what Save sends, and
 // a person who types while answers come (add-env-overrides D7).
 func TestVariablesScript(t *testing.T) {
