@@ -1,6 +1,22 @@
 // Loads a script of static/ (app.js, branch.js, logs.js) in a Node vm with a stub document,
 // then runs a case file with the functions that the script exports.
 const fs = require("fs"), vm = require("vm"), assert = require("assert");
+
+// equal and deepEqual of node find too much the same: "" and false, 1 and true, or an
+// object and null in a list. deepStrictEqual finds too little: the arrays and objects of
+// a script are of another realm. This one minds only the values.
+assert.equal = assert.strictEqual;
+assert.notEqual = assert.notStrictEqual;
+function same(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || a.length !== b.length) return false; // a list has a length
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => Object.prototype.hasOwnProperty.call(b, k) && same(a[k], b[k]));
+}
+assert.deepEqual = (actual, expected, message) => {
+  if (!same(actual, expected)) throw new assert.AssertionError({ message, actual, expected, operator: "deepStrictEqual" });
+};
+
 let ex = null;
 const doc = {
   querySelector: () => ({ content: "tok" }), getElementById: () => null,

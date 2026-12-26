@@ -27,6 +27,11 @@ func runScript(t *testing.T, script, caseFile string) {
 	}
 }
 
+// The assertions of all these cases mind what loose ones do not.
+func TestPageAssertionsAreStrict(t *testing.T) {
+	runAppJS(t, "harness.case.js")
+}
+
 // The live run in the plan list is written onto the rows and written again
 // after every render (design D13).
 func TestPlanListLiveRunSurvivesARender(t *testing.T) {
