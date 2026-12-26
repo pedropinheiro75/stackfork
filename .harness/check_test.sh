@@ -92,7 +92,10 @@ case "$*" in
         TestStatusCreateUnfinished/cancel TestStatusCreateUnfinished/suspend TestStatusCreateUnfinished/changed \
         TestStatusCreateUnfinished/lost_reply TestStatusCreateUnfinished/other_record TestStatusCreateUnfinished/extra_job \
         TestStatusCreateUnfinished/unclean_exit TestStatusCreateUnfinished/unwritten_disk TestStatusCreateUnfinished/replaced_disk \
+        TestStatusCreateReservation TestStatusCreateReservation/setup TestStatusCreateReservation/boot \
+        TestStatusCreateReservation/late_wait TestStatusCreateReservation/late_close TestStatusCreateReservation/clean_close \
         TestStatusCreateHelper TestStatusCreateHelper/refusals TestStatusCreateHelper/interrupted \
+        TestStatusCreateHelper/blocked_output TestStatusCreateHelper/closed_output \
         TestStatusCreateHelper/passed TestStatusCreateHelper/failed; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done ;;
@@ -133,7 +136,10 @@ for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate 
     TestStatusCreateUnfinished/cancel TestStatusCreateUnfinished/suspend TestStatusCreateUnfinished/changed \
     TestStatusCreateUnfinished/lost_reply TestStatusCreateUnfinished/other_record TestStatusCreateUnfinished/extra_job \
     TestStatusCreateUnfinished/unclean_exit TestStatusCreateUnfinished/unwritten_disk TestStatusCreateUnfinished/replaced_disk \
+    TestStatusCreateReservation TestStatusCreateReservation/setup TestStatusCreateReservation/boot \
+    TestStatusCreateReservation/late_wait TestStatusCreateReservation/late_close TestStatusCreateReservation/clean_close \
     TestStatusCreateHelper TestStatusCreateHelper/refusals TestStatusCreateHelper/interrupted \
+    TestStatusCreateHelper/blocked_output TestStatusCreateHelper/closed_output \
     TestStatusCreateHelper/passed TestStatusCreateHelper/failed; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
     echo "Accepted missing $name" >&2

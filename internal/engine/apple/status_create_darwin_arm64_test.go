@@ -14,12 +14,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/buildstatus"
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
+	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/ports"
@@ -213,6 +216,11 @@ func statusEntry(t *testing.T, build uint32) string {
 }
 
 func steadyPower() (powerState, error) { return powerState{"sleep", "wake"}, nil }
+
+// createStatus holds the real port, as the command does.
+func createStatus(ctx context.Context, root, base, bundle, kernel, entry string, power func() (powerState, error)) error {
+	return createStatusWith(ctx, root, base, bundle, kernel, entry, power, reserveStatus)
+}
 
 func TestStatusCreateRefusals(t *testing.T) {
 	bundle, kernel := fakeStatusBundle(t)
@@ -476,6 +484,129 @@ func TestStatusCreateUnfinished(t *testing.T) {
 			}
 			writeTrialFile(t, filepath.Join(s.root, "compose.yaml"), source)
 			s.checkUnfinished(t)
+			before := s.tree(t)
+			again := createStatus(t.Context(), s.root, s.base, bundle, kernel, statusEntry(t, fakeStored), steadyPower)
+			if !errors.Is(again, errStatusClaimed) || errors.Is(again, ErrStatusAttempt) {
+				t.Fatal("expected a closed preparation", again)
+			}
+			if s.tree(t) != before {
+				t.Fatal("refused attempt changed the evidence")
+			}
+		})
+	}
+}
+
+// testPort holds a real reservation and reports the failures that a test
+// selects.
+type testPort struct {
+	statusPort
+	journal             string
+	lost                chan error // fails the listener before Close
+	lateWait, lateClose error      // reported once the listener has closed
+	closes              int
+	waited, early       bool
+}
+
+func (p *testPort) Wait() error {
+	defer func() { p.waited = true }()
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.statusPort.Wait() }()
+	select {
+	case err := <-p.lost:
+		return err
+	case err := <-stopped:
+		return errors.Join(err, p.lateWait)
+	}
+}
+
+func (p *testPort) Close(ctx context.Context) error {
+	p.closes++
+	for _, name := range []string{"boot", statusReceiptFile} {
+		if _, err := os.Lstat(filepath.Join(p.journal, name)); !os.IsNotExist(err) {
+			p.early = true
+		}
+	}
+	return errors.Join(p.statusPort.Close(ctx), p.lateClose)
+}
+
+// The port must outlast the launcher and close cleanly before the receipt.
+func TestStatusCreateReservation(t *testing.T) {
+	bundle, kernel := fakeStatusBundle(t)
+	errLost := errors.New("reservation lost")
+	for _, tc := range []struct {
+		name                string
+		build               uint32
+		lateWait, lateClose error
+	}{
+		{name: "setup", build: fakeSilent},
+		{name: "boot", build: fakeSilent},
+		{name: "late wait", build: fakeStored, lateWait: errLost},
+		{name: "late close", build: fakeStored, lateClose: errLost},
+		{name: "clean close", build: fakeStored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStatusTrial(t)
+			entry := statusEntry(t, tc.build)
+			port := &testPort{journal: s.journal, lost: make(chan error, 1), lateWait: tc.lateWait, lateClose: tc.lateClose}
+			reserve := func(service forward.Service, number int) (statusPort, error) {
+				var err error
+				port.statusPort, err = reserveStatus(service, number)
+				return port, err
+			}
+			power := steadyPower
+			launcher := make(chan int, 1)
+			switch tc.name {
+			case "setup":
+				// The first sample comes after the claim and before launch.
+				power = func() (powerState, error) {
+					select {
+					case port.lost <- errLost:
+					default:
+					}
+					return steadyPower()
+				}
+			case "boot":
+				go func() {
+					// The guest has the write but has not replied.
+					for t.Context().Err() == nil {
+						data, _ := os.ReadFile(filepath.Join(s.journal, "boot", fakeReceived))
+						if pid, err := strconv.Atoi(string(data)); err == nil {
+							launcher <- pid
+							port.lost <- errLost
+							return
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+				}()
+			}
+			err := createStatusWith(t.Context(), s.root, s.base, bundle, kernel, entry, power, reserve)
+			if port.closes != 1 || !port.waited || port.early {
+				t.Fatal("wrong reservation lifetime", port.closes, port.waited, port.early, err, guestFault(s))
+			}
+			if tc.name == "clean close" {
+				if err != nil {
+					t.Fatal(err, guestFault(s))
+				}
+				s.checkStored(t, entry)
+			} else {
+				// The silent guest exits by itself after a while. Only an
+				// interrupted boot reports the cancellation.
+				interrupted := tc.build == fakeSilent
+				if !errors.Is(err, ErrStatusAttempt) || !errors.Is(err, errLost) || errors.Is(err, context.Canceled) != interrupted {
+					t.Fatal("expected a lost reservation", err, guestFault(s))
+				}
+				s.checkUnfinished(t)
+			}
+			if tc.name == "boot" {
+				select {
+				case pid := <-launcher:
+					if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
+						t.Fatal("launcher still running", err)
+					}
+				default:
+					t.Fatal("the guest never received the write")
+				}
+			}
 			before := s.tree(t)
 			again := createStatus(t.Context(), s.root, s.base, bundle, kernel, statusEntry(t, fakeStored), steadyPower)
 			if !errors.Is(again, errStatusClaimed) || errors.Is(again, ErrStatusAttempt) {

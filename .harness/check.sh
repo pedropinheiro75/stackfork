@@ -99,7 +99,10 @@ case ${1:-} in
         TestStatusCreateUnfinished/cancel TestStatusCreateUnfinished/suspend TestStatusCreateUnfinished/changed
         TestStatusCreateUnfinished/lost_reply TestStatusCreateUnfinished/other_record TestStatusCreateUnfinished/extra_job
         TestStatusCreateUnfinished/unclean_exit TestStatusCreateUnfinished/unwritten_disk TestStatusCreateUnfinished/replaced_disk
+        TestStatusCreateReservation TestStatusCreateReservation/setup TestStatusCreateReservation/boot
+        TestStatusCreateReservation/late_wait TestStatusCreateReservation/late_close TestStatusCreateReservation/clean_close
         TestStatusCreateHelper TestStatusCreateHelper/refusals TestStatusCreateHelper/interrupted
+        TestStatusCreateHelper/blocked_output TestStatusCreateHelper/closed_output
         TestStatusCreateHelper/passed TestStatusCreateHelper/failed' \
         -race -tags enginevm ./internal/engine/apple
     fi
