@@ -128,10 +128,12 @@ func TestLiveDashboardTwoScratchInstances(t *testing.T) {
 	}
 	t.Log("PASS: both scratch instances listed running with working endpoint links")
 
-	// Logs stream through GET /api/logs and are non-empty.
+	// Logs come through GET /api/logs, each line with its service and its time.
 	logs := httpGetBody(t, fmt.Sprintf("http://%s/api/logs?project=%s&tail=50", addr, projects[0]))
-	if strings.TrimSpace(logs) == "" {
-		t.Fatalf("expected non-empty logs for %s", projects[0])
+	first, _, _ := strings.Cut(logs, "\n")
+	var line struct{ Service, Time, Text string }
+	if err := json.Unmarshal([]byte(first), &line); err != nil || line.Service == "" || line.Time == "" || line.Text == "" {
+		t.Fatalf("the logs of %s: %v %q", projects[0], err, first)
 	}
 	t.Log("PASS: GET /api/logs streams output")
 

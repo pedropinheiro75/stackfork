@@ -14,15 +14,15 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 )
 
-// A branch has a page of its own: what it is and does now (overview), its runs,
-// and one run. The address is #environment/PROJECT, /runs and /runs/ID. As for
-// the list, the server writes the parts of the page for every poll
-// (GET /fragments/environment), and branch.js draws the measures.
+// A branch has a page of its own: what it is and does now (overview), its logs, its
+// runs, and one run. The address is #environment/PROJECT, /logs[/SERVICE], /runs and
+// /runs/ID. As for the list, the server writes the parts of the page for every poll
+// (GET /fragments/environment). branch.js draws the measures, and logs.js the logs.
 
-// branchPage is what one of its three tabs shows.
+// branchPage is what one of its tabs shows.
 type branchPage struct {
 	branchRow
-	Tab  string // overview, runs or run
+	Tab  string // overview, logs, runs or run
 	Mode string
 	Runs []runRow // newest first
 	Run  *runRow  // the run of the tab run
@@ -48,7 +48,7 @@ func (s *Server) handleBranchFragment(w http.ResponseWriter, r *http.Request) {
 		p.Runs = runRows(list)
 	}
 	switch p.Tab {
-	case "overview", "runs":
+	case "overview", "logs", "runs":
 	case "run":
 		id, _ := strconv.Atoi(q.Get("run"))
 		at := slices.IndexFunc(p.Runs, func(r runRow) bool { return r.ID == id })
@@ -58,7 +58,7 @@ func (s *Server) handleBranchFragment(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Run = &p.Runs[at]
 	default:
-		http.Error(w, "tab must be overview, runs or run", http.StatusBadRequest)
+		http.Error(w, "tab must be overview, logs, runs or run", http.StatusBadRequest)
 		return
 	}
 	var b bytes.Buffer

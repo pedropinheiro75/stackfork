@@ -22,6 +22,7 @@ import (
 // output for everything else, so this test needs no daemon.
 //   - `docker ps --filter label=<legacy root label>=...` -> $DOCKER_FAKE_PS_LEGACY (empty by default)
 //   - `docker ps ...`                                    -> $DOCKER_FAKE_PS (empty by default)
+//   - `docker container inspect ...`                     -> $DOCKER_FAKE_MADE, what the one container was made with (none by default)
 func installFakeDocker(t *testing.T) {
 	t.Helper()
 	real, err := exec.LookPath("docker")
@@ -49,6 +50,12 @@ fi
 if [ "$1" = "context" ] && [ "$2" = "inspect" ]; then
   printf '%s' '[{"Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]'
   exit 0
+fi
+if [ -n "$DOCKER_FAKE_MADE" ]; then
+  case "$1 $2" in
+    "ps -aq") echo made; exit 0 ;;
+    "container inspect") printf '%s\n' "$DOCKER_FAKE_MADE"; exit 0 ;;
+  esac
 fi
 if [ "$1" = "ps" ]; then
   [ -n "$DOCKER_FAKE_PS_SLEEP" ] && sleep "$DOCKER_FAKE_PS_SLEEP"

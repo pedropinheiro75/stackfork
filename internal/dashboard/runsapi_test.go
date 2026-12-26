@@ -121,6 +121,7 @@ func TestBranchFragment(t *testing.T) {
 	}
 	for query, want := range map[string]string{
 		"tab=overview":  "branch-head branch-services branch-about",
+		"tab=logs":      "branch-head branch-logs",
 		"tab=runs":      "branch-head branch-runs",
 		"tab=run&run=1": "branch-head branch-steps branch-side",
 	} {

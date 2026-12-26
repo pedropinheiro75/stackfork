@@ -132,7 +132,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{range $i, $a := .OtherLinks}}{{if .Off}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/link{{$i}}" disabled title="{{.Off}}">{{icon "open"}}<span class="menu-label">Open {{.Label}}</span><span class="menu-hint">{{if .Warning}}not available{{else}}not running{{end}}</span></button>
 {{else}}<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/link{{$i}}" href="{{.URL}}" target="_blank" rel="noopener" title="{{.URL}}{{if .Direct}} (direct: {{.Direct}}){{end}}">{{icon "open"}}<span class="menu-label">Open {{.Label}}</span></a>{{end}}{{end}}
 {{if or .MenuActions .OtherLinks}}<hr class="menu-sep{{if and (not .OtherLinks) .OnlyNarrow}} narrow-only{{end}}" role="separator">{{end}}
-<button type="button" role="menuitem" class="menu-item logs-button" tabindex="-1" data-key="{{$p}}/menu/logs" data-project="{{$p}}" data-service="">{{icon "logs"}}<span class="menu-label">Show logs</span></button>
+<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/logs" href="#environment/{{$p}}/logs">{{icon "logs"}}<span class="menu-label">Show logs</span></a>
 {{if .EnvOverrides}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/variables" data-env-list data-project="{{$p}}">{{icon "variables"}}<span class="menu-label">Variables</span><span class="menu-hint">{{.EnvOverrides}} changed</span></button>{{end}}
 {{with .LastRunMenu}}<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/lastrun" href="#environment/{{$p}}/runs/{{.Run}}">{{icon "history"}}<span class="menu-label">{{.Label}}</span><span class="menu-hint">{{.Text}}</span></a>{{end}}
 {{if or .Sleeping .IdlePending}}{{else if .IdleMinutes}}
@@ -189,14 +189,14 @@ of this file do not reach the page (parseIndexTemplate). */}}
 </div>
 {{if .Use}}<div class="svc-cpu"><span class="sr-only">CPU </span><span data-use="cpu">&mdash;</span></div><div class="svc-mem"><span class="sr-only">Memory </span><span data-use="mem">&mdash;</span><span data-use="spark" aria-hidden="true"></span></div>{{end}}
 <div class="svc-actions">
-<button type="button" class="icon-btn logs-button wide-only" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/logs" aria-label="Logs of {{$name}}" title="Logs">{{icon "logs"}}</button>
+<a class="icon-btn wide-only" href="#environment/{{$p}}/logs/{{$s.Name}}" data-key="{{$key}}/logs" aria-label="Logs of {{$name}}" title="Logs">{{icon "logs"}}</a>
 {{if .Can}}
 {{if .Down}}<button type="button" class="icon-btn wide-only" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/start" aria-label="Start {{$name}}" title="Start">{{icon "play"}}</button>
 {{else}}<button type="button" class="icon-btn wide-only" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/restart" aria-label="Restart {{$name}}" title="Restart">{{icon "restart"}}</button>
 <button type="button" class="icon-btn wide-only" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/stop" aria-label="Stop {{$name}}" title="Stop">{{icon "stop"}}</button>{{end}}
 {{end}}
 <div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
-<button type="button" role="menuitem" class="menu-item logs-button narrow-only" tabindex="-1" data-key="{{$key}}/menu/logs" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "logs"}}<span class="menu-label">Logs</span></button>
+<a role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/logs" href="#environment/{{$p}}/logs/{{$s.Name}}">{{icon "logs"}}<span class="menu-label">Logs</span></a>
 {{if .Can}}
 {{if .Down}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/start" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "play"}}<span class="menu-label">Start</span></button>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>

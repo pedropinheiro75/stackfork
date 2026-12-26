@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -26,6 +28,33 @@ func TestTheNameOfABranchIsNoPlainLink(t *testing.T) {
 	css := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil).Body.String()
 	if !strings.Contains(css, "\n.twig-branch a { color: inherit; text-decoration: none; }\n") {
 		t.Error("app.css needs a rule for the link in the name of a branch")
+	}
+}
+
+// A rule about one element that looks at [hidden] of another one makes WebKit go
+// through the page each time that a row hides: a search in 2,000 log lines took a second.
+func TestNoRuleLooksAtHiddenOfAnotherElement(t *testing.T) {
+	files, err := filepath.Glob("static/*.css")
+	if err != nil || len(files) < 3 {
+		t.Fatal(files, err)
+	}
+	slow := regexp.MustCompile(`(?m)^[^{}/]*(?::has\([^{}]*\[hidden\]|\[hidden\]\)?[^,{}]*[+~])[^{}]*`)
+	for _, path := range files {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := slow.Find(b); found != nil {
+			t.Errorf("%s: %s", path, found)
+		}
+	}
+	for text, want := range map[string]bool{
+		".a:has(#b:not([hidden])) .c { }": true, ".a[hidden] + .b { }": true, ".a[hidden] .c ~ .b { }": true, ".a, .c:not([hidden]) ~ .b { }": true,
+		"[hidden] { }": false, ".a[hidden], .b + .c { }": false, ".a + .b[hidden] { }": false,
+	} {
+		if slow.MatchString(text) != want {
+			t.Errorf("%q: %v", text, !want)
+		}
 	}
 }
 

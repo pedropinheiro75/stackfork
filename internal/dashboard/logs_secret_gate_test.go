@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/cli"
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
@@ -47,16 +48,39 @@ func TestLogViewWaitsForASecretCheckWhenOPValuesAreUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := getLogs(t, srv, "127.0.0.1:55411", project, "")
-	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "Check secrets to view logs") || strings.Contains(rec.Body.String(), canary) {
+	if rec.Code != 409 || strings.Contains(rec.Body.String(), canary) {
 		t.Fatalf("gate: %d %q", rec.Code, rec.Body.String())
 	}
+	// the card in place of the logs names the secret, and never its value
+	for _, want := range []string{"Logs are hidden", `<span class="mono">tok</span><span class="mono" title="op://Dev/acme-stripe/test-key">`, "Not checked", ">Check secrets</button>", `data-repo="` + m.Root + `"`, "1Password may ask you"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("the card lacks %q:\n%s", want, rec.Body)
+		}
+	}
 	m, _ = state.ReadManifest(filepath.Join(newBase, project, "manifest.json")) // now with tok
-	if _, err := lifecycle.CheckSecrets(filepath.Join(newBase, project), m); err != nil {
+	dir = filepath.Join(newBase, project)
+	if _, err := lifecycle.CheckSecrets(dir, m); err != nil {
 		t.Fatal(err)
 	}
 	rec = getLogs(t, srv, "127.0.0.1:55411", project, "")
 	if rec.Code != 200 || strings.Contains(rec.Body.String(), canary) || !strings.Contains(rec.Body.String(), "[redacted:tok]") {
 		t.Fatalf("after the check: %d %q", rec.Code, rec.Body.String())
+	}
+	// a start from a terminal can have found another value
+	if err := state.WritePrivate(filepath.Join(dir, lifecycle.SecretsGivenFile), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	rec = getLogs(t, srv, "127.0.0.1:55411", project, "")
+	if body := rec.Body.String(); rec.Code != 409 || strings.Contains(body, canary) || !strings.Contains(body, "<p>The environment started from a terminal after the last check, and a value can be a new one.</p>") {
+		t.Errorf("after a start from a terminal: %d %q", rec.Code, body)
+	}
+	// the reason of another refusal is on the card too
+	if err := os.WriteFile(filepath.Join(dir, state.EnvOverridesFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec = getLogs(t, srv, "127.0.0.1:55411", project, "")
+	if body := rec.Body.String(); rec.Code != 409 || !strings.Contains(body, "Logs are hidden") || !strings.Contains(body, "<p>env-overrides.json: unexpected end of JSON input</p>") {
+		t.Errorf("variables that cannot be read: %d %q", rec.Code, body)
 	}
 }
 
@@ -84,7 +108,7 @@ func TestLogViewGatesAnUnresolvedEnvReference(t *testing.T) {
 	rec := getLogs(t, srv, "127.0.0.1:55412", project, "")
 	body := rec.Body.String()
 	if rec.Code != 409 || rec.Header().Get("X-Stackfork-Needs") != "secret-check" || strings.Contains(body, val) ||
-		!strings.Contains(body, "Check secrets to view logs") || !strings.Contains(body, "shell environment") || !strings.Contains(body, "keychain") {
+		!strings.Contains(body, "Logs are hidden") || !strings.Contains(body, "shell environment") || !strings.Contains(body, "keychain") || strings.Contains(body, "1Password") {
 		t.Fatalf("gate: %d %q", rec.Code, body)
 	}
 }

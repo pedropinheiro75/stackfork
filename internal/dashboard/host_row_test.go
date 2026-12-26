@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -135,40 +136,21 @@ func TestHostStopOnStaleEntryKeepsTheRowWithoutDocker(t *testing.T) {
 	}
 }
 
-func TestLogsForHostServiceReadsFile(t *testing.T) {
+// The logs of a branch have the lines of its containers and of its local apps.
+func TestLogsHaveContainersAndLocalApps(t *testing.T) {
 	installFakeDocker(t)
 	srv, project, dir := hostFixture(t, false)
-	t.Setenv("DOCKER_FAKE_LOGS", "DOCKER-LOGS\n")
+	t.Setenv("DOCKER_FAKE_LOGS", "db-1  | 2026-12-26T14:02:11Z from docker\n")
 	if err := os.WriteFile(filepath.Join(dir, "host-db.log"), []byte("one\ntwo\nthree\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rec := getLogs(t, srv, "127.0.0.1:55903", project, "service=host:db&tail=2")
-	if rec.Code != 200 || rec.Body.String() != "two\nthree\n" {
-		t.Fatalf("host logs: %d %q", rec.Code, rec.Body.String())
+	var got []string
+	for _, l := range logLines(t, getLogs(t, srv, "127.0.0.1:55903", project, "tail=2")) {
+		got = append(got, l.Service+" "+l.Text)
 	}
-	if rec = getLogs(t, srv, "127.0.0.1:55903", project, "service=db"); !strings.Contains(rec.Body.String(), "DOCKER-LOGS") {
-		t.Errorf("plain name must read docker logs, got %q", rec.Body.String())
-	}
-	rec = getLogs(t, srv, "127.0.0.1:55903", project, "service=host:db&tail=1&follow=1")
-	if want := "three\n(live follow is not available for host apps; reopen to refresh)\n"; rec.Body.String() != want {
-		t.Errorf("follow: %q", rec.Body.String())
-	}
-}
-
-func TestHostLogsReadOnlyTheEndOfABigFile(t *testing.T) {
-	installFakeDocker(t)
-	srv, project, dir := hostFixture(t, false)
-	big := strings.Repeat("filler line of text\n", 40000) + "last-1\nlast-2\n" // ~800 KiB
-	if err := os.WriteFile(filepath.Join(dir, "host-db.log"), []byte(big), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rec := getLogs(t, srv, "127.0.0.1:55903", project, "service=host:db&tail=100000")
-	out := rec.Body.String()
-	if !strings.HasSuffix(out, "last-1\nlast-2\n") || len(out) > 256<<10 || len(out) < 200<<10 {
-		t.Fatalf("len %d, tail %q", len(out), out[max(0, len(out)-30):])
-	}
-	if !strings.HasPrefix(out, "filler line of text\n") {
-		t.Errorf("partial first line not dropped: %q", out[:30])
+	slices.Sort(got) // the two come at the same time
+	if want := []string{"db from docker", "host:db three", "host:db two"}; !slices.Equal(got, want) {
+		t.Fatalf("%q, want %q", got, want)
 	}
 }
 

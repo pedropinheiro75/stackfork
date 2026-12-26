@@ -245,14 +245,18 @@ func rowHTML(t *testing.T, i inventory.Instance) string {
 		t.Fatal(err)
 	}
 	got := strings.ReplaceAll(icons.ReplaceAllString(buf.String(), ""), i.Project, "P")
-	// every row links to the page of its branch: "href=" is then an address that it opens
-	if len(pageLink.FindAllString(got, -1)) != 1 {
-		t.Fatalf("the row has no link to its page:\n%s", got)
+	// Every row links to the page of its branch and to its logs. Without those two
+	// "href=" is an address that the branch opens.
+	if len(pageLink.FindAllString(got, -1)) != 1 || !logsLink.MatchString(got) {
+		t.Fatalf("the row has no link to its page or to its logs:\n%s", got)
 	}
-	return pageLink.ReplaceAllString(got, "$1")
+	return logsLink.ReplaceAllString(pageLink.ReplaceAllString(got, "$1"), `<i data-key="$1$2">`)
 }
 
-var pageLink = regexp.MustCompile(`<a href="#environment/[^"]+" data-key="P/page">([^<]*)</a>`)
+var (
+	pageLink = regexp.MustCompile(`<a href="#environment/[^"/]+" data-key="P/page">([^<]*)</a>`)
+	logsLink = regexp.MustCompile(`<a [^>]*data-key="([^"]*/logs)"[^>]*href="#environment/[^"/]+/logs[^"]*"[^>]*>|<a [^>]*href="#environment/[^"/]+/logs[^"]*" data-key="([^"]*/logs)"[^>]*>`)
+)
 
 // Every state has its words and its actions. A key names one control of a row:
 // the page finds the focus and the open menu again by it.

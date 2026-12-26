@@ -85,13 +85,21 @@
   var MAX_LINES = 500;
   var lastLine = { at: Date.now(), text: "" };
 
-  function log(text, tone) {
+  function log(text, tone, output) {
     var list = document.getElementById("activity-log");
     if (!list) return;
     var li = document.createElement("li"), at = new Date();
     li.innerHTML = '<time></time><svg class="g g-' + (tone || "off") + '" aria-hidden="true" focusable="false"><use href="#g-' + ({ failed: "slash", attention: "half" }[tone] || "dot") + '"/></svg><span></span>';
     li.querySelector("time").textContent = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
     li.querySelector("span").textContent = text;
+    if (output) {
+      var pre = document.createElement("pre");
+      pre.className = "mono-log";
+      pre.tabIndex = 0;
+      pre.setAttribute("aria-label", "Output");
+      pre.textContent = output;
+      li.appendChild(pre);
+    }
     list.insertBefore(li, list.firstChild);
     while (list.children.length > MAX_LINES) list.lastChild.remove();
     lastLine = { at: at.getTime(), text: text };
@@ -476,11 +484,8 @@
     });
   }
 
-  // LogDrawer: a right-side, non-modal dialog. Focus moves in on open and
-  // returns to the opener on close; Escape closes it. The opener is found
-  // again by data-key because a poll can replace the button meanwhile.
-  var drawerOpener = null;
-
+  // A dialog gives the focus back to what opened it, found again by its data-key: a
+  // poll can replace the button meanwhile.
   function openerOf(el) {
     el = el || document.activeElement;
     return el && el !== document.body ? { node: el, key: el.dataset.key || "" } : null;
@@ -495,91 +500,6 @@
       el = keyed(menuKey) || keyedIn("#view-repos", menuKey) || el;
     }
     if (el) el.focus();
-  }
-
-  function openDrawer(title, project, bodyText, opener) {
-    var panel = document.getElementById("logs-panel");
-    if (panel.hidden) drawerOpener = openerOf(opener);
-    document.getElementById("logs-title").textContent = title;
-    document.getElementById("logs-body").textContent = bodyText;
-    setLogGate(null);
-    panel.hidden = false;
-    // after the click finishes: a closing menu would otherwise take focus back
-    setTimeout(function () { if (!panel.hidden) panel.focus(); }, 0);
-  }
-
-  function closeDrawer() {
-    var panel = document.getElementById("logs-panel");
-    if (panel.hidden) return false;
-    panel.hidden = true;
-    focusBack(drawerOpener);
-    drawerOpener = null;
-    return true;
-  }
-
-  // The log view refuses to show a log it cannot redact without a prompt
-  // (design D11): the server answers 409 with this header, and the drawer
-  // offers Check secrets to view logs, which runs the check on the click.
-  function needsSecretCheck(r) {
-    return r.status === 409 && r.headers.get("X-Stackfork-Needs") === "secret-check";
-  }
-
-  function setLogGate(gate) {
-    var el = document.getElementById("logs-gate");
-    el.hidden = !gate;
-    document.getElementById("logs-body").hidden = !!gate;
-    if (gate) {
-      document.getElementById("logs-gate-note").textContent = gate.note || "";
-      var b = document.getElementById("logs-gate-check");
-      b.disabled = false;
-      b.textContent = "Check secrets to view logs";
-    }
-    logGate = gate || null;
-  }
-  var logGate = null;
-
-  function showLogs(project, service, opener, afterCheck) {
-    openDrawer(branchName(project) + (service ? " / " + service.replace(/^host:/, "") : ""), project, "Reading\u2026", opener);
-    var body = document.getElementById("logs-body");
-    var url = "/api/logs?project=" + encodeURIComponent(project) + "&tail=200";
-    if (service) url += "&service=" + encodeURIComponent(service);
-    fetch(url, { credentials: "same-origin" })
-      .then(function (r) {
-        if (needsSecretCheck(r)) {
-          // still gated after a check: a reference did not resolve, so its value cannot be masked.
-          // The body is the gate sentence, then one line per reason.
-          return r.text().then(function (text) {
-            var detail = text.split("\n").slice(1).join(" ").trim();
-            var note = detail;
-            if (!note && afterCheck) note = "The check ran, but a 1Password reference did not resolve (locked or missing). Unlock 1Password, then check again.";
-            setLogGate({ project: project, service: service, opener: opener, note: note });
-            return null;
-          });
-        }
-        setLogGate(null);
-        return r.text().then(function (text) { body.textContent = text || "(no output)"; });
-      })
-      .catch(function (err) { body.textContent = "error: " + err.message; });
-  }
-
-  function checkForLogs() {
-    var g = logGate;
-    if (!g) return;
-    var inst = instanceOf(g.project);
-    var b = document.getElementById("logs-gate-check");
-    b.disabled = true;
-    b.textContent = "Checking\u2026";
-    log("secrets: checking for the logs of " + g.project);
-    postSecretCheck(inst ? inst.repo || inst.root : "").then(function (res) {
-      if (logGate !== g) return; // the drawer moved on
-      if (!res.ok) {
-        g.note = "The check did not run: " + res.message + " Run stackfork secret check in a terminal instead.";
-        setLogGate(g);
-        return;
-      }
-      setLogGate(null);
-      showLogs(g.project, g.service, g.opener, true);
-    });
   }
 
   // runAddress is the page of a run, at one of its steps.
@@ -703,7 +623,7 @@
     });
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
-      if (closeEngine(true) || (document.getElementById("logs-panel").hidden && showActivity(false, true))) e.preventDefault();
+      if (closeEngine(true) || showActivity(false, true)) e.preventDefault();
     });
     setInterval(paintLastLine, 30000);
   }
@@ -808,7 +728,6 @@
       if ((el = on("[data-dismiss-run]"))) { dismissRun(el.dataset.project, Number(el.dataset.dismissRun)); return; }
       if ((el = on("button[data-repo-action]"))) { if (!el.disabled) runRepoAction(el); return; }
       if ((el = on("button[data-action]"))) { clickAction(el); return; }
-      if ((el = on(".logs-button"))) { showLogs(el.dataset.project, el.dataset.service, el); return; }
       if ((el = on("[data-copy]"))) copyFrom(el);
     }
   }
@@ -913,16 +832,6 @@
     window.addEventListener("resize", function () { closeMenus(false); });
   }
 
-  function wireLogsPanel() {
-    document.getElementById("logs-close").addEventListener("click", closeDrawer);
-    document.getElementById("logs-gate-check").addEventListener("click", checkForLogs);
-    document.addEventListener("keydown", function (e) {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || document.querySelector("dialog[open]")) return;
-      if (closeDrawer()) e.preventDefault();
-    });
-  }
-
   // --- Repos tab and Settings (add-repo-browser) ---------------------------
   // The tab's HTML is rendered by the server (html/template escapes every
   // repo and branch name); this code only swaps it in, filters it, and posts
@@ -1004,7 +913,9 @@
     document.getElementById("view-title").textContent = viewTitles[view];
     document.getElementById("topbar-title").textContent = viewTitles[view];
     document.getElementById("page-head").hidden = view === "environment"; // it has a head of its own
-    document.getElementById("content").scrollTop = 0;
+    var content = document.getElementById("content");
+    content.dataset.view = view; // for the styles, see app.css
+    content.scrollTop = 0;
     if (window.navigation) { // not every browser says if there is a way back
       document.getElementById("nav-back").disabled = !window.navigation.canGoBack;
       document.getElementById("nav-forward").disabled = !window.navigation.canGoForward;
@@ -2102,9 +2013,9 @@
       .then(function (res) {
         var msg = res.message || "";
         if (msg.indexOf("\n") >= 0) {
-          openDrawer(cmd, project, msg, btn);
-          log("run: " + (res.ok ? "done" : "failed") + " (output in the logs panel)", res.ok ? "ok" : "failed");
-          toast(res.ok ? "ok" : "failed", cmd + ": " + (res.ok ? "done, output in the logs panel" : "failed, output in the logs panel"));
+          log("run: " + cmd + ": " + (res.ok ? "done" : "failed"), res.ok ? "ok" : "failed", msg);
+          toast(res.ok ? "ok" : "failed", cmd + ": " + (res.ok ? "done" : "failed") + ", with its output in Activity");
+          showActivity(true);
         } else {
           log("run: " + msg, res.ok === false ? "failed" : "ok");
           toast(res.ok === false ? "failed" : "ok", cmd + ": " + (msg || (res.ok === false ? "failed" : "done")));
@@ -2296,7 +2207,6 @@
     wireActions();
     wireMenus();
     wireCleanup();
-    wireLogsPanel();
     wireShell();
     wireRepos();
     wireSecretDialogs();
@@ -2313,14 +2223,14 @@
   }
 
   // The Project page (project.js) reuses these helpers instead of posting on its own.
-  window.sfDash = { post: post, toast: toast, log: log, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, showLogs: showLogs, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
+  window.sfDash = { post: post, toast: toast, log: log, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
     openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
   // exercise; a browser never defines __sfExport.
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
-      paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets, needsSecretCheck: needsSecretCheck,
+      paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets,
       isStreamAction: isStreamAction, retryCommand: retryCommand, isFlagLike: isFlagLike, flagNext: flagNext, envRowsOf: envRowsOf, envRowHtml: envRowHtml, envOverridesHtml: envOverridesHtml, envEdit: envEdit,
       envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView });
   }

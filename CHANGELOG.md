@@ -23,7 +23,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The macOS menu has the same tree as the dashboard, in both themes, in place of a list with submenus. A branch shows its buttons under the pointer, and a click opens the dashboard at that branch. The arrow keys, Return and Escape work. An amber dot on the icon says that the dashboard cannot run.
 
-- Each branch has a page of its own, with an address (`#environment/PROJECT`). Click the name of a branch in the dashboard, or a branch in the macOS menu. **Overview** has the memory and the CPU of the last hour, the disk, the services and the last start. **Runs** has the last 20 runs, and each run shows its steps with their logs. It takes the place of the panel that showed the log of a run. A run that restarts local apps because the proxy changed is a **Restart** there, and no longer a **Start**.
+- Each branch has a page of its own, with an address (`#environment/PROJECT`). Click the name of a branch in the dashboard, or a branch in the macOS menu. **Overview** has the memory and the CPU of the last hour, the disk, the services and the last start. **Logs** has the lines of every service. **Runs** has the last 20 runs, and each run shows its steps with their logs. The page takes the place of the panel that showed a log. A run that restarts local apps because the proxy changed is a **Restart** there, and no longer a **Start**.
+
+- The logs in the dashboard now follow the containers and the local apps, with the time and the service of each line. They have a search and a filter by service and by level, and mark warnings and errors. Before, they were the last 200 lines, read once. `GET /api/logs` now answers with one JSON object per line.
+
+- The logs in the dashboard now also mask the values that a container or a local app still has after its secret changed, and a value that is new since a start in a terminal. Before, such a value could show.
+
+- `stackfork logs --follow` and the log of a run now show a line as soon as it is complete, also when the branch has secrets. Before, the end of the last line waited for the next one.
+
+- The output of a command that you run from the dashboard is now in **Activity**.
 
 - When the process of a run dies, `stackfork runs` and the dashboard now count its time until the last line that it wrote. Before, the time went on until the next run.
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -101,11 +102,8 @@ func TestIndexShowsCopyableCommandsAndActionWiring(t *testing.T) {
 	if !strings.Contains(body, `data-action="restart"`) {
 		t.Fatalf("expected a restart button for the web service:\n%s", body)
 	}
-	if !strings.Contains(body, `logs-button`) {
-		t.Fatalf("expected a logs button:\n%s", body)
-	}
-	if !strings.Contains(body, `id="logs-panel"`) {
-		t.Fatalf("expected the logs panel markup:\n%s", body)
+	if !regexp.MustCompile(`href="#environment/[^"/]+/logs/[^"]+"[^>]* aria-label="Logs of `).MatchString(body) {
+		t.Fatalf("expected a link to the logs of a service:\n%s", body)
 	}
 	if !strings.Contains(body, `class="svc-more" hidden`) {
 		t.Fatalf("expected an expandable settings panel per service:\n%s", body)

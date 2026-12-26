@@ -39,6 +39,12 @@ func TestBranchPageScript(t *testing.T) {
 	runScript(t, "branch.js", "branch.case.js")
 }
 
+// The logs of a branch: the lines to look at, their order, a reader in the middle, a
+// stream that ends, and logs that stay hidden.
+func TestLogsScript(t *testing.T) {
+	runScript(t, "logs.js", "logs.case.js")
+}
+
 // The views and their addresses, with the pages that have a script of their own.
 func TestViewsFollowTheAddress(t *testing.T) {
 	runAppJS(t, "views.case.js")
@@ -56,8 +62,7 @@ func TestStartsKeepOwnProgressAndDisabledRetry(t *testing.T) {
 	runAppJS(t, "starts.case.js")
 }
 
-// A Check or Set value in flight keeps its busy state across a render, and
-// the log gate is recognised by its header only (design D14, D11).
+// A Check or Set value in flight keeps its busy state across a render (design D14).
 func TestSecretsButtonsStayBusyAcrossARender(t *testing.T) {
 	runAppJS(t, "secrets.case.js")
 }

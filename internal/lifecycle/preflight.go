@@ -115,7 +115,7 @@ func (p Preflight) Do() (SecretValues, error) {
 		unprepared[n] = true
 	}
 
-	values := SecretValues{}
+	values, given := SecretValues{}, SecretsGiven(p.InstanceDir)
 	var failed []string
 	for _, name := range order {
 		ref, hasRef := p.Refs[name]
@@ -149,7 +149,7 @@ func (p Preflight) Do() (SecretValues, error) {
 			step.End(nil, 0)
 		}
 		if p.Dashboard && p.InstanceDir != "" {
-			CacheSecrets(p.InstanceDir, values)
+			CacheSecrets(p.InstanceDir, values, given)
 		}
 		return values, nil
 	}
