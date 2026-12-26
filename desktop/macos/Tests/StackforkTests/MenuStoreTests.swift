@@ -12,8 +12,10 @@ final class SlowDashboard: MenuSource {
     func perform(_ action: InstanceAction, project: String) async -> ActionOutcome { await withCheckedContinuation { actions.append($0) } }
 }
 
+/// Each test waits for answers that it gives itself. One that never comes is a
+/// failure, not a test that never ends.
 @MainActor
-@Suite struct MenuStoreTests {
+@Suite(.timeLimit(.minutes(1))) struct MenuStoreTests {
     let store: MenuStore
     init() {
         store = MenuStore { _ in }
