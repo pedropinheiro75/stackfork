@@ -34,6 +34,9 @@ const (
 	EnvSkipped          = "skipped"             // nothing to change now; Detail says why
 )
 
+// EnvUnknownService is the Detail of a service that the stack does not have any more.
+const EnvUnknownService = "unknown service"
+
 // EnvOutcome is the result for one service of an apply.
 type EnvOutcome struct {
 	Service string `json:"service"`
@@ -127,14 +130,21 @@ func applySecrets(instanceDir string, info *state.Manifest) (SecretValues, error
 	return out, nil
 }
 
+// ApplyEnvDetailed is ApplyEnvHeld for a caller that has no lock and does not name the run.
+func ApplyEnvDetailed(out io.Writer, trigger, root, branch, project, instanceDir, newBase, legacyBase string, services []string) ([]EnvOutcome, int, error) {
+	_, res, code, err := ApplyEnvHeld(nil, out, trigger, root, branch, project, instanceDir, newBase, legacyBase, services)
+	return res, code, err
+}
+
 // ApplyEnv is ApplyEnvDetailed without the per-service outcomes.
 func ApplyEnv(out io.Writer, trigger, root, branch, project, instanceDir, newBase, legacyBase string, services []string) (int, error) {
 	_, code, err := ApplyEnvDetailed(out, trigger, root, branch, project, instanceDir, newBase, legacyBase, services)
 	return code, err
 }
 
-// ApplyEnvDetailed applies the overrides of services as one run of command
-// "env" (add-env-overrides D3) and says what it did to each. A running
+// ApplyEnvHeld applies the overrides of services as one run of command
+// "env" (add-env-overrides D3) and says which run, and what it did to each. held is
+// the run lock when the caller has it (runs.Hold), else nil; it is released here. A running
 // container is recreated alone (`up -d --no-deps`); a stopped one is
 // recreated without starting it (`--no-start`), because start and restart
 // would reuse the old container; a service with no container waits for the
@@ -142,15 +152,18 @@ func ApplyEnv(out io.Writer, trigger, root, branch, project, instanceDir, newBas
 // override for its next start. One step per service, output redacted. A
 // failed step stops the run; the overrides file stays as written. The caller
 // holds no instance lock: each step takes the one it needs.
-func ApplyEnvDetailed(out io.Writer, trigger, root, branch, project, instanceDir, newBase, legacyBase string, services []string) ([]EnvOutcome, int, error) {
+func ApplyEnvHeld(held *state.Lock, out io.Writer, trigger, root, branch, project, instanceDir, newBase, legacyBase string, services []string) (run int, res []EnvOutcome, code int, err error) {
 	info, err := LoadAndValidateManifest(instanceDir, root, branch, project, "apply")
 	if err != nil {
-		return nil, 0, err
+		if held != nil {
+			held.Release()
+		}
+		return 0, nil, 0, err
 	}
-	rec, err := runs.Begin(instanceDir, runs.Meta{Command: "env", Trigger: trigger, Project: project, Branch: branch, Out: out,
+	rec, err := runs.Begin(instanceDir, runs.Meta{Command: "env", Trigger: trigger, Project: project, Branch: branch, Out: out, Held: held,
 		Secrets: func() []redact.Secret { return OutputSecrets(instanceDir, info, nil) }})
 	if err != nil {
-		return nil, 0, err
+		return 0, nil, 0, err
 	}
 	containers, hosts := EnvTargets(instanceDir, info)
 	isContainer, isHost := map[string]bool{}, map[string]bool{}
@@ -175,7 +188,6 @@ func ApplyEnvDetailed(out io.Writer, trigger, root, branch, project, instanceDir
 			jobs = append(jobs, job{s, rec.Step("skip-"+s, StepKindEnv, "unknown service "+s)})
 		}
 	}
-	var res []EnvOutcome
 	skip := func(j job, reason, detail string) {
 		fmt.Fprintf(out, "%s: %s\n", j.svc, reason)
 		j.step.Skip(reason)
@@ -231,16 +243,16 @@ func ApplyEnvDetailed(out io.Writer, trigger, root, branch, project, instanceDir
 			j.step.End(serr, 0)
 		default:
 			j.step.Skip("not a service of this stack or a host app")
-			res = append(res, EnvOutcome{Service: j.svc, Kind: EnvSkipped, Detail: "unknown service"})
+			res = append(res, EnvOutcome{Service: j.svc, Kind: EnvSkipped, Detail: EnvUnknownService})
 			continue
 		}
 		if serr != nil {
 			err := fmt.Errorf("step %s failed: %v; the override stays as written (`stackfork env unset` reverts it)", j.step.ID, serr)
 			rec.Finish(err)
-			return res, 1, nil
+			return rec.ID, res, 1, nil
 		}
 		res = append(res, EnvOutcome{Service: j.svc, Kind: kind})
 	}
 	rec.Finish(nil)
-	return res, 0, nil
+	return rec.ID, res, 0, nil
 }

@@ -62,6 +62,37 @@ func TestRetentionKeepsTwenty(t *testing.T) {
 	}
 }
 
+// A caller that has the run lock already gives it to the run: nothing comes between, and
+// it is free when the run ends, also when no run could begin.
+func TestBeginTakesTheLockOfItsCaller(t *testing.T) {
+	dir := t.TempDir()
+	held, err := Hold(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Begin(dir, Meta{Command: "up", NoWait: true}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("somebody has the lock: %v", err)
+	}
+	r, err := Begin(dir, Meta{Command: "env", Held: held})
+	if err != nil || r.ID != 1 || !Busy(dir) {
+		t.Fatalf("%+v %v", r, err)
+	}
+	r.Finish(nil)
+	if held, err = Hold(dir); err != nil {
+		t.Fatalf("the run is over: %v", err)
+	}
+	if err := os.Chmod(runsDir(dir), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(runsDir(dir), 0o700) })
+	if _, err := Begin(dir, Meta{Command: "env", Held: held}); err == nil {
+		t.Skip("this system writes there all the same")
+	}
+	if Busy(dir) {
+		t.Error("nobody has a run, and the lock stays")
+	}
+}
+
 func TestBeginSweepsDeadRunning(t *testing.T) {
 	dir := t.TempDir()
 	// A run that was never finished and whose lock is free: process died.

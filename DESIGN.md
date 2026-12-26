@@ -317,11 +317,11 @@ Nothing scrolls sideways at 390 px, except the filters.
 
 - The trunk is a 2 px line from the tile. `main` sits on it. The other branches curve away from it to a 10 px node.
 - A filled node is on. A hollow node on a dashed line sleeps. A grey ring on a grey line is off.
-- Tags after the name: `3 overrides` and `2 warnings` open what they count, `Pinned`, `Active work`, `Setup unverified`, `legacy`.
+- Tags after the name: `3 overrides` goes to the variables, and `2 warnings` opens what it counts, `Pinned`, `Active work`, `Setup unverified`, `legacy`.
 - The state has its reason under it, and a problem on a line of its own.
 - Up to four services fit as tiles, then `+2`. Local apps share one tile with a laptop and their number. A click on the tiles opens the services.
 - `Open App`, `Restart` and `Stop` are icons. `Start`, `Wake`, `Start manually`, `Restart web` and `Clean up` have their word, because the row waits for them.
-- The menu has the rest: the actions without a button, the other addresses of the branch (one that cannot open yet is there, disabled), `Show logs`, `Variables`, `Last start`, auto sleep and pin, the copy items, `Reset variables`, `Reset environment`, `Reset from main`, and `Remove environment and data` last, in red.
+- The menu has the rest: the actions without a button, the other addresses of the branch (one that cannot open yet is there, disabled), `Show logs`, `Variables`, `Last start`, auto sleep and pin, the copy items, `Reset environment`, `Reset from main`, and `Remove environment and data` last, in red.
 
 **Service** (44 px), on a thinner line under its branch: tile, name, image or process summary, `hot reload` or `rebuild on change`, state, ports, `Logs`, `Restart` and `Stop`, or `Start`. A click on the name shows ports, volumes, health check, dependencies, variables and source files. A port that Docker chooses later reads `port assigned on start`. `proxy :26607` is the address that the proxy gives a service, when the row of the branch has another one.
 
@@ -364,7 +364,7 @@ Nothing scrolls sideways at 390 px, except the filters.
 ```
 Environments > acme-web > fix/login
 o fix/login   o Running   / Seed failed   fix-login.localhost [copy]       [restart][stop][...] [Open App]
-Overview   Logs   Runs 4
+Overview   Logs   Variables 3   Runs 4
 ( ! Database seed failed   npm: not found                                       [View log] [Retry seed] )
 + Memory   up 35 MB ----------+ + CPU   of one core ----------+ + Disk ----------------------------+
 | 214 MB   (the last hour)    | | 5.1 %   (the last hour)     | | 251 MB   (volumes | images)      |
@@ -382,6 +382,7 @@ Services   3 in Docker
 - **Head**: the way back, the node in the colour of the branch, the name, the state with its reason and its problem, the address, and the actions of the row. The first action that waits for a person is the filled button, or `Open App` when the branch only runs. The others are icons.
 - **Overview** starts with the notices of the branch and its warnings. Then come memory and CPU of the last hour, in the colour of the branch, and the disk: its volumes and its share of the images. An image that other branches use too counts in equal parts. The services are the rows of Environments, with the CPU and the memory of each one. The last row has the steps of the last start and what the environment is: mode, worktree, other links, and a switch for auto sleep while the branch is awake.
 - **Logs** (`/logs`, or `/logs/app` for one service) has one line per row: time, service, text. A pill for each service has the number of its lines, and a local app has a laptop. `Find in logs` hides the other lines and marks what it found. The level leaves warnings and errors, or errors only. The page keeps the newest 2,000 lines, by their time. The foot says if it follows, how many lines there are, and that secrets stay masked.
+- **Variables** (`/variables`, or `/variables/app` for one service) starts with what differs from the project: the value of the project, the value here with its field, and the service. A flag has a switch with the word that the app gets. Under it comes what is the same, with the place that it comes from. The pills and `Find a variable` narrow both.
 - **Runs** lists the last 20 runs: what a run did, who or what asked for it, its result, its steps and its times. The filters are `Starts`, `Live` and `Failed`. One without a run does not show.
 - **A run** (`/runs/12`, or `/runs/12/seed` for one step) has its steps on a line, each with its command and its time. The log of the step to look at is open: the one that failed, stopped or runs now. One sentence under it explains exit 126, 127 and 137. A step that was skipped says why. The run that a notice of the branch is about has the action of the notice in its head: `Retry`, `Retry seed` or `Resume`.
 
@@ -397,9 +398,17 @@ Services   3 in Docker
 
 **Hidden logs.** While stackfork does not know the value of a secret, a card takes the place of the lines: the names, their references and states, what a check alone does not solve, and `Check secrets`. It stays until the logs are there. When only the log of one service can have a value that nobody knows any more, one line in its place says so, with what to start again.
 
+**A change of a variable** is a draft until `Save`. Its row says `not saved`, the tab has an amber dot, and a bar at the foot has the number of the changes, their names, `Discard` and `Save and restart app`. One save takes the changes of every service, stores all of them or none, and restarts those services only. A service that does not run gets its values at its next start, and the bar says so.
+
+- `Reset` goes back to the project, `Remove` takes away what the project does not have, and `Undo` takes back a draft. `Reset all` is for what shows. No dialog asks: nothing happens before `Save`.
+- `Change` gives a variable of the project a value here. A flag changes at once, a text gets its field.
+- Drafts stay while a person looks at other pages, and the browser asks before it closes the page. New values from the server go around them.
+- A value that cannot be stored says why in its row, and `Save` waits. A refusal of the server is in the bar. When a service does not start again with its new values, its run opens.
+- A hidden value is eight dots, and a password in an address is `****`. A name that looks like a secret is refused, with the way to Settings.
+
 **Nothing to show.** The two charts say why they are empty: nothing runs, the first sample did not come, or nobody knows the state. The numbers over them count only what runs now, and one that leaves out a service without a reading says so: `without db`. An address of an environment or a run that is not there any more says so, with a link to the list. A page that comes late says `Loading…`, and never keeps the buttons of another run meanwhile.
 
-**Up to 940 px** a service and a run have two lines each.
+**Up to 940 px** a service and a run have two lines each. Up to 720 px a variable has its name with what to do, its value here, and then the value of the project with the service.
 
 ### Repositories
 
@@ -510,11 +519,11 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 | **Notice** | `notice` | One line: icon, title, detail, actions on the right. Tones `attention` and `failed`. It goes next to what it is about. |
 | **Fold** | `fold` | The line of the stopped branches. |
 | **Menu** | `menu`, `menu-item` | Fixed next to its button, under it or above it, and inside the window. A longer one scrolls. Danger items last. |
-| **Toast** | `toast` | Bottom right, at most three. A success goes away after 5 s (`role="status"`). A failure stays until dismissed (`role="alert"`). |
+| **Toast** | `toast` | Bottom right, at most three, over the navigation of a phone and the bar of a tab. A success goes away after 5 s (`role="status"`). A failure stays until dismissed (`role="alert"`). |
 | **Log line** | `ln` in `logs-box` | A box in `well` that scrolls by itself and takes the height that is left. |
 | **Tabs** | `tabs` | Links under the head of a page, with a count. `aria-current` marks the one that shows. |
 | **Step** | `run-dot` in `run-line`, `run-dots` and `run-steps` | A node of a run: `data-node` is `done`, `failed`, `stopped`, `busy` or `open`. |
-| **Dialog** | `modal` | `<dialog>`: set up with an agent, secrets, variables. |
+| **Dialog** | `modal` | `<dialog>`: set up with an agent, secrets. |
 | **Status chip** | `chip` | Shape, word and tint. On the pages that still have their first layout. |
 | **Callout** | `callout` | The older notice, on the same pages. |
 | **BranchPill, LaneGraph, AheadBehindBar, LiveSwitch, CommandRow** | | See Repositories. |

@@ -144,7 +144,7 @@ module.exports = function (_ex, t) {
   assert.match(cfg, /<span class="reload-chip" title="Edits are picked up live\. No restart needed\.">hot reload<\/span><span class="small muted">inferred/);
   assert.match(cfg, /Resolves/);
   assert.match(cfg, /Missing/);
-  assert.match(cfg, /data-env-reset data-project="sf-acme-web-invoices" data-count="2"/);
+  assert.match(cfg, /<a class="btn btn-ghost" href="#environment\/sf-acme-web-invoices\/variables\/[^"]+"[^>]*>Change<\/a>/, "a way to the variables of that branch");
   assert.match(cfg, /••••••/, "a masked value shows bullets, never the value");
   assert.match(cfg, /<option value="suggest" selected>/);
   assert.doesNotMatch(cfg, /data-cleanup-for="[^"]*"[^>]*disabled/, "cleanup is editable while Live is on");

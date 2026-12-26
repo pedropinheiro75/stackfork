@@ -79,7 +79,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 <div class="twig-row">
 <div class="twig-name">
 <div class="twig-title"><h3 class="twig-branch" title="{{.Branch}}&#10;{{.Root}}"><a href="#environment/{{$p}}" data-key="{{$p}}/page">{{.Branch}}</a></h3>
-{{if .EnvOverrides}}<button type="button" class="tag tag-attention" data-env-list data-project="{{$p}}" data-key="{{$p}}/envchip" aria-haspopup="dialog" title="These variables replace the project's values until you reset them">{{plural .EnvOverrides "override"}}</button>{{end}}
+{{if .EnvOverrides}}<a class="tag tag-attention" href="#environment/{{$p}}/variables" data-key="{{$p}}/envchip" title="These variables differ from the project, only in this environment">{{plural .EnvOverrides "override"}}</a>{{end}}
 {{if .Pinned}}<span class="tag" title="Auto sleep leaves this branch awake">Pinned</span>{{else if .Protected}}<span class="tag" title="Work in progress keeps this branch awake">Active work</span>{{end}}
 {{if .Knowledge}}{{if or (eq .Knowledge.Status "draft") (eq .Knowledge.Status "stale")}}<span class="tag tag-attention" title="Setup knowledge: {{.Knowledge.Status}}">Setup unverified</span>{{end}}{{end}}
 {{if .Legacy}}<span class="tag">legacy</span>{{end}}
@@ -133,7 +133,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{else}}<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/link{{$i}}" href="{{.URL}}" target="_blank" rel="noopener" title="{{.URL}}{{if .Direct}} (direct: {{.Direct}}){{end}}">{{icon "open"}}<span class="menu-label">Open {{.Label}}</span></a>{{end}}{{end}}
 {{if or .MenuActions .OtherLinks}}<hr class="menu-sep{{if and (not .OtherLinks) .OnlyNarrow}} narrow-only{{end}}" role="separator">{{end}}
 <a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/logs" href="#environment/{{$p}}/logs">{{icon "logs"}}<span class="menu-label">Show logs</span></a>
-{{if .EnvOverrides}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/variables" data-env-list data-project="{{$p}}">{{icon "variables"}}<span class="menu-label">Variables</span><span class="menu-hint">{{.EnvOverrides}} changed</span></button>{{end}}
+<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/variables" href="#environment/{{$p}}/variables">{{icon "variables"}}<span class="menu-label">Variables</span>{{if .EnvOverrides}}<span class="menu-hint">{{.EnvOverrides}} changed</span>{{end}}</a>
 {{with .LastRunMenu}}<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/lastrun" href="#environment/{{$p}}/runs/{{.Run}}">{{icon "history"}}<span class="menu-label">{{.Label}}</span><span class="menu-hint">{{.Text}}</span></a>{{end}}
 {{if or .Sleeping .IdlePending}}{{else if .IdleMinutes}}
 {{if .Pinned}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/idle-unpin" data-action="idle-unpin" data-project="{{$p}}">{{icon "pin"}}<span class="menu-label">Unpin</span></button>
@@ -146,7 +146,6 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{range $i, $c := warningCommands .Commands}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/cmd{{$i}}" {{if runnable $c}}data-run{{else}}data-copy{{end}}="{{$c}}">{{if runnable $c}}{{icon "play"}}{{else}}{{icon "copy"}}{{end}}<span class="menu-label">{{if runnable $c}}Run command{{else}}Copy command{{end}}</span><span class="menu-cmd mono">{{$c}}</span></button>{{end}}
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/copydown" data-copy="{{$down}}" title="{{$down}}">{{icon "copy"}}<span class="menu-label">Copy down command</span></button>
 <hr class="menu-sep" role="separator">
-{{if .EnvOverrides}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/envreset" data-env-reset data-project="{{$p}}" data-count="{{.EnvOverrides}}">{{icon "refresh"}}<span class="menu-label">Reset variables&hellip;</span></button>{{end}}
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/reset" data-repo-action="reset" data-repo="{{.Main}}" data-path="{{.Root}}" title="Deletes the data of this environment and starts it again from the code in the worktree. Asks first">{{icon "refresh"}}<span class="menu-label">Reset environment&hellip;</span></button>
 {{if .FromMain}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/resetmain" data-repo-action="reset" data-from-main="1" data-repo="{{.Main}}" data-path="{{.Root}}" title="Deletes the data of this environment and starts it with the recipe of the main checkout. Asks first">{{icon "refresh"}}<span class="menu-label">Reset from main&hellip;</span></button>{{end}}
 {{if .SeedCommand}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/seeddone" data-run="{{.SeedDone}}" title="{{.SeedDone}}">{{icon "check"}}<span class="menu-label">Mark as seeded</span></button>
@@ -173,11 +172,13 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{if .Ask}}<div class="notice-actions"><button type="button" class="btn btn-small btn-ghost" data-live-op="keep" data-repo="{{.Repo}}" data-path="{{.Path}}" data-key="{{.Path}}/cleanup/keep">Keep</button><button type="button" class="btn btn-small" data-live-op="clean" data-repo="{{.Repo}}" data-path="{{.Path}}" data-key="{{.Path}}/cleanup/clean">{{if eq .Ask "auto"}}Clean up now{{else}}Clean up{{end}}</button></div>{{end}}</div>
 {{end}}
 
+{{define "service-tile"}}{{if eq . "host"}}<span class="tile" data-kind="host">{{icon "laptop"}}</span>{{else}}<span class="tile" data-kind="{{.}}"><span class="service-logo" data-kind="{{.}}"></span></span>{{end}}{{end}}
+
 {{define "service-row"}}
 {{$p := .Project}}{{$s := .Service}}{{$key := print $p "/service/" $s.Name}}{{$name := or $s.Label $s.Name}}{{$c := serviceChip $s}}
 <div class="svc" data-service="{{$s.Name}}">
 <div class="svc-row">
-<div class="svc-name">{{if eq $s.Kind "host"}}<span class="tile" data-kind="host">{{icon "laptop"}}</span>{{else}}<span class="tile" data-kind="{{$s.Kind}}"><span class="service-logo" data-kind="{{$s.Kind}}"></span></span>{{end}}
+<div class="svc-name">{{template "service-tile" $s.Kind}}
 <button type="button" class="svc-label" data-toggle-service data-key="{{$key}}/settings" aria-expanded="false" title="Ports, volumes and variables of {{$name}}">{{$name}}</button>
 {{if eq $s.State "optional"}}<span class="svc-image mono">not started (optional)</span>{{else if and $s.Meta (ne $s.State "finished")}}<span class="svc-image mono" title="{{$s.Meta}}">{{$s.Meta}}</span>{{else if and $s.Image (ne $s.Kind "host")}}<span class="svc-image mono" title="{{$s.Image}}">{{$s.Image}}</span>{{end}}
 {{if $s.ReloadLabel}}<span class="tag" title="{{$s.ReloadHint}}">{{$s.ReloadLabel}}</span>{{end}}</div>
@@ -203,7 +204,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{else}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>
 <button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "stop"}}<span class="menu-label">Stop</span></button>{{end}}
 {{end}}
-<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/env" data-env-open data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "variables"}}<span class="menu-label">Variables&hellip;</span></button>
+<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/env" href="#environment/{{$p}}/variables/{{envName $s}}">{{icon "variables"}}<span class="menu-label">Variables</span></a>
 {{range $i, $u := $s.UseCommands}}<button type="button" role="menuitem" class="menu-item use-command" tabindex="-1" data-key="{{$key}}/menu/use{{$i}}" data-copy="{{.Value}}" data-copy-kind="cli" data-copy-project="{{$p}}" data-copy-service="{{$s.Name}}" title="{{.Value}}">{{icon "copy"}}<span class="menu-label">Copy {{.Label}}</span></button>{{end}}
 {{if and (eq $s.Kind "host") (or (eq $s.State "exited") (eq $s.State "finished"))}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/remove" data-action="host-remove" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "close"}}<span class="menu-label">Remove from the list</span></button>{{end}}
 </div></div>

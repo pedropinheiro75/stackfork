@@ -357,10 +357,10 @@
     sec += '<p class="pp-actions-line"><button type="button" class="btn" data-secret-add data-repo="' + esc(p.path) + '" data-name="' + esc(p.name) + '" data-key="' + esc(p.path) + '/secrets/add">Add secret</button>' +
       (secrets.length ? ' <button type="button" class="btn btn-ghost" data-secrets-check data-repo="' + esc(p.path) + '" data-key="' + esc(p.path) + '/secrets/check" title="Read every reference once; 1Password may ask you to unlock it">Check</button>' : "") + "</p>";
     var env = envs.length ? '<div class="pp-env">' + envs.map(function (o, i) {
-      var co = byKey(p.checkouts, o.checkout), n = envs.filter(function (x) { return x.checkout === o.checkout; }).length;
+      var co = byKey(p.checkouts, o.checkout);
       return '<div class="pp-env-row"><code class="mono">' + esc(o.name) + '</code><code class="mono">' + (o.masked ? "\u2022\u2022\u2022\u2022\u2022\u2022" : esc(o.value)) + '</code><span class="pp-env-where small muted">' + esc(o.service) +
         ' on <span class="branch-pill">' + esc(co ? co.branch : o.checkout) + "</span></span>" +
-        (co && co.project ? '<button type="button" class="btn btn-ghost" data-env-reset data-project="' + esc(co.project) + '" data-count="' + n + '" data-key="' + esc(p.path + "/env/" + i) + '" aria-label="Reset ' + plural(n, "env override") + " of " + esc(co.branch) + '" title="Removes all ' + plural(n, "override") + ' of this checkout">Reset</button>' : "<span></span>") + "</div>";
+        (co && co.project ? '<a class="btn btn-ghost" href="#environment/' + encodeURIComponent(co.project) + "/variables/" + encodeURIComponent(o.service) + '" data-key="' + esc(p.path + "/env/" + i) + '" aria-label="Change the variables of ' + esc(o.service) + " on " + esc(co.branch) + '">Change</a>' : "<span></span>") + "</div>";
     }).join("") + "</div>" : '<p class="small muted">No env overrides. Every service uses the project values.</p>';
     var live = p.live && p.live.state !== "off", cur = c.branch_cleanup || "off";
     var cleanup = '<div><span class="live-cleanup"><label class="plan-mode"><span class="small muted">When a PR merges</span> <select data-cleanup-for="' + esc(p.path) + '" data-key="' + esc(p.path) + '/cleanup" aria-label="Branch cleanup for ' + esc(p.name) + '"' + (live ? "" : " disabled") + ">" +

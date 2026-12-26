@@ -15,17 +15,19 @@ import (
 )
 
 // A branch has a page of its own: what it is and does now (overview), its logs, its
-// runs, and one run. The address is #environment/PROJECT, /logs[/SERVICE], /runs and
-// /runs/ID. As for the list, the server writes the parts of the page for every poll
-// (GET /fragments/environment). branch.js draws the measures, and logs.js the logs.
+// variables, its runs, and one run. The address is #environment/PROJECT,
+// /logs[/SERVICE], /variables[/SERVICE], /runs and /runs/ID. As for the list, the server
+// writes the parts of the page for every poll (GET /fragments/environment). branch.js
+// draws the measures, logs.js the logs and variables.js the variables.
 
 // branchPage is what one of its tabs shows.
 type branchPage struct {
 	branchRow
-	Tab  string // overview, logs, runs or run
+	Tab  string // overview, logs, variables, runs or run
 	Mode string
 	Runs []runRow // newest first
 	Run  *runRow  // the run of the tab run
+	Vars []varService
 }
 
 // handleBranchFragment serves GET /fragments/environment?project=P&tab=T[&run=N].
@@ -43,12 +45,16 @@ func (s *Server) handleBranchFragment(w http.ResponseWriter, r *http.Request) {
 	}
 	in := inv.Instances[at]
 	p := branchPage{branchRow: branchRow{Instance: in, Commands: cliCommands(in)}, Tab: q.Get("tab"), Mode: lifecycle.PlanMode(in.Root, mainOf(in))}
-	if dir, _, _, _, err := s.resolveInstance(in.Project); err == nil {
+	if dir, _, _, info, err := s.resolveInstance(in.Project); err == nil {
 		list, _ := runs.List(dir) //nolint:errcheck // a folder without runs
 		p.Runs = runRows(list)
+		if p.Tab == "variables" {
+			containers, apps := lifecycle.EnvTargets(dir, info)
+			p.Vars = varServices(in, containers, apps)
+		}
 	}
 	switch p.Tab {
-	case "overview", "logs", "runs":
+	case "overview", "logs", "variables", "runs":
 	case "run":
 		id, _ := strconv.Atoi(q.Get("run"))
 		at := slices.IndexFunc(p.Runs, func(r runRow) bool { return r.ID == id })
@@ -58,7 +64,7 @@ func (s *Server) handleBranchFragment(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Run = &p.Runs[at]
 	default:
-		http.Error(w, "tab must be overview, logs, runs or run", http.StatusBadRequest)
+		http.Error(w, "tab must be overview, logs, variables, runs or run", http.StatusBadRequest)
 		return
 	}
 	var b bytes.Buffer
@@ -113,6 +119,41 @@ func (p branchPage) Where() string {
 		return fmt.Sprintf("%d on this machine", host)
 	}
 	return fmt.Sprintf("%d in Docker, %d on this machine", docker, host)
+}
+
+// envName is the name of a service for its variables: a local app has no host: there
+// (lifecycle.EnvTargets).
+func envName(s inventory.Service) string { return strings.TrimPrefix(s.Name, "host:") }
+
+// varService is a service on the tab of the variables.
+type varService struct {
+	Name, Kind string
+	Runs       bool // a save starts it again at once
+}
+
+// varServices are the services that a save acts on (lifecycle.EnvTargets). Of a
+// container and a local app with one name only one is a target.
+func varServices(in inventory.Instance, containers, apps []string) []varService {
+	var out []varService
+	add := func(targets []string, isApp bool) {
+		for _, name := range targets {
+			v := varService{Name: name}
+			if isApp {
+				v.Kind = "host"
+			}
+			for _, s := range in.Services {
+				if envName(s) == name && strings.HasPrefix(s.Name, "host:") == isApp {
+					v.Kind = s.Kind
+					v.Runs = slices.Contains([]string{"running", "starting", "restarting", "paused"}, s.State)
+				}
+			}
+			out = append(out, v)
+		}
+	}
+	add(containers, false)
+	add(apps, true)
+	slices.SortFunc(out, func(a, b varService) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }
 
 // LastStart is the newest run that started the branch.

@@ -98,6 +98,38 @@
     </div>
     <div id="log-gate" hidden></div>
   </div>
+  <div id="branch-tab-variables" class="vars" hidden>
+    <div class="logs-tools"><div id="branch-variables" class="logs-services"></div>
+      <label class="find"><span class="sr-only">Find a variable</span>{{icon "search"}}<input id="var-find" type="search" placeholder="Find a variable" autocomplete="off" spellcheck="false"></label>
+      <button type="button" id="var-add" class="btn" aria-expanded="false" aria-controls="var-new">{{icon "plus"}}Add variable</button></div>
+    <div class="vars-lede"><p id="var-lede"></p><button type="button" id="var-reset" class="btn btn-small btn-ghost" title="Back to the values of the project. Nothing happens before you save" hidden>Reset all</button></div>
+    <form id="var-new" class="vars-new" autocomplete="off" aria-label="Add a variable" hidden>
+      <div class="vars-new-row">
+        <label><span>Variable</span><input type="text" id="var-name" class="mono" list="var-names" placeholder="LOG_LEVEL" spellcheck="false" autocapitalize="off" aria-describedby="var-new-error"></label>
+        <label><span>Value here</span><input type="text" id="var-value" class="mono" spellcheck="false" autocapitalize="off"></label>
+        <label><span>Service</span><select id="var-service"></select></label>
+        <button type="submit" class="btn">Add</button><button type="button" id="var-cancel" class="btn btn-ghost">Cancel</button></div>
+      <p id="var-new-error" class="form-error" role="alert"></p><datalist id="var-names"></datalist>
+    </form>
+    <p id="var-none" class="none" role="status" hidden></p>
+    <table id="var-here-part" class="vars-table" hidden><caption class="sr-only">Variables that differ from the project</caption>
+      <colgroup><col class="col-name"><col class="col-value"><col class="col-value"><col><col class="col-act"></colgroup>
+      <thead><tr><th scope="col">Variable</th><th scope="col">Project value</th><th scope="col">Value here</th><th scope="col">Service</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody id="var-here"></tbody></table>
+    <section id="var-same-part" aria-labelledby="var-same-h" hidden>
+      <h2 id="var-same-h" class="bp-h">Same as the project <span class="bp-note">Secrets stay masked.</span></h2>
+      <table class="vars-table vars-same"><caption class="sr-only">Variables with the value of the project</caption>
+        <colgroup><col class="col-name"><col class="col-value"><col class="col-value"><col><col class="col-act"></colgroup>
+        <thead class="sr-only"><tr><th scope="col">Variable</th><th scope="col">Value</th><th scope="col">From</th><th scope="col">Service</th><th scope="col">Actions</th></tr></thead>
+        <tbody id="var-same"></tbody></table>
+    </section>
+    <p class="bp-note vars-foot">A secret does not belong here. Map it in <a href="#settings">Settings</a>, under Secrets.</p>
+    <div id="var-bar" class="vars-dock" role="group" aria-label="Changes that are not saved" hidden><div class="vars-bar">
+      <span class="led led-attention" aria-hidden="true"></span>
+      <p><b id="var-count" role="status"></b> <span id="var-what" class="bp-note"></span><span id="var-refused" class="form-error" role="alert"></span></p>
+      <button type="button" id="var-discard" class="btn btn-ghost">Discard</button><button type="button" id="var-save" class="btn btn-primary">Save</button>
+    </div></div>
+  </div>
   <div id="branch-tab-runs" hidden><div id="branch-runs"></div></div>
   <div id="branch-tab-run" class="run-cols" hidden><div id="branch-steps"></div><aside id="branch-side" class="run-side" aria-label="About this run"></aside></div>
   <p id="branch-wait" class="none" role="status" hidden></p>
@@ -203,43 +235,12 @@
   <div class="modal-foot"><button type="button" id="ud-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="ud-confirm" class="btn btn-danger">Unmap</button></div>
 </dialog>
 
-<dialog id="env-dialog" class="modal env-modal" aria-labelledby="env-title">
-  <form id="env-form" autocomplete="off">
-    <div class="modal-head"><h2 id="env-title">Variables</h2><button type="button" id="env-close" class="btn btn-ghost btn-icon" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
-    <p class="muted modal-lede" id="env-lede"></p>
-    <ul id="env-rows" class="env-rows"></ul>
-    <div id="env-add-form" class="env-add" role="group" aria-label="Add a variable" hidden>
-      <label class="sr-only" for="env-new-name">Name</label><input type="text" id="env-new-name" placeholder="NAME" list="env-names" spellcheck="false" autocapitalize="off" class="mono">
-      <label class="sr-only" for="env-new-value">Value</label><input type="text" id="env-new-value" placeholder="value" spellcheck="false" autocapitalize="off" class="mono">
-      <button type="button" id="env-add" class="btn">Add</button>
-      <datalist id="env-names"></datalist>
-    </div>
-    <p class="small muted env-hint">Secrets stay out of here: map them under Settings &rarr; Secrets.</p>
-    <p id="env-error" class="form-error" role="alert"></p>
-    <div class="modal-foot"><span id="env-helper" class="small muted env-helper" aria-live="polite">No changes</span><button type="button" id="env-cancel" class="btn btn-ghost">Cancel</button><button type="submit" id="env-save" class="btn btn-primary" aria-describedby="env-helper" disabled>Save</button></div>
-  </form>
-</dialog>
-
-<dialog id="envlist-dialog" class="modal env-modal" aria-labelledby="el-title">
-  <div class="modal-head"><h2 id="el-title">Variables you changed</h2><button type="button" id="el-close" class="btn btn-ghost btn-icon" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
-  <p class="muted modal-lede">These replace the project's values in this environment. Secret-like values stay hidden.</p>
-  <div id="el-body" class="env-ov"></div>
-  <p id="el-error" class="form-error" role="alert"></p>
-  <div class="modal-foot"><button type="button" id="el-done" class="btn btn-ghost">Close</button></div>
-</dialog>
-
-<dialog id="envreset-dialog" class="modal" aria-labelledby="er-title">
-  <div class="modal-head"><h2 id="er-title">Reset to project defaults?</h2></div>
-  <p class="muted modal-lede" id="er-text"></p>
-  <p id="er-error" class="form-error" role="alert"></p>
-  <div class="modal-foot"><button type="button" id="er-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="er-confirm" class="btn btn-primary">Reset to project defaults</button></div>
-</dialog>
-
 <script src="/static/app.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>
 <script src="/static/project.js"></script>
 <script src="/static/logs.js"></script>
+<script src="/static/variables.js"></script>
 <script src="/static/branch.js"></script>
 </body>
 </html>

@@ -11,7 +11,9 @@ module.exports = function (ex, t) {
   assert.equal(at("#environment/sf-a/runs/12/host%3Aweb"), "sf-a run 12 host:web");
   assert.equal(at("#environment/sf-a/logs"), "sf-a logs 0 ");
   assert.equal(at("#environment/sf-a/logs/a%2fb%20c"), "sf-a logs 0 a/b c");
-  for (const no of ["#environment/", "#environments", "#environment/sf-a/files", "#environment/sf-a/runs/x", "#environment/sf-a/runs/0", "#environment/sf-a/logs/web/x", "#environment/sf-a/runs/1/a/b", "#environment/%E0%A4%A"]) assert.equal(ex.parse(no), null, no);
+  assert.equal(at("#environment/sf-a/variables"), "sf-a variables 0 ");
+  assert.equal(at("#environment/sf-a/variables/web"), "sf-a variables 0 web");
+  for (const no of ["#environment/", "#environments", "#environment/sf-a/files", "#environment/sf-a/runs/x", "#environment/sf-a/runs/0", "#environment/sf-a/logs/web/x", "#environment/sf-a/variables/web/X", "#environment/sf-a/runs/1/a/b", "#environment/%E0%A4%A"]) assert.equal(ex.parse(no), null, no);
 
   // --- which runs a filter leaves, and which steps show their log
   assert.deepEqual(["all", "start", "live", "bad"].map((f) => ex.runShown({ kind: "start", bad: "1" }, f)), [true, true, false, true]);
@@ -37,7 +39,9 @@ module.exports = function (ex, t) {
   ctx.window.sfDash = { writePart(id, html) { wrote.push(id + "=" + html); }, writeParts(html) { wrote.push(html); write(); }, fmtDur: (ms) => ms / 1000 + " s" };
   let held = [], logs = [];
   ctx.window.sfLogs = { open: (project, service) => logs.push("open " + project + " " + service), close: () => logs.push("close"), poll: (quiet) => logs.push("poll " + quiet), written: () => logs.push("written"), write: (pre, text) => { pre.textContent = pre.log = text; } };
-  const said = () => ["tab-overview", "tab-logs", "tab-runs", "tab-run", "wait", "gone"].filter((id) => !el("branch-" + id).hidden).join();
+  const vars = [];
+  ctx.window.sfVars = { open: (project, service) => vars.push("open " + project + " " + service), close: () => vars.push("close"), poll: () => vars.push("poll"), written: (id) => vars.push("written " + id), drop: (project) => vars.push("drop " + project) };
+  const said = () => ["tab-overview", "tab-logs", "tab-variables", "tab-runs", "tab-run", "wait", "gone"].filter((id) => !el("branch-" + id).hidden).join();
   ctx.fetch = (url) => new Promise((ok, no) => held.push({ url, fail: () => no(new Error("network")), answer: (status, text) => ok({ ok: status === 200, status, text: () => Promise.resolve(text), json: () => Promise.resolve({}) }) }));
   ex.wire();
   const next = () => new Promise((r) => setImmediate(() => setImmediate(() => setImmediate(r))));
@@ -86,9 +90,20 @@ module.exports = function (ex, t) {
     go("#environment/sf-b/logs");
     assert.deepEqual(logs, ["open sf-b web", "poll false", "written", "open sf-b "]);
     logs = [];
+    vars.length = 0;
     go("#environment/sf-b");
     ex.leave();
-    assert.deepEqual(logs, ["close", "close"]);
+    assert.deepEqual([logs, vars], [["close", "close"], ["close", "close"]]);
+
+    // --- the variables have one too
+    go("#environment/sf-b/variables/web");
+    assert.equal(said(), "tab-variables");
+    return answer(200, "variables");
+  }).then(() => {
+    ex.written("branch-head");
+    ex.written("branch-variables");
+    go("#environment/sf-b/logs");
+    assert.deepEqual(vars.slice(2), ["open sf-b web", "poll", "written branch-head", "written branch-variables", "close"]);
 
     // --- a run that comes late, or not at all
     go("#environment/sf-b/runs/12");
@@ -130,9 +145,13 @@ module.exports = function (ex, t) {
     assert.equal(said(), "wait", "what it had does not come back with the address");
     return answer(404, "no such run");
   }).then(() => {
-    go("#environment/sf-gone");
+    assert.equal(vars.indexOf("drop sf-b"), -1, "the environment is still there");
+    vars.length = 0;
+    go("#environment/sf-gone/variables");
+    assert.ok(wrote.indexOf("branch-variables=") >= 0, "the services of the other branch go at once");
     return answer(404, "no such environment");
   }).then(() => {
+    assert.deepEqual(vars, ["open sf-gone ", "close", "drop sf-gone"], "nobody can save them any more");
     assert.equal(el("branch-gone-link").href, "#environments");
     go("#environment/sf-b/files");
     assert.equal(el("branch-gone-title").textContent, "There is no such page", "an address that nothing can read");

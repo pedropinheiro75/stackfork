@@ -25,15 +25,18 @@ var lockWait = 2 * time.Second
 func lockPath(dir string) string { return filepath.Join(dir, ".run.lock") }
 
 // Begin takes the instance's run lock (retrying for up to 2 s, or once with
-// Meta.NoWait), marks the runs of dead processes interrupted, assigns the next
+// Meta.NoWait, or the one in Meta.Held), marks the runs of dead processes interrupted, assigns the next
 // id, applies retention and writes the new run. Call Finish to release the lock.
 func Begin(dir string, m Meta) (*Run, error) {
+	lock := m.Held
 	if err := os.MkdirAll(runsDir(dir), 0o700); err != nil {
+		if lock != nil {
+			lock.Release()
+		}
 		return nil, err
 	}
-	var lock *state.Lock
 	deadline := time.Now().Add(lockWait)
-	for {
+	for lock == nil {
 		l, err := state.TryLock(lockPath(dir))
 		if err == nil {
 			lock = l

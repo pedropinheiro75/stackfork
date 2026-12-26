@@ -48,6 +48,7 @@ var indexFuncs = template.FuncMap{
 	"isWeb":           isWeb,
 	"serviceOf":       serviceOf,
 	"usedBy":          usedBy,
+	"envName":         envName,
 	"buttonOf":        buttonOf,
 	"retryOf":         retryOf,
 	"stamp":           stamp,

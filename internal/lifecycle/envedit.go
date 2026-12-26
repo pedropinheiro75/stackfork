@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"bufio"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,66 +15,87 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
-// SetEnvOverrides stores and removes overrides of one service in one write,
-// under the instance lock (add-env-overrides D1, D5, D9). The service must be
-// a Compose service of the snapshot or a host app of the instance. A
-// secret-like name is refused unless allowSecret (people only). Nothing is
-// written when any part is refused. It applies nothing: see ApplyEnv.
+// EnvChange is what to set and what to remove in one service.
+type EnvChange struct {
+	Set   map[string]string `json:"set,omitempty"`
+	Unset []string          `json:"unset,omitempty"`
+}
+
+// SecretNameError refuses a variable whose name looks like a secret.
+type SecretNameError struct{ Name string }
+
+func (e SecretNameError) Error() string {
+	return e.Name + " looks like a secret; store it with stackfork secret and let the service read the reference"
+}
+
+// SetEnvOverrides is ChangeEnvOverrides for one service.
 func SetEnvOverrides(instanceDir, service string, set map[string]string, unset []string, allowSecret bool) error {
-	m, err := state.ReadManifest(filepath.Join(instanceDir, "manifest.json"))
-	if err != nil {
-		return err
-	}
-	containers, hosts := EnvTargets(instanceDir, m)
-	valid := append(append([]string{}, containers...), hosts...)
-	sort.Strings(valid)
-	known := false
-	for _, n := range valid {
-		known = known || n == service
-	}
-	if !known {
-		return fmt.Errorf("unknown service %q; valid names: %s", service, strings.Join(valid, ", "))
-	}
-	names := make([]string, 0, len(set))
-	for n := range set {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, n := range names {
-		if err := state.ValidEnvName(n); err != nil {
-			return err
-		}
-		if !allowSecret && SecretLikeEnvName(m, n) {
-			return fmt.Errorf("%s looks like a secret; store it with stackfork secret and let the service read the reference", n)
-		}
-	}
-	if vault := vaultInterpolated(instanceDir, m, service); len(vault) > 0 {
-		for _, n := range names {
-			if vault[n] {
-				return fmt.Errorf("%s gets its value from a secret of this instance; change that secret under Settings → Secrets (stackfork secret map)", n)
-			}
-		}
-	}
+	return ChangeEnvOverrides(instanceDir, map[string]EnvChange{service: {Set: set, Unset: unset}}, allowSecret)
+}
+
+// ChangeEnvOverrides stores and removes overrides, by service, in one write under
+// the instance lock (add-env-overrides D1, D5, D9). A service must be a Compose
+// service of the snapshot or a host app of the instance; one that is gone can only
+// lose its overrides. A secret-like name is refused unless allowSecret (people
+// only). Nothing is written when any part is refused. It applies nothing: see
+// ApplyEnv.
+func ChangeEnvOverrides(instanceDir string, changes map[string]EnvChange, allowSecret bool) error {
 	lock, err := state.AcquireLock(filepath.Join(instanceDir, ".lock"))
 	if err != nil {
 		return err
 	}
 	defer lock.Release()
+	m, err := state.ReadManifest(filepath.Join(instanceDir, "manifest.json"))
+	if err != nil {
+		return err
+	}
+	containers, hosts := EnvTargets(instanceDir, m)
+	valid := slices.Sorted(slices.Values(slices.Concat(containers, hosts)))
+	unknown := func(service string) error {
+		return fmt.Errorf("unknown service %q; valid names: %s", service, strings.Join(valid, ", "))
+	}
+	services := slices.Sorted(maps.Keys(changes))
+	names := func(service string) []string { return slices.Sorted(maps.Keys(changes[service].Set)) }
+	for _, service := range services {
+		if len(changes[service].Set) == 0 {
+			continue
+		}
+		if !slices.Contains(valid, service) {
+			return unknown(service)
+		}
+		vault := vaultInterpolated(instanceDir, m, service)
+		for _, n := range names(service) {
+			if err := state.ValidEnvName(n); err != nil {
+				return err
+			}
+			if !allowSecret && SecretLikeEnvName(m, n) {
+				return SecretNameError{n}
+			}
+			if vault[n] {
+				return fmt.Errorf("%s gets its value from a secret of this instance; change that secret under Settings → Secrets (stackfork secret map)", n)
+			}
+		}
+	}
 	o, err := state.ReadEnvOverrides(instanceDir)
 	if err != nil {
 		return err
 	}
-	for _, n := range unset {
-		if err := state.ValidEnvName(n); err != nil {
-			return err
+	for _, service := range services {
+		if _, has := o.Services[service]; !has && !slices.Contains(valid, service) {
+			return unknown(service)
 		}
-		if !o.Unset(service, n) {
-			return fmt.Errorf("no override %s on %s", n, service)
+		for _, n := range changes[service].Unset {
+			if err := state.ValidEnvName(n); err != nil {
+				return err
+			}
+			if !o.Unset(service, n) {
+				return fmt.Errorf("no override %s on %s", n, service)
+			}
 		}
-	}
-	for _, n := range names {
-		if err := o.Set(service, n, set[n]); err != nil {
-			return err
+		for _, n := range names(service) {
+			if err := o.Set(service, n, changes[service].Set[n]); err != nil {
+				return err
+			}
 		}
 	}
 	return writeEnvOverrides(instanceDir, m, o)
@@ -209,12 +231,15 @@ type EnvVar struct {
 	// (the snapshot's environment), "env_file" or "vault" (a secret reference).
 	Origin string `json:"origin"`
 	// HasDefault: the project defines this name, so removing the override
-	// restores a value. Default is that value (null when masked or absent).
+	// restores a value. Default is that value (null when masked or absent), and
+	// Source is where the project has it: its Compose file, an env file, or the
+	// reference of a secret.
 	HasDefault bool    `json:"has_default"`
 	Default    *string `json:"default"`
+	Source     string  `json:"source,omitempty"`
 }
 
-// EnvService is the environment of one service for the Environment panel.
+// EnvService is the environment of one service for the tab Variables.
 // Kind is "container" (a Compose service of the snapshot), "host" (a host app;
 // only its overrides are listed) or "unknown" (overrides of a service the
 // snapshot and the host apps no longer have).
@@ -259,9 +284,34 @@ func EnvView(instanceDir string) ([]EnvService, error) {
 		}
 	}
 	vault := vaultNames(m)
-	root := ""
+	root, file, refs := "", "Compose file", map[string]string{}
 	if m != nil {
 		root = m.Root
+		if len(m.Files) == 1 {
+			file = filepath.Base(m.Files[0])
+		}
+		mapped, _ := MappedSecrets(root) //nolint:errcheck // the names say enough without the references
+		of, _, _ := InstanceSecrets(m, mapped)
+		for name, ref := range of {
+			for _, a := range compose.SecretEnvAliases(name) {
+				refs[a] = ref
+			}
+		}
+	}
+	source := func(name string, p projectVar) string {
+		switch {
+		case p.vault:
+			said := []string{"secret"}
+			for _, n := range append(templateOf(p.value, vault).names, name) {
+				if ref := refs[n]; ref != "" && !slices.Contains(said, ref) {
+					said = append(said, ref)
+				}
+			}
+			return strings.Join(said, ", ")
+		case p.origin == "env_file":
+			return filepath.Base(p.file)
+		}
+		return file
 	}
 
 	build := func(name, kind string, project map[string]projectVar) EnvService {
@@ -284,6 +334,9 @@ func EnvView(instanceDir string) ([]EnvService, error) {
 			v := EnvVar{Name: n, HasDefault: hasP}
 			secretName := SecretLikeEnvName(m, n)
 			pMasked := hasP && (secretName || p.vault)
+			if hasP {
+				v.Source = source(n, p)
+			}
 			if hasP && !pMasked {
 				s := maskURLPassword(p.value)
 				v.Default = &s
@@ -293,7 +346,7 @@ func EnvView(instanceDir string) ([]EnvService, error) {
 				if secretName {
 					v.Masked = true
 				} else {
-					s := val
+					s := maskURLPassword(val)
 					v.Value = &s
 				}
 			} else {
@@ -342,6 +395,7 @@ func EnvView(instanceDir string) ([]EnvService, error) {
 type projectVar struct {
 	value  string
 	origin string // "project" or "env_file"
+	file   string // the env file
 	vault  bool   // the value is a reference to a secret of the instance
 }
 
@@ -354,7 +408,7 @@ func projectEnv(cfg map[string]any, root string, vault map[string]bool) map[stri
 			f = filepath.Join(root, f)
 		}
 		for k, v := range readDotenv(f) {
-			out[k] = projectVar{value: v, origin: "env_file"}
+			out[k] = projectVar{value: v, origin: "env_file", file: f}
 		}
 	}
 	switch env := cfg["environment"].(type) {

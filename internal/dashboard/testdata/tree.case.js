@@ -160,6 +160,8 @@ function polls(ex, t) {
   doc.createElement = () => ({ content: { children: [] }, set innerHTML(h) { this.content.children = [{ dataset: { part: "status-engine" }, innerHTML: h }]; } });
   let reloads = 0;
   ctx.location.reload = () => { reloads++; };
+  let unsaved = false;
+  ctx.window.sfVars = { dirty: () => unsaved };
   // hold keeps every answer until the test gives it
   const held = [];
   const hold = () => { ctx.fetch = (url) => new Promise((ok, no) => held.push({ url, ok: (v) => ok({ ok: true, status: 200, json: () => Promise.resolve(v), text: () => Promise.resolve(v) }), no })); };
@@ -215,5 +217,13 @@ function polls(ex, t) {
     ex.poll();
     held[0].ok(inv("1.1"));
     return next();
-  }).then(() => assert.equal(reloads, 1, "a person in a dialog is not interrupted"));
+  }).then(() => {
+    assert.equal(reloads, 1, "a person in a dialog is not interrupted");
+    doc.querySelector = () => null;
+    unsaved = true;
+    held.length = 0;
+    ex.poll();
+    held[0].ok(inv("1.1"));
+    return next();
+  }).then(() => assert.equal(reloads, 1, "neither is one with a variable that is not saved"));
 }

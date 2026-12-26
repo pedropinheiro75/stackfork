@@ -27,6 +27,11 @@ func runScript(t *testing.T, script, caseFile string) {
 	}
 }
 
+// The assertions of all these cases mind what loose ones do not.
+func TestPageAssertionsAreStrict(t *testing.T) {
+	runAppJS(t, "harness.case.js")
+}
+
 // The live run in the plan list is written onto the rows and written again
 // after every render (design D13).
 func TestPlanListLiveRunSurvivesARender(t *testing.T) {
@@ -79,8 +84,8 @@ func TestLiveModeOnThePage(t *testing.T) {
 	runAppJS(t, "live_ui.case.js")
 }
 
-// The Environment panel: toggles for flag-like names, masked rows, the build
-// note and the changes Save sends (add-env-overrides D7).
-func TestEnvPanelRowsAndChanges(t *testing.T) {
-	runAppJS(t, "env_panel.case.js")
+// The variables of a branch: drafts against what the server sends, what Save sends, and
+// a person who types while answers come (add-env-overrides D7).
+func TestVariablesScript(t *testing.T) {
+	runScript(t, "variables.js", "variables.case.js")
 }

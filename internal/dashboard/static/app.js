@@ -364,7 +364,7 @@
   // rows need the styles and the script that come with them.
   function updated(version) {
     var el = document.getElementById("version");
-    return !!el && !!version && el.textContent !== version && !document.querySelector("dialog[open]");
+    return !!el && !!version && el.textContent !== version && !document.querySelector("dialog[open]") && !window.sfVars.dirty();
   }
 
   function poll() {
@@ -1273,313 +1273,6 @@
     });
   }
 
-  // --- Environment panel (add-env-overrides D7) ----------------------------
-  // A dialog per service, outside the tree, so a poll's re-render cannot
-  // wipe an edit in progress. GET /api/env never carries a masked value.
-
-  var FLAG_NAME = /^(ENABLE_|FEATURE_|VITE_ENABLE_)|_ENABLED$/;
-  // mirrors redact.SecretLikeName; names of the instance's vault secrets are
-  // refused by the server.
-  var SECRET_NAME = /^(TOKEN|SECRET|PASSWORD)$|_(TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS)$/i;
-
-  // A name like ENABLE_* with a boolean-looking value, or any true/false value.
-  function isFlagLike(name, value) {
-    if (value === null || value === undefined) return false;
-    if (value === "true" || value === "false") return true;
-    return FLAG_NAME.test(name) && (value === "" || value === "1" || value === "0");
-  }
-
-  // The toggle writes the vocabulary the app already uses (true/false, 1/0).
-  function flagNext(v) { return v === "true" ? "false" : v === "false" ? "true" : v === "1" ? "0" : v === "0" ? "1" : "true"; }
-
-  function envRowsOf(svc) {
-    return (svc.vars || []).map(function (v) {
-      return { name: v.name, value: v.value, masked: !!v.masked, origin: v.origin, has_default: !!v.has_default, def: v.default === undefined ? null : v.default,
-        orig: { origin: v.origin, value: v.value }, gone: false, reset: false };
-    });
-  }
-
-  var MASK = '<span class="env-masked mono" title="Hidden: this page never receives the value">••••</span>';
-
-  // A value as text: bullets for a hidden one (the page never has it), (empty), or the escaped value with its full text in a tooltip.
-  function envShown(v, hidden) {
-    if (hidden) return MASK;
-    if (v === "") return '<span class="muted">(empty)</span>';
-    return '<span class="mono" title="' + escapeHtml(v) + '">' + escapeHtml(v) + "</span>";
-  }
-
-  function envProjectHtml(r) {
-    if (!r.has_default) return '<span class="muted">not in project</span>';
-    return envShown(r.def, r.def === null);
-  }
-
-  // Only the rows whose value is an override are editable; the rest are read-only context.
-  function envRowHtml(r, i, svc) {
-    if (r.gone) return "";
-    var n = escapeHtml(r.name);
-    if (r.origin !== "override") {
-      return '<li class="env-row env-row-ro" data-i="' + i + '" data-origin="' + escapeHtml(r.origin) + '"><span class="env-name mono">' + n + "</span>" +
-        '<span class="env-proj">' + envShown(r.value, r.masked) + '</span><span class="env-from muted">' + escapeHtml(r.origin) + "</span></li>";
-    }
-    var control, note = "";
-    if (r.reset) {
-      control = '<s class="env-struck">' + envShown(r.value, r.masked) + "</s>";
-      note = '<span class="env-note env-pending-note">' + (r.has_default ? "will reset on save" : "will be removed on save") + "</span>";
-    } else if (r.masked) {
-      control = MASK;
-    } else if (isFlagLike(r.name, r.value)) {
-      var on = r.value === "true" || r.value === "1";
-      control = '<input type="checkbox" role="switch" class="env-switch" data-env-toggle="' + i + '" aria-label="' + n + '"' + (on ? " checked" : "") + '><span class="env-bool mono" aria-hidden="true">' + (on ? "true" : "false") + "</span>";
-    } else {
-      control = '<textarea class="env-value mono" rows="1" data-env-value="' + i + '" title="' + escapeHtml(r.value) + '" aria-label="Value of ' + n + '" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="soft">' + escapeHtml(r.value) + "</textarea>";
-    }
-    if (!note && svc.build && /^VITE_/.test(r.name)) note = '<span class="env-note">applies at next build</span>';
-    var label = r.reset ? "Keep the override of " + n : r.has_default ? "Reset " + n + " to the project value" : "Remove " + n;
-    var btn = '<button type="button" class="btn btn-ghost env-reset" data-env-undo="' + i + '" aria-label="' + label + '" title="' + label + '">' + (r.reset ? "Undo" : "&#8634;") + "</button>";
-    return '<li class="env-row' + (r.reset ? " env-pending" : "") + '" data-i="' + i + '" data-origin="override"><span class="env-name mono">' + n + "</span>" +
-      '<span class="env-proj">' + envProjectHtml(r) + '</span><span class="env-control">' + control + "</span>" + btn + note + "</li>";
-  }
-
-  function envEdit(rows, i, value) {
-    var r = rows[i];
-    r.value = value;
-    r.origin = r.orig && value === r.orig.value ? r.orig.origin : "override";
-  }
-
-  // Reset is pending until Save and can be undone; a row added in this session is just dropped.
-  function envToggleReset(rows, i) {
-    var r = rows[i];
-    if (!r.orig || r.orig.origin !== "override") { r.gone = true; return; }
-    r.reset = !r.reset;
-  }
-
-  // envAdd returns "" or what is wrong with the name. An existing name edits its row.
-  function envAdd(rows, name, value) {
-    name = (name || "").trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return "Use letters, digits and underscores in the name; it cannot start with a digit.";
-    if (SECRET_NAME.test(name)) return name + " looks like a secret. Map it under Settings → Secrets and let the service read the reference.";
-    if (/[\n\0]/.test(value)) return "A value cannot contain a newline.";
-    if (value === "" && FLAG_NAME.test(name)) value = "true";
-    var at = rows.findIndex(function (r) { return r.name === name; });
-    if (at >= 0 && rows[at].masked) return name + " holds a hidden value; reset it before setting a new one.";
-    if (at >= 0) { rows[at].gone = false; rows[at].reset = false; envEdit(rows, at, value); return ""; }
-    rows.push({ name: name, value: value, masked: false, origin: "override", has_default: false, def: null, orig: null, gone: false, reset: false });
-    return "";
-  }
-
-  // What Save sends: only the names whose override changed.
-  function envChanges(rows) {
-    var set = {}, unset = [];
-    rows.forEach(function (r) {
-      var was = r.orig && r.orig.origin === "override";
-      if (was && (r.gone || r.reset || r.origin !== "override")) unset.push(r.name);
-      else if (!r.gone && !r.reset && r.origin === "override" && (!was || r.value !== r.orig.value)) set[r.name] = r.value;
-    });
-    return { set: set, unset: unset };
-  }
-
-  var envSt = null;
-
-  // Save stays disabled with "No changes" beside it; nothing is sent before Save.
-  function envPaintSave() {
-    var c = envChanges(envSt.rows), n = Object.keys(c.set).length + c.unset.length;
-    document.getElementById("env-save").disabled = !n;
-    document.getElementById("env-helper").textContent = n ? plural(n, "change") + " pending" : "No changes";
-  }
-
-  function envHeadHtml() {
-    return '<li class="env-row env-head" aria-hidden="true"><span>Variable</span><span>Project value</span><span>Your value</span><span></span></li>';
-  }
-
-  // The overridden rows first, then a disclosure with every other variable, read-only.
-  function envRowsHtml(rows, svc, open) {
-    var top = [], rest = [];
-    rows.forEach(function (r, i) {
-      var h = envRowHtml(r, i, svc);
-      if (h) (r.origin === "override" ? top : rest).push(h);
-    });
-    var out = top.length ? envHeadHtml() + top.join("") : '<li class="muted env-empty">No overrides yet. Add one below.</li>';
-    if (rest.length) {
-      out += '<li class="env-all"><details' + (open ? " open" : "") + "><summary>" + (top.length ? "Show " + rest.length + " other variable" + (rest.length === 1 ? "" : "s") : "Show all " + rest.length + " variables") +
-        '</summary><ul class="env-rows env-rows-ro">' + rest.join("") + "</ul></details></li>";
-    }
-    return out;
-  }
-
-  function envFit(el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; }
-
-  function envPaint(keepFocus) {
-    var list = document.getElementById("env-rows"), svc = envSt.svc;
-    list.innerHTML = envRowsHtml(envSt.rows, svc, envSt.allOpen);
-    document.getElementById("env-names").innerHTML = envSt.rows.filter(function (r) { return !r.masked; }).map(function (r) { return '<option value="' + escapeHtml(r.name) + '">'; }).join("");
-    Array.prototype.forEach.call(list.querySelectorAll(".env-value"), envFit);
-    envPaintSave();
-    if (keepFocus) {
-      var again = list.querySelector('[data-env-undo="' + keepFocus + '"], [data-env-toggle="' + keepFocus + '"], [data-env-value="' + keepFocus + '"]');
-      if (again) again.focus();
-    }
-  }
-
-  // The overrides of every service, from GET /api/env (a masked value is null there and shows as bullets).
-  function envOverridesHtml(services, project) {
-    var p = escapeHtml(project);
-    return (services || []).map(function (svc) {
-      var ov = (svc.vars || []).filter(function (v) { return v.origin === "override"; });
-      if (!ov.length) return "";
-      var n = escapeHtml(svc.name);
-      return '<section class="env-ov-svc"><div class="env-ov-head"><h3 class="mono">' + n + '</h3>' +
-        '<button type="button" class="btn btn-ghost" data-env-open data-project="' + p + '" data-service="' + n + '" data-key="' + p + '/envchip">Edit&hellip;</button></div><ul class="env-ov-rows">' +
-        ov.map(function (v) {
-          var val = v.masked || v.value === null || v.value === undefined
-            ? '<span class="env-masked mono" title="Hidden: this page never receives the value">••••</span>'
-            : '<span class="env-ov-val mono">' + (v.value === "" ? '<span class="muted">(empty)</span>' : escapeHtml(v.value)) + "</span>";
-          return '<li class="env-ov-row"><span class="env-name mono">' + escapeHtml(v.name) + "</span>" + val + "</li>";
-        }).join("") + "</ul></section>";
-    }).join("") || '<p class="muted env-empty">No overrides are set.</p>';
-  }
-
-  var envList = { opener: null };
-
-  function openEnvList(btn) {
-    var $ = function (id) { return document.getElementById(id); };
-    var project = btn.dataset.project, dlg = $("envlist-dialog");
-    envList = { opener: openerOf(btn) };
-    $("el-body").innerHTML = '<p class="muted env-empty" role="status">loading…</p>';
-    $("el-error").textContent = "";
-    dlg.showModal();
-    fetch("/api/env?project=" + encodeURIComponent(project), { credentials: "same-origin" })
-      .then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t.trim() || "status " + r.status); }); })
-      .then(function (body) { if (dlg.open) $("el-body").innerHTML = envOverridesHtml(body.services, project); })
-      .catch(function (e) { $("el-body").innerHTML = ""; $("el-error").textContent = e.message; });
-  }
-
-  function envShowError(msg) { document.getElementById("env-error").textContent = msg || ""; }
-
-  function openEnv(btn) {
-    var $ = function (id) { return document.getElementById(id); };
-    var project = btn.dataset.project, service = btn.dataset.service, name = service.replace(/^host:/, "");
-    envSt = { project: project, service: name, opener: btn, svc: { name: name, vars: [] }, rows: [], allOpen: false };
-    $("env-title").textContent = "Variables · " + name;
-    $("env-lede").textContent = "What you change here replaces the project's values for " + name + " in this branch.";
-    $("env-rows").innerHTML = '<li class="muted env-empty" role="status">loading…</li>';
-    $("env-save").disabled = true;
-    $("env-save").textContent = "Save and restart " + name;
-    $("env-helper").textContent = "No changes";
-    $("env-add-form").hidden = true;
-    $("env-new-name").value = ""; $("env-new-value").value = "";
-    envShowError("");
-    $("env-dialog").showModal();
-    fetch("/api/env?project=" + encodeURIComponent(project), { credentials: "same-origin" })
-      .then(function (r) { return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t.trim() || "status " + r.status); }); })
-      .then(function (body) {
-        if (!envSt || envSt.project !== project || envSt.service !== name) return;
-        envSt.svc = (body.services || []).filter(function (s) { return s.name === name; })[0] || { name: name, vars: [] };
-        envSt.rows = envRowsOf(envSt.svc);
-        var host = envSt.svc.kind === "host";
-        $("env-lede").textContent = "What you change here replaces the project's values for " + name + " in this branch. Saving " + (host ? "restarts " + name + "." : "recreates its container.");
-        $("env-add-form").hidden = false;
-        envPaint();
-      })
-      .catch(function (e) { $("env-rows").innerHTML = ""; envShowError(e.message); });
-  }
-
-  function envDone(res, what, opener) {
-    var b = res.body, msg = what + ": " + (b.message || (res.ok ? "ok" : "failed"));
-    log(msg, res.ok && b.ok !== false ? "ok" : "failed");
-    toast(res.ok && b.ok !== false ? "ok" : "failed", msg);
-    poll();
-    if (b.run) location.hash = runAddress(b.project, b.run);
-  }
-
-  function envPost(body, what, dlg, errEl, btn, opener) {
-    var project = body.project;
-    btn.disabled = true;
-    errEl.textContent = "";
-    post("/api/env", body)
-      .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, status: r.status, body: b }; }, function () { return { ok: false, status: r.status, body: { message: "status " + r.status } }; }); })
-      .then(function (res) {
-        if (!res.ok) { errEl.textContent = res.body.message || "refused"; btn.disabled = false; return; }
-        dlg.close();
-        res.body.project = project;
-        envDone(res, what, opener);
-      })
-      .catch(function (e) { errEl.textContent = e.message; btn.disabled = false; });
-  }
-
-  var envReset = { project: "", opener: null };
-
-  function wireEnv() {
-    var $ = function (id) { return document.getElementById(id); };
-    var dlg = $("env-dialog"), rdlg = $("envreset-dialog");
-    document.addEventListener("click", function (e) {
-      var open = e.target.closest("[data-env-open]");
-      if (open) { if (open.closest("#envlist-dialog")) $("envlist-dialog").close(); openEnv(open); return; }
-      var lst = e.target.closest("[data-env-list]");
-      if (lst) { openEnvList(lst); return; }
-      var rs = e.target.closest("[data-env-reset]");
-      if (rs) {
-        envReset = { project: rs.dataset.project, opener: rs };
-        var n = Number(rs.dataset.count);
-        $("er-text").textContent = "Removes " + plural(n, "change") + " from this branch. Every service that has one goes back to the project's values and starts again, one step per service in a single run.";
-        $("er-error").textContent = "";
-        $("er-confirm").disabled = false;
-        rdlg.showModal();
-        $("er-cancel").focus();
-      }
-    });
-    var ldlg = $("envlist-dialog");
-    $("el-close").addEventListener("click", function () { ldlg.close(); });
-    $("el-done").addEventListener("click", function () { ldlg.close(); });
-    // the list closes before the service's Environment dialog opens: that one restores focus then
-    ldlg.addEventListener("close", function () { $("el-body").innerHTML = ""; if (!envSt) focusBack(envList.opener); envList.opener = null; });
-    $("env-close").addEventListener("click", function () { dlg.close(); });
-    $("env-cancel").addEventListener("click", function () { dlg.close(); });
-    dlg.addEventListener("close", function () { if (envSt) focusBack(openerOf(envSt.opener)); envSt = null; });
-    $("env-rows").addEventListener("change", function (e) {
-      var tgt = e.target;
-      if (tgt.dataset.envToggle !== undefined) {
-        var i = Number(tgt.dataset.envToggle);
-        envEdit(envSt.rows, i, flagNext(envSt.rows[i].value));
-        envPaint(String(i));
-      } else if (tgt.dataset.envValue !== undefined) {
-        envEdit(envSt.rows, Number(tgt.dataset.envValue), tgt.value);
-        envPaintSave(); // the row stays where it is, so focus is not lost
-      }
-    });
-    $("env-rows").addEventListener("input", function (e) { if (e.target.dataset.envValue !== undefined) envFit(e.target); });
-    // a value has no newline: Enter in the field does nothing instead of saving
-    $("env-rows").addEventListener("keydown", function (e) { if (e.key === "Enter" && e.target.dataset.envValue !== undefined) e.preventDefault(); });
-    $("env-rows").addEventListener("toggle", function (e) { if (envSt && e.target.tagName === "DETAILS") envSt.allOpen = e.target.open; }, true);
-    $("env-rows").addEventListener("click", function (e) {
-      var rm = e.target.closest("[data-env-undo]");
-      if (!rm) return;
-      var i = Number(rm.dataset.envUndo);
-      envToggleReset(envSt.rows, i);
-      envPaint(envSt.rows[i].gone ? "" : String(i));
-    });
-    function add() {
-      var err = envAdd(envSt.rows, $("env-new-name").value, $("env-new-value").value);
-      envShowError(err);
-      if (err) return;
-      $("env-new-name").value = ""; $("env-new-value").value = "";
-      envPaint();
-      $("env-new-name").focus();
-    }
-    $("env-add").addEventListener("click", add);
-    $("env-add-form").addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); add(); } });
-    $("env-form").addEventListener("submit", function (e) {
-      e.preventDefault();
-      var c = envChanges(envSt.rows);
-      if (!Object.keys(c.set).length && !c.unset.length) return;
-      envPost({ project: envSt.project, service: envSt.service, set: c.set, unset: c.unset }, envSt.project + " env " + envSt.service, dlg, $("env-error"), $("env-save"), envSt.opener);
-    });
-    $("er-cancel").addEventListener("click", function () { rdlg.close(); });
-    rdlg.addEventListener("close", function () { focusBack(openerOf(envReset.opener)); envReset.opener = null; });
-    $("er-confirm").addEventListener("click", function () {
-      envPost({ project: envReset.project, reset: true }, envReset.project + " reset env overrides", rdlg, $("er-error"), this, envReset.opener);
-    });
-  }
-
   function shq(v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; }
 
   // --- the live run in the plan list (design.md D13) -------------------------
@@ -2210,7 +1903,6 @@
     wireShell();
     wireRepos();
     wireSecretDialogs();
-    wireEnv();
     wireLive();
     loadDisk();
     poll();
@@ -2223,7 +1915,7 @@
   }
 
   // The Project page (project.js) reuses these helpers instead of posting on its own.
-  window.sfDash = { post: post, toast: toast, log: log, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
+  window.sfDash = { post: post, toast: toast, log: log, poll: poll, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
     openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
@@ -2231,8 +1923,7 @@
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, isFlagLike: isFlagLike, flagNext: flagNext, envRowsOf: envRowsOf, envRowHtml: envRowHtml, envOverridesHtml: envOverridesHtml, envEdit: envEdit,
-      envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView });
+      isStreamAction: isStreamAction, retryCommand: retryCommand, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView });
   }
 
   if (document.readyState === "loading") {
