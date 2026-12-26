@@ -7,7 +7,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The dashboard now discards old CPU and memory readings when a service disappears from a sample or a host process changes. Docker and host services with the same name have separate readings.
 
-- On Apple silicon Macs, `stackfork doctor --guest-check ROOT STATE_DIR` checks the prepared experimental API files without starting a VM or contacting Docker.
+- On Apple silicon Macs, `stackfork doctor --guest-check ROOT STATE_DIR` checks the prepared experimental API files without starting a VM or contacting Docker. The separate `doctor --guest-probe` option can start the diskless API trial with a trusted local build and its SHA-256 digest.
 
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 

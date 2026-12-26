@@ -6,6 +6,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -108,6 +109,18 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	// The guest trial must see the original paths, before state resolution
 	// follows symlinks. Never combine it with the ordinary doctor probes.
+	if action == "doctor" && slices.Contains(args, "--guest-probe") {
+		if len(args) != 7 || args[0] != "doctor" || args[1] != "--guest-probe" ||
+			!filepath.IsAbs(args[2]) || !filepath.IsAbs(args[3]) || !filepath.IsAbs(args[4]) ||
+			len(args[5]) != 64 || !filepath.IsAbs(args[6]) {
+			return 2, errors.New("usage: stackfork doctor --guest-probe ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS")
+		}
+		pin, err := hex.DecodeString(args[5])
+		if err != nil {
+			return 2, errors.New("invalid guest trial SHA-256")
+		}
+		return probeGuestAPI(stdout, args[2], args[3], args[4], [32]byte(pin), args[6])
+	}
 	if action == "doctor" && slices.Contains(args, "--guest-check") {
 		if len(args) != 4 || args[0] != "doctor" || args[1] != "--guest-check" ||
 			!filepath.IsAbs(args[2]) || !filepath.IsAbs(args[3]) {

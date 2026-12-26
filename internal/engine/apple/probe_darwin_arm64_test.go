@@ -24,7 +24,7 @@ import (
 )
 
 // Only the standalone process writes the journal, boots and stops the guest.
-// Exercise it with two real HTTP requests from outside the process.
+// Start it through the ordinary CLI and exercise both URLs from outside.
 func checkForegroundProbe(t *testing.T) {
 	f := newCheckout(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -96,6 +96,24 @@ func checkForegroundProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	helper, err := os.ReadFile(filepath.Join(bundle, "stackfork-guest"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := digest(helper)
+	foreground := func(hash string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, f.cli, "doctor", "--guest-probe", f.root, base, bundle, hash, inputs)
+		cmd.Dir = f.root
+		cmd.Env = []string{}
+		return cmd
+	}
+	if out, err := foreground(digest([]byte("wrong"))).CombinedOutput(); err == nil || string(out) != "stackfork: guest API probe failed\n" {
+		t.Fatal("expected a digest mismatch to stop the probe")
+	}
+	if _, err := os.Lstat(journal); !os.IsNotExist(err) {
+		t.Fatal("digest mismatch wrote state")
+	}
+
 	checkStopped := func(generation uint64) {
 		t.Helper()
 		if ports.Listening(port) || ports.Bound(port) || p.current(f.root, base) != nil {
@@ -113,7 +131,7 @@ func checkForegroundProbe(t *testing.T) {
 	}
 	// Stop our own fresh supervisor before sending any service request.
 	// Its first two URLs must remain invalid on the next explicit start.
-	interrupted := command()
+	interrupted := foreground(pin)
 	old, err := interrupted.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +165,7 @@ func checkForegroundProbe(t *testing.T) {
 	}
 	checkStopped(2)
 
-	cmd := command()
+	cmd := foreground(pin)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.StdoutPipe()
@@ -225,5 +243,5 @@ func checkForegroundProbe(t *testing.T) {
 		t.Fatal("probe exit", err, stderr.String())
 	}
 	checkStopped(3)
-	t.Log("standalone probe stopped before traffic, restarted, rejected old URLs and served both reads")
+	t.Log("CLI probe stopped before traffic, restarted, rejected old URLs and served both reads")
 }

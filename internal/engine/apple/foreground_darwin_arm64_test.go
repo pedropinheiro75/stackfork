@@ -1,0 +1,92 @@
+package apple
+
+import (
+	"crypto/sha256"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestGuestProbeStaging(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(tmp, "bundle")
+	if err := os.Mkdir(bundle, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(bundle, probeCommand)
+	data := []byte("not a trial binary")
+	pin := sha256.Sum256(data)
+	for _, name := range []string{probeCommand, "api", "launcher", "init"} {
+		if err := os.WriteFile(filepath.Join(bundle, name), data, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage := func() string {
+		dir, err := os.MkdirTemp(tmp, "stage")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	root, base := stage(), stage()
+	if !outsidePreparation(bundle, root, base) || outsidePreparation(bundle, tmp, base) || outsidePreparation(bundle, root, tmp) || outsidePreparation(bundle, root, bundle) {
+		t.Fatal("bundle must be outside the checkout and state")
+	}
+	dir := stage()
+	if err := copyProbeFile(bundle, dir, probeCommand, pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("changed"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(dir, probeCommand)
+	if b, err := os.ReadFile(staged); err != nil || string(b) != string(data) {
+		t.Fatal("source changed the copy")
+	}
+	if err := copyProbeFile(bundle, stage(), probeCommand, pin); err == nil {
+		t.Fatal("changed helper accepted")
+	}
+	if err := os.WriteFile(file, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(src string, copied bool) {
+		t.Helper()
+		dst := stage()
+		if err := stageProbe(src, dst, pin); err == nil {
+			t.Fatal("accepted invalid bundle")
+		}
+		if st, err := os.Stat(filepath.Join(dst, probeCommand)); (err == nil) != copied || err == nil && st.Mode()&0111 != 0 {
+			t.Fatal("enabled execution before validation")
+		}
+	}
+	refuse(bundle, true)
+	if err := os.Chmod(bundle, 0755); err != nil {
+		t.Fatal(err)
+	}
+	refuse(bundle, false)
+	if err := os.Chmod(bundle, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(tmp, "link")
+	if err := os.Symlink(bundle, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyProbeFile(alias, stage(), probeCommand, pin); err == nil {
+		t.Fatal("linked source accepted")
+	}
+	if err := os.Chmod(file, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyProbeFile(bundle, stage(), probeCommand, pin); err == nil {
+		t.Fatal("public file accepted")
+	}
+	if err := os.Truncate(filepath.Join(bundle, "api"), 64<<20+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyProbeFile(bundle, stage(), "api", pin); err == nil {
+		t.Fatal("oversized boot file accepted")
+	}
+}
