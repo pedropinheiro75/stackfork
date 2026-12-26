@@ -360,7 +360,7 @@ Nothing scrolls sideways at 390 px, except the filters.
 - After a failed wake, `Start manually` comes before `Wake`.
 - **Restart** in the menu acts on every container that runs or should run, then on the local servers. A finished command and a service that the last start left out stay as they are.
 
-**Keyboard and semantics.** A repository is a `section` labelled by its `h2`, a branch an `article` with an `h3`. Every control has a `data-key` that names one control of the page. After a poll the focus and the open menu go back to the same key. When an action takes its own button away, the focus goes to the button that takes its place. A button with an action on its way shows a turning ring, is `aria-busy` and stays focusable.
+**Keyboard and semantics.** A repository is a `section` labelled by its `h2`, a branch an `article` with an `h3`. Every control has a `data-key` that names one control of the page. After a poll the focus and the open menu go back to the same key. A menu whose row went out of the window closes. When an action takes its own button away, the focus goes to the button that takes its place. A button with an action on its way shows a turning ring, is `aria-busy` and stays focusable.
 
 ### The page of a branch
 

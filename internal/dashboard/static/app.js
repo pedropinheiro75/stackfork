@@ -217,7 +217,7 @@
     if (id.indexOf("rp-") === 0) { paintShared(el); paintSecrets(); }
     if (menuKey) {
       var trigger = keyedIn("#" + id, menuKey);
-      if (seen(trigger)) openMenu(trigger, false); // its row can be in a closed group now
+      if (inSight(trigger)) openMenu(trigger, false); // its row can be in a closed group now, or far away
     }
     if (focusKey) {
       // last, the filter that hides the row, the popover that the button was in, the name
@@ -237,6 +237,14 @@
   // seen says that an element can take the focus: a filter can hide the row that
   // it is in.
   function seen(el) { return !!el && !el.disabled && el.getClientRects().length > 0; }
+
+  // inSight says that a person can see an element: a row that changed its place can be above
+  // or under what the page shows.
+  function inSight(el) {
+    if (!seen(el)) return false;
+    var at = el.getBoundingClientRect(), page = document.getElementById("content").getBoundingClientRect();
+    return at.bottom > page.top && at.top < page.bottom;
+  }
 
   // besideKey takes the place of a button that its own action took away: after
   // Stop the row has no Stop. It is the other one of the pair, or the first

@@ -58,7 +58,7 @@ module.exports = function (ex, t) {
   };
   let controls = [];
   const fill = (id) => ({ writes: 0, contains: (e) => controls.indexOf(e) >= 0, querySelector: () => null, set innerHTML(h) { this.writes++; this.html = h; controls = h.split(" ").map(control); } });
-  const part = fill("tree-pills"), engine = fill("engine-body"), content = { scrollTop: 120 }, pill = control("filter/running"), popover = control("the popover");
+  const part = fill("tree-pills"), engine = fill("engine-body"), content = { scrollTop: 120, getBoundingClientRect: () => ({ top: 100, bottom: 800 }) }, pill = control("filter/running"), popover = control("the popover");
   doc.getElementById = (id) => ({ "tree-pills": part, "engine-body": engine, "engine-pop": popover, content })[id] || null;
   doc.querySelector = (sel) => (sel === '#tree-pills .pill[aria-pressed="true"]' ? pill : null);
   doc.querySelectorAll = (sel) => (/^#(tree-pills .*|engine-body )\[data-key\]$/.test(sel) ? controls : []);
@@ -103,19 +103,26 @@ module.exports = function (ex, t) {
   controls = [doc.activeElement = control("procs/clear")];
   ex.writePart("proc-list", "procs/repos");
   assert.equal(focused.pop(), "the name of the view");
-  // an open menu is open again, and not where nobody sees its row
+  // an open menu is open again, and not where nobody sees its row: a filter hides it, or it
+  // changed its place and is out of the window
   const menu = { hidden: true, style: {}, classList: { contains: () => false, toggle() {} } };
-  const trigger = (text) => Object.assign(control(text), { attrs: {}, nextElementSibling: menu, getAttribute: () => null, setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) });
+  const trigger = (text, top) => Object.assign(control(text), { attrs: {}, nextElementSibling: menu, getAttribute: () => null, setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ top, bottom: top + 30, left: 0, right: 0 }) });
   doc.activeElement = null;
   procs.querySelector = () => ({ dataset: { key: "p/menu" } });
-  const opened = (text) => {
-    const now = trigger(text);
-    doc.querySelectorAll = (sel) => (/^#proc-list \[data-key\]$/.test(sel) ? [now] : []);
+  const opened = (text, top) => {
+    const now = trigger(text, top), item = { dataset: { key: "p/menu/copy" }, getClientRects: () => (menu.hidden ? [] : [1]), focus() { focused.push("the item"); } };
+    doc.querySelectorAll = (sel) => (/^#proc-list \[data-key\]$/.test(sel) ? [now, item] : []);
     menu.hidden = true;
-    ex.writePart("proc-list", "again " + text);
+    ex.writePart("proc-list", "again " + text + top);
     return [now.attrs["aria-expanded"], menu.hidden];
   };
-  assert.deepEqual([opened("p/menu"), opened("p/menu-")], [["true", false], [undefined, true]]);
+  assert.deepEqual([opened("p/menu", 100), opened("p/menu-", 100)], [["true", false], [undefined, true]]);
+  assert.deepEqual([71, 799].map((top) => opened("p/menu", top)), [["true", false], ["true", false]], "a part of its button shows");
+  assert.deepEqual([70, 800, 2000].map((top) => opened("p/menu", top)), [[undefined, true], [undefined, true], [undefined, true]]);
+  // the focus was in the menu: it does not follow it out of the window
+  focused.length = 0;
+  [300, 2000].forEach((top) => { controls = [doc.activeElement = control("p/menu/copy")]; opened("p/menu", top); });
+  assert.deepEqual(focused, ["written", "the item", "written", "the name of the view"]);
   procs.querySelector = () => null;
 
   // --- a part of the page of a branch: what the server does not know is back before
