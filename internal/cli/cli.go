@@ -145,6 +145,9 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	if err != nil {
 		return 2, errors.New("invalid guest trial SHA-256")
 	}
+	if mode == "--guest-status-create" {
+		return createGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4])
+	}
 	return probeGuestAPI(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial)
 }
 
@@ -206,6 +209,13 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 			return 2, errors.New("usage: stackfork doctor --guest-status-check ROOT STATE_DIR")
 		}
 		return checkGuestStatus(stdout, args[2], args[3])
+	}
+	// A glued value is a usage error too, not an ordinary doctor flag.
+	if action == "doctor" && slices.ContainsFunc(args, func(arg string) bool {
+		name, _, _ := strings.Cut(arg, "=")
+		return name == "--guest-status-create"
+	}) {
+		return runGuestTrial(stdout, args, "--guest-status-create")
 	}
 	if err := top.Parse(globalArgs); err != nil {
 		return 2, fmt.Errorf("%s", err.Error())

@@ -159,15 +159,19 @@ func outsidePreparation(bundle, root, base string) bool {
 	}
 }
 
+func stageProbe(bundle, dir string, pin [32]byte) error {
+	return stageBundle(bundle, dir, "api", pin)
+}
+
 // Never execute the source path after checking it. Only the verified
 // private copy gets execute permission. The owner reads its three pinned
-// boot files beside its own executable.
-func stageProbe(bundle, dir string, pin [32]byte) error {
+// boot files beside its own executable. The program names the workload.
+func stageBundle(bundle, dir, program string, pin [32]byte) error {
 	info, err := os.Lstat(bundle)
 	if err != nil || info.Mode() != os.ModeDir|0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		return errProbeBundle
 	}
-	for _, name := range []string{probeCommand, "init", "launcher", "api"} {
+	for _, name := range []string{probeCommand, "init", "launcher", program} {
 		if err := copyProbeFile(bundle, dir, name, pin); err != nil {
 			return err
 		}

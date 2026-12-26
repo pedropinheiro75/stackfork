@@ -66,6 +66,29 @@ func checkGuestStatus(stdout io.Writer, root, base string) (int, error) {
 	return 0, nil
 }
 
+// createGuestStatus prints only fixed text. No message includes the record,
+// a path or anything the helper wrote.
+func createGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string) (int, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
+	err := apple.RunStatusCreate(ctx, root, base, bundle, pin, inputs, os.Stdin)
+	// Restore the signals before printing, so that they can end a write to
+	// a full pipe.
+	stop()
+	switch {
+	case errors.Is(err, apple.ErrStatusUnknown):
+		return 1, errors.New("guest status create has an unknown outcome, do not retry this preparation")
+	case errors.Is(err, apple.ErrStatusCleanup):
+		return 1, errors.New("guest status record stored, but the private helper copy was not removed")
+	case err != nil:
+		return 1, errors.New("guest status create refused, this call started no attempt")
+	}
+	defer catchClosedOutput()()
+	if _, err := fmt.Fprintln(stdout, "status record stored and read back"); err != nil {
+		return 1, errors.New("guest status record stored, but the result was not printed")
+	}
+	return 0, nil
+}
+
 func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string, opts guestTrial) (int, error) {
 	var trial apple.GuestTrial
 	var failure string
