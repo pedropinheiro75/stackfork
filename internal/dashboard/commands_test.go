@@ -12,10 +12,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
-// TestIndexShowsCopyableCommandsAndActionWiring covers task 4.4: an
-// orphaned card shows `stackfork gc --apply` and `stackfork down
-// --instance ... --volumes` as copyable text (never a button that removes
-// it), and a running service gets a restart button and a logs button.
+// A branch without its checkout offers `stackfork gc`, and copies `stackfork
+// down --volumes` instead of running it. A service has Restart and Logs.
 func TestIndexShowsCopyableCommandsAndActionWiring(t *testing.T) {
 	installFakeDocker(t)
 	newBase, legacyBase := t.TempDir(), t.TempDir()
@@ -39,7 +37,7 @@ func TestIndexShowsCopyableCommandsAndActionWiring(t *testing.T) {
 	}
 
 	// A second, healthy instance (a real, existing checkout) so its
-	// service row has the restart/logs buttons the orphaned card's Services
+	// service row has the restart/logs buttons the orphaned branch's Services
 	// list never gets (inventory.buildInstance only reads services once the
 	// checkout and branch both exist).
 	healthyProject := "sf-healthy-2"
@@ -76,13 +74,10 @@ func TestIndexShowsCopyableCommandsAndActionWiring(t *testing.T) {
 	body := rec.Body.String()
 
 	if !strings.Contains(body, "stackfork gc") {
-		t.Fatalf("expected the orphaned card to show a copyable `stackfork gc` command:\n%s", body)
+		t.Fatalf("expected `stackfork gc` on the orphaned branch:\n%s", body)
 	}
 	if !strings.Contains(body, "stackfork down --instance "+project+" --volumes") {
 		t.Fatalf("expected the copyable down --volumes command:\n%s", body)
-	}
-	if !strings.Contains(body, `class="menu-cmd mono"`) || !strings.Contains(body, `role="menu"`) {
-		t.Fatalf("expected the commands inside the per-stack overflow menu:\n%s", body)
 	}
 	// The orphaned instance has no checkout to start from: it gets Clean up,
 	// never Up or Down - but wherever a Down button does appear
@@ -112,23 +107,22 @@ func TestIndexShowsCopyableCommandsAndActionWiring(t *testing.T) {
 	if !strings.Contains(body, `id="logs-panel"`) {
 		t.Fatalf("expected the logs panel markup:\n%s", body)
 	}
-	if !strings.Contains(body, `class="service-settings" hidden`) {
+	if !strings.Contains(body, `class="svc-more" hidden`) {
 		t.Fatalf("expected an expandable settings panel per service:\n%s", body)
 	}
-	if !strings.Contains(body, `data-toggle-stack`) {
-		t.Fatalf("expected the stack header to be collapsible:\n%s", body)
+	if !strings.Contains(body, `data-toggle-twig`) {
+		t.Fatalf("expected the services of a branch to open and close:\n%s", body)
 	}
 
-	// The destructive command must appear once, inside the menu, and
-	// nowhere else on the card body (maintainer feedback: "the destructive
-	// command lives in the '...' menu, not printed on the card").
-	card := strings.Index(body, `data-project="`+project+`" data-state=`)
-	menuStart := card + strings.Index(body[card:], `role="menu"`)
+	// The command that deletes data stays in the menu of its branch, and
+	// nowhere else on the page.
+	row := strings.Index(body, `data-project="`+project+`" data-state=`)
+	menuStart := row + strings.Index(body[row:], `role="menu"`)
 	menuEnd := strings.Index(body[menuStart:], "</div>") + menuStart
 	before := body[:menuStart]
 	after := body[menuEnd:]
 	downVolumes := "stackfork down --instance " + project + " --volumes"
 	if strings.Contains(before, downVolumes) || strings.Contains(after, downVolumes) {
-		t.Fatalf("expected the down --volumes command only inside the stack menu, found it elsewhere too")
+		t.Fatalf("expected the down --volumes command only inside the menu of the branch, found it elsewhere too")
 	}
 }

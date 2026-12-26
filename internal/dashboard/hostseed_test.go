@@ -15,7 +15,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 )
 
-// A card's Start that does not go through StartEnv (planRunsHost and PlanMode
+// A Start that does not go through StartEnv (planRunsHost and PlanMode
 // disagree, as in a checkout whose main repo cannot be told) still never runs
 // an untrusted host seed: the run itself checks trust.
 func directStart(t *testing.T, trust bool) (calls []string) {

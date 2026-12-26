@@ -1,39 +1,44 @@
-// stackfork dashboard client (design.md D3/D3a). Plain JS, no framework:
-// polls /api/instances every 3s while the tab is visible and re-renders the
-// stack list, keeping filter/collapse/panel state across refreshes. Every
-// POST carries the per-process token from the page's own <meta> tag and
-// runs through /api/actions (design.md D4/D5).
+// stackfork dashboard client (design.md D3/D3a). Plain JS, no framework. The
+// server renders the lists; this script asks for them every 3 s while the tab
+// is visible, puts in place what changed, and keeps what a person set: the
+// filter, the open rows, the focus. Every POST carries the per-process token
+// from the page's own <meta> tag (design.md D4/D5).
 
 (function () {
   "use strict";
 
   var token = document.querySelector('meta[name="stackfork-token"]').content;
 
+  // What this browser remembers. localStorage can throw (private mode, blocked
+  // site data): the choice then lasts for this page only.
+  function recall(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function remember(key, value) {
+    try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch (e) { /* this page only */ }
+  }
+
+  // icon is one symbol of the sheet in the page. dot.go's icon must match.
+  function icon(name) { return '<svg class="i" aria-hidden="true" focusable="false"><use href="#i-' + name + '"/></svg>'; }
+
   // setTheme applies "light" | "dark" | "system" and remembers it. "system"
-  // removes the pin so prefers-color-scheme decides. localStorage can throw
-  // (private mode, blocked site data), so every access is guarded.
+  // removes the pin, so prefers-color-scheme decides.
   var THEME_KEY = "stackfork-theme";
   var THEME_NEXT = { system: "light", light: "dark", dark: "system" };
+  var THEME_ICON = { system: "laptop", light: "sun", dark: "moon" };
   function setTheme(theme) {
     if (theme !== "light" && theme !== "dark") theme = "system";
     if (theme === "system") document.documentElement.removeAttribute("data-theme");
     else document.documentElement.dataset.theme = theme;
-    try {
-      if (theme === "system") localStorage.removeItem(THEME_KEY);
-      else localStorage.setItem(THEME_KEY, theme);
-    } catch (e) { /* storage unavailable: the choice lasts for this page only */ }
+    remember(THEME_KEY, theme === "system" ? null : theme);
     var btn = document.getElementById("theme-toggle");
-    if (btn) {
-      btn.dataset.themeMode = theme;
-      btn.textContent = "Theme: " + theme;
-      btn.setAttribute("aria-label", "Theme: " + theme + ". Switch to " + THEME_NEXT[theme]);
-    }
+    if (!btn) return;
+    btn.dataset.themeMode = theme;
+    btn.innerHTML = icon(THEME_ICON[theme]);
+    btn.title = "Theme: " + theme + ". Switch to " + THEME_NEXT[theme];
+    btn.setAttribute("aria-label", btn.title);
   }
   window.setTheme = setTheme;
   (function initTheme() {
-    var stored = "system";
-    try { stored = localStorage.getItem(THEME_KEY) || "system"; } catch (e) { /* ignore */ }
-    setTheme(stored);
+    setTheme(recall(THEME_KEY) || "system");
     var btn = document.getElementById("theme-toggle");
     if (btn) btn.addEventListener("click", function () { setTheme(THEME_NEXT[btn.dataset.themeMode] || "light"); });
   })();
@@ -62,11 +67,11 @@
         });
     });
   }
-  var state = { inventory: null, filter: "", runningOnly: false, stale: false };
-  // Ephemeral, session-only UI state that must survive a poll's full
-  // re-render (design.md D3a: collapse state also persists across reloads,
-  // via localStorage; these two don't need to).
-  var openSettings = {};
+
+  // inventory is the last answer of /api/instances; find and filter narrow the
+  // tree; misses counts the polls in a row without an answer.
+  var state = { inventory: null, find: "", filter: "all", sort: "rank", misses: 0 };
+  var openServices = {}; // services whose details are open, by data-key
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
@@ -74,10 +79,29 @@
     });
   }
 
-  function log(msg) {
-    var el = document.getElementById("activity-log");
-    var line = new Date().toLocaleTimeString() + "  " + msg;
-    el.textContent = line + "\n" + el.textContent;
+  // --- Activity: what happened since the page opened --------------------------
+  // The status bar shows the newest line, the panel all of them. It lives in the
+  // page: the dashboard keeps no record of it.
+  var MAX_LINES = 500;
+  var lastLine = { at: Date.now(), text: "" };
+
+  function log(text, tone) {
+    var list = document.getElementById("activity-log");
+    if (!list) return;
+    var li = document.createElement("li"), at = new Date();
+    li.innerHTML = '<time></time><svg class="g g-' + (tone || "off") + '" aria-hidden="true" focusable="false"><use href="#g-' + ({ failed: "slash", attention: "half" }[tone] || "dot") + '"/></svg><span></span>';
+    li.querySelector("time").textContent = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    li.querySelector("span").textContent = text;
+    list.insertBefore(li, list.firstChild);
+    while (list.children.length > MAX_LINES) list.lastChild.remove();
+    lastLine = { at: at.getTime(), text: text };
+    paintLastLine();
+  }
+  function paintLastLine() {
+    var text = document.getElementById("status-text");
+    if (!text) return;
+    text.textContent = lastLine.text.split("\n")[0];
+    document.getElementById("status-when").textContent = agoText(new Date(lastLine.at).toISOString());
   }
 
   // ActionToast: success goes to the polite status region and dismisses
@@ -90,8 +114,8 @@
     if (!region) return;
     var el = document.createElement("div");
     el.className = "toast toast-" + tone;
-    el.innerHTML = '<span class="toast-glyph" aria-hidden="true">' + (GLYPH[tone] || GLYPH.ok) + '</span><span class="toast-text"></span>' +
-      '<button type="button" class="btn btn-ghost btn-icon toast-close" aria-label="Dismiss"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>';
+    el.innerHTML = icon({ failed: "alert", attention: "warning" }[tone] || "done") + '<span class="toast-text"></span>' +
+      '<button type="button" class="icon-btn toast-close" aria-label="Dismiss">' + icon("close") + "</button>";
     el.querySelector(".toast-text").textContent = text;
     var timer = null;
     function dismiss() { clearTimeout(timer); el.remove(); }
@@ -102,49 +126,6 @@
     if (!err) timer = setTimeout(dismiss, TOAST_MS);
   }
 
-  // --- collapse persistence (design.md D3a: "remembered per stack in
-  // localStorage, wrapped in try/catch") -------------------------------
-
-  function collapsedKey(project) {
-    return "stackfork:collapsed:" + project;
-  }
-
-  function isCollapsed(project, defaultCollapsed) {
-    try {
-      var v = localStorage.getItem(collapsedKey(project));
-      if (v === "1") return true;
-      if (v === "0") return false;
-    } catch (e) {
-      // ignore: localStorage unavailable (private window, blocked, ...)
-    }
-    return defaultCollapsed;
-  }
-
-  function setCollapsed(project, collapsed) {
-    try {
-      localStorage.setItem(collapsedKey(project), collapsed ? "1" : "0");
-    } catch (e) {
-      // ignore
-    }
-  }
-
-  // A project (app) is expanded unless the user collapsed it.
-  function projectCollapsedKey(app) {
-    return "stackfork:project-collapsed:" + app;
-  }
-  function isProjectCollapsed(app) {
-    try { return localStorage.getItem(projectCollapsedKey(app)) === "1"; } catch (e) { return false; }
-  }
-  function setProjectCollapsed(app, collapsed) {
-    try { localStorage.setItem(projectCollapsedKey(app), collapsed ? "1" : "0"); } catch (e) { /* ignore */ }
-  }
-
-  // --- rendering ---------------------------------------------------------
-  // Instance cards are rendered twice: by the Go template (first paint) and
-  // here (every poll). Both emit the same markup, so a change to one is a
-  // change to the other. Every focusable element carries a stable data-key
-  // so a re-render can hand focus back (see render()).
-
   var GLYPH = { ok: "●", partial: "◐", attention: "▲", failed: "⊘", busy: "◔", off: "○" };
 
   function chipHtml(c) {
@@ -152,181 +133,9 @@
       '><span class="chip-glyph" aria-hidden="true">' + c.glyph + "</span>" + escapeHtml(c.label) + "</span>";
   }
 
-  // inst.view is the server's decision about the branch (inventory.Decide): its
-  // state, the reason and the actions. The page shows it and decides nothing.
-  // viewChip must match dashboard/view.go, serviceChip dashboard/dot.go.
-  function viewChip(v) { return { cls: v.tone, glyph: v.glyph, label: v.label, title: v.detail }; }
-
-  function serviceChip(svc) {
-    var r = { cls: "off", glyph: GLYPH.off, label: "", title: dotTitle(svc) };
-    var health = svc.health;
-    if (svc.state === "running" && health === "unhealthy") { r.cls = "attention"; r.glyph = GLYPH.attention; r.label = "Unhealthy"; }
-    else if (svc.state === "running" && health === "health: starting") { r.cls = "busy"; r.glyph = GLYPH.busy; r.label = "Starting…"; }
-    else if (svc.state === "running" && svc.host && svc.host.port && !svc.host.listening) { r.cls = "attention"; r.glyph = GLYPH.attention; r.label = "Running \u00B7 not answering on :" + svc.host.port; }
-    else if (svc.state === "running") { r.cls = "ok"; r.glyph = GLYPH.ok; r.label = "Running"; }
-    else if (svc.state === "starting") { r.cls = "busy"; r.glyph = GLYPH.busy; r.label = "Starting…"; }
-    else if (svc.state === "finished") r.label = "Finished \u00B7 " + (svc.meta || "");
-    else if (svc.state === "dead") { r.cls = "failed"; r.glyph = GLYPH.failed; r.label = "Dead"; }
-    else if (svc.state === "restarting") { r.cls = "attention"; r.glyph = GLYPH.attention; r.label = "Restarting"; }
-    else if (svc.state === "waiting") { r.cls = "busy"; r.glyph = GLYPH.busy; r.label = "Waiting"; }
-    else if (svc.state === "not-started") r.label = "Not started";
-    else if (svc.state === "optional") r.label = "Optional";
-    else if (svc.state === "exited" || svc.state === "stopped") r.label = "Stopped";
-    else if (svc.state === "unknown" || !svc.state) { r.glyph = "?"; r.label = "Unknown"; }
-    else r.label = svc.state.charAt(0).toUpperCase() + svc.state.slice(1);
-    return r;
-  }
-
-  function dotTitle(svc) {
-    if (svc.state === "optional") return "not started (optional)";
-    if (svc.state === "not-started") return "not started";
-    if (svc.state === "waiting") return "waiting for " + (svc.waiting_for || []).join(", ") + " to become healthy";
-    if (svc.state === "running" && svc.health === "unhealthy") return "running, unhealthy";
-    if (svc.state === "running" && svc.health === "health: starting") return "running, health check starting";
-    if (svc.state === "unknown") return "Docker does not answer";
-    return svc.state || "";
-  }
-
   function plural(n, one) { return n + " " + one + (n === 1 ? "" : "s"); }
 
-  // displayName must match dot.go's displayName: the slug without its hash.
-  function displayName(project) {
-    return projectSlug(project).replace(/-[0-9a-f]{12}$/, "") || project;
-  }
-
-  function cliCommand(warning) {
-    var m = /`([^`]+)`/.exec(warning);
-    return m ? m[1] : null;
-  }
-
-  // commands: the down command first, then whatever the warnings name.
-  function commandsOf(inst) {
-    var cmds = ["stackfork down --instance " + inst.project + " --volumes"];
-    (inst.warnings || []).forEach(function (w) {
-      var cmd = cliCommand(w);
-      if (cmd && cmds.indexOf(cmd) === -1) cmds.push(cmd);
-    });
-    return cmds;
-  }
-
-  // OverflowMenu markup. attrs is the item's own attribute string.
-  function menuItem(key, label, cmd, attrs, cls) {
-    return '<button type="button" role="menuitem" class="menu-item' + (cls ? " " + cls : "") + '" tabindex="-1" data-key="' + escapeHtml(key) + '"' +
-      (attrs || "") + '><span class="menu-label">' + escapeHtml(label) + "</span>" +
-      (cmd ? '<span class="menu-cmd mono">' + escapeHtml(cmd) + "</span>" : "") + "</button>";
-  }
-
-  function menuHtml(key, label, title, items) {
-    return '<div class="menu-anchor"><button type="button" class="btn btn-ghost btn-icon" data-key="' + escapeHtml(key) +
-      '" aria-haspopup="menu" aria-expanded="false" aria-label="' + escapeHtml(label) + '" title="' + escapeHtml(title) +
-      '"><span aria-hidden="true">⋯</span></button><div class="menu" role="menu" hidden>' + items + "</div></div>";
-  }
-
-  // Only http(s) URLs become links (html/template's guarantee on first paint).
-  function isWebUrl(u) { return /^https?:\/\//.test(u || ""); }
-
-  // The knowledge-only host app chip never prints its hint inline: it sits in
-  // the tooltip and in the version menu (hostHint). Must match the template.
-  function appChipHtml(app, i, project) {
-    if (app.source === "entry" || app.source === "link") {
-      var key = ' data-key="' + escapeHtml(project) + "/app/" + escapeHtml(app.label) + '"';
-      var nm = escapeHtml(app.label);
-      var off = ' role="link" aria-disabled="true" tabindex="0"' + key;
-      if (isWebUrl(app.url) && app.running) {
-        var t = app.url + (app.direct ? " (direct: " + app.direct + ")" : "");
-        return '<a class="app-chip app-chip-link"' + key + ' href="' + escapeHtml(app.url) + '" target="_blank" rel="noopener" aria-label="Open ' + nm + ' in a new tab" title="' + escapeHtml(t) + '">' + nm + " →</a>";
-      }
-      if (app.warning) {
-        return '<span class="app-chip app-chip-link stopped app-chip-warn"' + off + ' aria-label="' + nm + " unavailable: " + escapeHtml(app.warning) + '" title="' + escapeHtml(app.warning) +
-          '"><span class="chip-glyph" aria-hidden="true">▲</span>' + nm + " →</span>";
-      }
-      return '<span class="app-chip app-chip-link stopped"' + off + ' aria-label="' + nm + ' is not running" title="' + escapeHtml(app.hint || "Starts with the stack") + '">' + nm + " →</span>";
-    }
-    if (isWebUrl(app.url) && app.running) {
-      var title = app.url + (app.direct ? " (direct: " + app.direct + ")" : "");
-      return '<a class="app-chip" data-key="' + escapeHtml(project) + '/app' + i + '" href="' + escapeHtml(app.url) + '" target="_blank" rel="noopener" title="' + escapeHtml(title) + '">' + escapeHtml(app.label) + "</a>";
-    }
-    var l = escapeHtml(app.label);
-    if (app.url) return '<span class="app-chip stopped" title="Starts with the stack">' + l + "</span>";
-    if (app.source === "knowledge") return '<span class="app-chip stopped host" title="' + escapeHtml(app.hint || "") + '">' + l + " · on host</span>";
-    if (app.hint) return '<span class="app-chip stopped" title="Starts with the stack">' + l + " · " + escapeHtml(app.hint) + "</span>";
-    return '<span class="app-chip stopped" title="Starts with the stack">' + l + "</span>";
-  }
-
-  function hostHint(apps) {
-    var h = "";
-    (apps || []).forEach(function (a) { if (!h && a.source === "knowledge" && a.hint) h = a.hint; });
-    return h;
-  }
-
-  // endpointNote must match dot.go's endpointNote.
-  function endpointNote(state, proxied) {
-    var parts = [];
-    if (state !== "running") parts.push(state === "unknown" ? "(unknown)" : state === "optional" || state === "not-started" || state === "waiting" ? "(not started)" : "(stopped)");
-    if (proxied) parts.push("(proxy)");
-    return parts.join(" ");
-  }
-
-  function endpointHtml(ep, svcState, key) {
-    if (!ep.known) {
-      return '<span class="endpoint-pending" title="container port ' + escapeHtml(ep.container) + '">port assigned on start</span>';
-    }
-    var stopped = svcState === "running" ? "" : " stopped";
-    if ((ep.scheme === "http" || ep.scheme === "https") && isWebUrl(ep.url)) {
-      var note = endpointNote(svcState, ep.proxied);
-      return '<a class="endpoint-link' + stopped + '" data-key="' + escapeHtml(key) + '" href="' + escapeHtml(ep.url) + '" target="_blank" rel="noopener" title="' + escapeHtml(ep.url) + '">' +
-        '<span class="endpoint-url">' + escapeHtml(ep.url) + "</span>" + (note ? '<span class="endpoint-note">' + note + "</span>" : "") + "</a>";
-    }
-    var n = endpointNote(svcState, false);
-    return '<button type="button" class="endpoint-copy copyable' + stopped + '" data-key="' + escapeHtml(key) + '" data-copy="' + escapeHtml(ep.url) + '" title="click to copy">' +
-      escapeHtml(ep.url) + (n ? " " + n : "") + "</button>";
-  }
-
-  function settingRow(label, values) {
-    if (!values || values.length === 0) return "";
-    var html = values.map(function (v) { return '<span class="setting-value">' + v + "</span>"; }).join("");
-    return '<div class="setting-row"><span class="setting-label">' + escapeHtml(label) + '</span><span class="setting-values">' + html + "</span></div>";
-  }
-
-  function settingsHtml(svc, files) {
-    var out = "";
-    out += settingRow("Ports", (svc.ports || []).map(function (p) {
-      return escapeHtml(p.container + (p.host ? " → " + p.host : "") + "/" + p.protocol);
-    }));
-    out += settingRow("Volumes", (svc.volumes || []).map(function (v) {
-      return escapeHtml(v.name + " → " + v.path + (v.read_only ? " (ro)" : ""));
-    }));
-    if (svc.healthcheck) {
-      out += '<div class="setting-row"><span class="setting-label">Healthcheck</span><code class="setting-value">' + escapeHtml(svc.healthcheck) + "</code></div>";
-    }
-    out += settingRow("Depends on", (svc.depends_on || []).map(escapeHtml));
-    if (svc.replicas) {
-      out += '<div class="setting-row"><span class="setting-label">Replicas</span><span class="setting-value">' + svc.replicas + "</span></div>";
-    }
-    out += settingRow("Environment", (svc.env_keys || []).map(escapeHtml));
-    out += settingRow("Source files", (files || []).map(escapeHtml));
-    return out;
-  }
-
-  function oneOffHtml(inst) {
-    if (!inst.oneoff_running && !inst.oneoff_leftover) return "";
-    var h = '<div class="callout callout-attention" data-oneoff="1"><span class="callout-glyph" aria-hidden="true">' + GLYPH.attention + '</span><div class="callout-body">';
-    if (inst.oneoff_running) h += '<p class="callout-detail">' + plural(inst.oneoff_running, "one-off task") + " running</p>";
-    if (inst.oneoff_leftover) {
-      h += '<p class="callout-detail">' + plural(inst.oneoff_leftover, "leftover one-off container") +
-        (inst.oneoff_cleanup ? ' <span class="mono">' + escapeHtml(inst.oneoff_cleanup) + "</span>" : "") + "</p>";
-    }
-    h += "</div>";
-    if (inst.oneoff_leftover && inst.oneoff_cleanup) {
-      h += '<div class="callout-actions"><button type="button" class="btn" data-run="' + escapeHtml(inst.oneoff_cleanup) + '" data-key="' +
-        escapeHtml(inst.project) + '/oneoff/clean" title="' + escapeHtml(inst.oneoff_cleanup) + '">Clean up</button></div>';
-    }
-    return h + "</div>";
-  }
-
-  // --- the last run on the card (design.md D14); must match runcard.go ---------
-
-  // agoText must match dashboard.go's ago.
+  // agoText must match repos.go's ago.
   function agoText(iso) {
     var d = Date.now() - Date.parse(iso);
     var h = d / 3600000;
@@ -340,508 +149,243 @@
     return Math.floor(h / (24 * 365)) + " y ago";
   }
 
-  function isStartEnvRetry(cmd) { return /^stackfork --root .* start-env$/.test(cmd || ""); }
-  function isResetRetry(cmd) { return /^stackfork --root .* reset --yes( --from-main)?$/.test(cmd || ""); }
-  function isFromMainRetry(cmd) { return /^stackfork --root .* reset --yes --from-main$/.test(cmd || ""); }
-  var FROM_MAIN_TITLE = "deletes this environment's volumes, moves this worktree's adapter files aside and starts it with the main checkout's recipe; asks first";
   // A reset is a streamed repo action like a Start (runRepoAction).
   function isStreamAction(a) { return a === "start" || a === "reset"; }
 
-  // A failed seed step is reported by the seed callout; the card never shows
-  // two callouts for one failure.
-  function seedCovers(inst) {
-    var lr = inst.last_run;
-    return !!(lr && lr.outcome === "failed" && inst.seed_command && lr.failed_step && inst.seed_run === lr.id && inst.seed_step === lr.failed_step);
+  // displayName must match dot.go's displayName: the slug without its hash.
+  function displayName(project) {
+    return project.replace(/^(sf|idv)-/, "").replace(/-[0-9a-f]{12}$/, "") || project;
   }
-
-  function runLogAttrs(project, run, step) {
-    return ' data-run-log data-project="' + escapeHtml(project) + '" data-run-id="' + run + '" data-step="' + escapeHtml(step || "") + '"';
-  }
-
-  // Dismiss hides a failed run's card for good (this browser); a newer run
-  // has a new id and shows again.
-  function dismissedRuns() {
-    try { return JSON.parse(localStorage.getItem("sf-dismissed-runs") || "{}"); } catch (e) { return {}; }
-  }
-  function runDismissed(inst) { return dismissedRuns()[inst.project] === inst.last_run.id; }
-  function dismissRun(project, id) {
-    var d = dismissedRuns();
-    d[project] = id;
-    try { localStorage.setItem("sf-dismissed-runs", JSON.stringify(d)); } catch (e) { /* memory-only */ }
-  }
-
-  function runCalloutHtml(inst, name) {
-    var lr = inst.last_run, p = inst.project;
-    if (!lr || (lr.outcome !== "failed" && lr.outcome !== "interrupted") || seedCovers(inst) || runDismissed(inst)) return "";
-    var interrupted = lr.outcome === "interrupted", step = lr.failed_step || "";
-    var verb = lr.trigger === "live" ? "Live run" : lr.trigger === "resume" ? "Resume" : lr.trigger === "cascade" ? "Cascade stop" : { reset: "Reset", env: "Env change", seed: "Seed" }[lr.command] || "Start";
-    var title = verb + (interrupted ? " interrupted" : " failed") + (step ? ' at step <code class="mono">' + escapeHtml(step) + "</code>" : "");
-    var retry = "";
-    if (lr.trigger === "live") {
-      // a failed live run paused live mode: its Retry is Resume (add-live-mode D14)
-      retry = '<button type="button" class="btn" data-live-op="resume" data-repo="' + escapeHtml(repoRoot(inst.root)) + '" data-key="' + escapeHtml(p) + '/run/retry" title="Resume live mode">Resume</button>';
-    } else if (isStartEnvRetry(lr.retry) || isResetRetry(lr.retry)) {
-      var again = isResetRetry(lr.retry) ? "reset" : "start";
-      retry = '<button type="button" class="btn" data-repo-action="' + again + '"' + (isFromMainRetry(lr.retry) ? ' data-from-main="1"' : "") + ' data-repo="' + escapeHtml(repoRoot(inst.root)) + '" data-path="' + escapeHtml(inst.root) +
-        '" data-key="' + escapeHtml(p) + '/run/retry" title="' + (again === "reset" ? "Reset" : "Start") + ' again">Retry</button>';
-    } else if (lr.retry) {
-      retry = '<button type="button" class="btn" data-run="' + escapeHtml(lr.retry) + '" data-key="' + escapeHtml(p) + '/run/retry" title="' + escapeHtml(lr.retry) + '">Retry</button>';
-    }
-    var more = step ? menuHtml(p + "/run/menu", "More run actions for " + name, "More run actions",
-      menuItem(p + "/run/viewlog", "View log", "", runLogAttrs(p, lr.id, step))) : "";
-    var dismiss = '<button type="button" class="btn btn-ghost" data-dismiss-run="' + lr.id + '" data-project="' + escapeHtml(p) + '" data-key="' + escapeHtml(p) + '/run/dismiss">Dismiss</button>';
-    return '<div class="callout callout-' + (interrupted ? "attention" : "failed") + '" data-run-outcome="' + escapeHtml(lr.outcome) + '"><span class="callout-glyph" aria-hidden="true">' +
-      (interrupted ? GLYPH.attention : GLYPH.failed) + '</span><div class="callout-body"><p class="callout-title">' + title + "</p>" +
-      (lr.tail ? '<pre class="mono-log" tabindex="0" data-key="' + escapeHtml(p) + '/run/log" aria-label="Output of step ' + escapeHtml(step) + '">' + escapeHtml(lr.tail) + "</pre>" : "") +
-      '</div><div class="callout-actions">' + retry + more + dismiss + "</div></div>";
-  }
-
-  // The version menu's Last run item, for a run that succeeded.
-  function lastRunItem(inst) {
-    var lr = inst.last_run;
-    if (!lr || lr.outcome !== "succeeded") return "";
-    var text = ({ live: "live \u00B7 ", resume: "resume \u00B7 ", cascade: "cascade \u00B7 " }[lr.trigger] || "") + "succeeded \u00B7 " + fmtDur(Date.parse(lr.ended_at) - Date.parse(lr.started_at)) + " \u00B7 " + agoText(lr.started_at);
-    return menuItem(inst.project + "/menu/lastrun", "Last run", text, runLogAttrs(inst.project, lr.id, ""));
-  }
-
-  // The seed callout: Retry seed is the button; Mark as seeded and the
-  // overwriting Re-seed live in the menu, each with its command in mono.
-  function seedHtml(inst, name) {
-    if (!inst.seed_command) return "";
-    var k = inst.project;
-    return '<div class="callout callout-failed" data-seed="failed"><span class="callout-glyph" aria-hidden="true">' + GLYPH.failed + "</span>" +
-      '<div class="callout-body"><p class="callout-title">Database seed failed</p>' +
-      '<p class="callout-detail">Retry runs it again. If the app already has its data, mark it as seeded instead.</p>' +
-      (inst.seed_error ? '<pre class="mono-log" tabindex="0" data-key="' + escapeHtml(k) + '/seed/log" aria-label="Seed output">' + escapeHtml(inst.seed_error) + "</pre>" : "") + "</div>" +
-      '<div class="callout-actions"><button type="button" class="btn" data-run="' + escapeHtml(inst.seed_command) + '" data-key="' + escapeHtml(k) +
-      '/seed/retry" title="' + escapeHtml(inst.seed_command) + '">Retry seed</button>' +
-      menuHtml(k + "/seed/menu", "More seed actions for " + name, "More seed actions",
-        (inst.seed_run ? menuItem(k + "/seed/viewlog", "View log", "", runLogAttrs(k, inst.seed_run, inst.seed_step)) : "") +
-        menuItem(k + "/seed/done", "Mark as seeded", inst.seed_done, ' data-run="' + escapeHtml(inst.seed_done) + '"') +
-        '<hr class="menu-sep" role="separator">' +
-        menuItem(k + "/seed/force", "Re-seed, overwriting data", inst.seed_force, ' data-run="' + escapeHtml(inst.seed_force) + '"', "menu-item-danger")) +
-      "</div></div>";
-  }
-
-  // The cleanup callout of a merged or closed branch (add-live-mode D20): on
-  // the worktree row and on the VersionCard. templates/cleanup.html.tmpl
-  // renders the same markup; change both together.
-  function cleanupNoteHtml(n) {
-    if (!n) return "";
-    var pr = n.pr ? " \u00B7 " + (isWebUrl(n.url) ? '<a href="' + escapeHtml(n.url) + '" target="_blank" rel="noopener">#' + n.pr + "</a>" : "#" + n.pr) : "";
-    var at = ' data-repo="' + escapeHtml(n.repo) + '" data-path="' + escapeHtml(n.path) + '" data-key="' + escapeHtml(n.path);
-    var actions = n.ask
-      ? '<div class="callout-actions"><button type="button" class="btn" data-live-op="clean"' + at + '/cleanup/clean">' + (n.ask === "auto" ? "Clean up now" : "Clean up") +
-        '</button><button type="button" class="btn btn-ghost" data-live-op="keep"' + at + '/cleanup/keep">Keep</button></div>'
-      : "";
-    return '<div class="callout callout-attention cleanup-note" data-cleanup="' + (n.ask || "warning") + '"><span class="callout-glyph" aria-hidden="true">' + GLYPH.attention +
-      '</span><div class="callout-body"><p class="callout-title">' + escapeHtml(n.title) + '</p><p class="callout-detail"><code class="mono">' + escapeHtml(n.branch) + "</code>" + pr + "</p></div>" + actions + "</div>";
-  }
-
-  function serviceHtml(inst, svc) {
-    var p = inst.project;
-    var key = p + "/" + svc.name;
-    var running = svc.state === "running" || svc.state === "starting";
-    var endpoints = (svc.endpoints || []).map(function (e, i) { return endpointHtml(e, svc.state, key + "/ep" + i); }).join("");
-    if (svc.connection_url) {
-      endpoints += '<button type="button" class="endpoint-copy copyable connection-url" data-key="' + escapeHtml(key) + '/conn" data-copy="' + escapeHtml(svc.connection_url) +
-        '" data-copy-kind="database_url" data-copy-project="' + escapeHtml(p) + '" data-copy-service="' + escapeHtml(svc.name) +
-        '" title="click to copy the connection URL (' + escapeHtml(svc.connection_url) + ')">connection URL</button>';
-    }
-    (svc.use_commands || []).forEach(function (c, i) {
-      endpoints += '<button type="button" class="endpoint-copy copyable use-command" data-key="' + escapeHtml(key) + '/use' + i + '" data-copy="' + escapeHtml(c.value) +
-        '" data-copy-kind="cli" data-copy-project="' + escapeHtml(p) + '" data-copy-service="' + escapeHtml(svc.name) +
-        '" title="click to copy: ' + escapeHtml(c.value) + '">' + escapeHtml(c.label) + "</button>";
-    });
-    endpoints = endpoints ? '<div class="endpoints">' + endpoints + "</div>" : '<span class="endpoint-none">—</span>';
-    var image = svc.state === "optional" ? '<span class="service-image mono">not started (optional)</span>'
-      : svc.image ? '<span class="service-image mono" title="' + escapeHtml(svc.image) + '">' + escapeHtml(svc.image) + "</span>" : "";
-    var settingsOpen = !!openSettings[key];
-    var pa = ' data-project="' + escapeHtml(p) + '" data-service="' + escapeHtml(svc.name) + '"';
-    return (
-      '<tbody class="service-group"><tr class="service-row" data-service="' + escapeHtml(svc.name) + '">' +
-      '<td class="cell-service"><span class="service-logo" data-kind="' + escapeHtml(svc.kind || "") + '"></span>' +
-      '<div class="service-text"><button type="button" class="service-name" data-toggle-settings data-key="' + escapeHtml(key) +
-      '/settings" aria-expanded="' + settingsOpen + '">' + escapeHtml(svc.label || svc.name) + "</button>" + image +
-      (svc.meta && svc.state !== "finished" ? '<span class="service-meta mono">' + escapeHtml(svc.meta) + "</span>" : "") +
-      (svc.reload_label ? '<span class="reload-chip" title="' + escapeHtml(svc.reload_hint || "") + '">' + escapeHtml(svc.reload_label) + "</span>" : "") + "</div></td>" +
-      '<td class="cell-state">' + chipHtml(serviceChip(svc)) + "</td>" +
-      '<td class="cell-endpoints">' + endpoints + "</td>" +
-      '<td class="cell-actions"><div class="row-actions"><button type="button" class="btn btn-ghost logs-button mobile-hide"' + pa +
-      ' data-key="' + escapeHtml(key) + '/logs">Logs</button>' +
-      menuHtml(key + "/menu", "More actions for " + (svc.label || svc.name), "More actions",
-        // a container needs Docker to start or stop, a local app does not
-        (svc.kind !== "host" && inst.view.blocked ? "" : (running
-          ? menuItem(key + "/menu/stop", "Stop", "", ' data-action="service-stop"' + pa)
-          : menuItem(key + "/menu/start", "Start", "", ' data-action="service-start"' + pa)) +
-        menuItem(key + "/menu/restart", "Restart", "", ' data-action="restart"' + pa)) +
-        (svc.kind === "host" && (svc.state === "exited" || svc.state === "finished") ? menuItem(key + "/menu/remove", "Remove", "", ' data-action="host-remove"' + pa) : "") +
-        menuItem(key + "/menu/env", "Environment…", "", " data-env-open" + pa) +
-        menuItem(key + "/menu/logs", "Logs", "", pa, "logs-button mobile-only")) +
-      "</div></td></tr>" +
-      '<tr class="service-settings"' + (settingsOpen ? "" : " hidden") + '><td colspan="4">' + settingsHtml(svc, inst.files) + "</td></tr></tbody>"
-    );
-  }
-
-  function isLive(inst) { return !!inst.view.live; }
-
-  // The actions of the rule. The first one, Open App and Stop are buttons; the
-  // rest go in the menu, with a Stop of their own on a phone.
-  function actionButtons(inst) {
-    var v = inst.view, p = escapeHtml(inst.project);
-    return (v.actions || []).map(function (a, i) {
-      var key = ' data-key="' + p + "/" + a.id + '"', label = escapeHtml(a.label);
-      if (a.id === "open") return '<a class="btn" href="' + escapeHtml(a.url) + '" target="_blank" rel="noopener"' + key + ' title="' + escapeHtml(a.url) + '">' + label + "</a>";
-      if (a.id === "down") return v.live ? '<button type="button" class="btn btn-ghost mobile-hide" data-action="down" data-project="' + p + '"' + key + (blockedAttrs(v) || ' title="Stop (keeps volumes)"') + ">" + label + "</button>" : "";
-      if (i > 0) return "";
-      if (a.id === "run") return '<button type="button" class="btn"' + key + runLogAttrs(inst.project, a.run, "") + ">" + label + "</button>";
-      if (a.id === "clean") return '<button type="button" class="btn"' + key + ' data-run="stackfork gc"' + (blockedAttrs(v) || ' title="stackfork gc"') + ">" + label + "</button>";
-      if (a.id === "wake" && !v.blocked) return '<a class="btn" href="' + escapeHtml(a.url) + '" target="_blank" rel="noopener"' + key + ">" + label + "</a>";
-      return '<button type="button" class="btn" data-action="' + a.id + '" data-project="' + p + '"' + (a.service ? ' data-service="' + escapeHtml(a.service) + '"' : "") + key +
-        (blockedAttrs(v) || (v.live && a.id === "up" ? ' title="Start the stopped services"' : "")) + ">" + label + "</button>";
-    }).join("");
-  }
-  function actionItems(inst) {
-    var v = inst.view, p = escapeHtml(inst.project);
-    return (v.actions || []).map(function (a, i) {
-      var key = inst.project + "/menu/" + a.id;
-      if (a.id !== "down" && (i === 0 || a.id === "open")) return "";
-      if (a.id === "wake" && !v.blocked) {
-        return '<a role="menuitem" class="menu-item" tabindex="-1" data-key="' + escapeHtml(key) + '" href="' + escapeHtml(a.url) + '" target="_blank" rel="noopener"><span class="menu-label">' + escapeHtml(a.label) + "</span></a>";
-      }
-      return menuItem(key, a.label, "", ' data-action="' + a.id + '" data-project="' + p + '"' + blockedAttrs(v), a.id === "down" && v.live ? "mobile-only" : "");
-    }).join("");
-  }
-  function blockedAttrs(v) { return v.blocked ? ' disabled title="' + escapeHtml(v.blocked) + '"' : ""; }
-
-  function versionHtml(inst) {
-    var p = escapeHtml(inst.project);
-    var app = appName(inst);
-    var name = app + " " + inst.branch;
-    var hint = hostHint(inst.apps);
-    var live = isLive(inst);
-    var collapsed = isCollapsed(inst.project, !live);
-    var cmds = commandsOf(inst);
-    var down = cmds[0];
-
-    var items = actionItems(inst);
-    function idleItem(action, label) {
-      return menuItem(inst.project + "/menu/" + action, label, "", ' data-action="' + action + '" data-project="' + p + '"');
-    }
-    if (!inst.sleeping && !inst.idle_pending) { // else the actions above end the sleep
-      if (inst.idle_minutes) {
-        items += inst.pinned ? idleItem("idle-unpin", "Unpin") : idleItem("idle-pin", "Pin to keep awake");
-        items += idleItem("idle-off", "Turn off auto sleep");
-      } else {
-        items += idleItem("idle-on", "Sleep after 30 idle minutes");
-      }
-    }
-    items += lastRunItem(inst);
-    items += menuItem(inst.project + "/menu/path", "Copy path", "", ' data-copy="' + escapeHtml(inst.root) + '"');
-    if (hint) items += menuItem(inst.project + "/menu/host", "How to run the host app", hint, ' data-copy="' + escapeHtml(hint) + '" title="' + escapeHtml(hint) + '"');
-    if (inst.env_block) {
-      items += menuItem(inst.project + "/menu/env", "Copy .env for host app", "",
-        ' data-copy="' + escapeHtml(inst.env_block) + '" data-copy-kind="env_block" data-copy-project="' + p + '"');
-    }
-    cmds.slice(1).forEach(function (c, i) {
-      var run = runnable(c);
-      items += menuItem(inst.project + "/menu/cmd" + i, run ? "Run command" : "Copy command", c, (run ? " data-run" : " data-copy") + '="' + escapeHtml(c) + '"');
-    });
-    items += menuItem(inst.project + "/menu/copydown", "Copy down command", down, ' data-copy="' + escapeHtml(down) + '"');
-    items += menuItem(inst.project + "/menu/reset", "Reset environment…", "", ' data-repo-action="reset" data-repo="' + escapeHtml(repoRoot(inst.root)) + '" data-path="' + escapeHtml(inst.root) +
-      '" title="deletes this environment\'s volumes and starts it again from the code in the worktree; asks first"');
-    if (inst.from_main) {
-      items += menuItem(inst.project + "/menu/resetmain", "Reset from main checkout…", "", ' data-repo-action="reset" data-from-main="1" data-repo="' + escapeHtml(repoRoot(inst.root)) +
-        '" data-path="' + escapeHtml(inst.root) + '" title="' + escapeHtml(FROM_MAIN_TITLE) + '"');
-    }
-    items += '<hr class="menu-sep" role="separator">';
-    items += menuItem(inst.project + "/menu/remove", "Remove instance and data", down + " --forget", ' data-run="' + escapeHtml(down + " --forget") + '"', "menu-item-danger");
-
-    var idleLabel = inst.pinned ? "Pinned" : inst.protected ? "Active work" : inst.idle_minutes ? "Sleep · " + inst.idle_minutes + " min" : "";
-    var chips = '<div class="stack-chips">' + chipHtml(viewChip(inst.view)) +
-      (inst.view.reason ? '<span class="state-reason">' + escapeHtml(inst.view.reason) + "</span>" : "") +
-      (idleLabel ? '<span class="chip chip-off">' + escapeHtml(idleLabel) + '</span>' : "") + (inst.legacy ? '<span class="chip chip-off">legacy</span>' : "") +
-      (inst.knowledge && (inst.knowledge.status === "draft" || inst.knowledge.status === "stale")
-        ? '<span class="chip chip-attention" title="Setup knowledge: ' + escapeHtml(inst.knowledge.status) + '"><span class="chip-glyph" aria-hidden="true">' + GLYPH.attention + "</span>Setup unverified</span>" : "") +
-      (inst.env_overrides
-        ? '<button type="button" class="chip chip-attention env-chip" data-env-list data-project="' + p + '" data-key="' + p + '/envchip" aria-haspopup="dialog" title="Env overrides replace the project\'s values until you reset them. Click to see which are set."><span class="chip-glyph" aria-hidden="true">' + GLYPH.attention + "</span>" + plural(inst.env_overrides, "env override") + "</button>" +
-          '<button type="button" class="btn btn-ghost" data-env-reset data-project="' + p + '" data-count="' + inst.env_overrides + '" data-key="' + p + '/envreset">Reset to project defaults</button>'
-        : "") + "</div>";
-    var meta = '<div class="stack-meta mono"><span class="stack-path" title="' + escapeHtml(inst.root) + '">' + escapeHtml(inst.rel_root || inst.root) + "</span>" +
-      (inst.hostname ? '<span class="stack-sep" aria-hidden="true"> · </span><span class="stack-host" title="' + escapeHtml(inst.hostname) + '">' + escapeHtml(inst.hostname) + "</span>" : "") +
-      (inst.memory ? '<span class="stack-sep" aria-hidden="true"> · </span><span class="stack-host">RAM ' + escapeHtml(inst.memory) + "</span>" : "") + "</div>";
-    var actions = actionButtons(inst) + menuHtml(inst.project + "/menu", "More actions for " + name, "More actions", items);
-
-    var warnings = (inst.warnings || []).length
-      ? '<div class="callout callout-attention" data-callout="warnings"><span class="callout-glyph" aria-hidden="true">' + GLYPH.attention + '</span><div class="callout-body"><ul class="warnings">' +
-        inst.warnings.map(function (w) { return '<li class="warning">' + escapeHtml(w) + "</li>"; }).join("") + "</ul></div>" +
-        (inst.recipe_gap ? '<div class="callout-actions"><button type="button" class="btn" data-repo-action="reset" data-from-main="1" data-repo="' + escapeHtml(repoRoot(inst.root)) +
-          '" data-path="' + escapeHtml(inst.root) + '" data-key="' + p + '/warnings/resetmain" title="' + escapeHtml(FROM_MAIN_TITLE) + '">Reset from main checkout…</button></div>' : "") + "</div>"
-      : "";
-    var services = (inst.services || []).map(function (s) { return serviceHtml(inst, s); }).join("");
-    var table = services
-      ? '<table class="service-table"><caption class="sr-only">Services of ' + escapeHtml(name) + '</caption><colgroup><col class="col-service"><col class="col-state"><col class="col-endpoints"><col class="col-actions"></colgroup>' +
-        '<thead><tr><th scope="col" class="micro">Service</th><th scope="col" class="micro">State</th><th scope="col" class="micro">Endpoints</th><th scope="col" class="micro">Actions</th></tr></thead>' + services + "</table>"
-      : "";
-    var appStrip = (inst.apps || []).map(function (a, i) { return appChipHtml(a, i, inst.project); }).join("");
-    var id = domId(inst.project);
-    return (
-      '<article class="stack version lane-' + (stackColorIndex(app) + 1) + '" id="ver-' + id + '" data-project="' + p + '" data-state="' + escapeHtml(inst.state) + '" data-collapsed="' + (collapsed ? "1" : "0") + '">' +
-      '<header class="stack-header">' +
-      '<button type="button" class="btn btn-ghost btn-icon chevron" data-toggle-stack data-project="' + p + '" data-key="' + p + '/toggle" aria-expanded="' + !collapsed +
-      '" aria-controls="body-' + id + '" aria-label="Details for ' + escapeHtml(name) + '"><span class="chevron-glyph" aria-hidden="true"></span></button>' +
-      '<div class="stack-id"><h3 class="version-title" title="' + p + '"><span class="branch-pill" title="' + escapeHtml(inst.branch) + '">' + escapeHtml(inst.branch) + "</span></h3>" +
-      chips + '<div class="stack-actions">' + actions + "</div>" + meta + "</div></header>" +
-      (appStrip ? '<div class="app-strip">' + appStrip + "</div>" : "") +
-      seedHtml(inst, name) + runCalloutHtml(inst, name) + warnings + cleanupNoteHtml(inst.cleanup) + oneOffHtml(inst) +
-      '<div class="stack-body" id="body-' + id + '">' + table + "</div></article>"
-    );
-  }
-
-  // projectSlug must match dashboard.go's projectSlug: strip the sf-/idv-
-  // instance prefix.
-  function projectSlug(project) {
-    if (project.indexOf("sf-") === 0) return project.slice(3);
-    if (project.indexOf("idv-") === 0) return project.slice(4);
-    return project;
-  }
-
   // appName must match dashboard.go's appName: the main checkout folder,
   // else the project's display name.
   function appName(inst) { return inst.app || displayName(inst.project); }
 
-  // initials must match dashboard.go's initials: first letter of the first
-  // two words (split on - _ . space and camelCase), or the first two letters
-  // of a one-word name.
-  function initials(name) {
-    var words = [], cur = [], prev = "";
-    Array.from(name).forEach(function (c) {
-      if (/[-_.\s]/.test(c)) { if (cur.length) words.push(cur); cur = []; }
-      else if (cur.length && c !== c.toLowerCase() && c === c.toUpperCase() && prev !== prev.toUpperCase()) { words.push(cur); cur = [c]; }
-      else cur.push(c);
-      prev = c;
-    });
-    if (cur.length) words.push(cur);
-    if (!words.length) return "?";
-    var out = words.length === 1 ? words[0].slice(0, 2) : [words[0][0], words[1][0]];
-    return out.join("").toUpperCase();
+  function instanceOf(project) {
+    return ((state.inventory || {}).instances || []).filter(function (i) { return i.project === project; })[0];
   }
-
-  // stackColorIndex must match dashboard.go's stackColorIndex exactly: a
-  // plain byte sum of the app name mod the palette size, never a real hash,
-  // so the two sides agree without sharing code. (UTF-8 bytes, like Go.)
-  function stackColorIndex(app) {
-    var bytes = new TextEncoder().encode(app);
-    var sum = 0;
-    for (var i = 0; i < bytes.length; i++) sum += bytes[i];
-    return sum % 8;
+  // branchName is how a message names a branch: "acme-web / fix/login".
+  function branchName(project) {
+    var inst = instanceOf(project);
+    return inst ? appName(inst) + " / " + inst.branch : displayName(project);
   }
-
-  function appOfProject(project) {
-    var found = ((state.inventory || {}).instances || []).filter(function (i) { return i.project === project; })[0];
-    return found ? appName(found) : displayName(project);
-  }
-
-  function domId(s) {
-    return Array.from(String(s)).map(function (c) { return /[A-Za-z0-9_-]/.test(c) ? c : "-"; }).join("");
-  }
-
-  // repoRoot must match dashboard.go's repoRoot: the main checkout.
-  function repoRoot(root) {
-    var i = root.replace(/\\/g, "/").lastIndexOf("/.worktrees/");
-    return i > 0 ? root.slice(0, i) : root;
-  }
-
-  // groupProjects must sort exactly like dashboard.go's buildProjects:
-  // projects with a live version first, then the newest activity, then name;
-  // inside a project live versions, the main checkout, then branch.
-  function groupProjects(instances) {
-    var by = {}, list = [];
-    instances.forEach(function (inst) {
-      var app = appName(inst);
-      if (!Object.prototype.hasOwnProperty.call(by, app)) {
-        by[app] = { app: app, root: repoRoot(inst.root), versions: [], live: false, last: 0 };
-        list.push(by[app]);
-      }
-      var g = by[app];
-      g.versions.push(inst);
-      if (isLive(inst)) g.live = true;
-      var ms = Date.parse(inst.used);
-      if (ms > g.last) g.last = ms;
-    });
-    list.forEach(function (g) {
-      g.versions.sort(function (a, b) {
-        if (isLive(a) !== isLive(b)) return isLive(a) ? -1 : 1;
-        if (!!a.is_main !== !!b.is_main) return a.is_main ? -1 : 1;
-        if (a.branch !== b.branch) return a.branch < b.branch ? -1 : 1;
-        return a.project < b.project ? -1 : a.project > b.project ? 1 : 0;
-      });
-    });
-    list.sort(function (a, b) {
-      if (a.live !== b.live) return a.live ? -1 : 1;
-      if (a.last !== b.last) return b.last - a.last;
-      return a.app < b.app ? -1 : a.app > b.app ? 1 : 0;
-    });
-    return list;
-  }
-
-  function versionMatches(inst, needle) {
-    return (inst.project + " " + inst.branch + " " + inst.root + " " + (inst.rel_root || "") + " " + (inst.hostname || "")).toLowerCase().indexOf(needle) !== -1;
-  }
-
-  // Filter: an app-name match shows the whole project, otherwise only the
-  // matching versions; Running only drops stopped versions first. Projects
-  // left empty disappear; hidden is how many versions were dropped.
-  function visibleProjects(instances) {
-    var needle = state.filter.toLowerCase();
-    var out = [];
-    groupProjects(instances).forEach(function (g) {
-      var appMatch = !!needle && g.app.toLowerCase().indexOf(needle) !== -1;
-      var vs = g.versions.filter(function (v) {
-        return (!state.runningOnly || isLive(v)) && (!needle || appMatch || versionMatches(v, needle));
-      });
-      if (!vs.length) return;
-      out.push({ app: g.app, root: g.root, total: g.versions.length, hidden: g.versions.length - vs.length, all: g.versions, versions: vs });
-    });
-    return out;
-  }
-
-  // The states a project counts, in order. Must match dashboard/view.go's viewStates.
-  var viewStates = [["running", "running"], ["partial", "partial"], ["starting", "starting"], ["changing", "changing state"],
-    ["unconfirmed", "not confirmed"], ["unknown", "unknown"], ["sleeping", "sleeping"]];
-
-  function projectChips(all) {
-    var chips = [];
-    viewStates.forEach(function (s) {
-      var of = all.filter(function (inst) { return inst.view.state === s[0]; });
-      if (of.length) chips.push({ cls: of[0].view.tone, glyph: of[0].view.glyph, label: of.length + " " + s[1] });
-    });
-    return chips.length ? chips : [{ cls: "off", glyph: GLYPH.off, label: "Stopped" }];
-  }
-
-  function projectHtml(g) {
-    var app = g.app, id = domId(app), a = escapeHtml(app);
-    var collapsed = isProjectCollapsed(app);
-    var count = plural(g.total, "version") + (g.hidden ? " \u00B7 " + g.hidden + " hidden" : "");
-    return (
-      '<section class="project lane-' + (stackColorIndex(app) + 1) + '" id="proj-' + id + '" data-app="' + a + '" data-collapsed="' + (collapsed ? "1" : "0") + '" aria-labelledby="proj-' + id + '-h">' +
-      '<header class="project-header">' +
-      '<button type="button" class="btn btn-ghost btn-icon chevron" data-toggle-project data-app="' + a + '" data-key="' + a + '/toggle" aria-expanded="' + !collapsed +
-      '" aria-controls="proj-' + id + '-body" aria-label="Versions of ' + a + '"><span class="chevron-glyph" aria-hidden="true"></span></button>' +
-      '<span class="avatar" aria-hidden="true">' + escapeHtml(initials(app)) + "</span>" +
-      '<div class="project-id"><h2 class="project-name" id="proj-' + id + '-h">' + a + "</h2>" +
-      '<span class="project-count">' + count + "</span></div>" +
-      '<div class="project-chips">' + projectChips(g.all).map(chipHtml).join("") + "</div>" +
-      menuHtml(app + "/menu", "More actions for " + app, "More actions",
-        menuItem(app + "/menu/start", "Start a branch…", "", ' data-project-action="start" data-repo="' + escapeHtml(g.root) + '"') +
-        menuItem(app + "/menu/repos", "Show in Repos", "", ' data-project-action="repos" data-repo="' + escapeHtml(g.root) + '"') +
-        menuItem(app + "/menu/path", "Copy repo path", "", ' data-copy="' + escapeHtml(g.root) + '"')) +
-      "</header>" +
-      '<div class="project-pills">' + g.versions.map(function (v) { return '<span class="branch-pill" title="' + escapeHtml(v.branch) + '">' + escapeHtml(v.branch) + "</span>"; }).join("") + "</div>" +
-      '<div class="project-body" id="proj-' + id + '-body">' + g.versions.map(versionHtml).join("") + "</div></section>"
-    );
-  }
-
-  // lastCards is the HTML last written to the list. A poll that brings the
-  // same data changes nothing in the DOM; one that differs remembers the
-  // focused element, the open menu and the scroll position, writes, and
-  // puts them back (the cards are replaced wholesale).
-  var lastCards = null;
 
   function keyedIn(scope, key) {
     var els = document.querySelectorAll(scope + " [data-key]");
     for (var i = 0; i < els.length; i++) if (els[i].dataset.key === key) return els[i];
     return null;
   }
-  function keyed(key) { return keyedIn("#view-instances", key); }
+  function keyed(key) { return keyedIn("#view-environments", key); }
 
-  function writeProjects(groups) {
-    var html = groups.map(projectHtml).join("");
-    if (html === lastCards) return;
-    lastCards = html;
+  // --- The tree, and the parts of the shell that follow it ----------------------
+  // GET /fragments/environments sends every part with the id of its element.
+  // parts holds what each one has: a poll that brings the same changes nothing.
+  // One that differs writes, and puts the focus, the open menu and the scroll
+  // position back, because the elements are replaced wholesale.
+  var parts = {};
+
+  function writePart(id, html) {
+    var el = document.getElementById(id);
+    if (!el || parts[id] === html) return false;
+    parts[id] = html;
     var active = document.activeElement;
-    var focusKey = active && active.closest && active.closest("#view-instances") && active.dataset ? active.dataset.key : "";
-    var menu = document.querySelector('#view-instances [aria-haspopup="menu"][aria-expanded="true"]');
+    var focusKey = active && el.contains(active) && active.dataset ? active.dataset.key : "";
+    var menu = el.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
     var menuKey = menu ? menu.dataset.key : "";
-    var scrollY = window.scrollY;
-    document.getElementById("projects").innerHTML = html;
-    paintStarts(); // a Retry of a Start in flight stays disabled
-    Object.keys(inFlight).forEach(function (k) {
-      var el = keyed(k);
-      if (el) markRunning(el);
-    });
+    var content = document.getElementById("content"), top = content ? content.scrollTop : 0;
+    el.innerHTML = html;
+    if (id === "tree-list") paintTree();
+    if (id === "tree-pills") paintPills();
+    if (id === "engine-body") paintPending();
     if (menuKey) {
-      var trigger = keyed(menuKey);
+      var trigger = keyedIn("#" + id, menuKey);
       if (trigger) openMenu(trigger, false);
     }
     if (focusKey) {
-      var again = keyed(focusKey);
+      // last, the filter that hides the row, or the popover that the button was in
+      var home = id === "engine-body" ? document.getElementById("engine-pop") : document.querySelector('.pill[aria-pressed="true"]');
+      var again = [keyedIn("#" + id, focusKey), besideKey(id, focusKey), home].filter(seen)[0];
       if (again && again !== document.activeElement) again.focus({ preventScroll: true });
     }
-    if (window.scrollY !== scrollY) window.scrollTo(0, scrollY);
+    if (content && content.scrollTop !== top) content.scrollTop = top;
+    return true;
   }
 
-  function render() {
-    var inv = state.inventory;
-    if (!inv) return;
-    var all = inv.instances || [];
-    var groups = visibleProjects(all);
+  // seen says that an element can take the focus: a filter can hide the row that
+  // it is in.
+  function seen(el) { return !!el && !el.disabled && el.getClientRects().length > 0; }
 
-    writeProjects(groups);
-    document.getElementById("instances-empty").hidden = all.length > 0;
-    document.getElementById("instances-none").hidden = all.length === 0 || groups.length > 0;
-
-    document.getElementById("view-instances").classList.toggle("stale", state.stale);
-
-    // what runs for sure: a branch that may run counts in Running only, not here
-    document.getElementById("rail-count-instances").textContent = all.filter(function (i) { return i.state === "running" || i.state === "partial"; }).length + "/" + all.length;
-
-    if (inv.docker.deferred) setStatus("docker-status", "off", "Docker", "idle");
-    else setStatus("docker-status", inv.docker.reachable ? "ok" : "failed", "Docker", inv.docker.reachable ? "ok" : "unreachable");
-    setStatus("proxy-status", inv.proxy.running ? "ok" : "off", "Proxy", inv.proxy.running ? ":" + inv.proxy.port : "stopped");
-    document.getElementById("proxy-start").hidden = inv.proxy.running;
-    document.getElementById("proxy-stop").hidden = !inv.proxy.running;
-
-    document.getElementById("docker-banner").hidden = inv.docker.reachable || !!inv.docker.deferred;
-    var proxyBanner = document.getElementById("proxy-banner");
-    document.getElementById("proxy-banner-text").textContent = inv.proxy.hint || "";
-    proxyBanner.hidden = !inv.proxy.hint || proxyHintDismissed === inv.proxy.hint;
+  // besideKey takes the place of a button that its own action took away: after
+  // Stop the row has no Stop. It is the other one of the pair, or the first
+  // action of the same row.
+  function besideKey(id, key) {
+    var cut = key.lastIndexOf("/") + 1, row = key.slice(0, cut), pair = { start: "stop", stop: "start" }[key.slice(cut)];
+    var other = pair && keyedIn("#" + id, row + pair);
+    if (seen(other)) return other;
+    return Array.prototype.filter.call(document.querySelectorAll("#" + id + " :is(.twig-actions, .svc-actions) > [data-key]"), function (el) {
+      return el.dataset.key.indexOf(row) === 0 && seen(el);
+    })[0] || null;
   }
 
-  // StatusPill: glyph + word, never colour alone. state is ok|busy|failed|off.
-  var statusGlyphs = { ok: "\u25CF", busy: "\u25D4", failed: "\u25B2", off: "\u25CB" };
+  // asked numbers the requests and painted is the one on the page: an answer that
+  // comes after a newer one is dropped.
+  var asked = 0, painted = 0;
+
+  function loadTree(mine) {
+    mine = mine || ++asked;
+    return fetch("/fragments/environments", { credentials: "same-origin" })
+      .then(function (r) { if (!r.ok) throw new Error("status " + r.status); return r.text(); })
+      .then(function (html) {
+        if (mine < painted) return;
+        painted = mine;
+        var sent = document.createElement("template");
+        sent.innerHTML = html;
+        Array.prototype.forEach.call(sent.content.children, function (part) { writePart(part.dataset.part, part.innerHTML); });
+      });
+  }
+
+  // paintTree puts back what the server does not know: the open rows, the order,
+  // a run that a person dismissed and an action that is on its way.
+  function paintTree() {
+    var list = document.getElementById("tree-list");
+    list.querySelectorAll(".twig").forEach(function (t) {
+      setTwigOpen(t, recall("stackfork:open:" + t.dataset.project) === "1");
+      t.querySelectorAll("[data-notice-run]").forEach(function (n) {
+        if (dismissedRuns()[t.dataset.project] === Number(n.dataset.noticeRun)) n.remove();
+      });
+    });
+    list.querySelectorAll("[data-toggle-service]").forEach(function (b) { setServiceOpen(b, !!openServices[b.dataset.key]); });
+    list.querySelectorAll(".tree").forEach(function (t) { setFoldOpen(t, recall("stackfork:fold:" + t.dataset.repo) === "1"); });
+    sortTree();
+    narrowTree();
+    paintStarts(); // a Retry of a Start in flight stays disabled
+    Object.keys(inFlight).forEach(function (k) { var el = keyed(k); if (el) markRunning(el); });
+    paintPending();
+    paintLive();
+  }
+
+  function paintPills() {
+    var pills = document.querySelectorAll("#tree-pills .pill"), known = false;
+    pills.forEach(function (p) { known = known || p.dataset.filter === state.filter; });
+    if (!known && pills.length) state.filter = "all"; // its last branch left that state
+    pills.forEach(function (p) { p.setAttribute("aria-pressed", String(p.dataset.filter === state.filter)); });
+  }
+
+  function setTwigOpen(twig, open) {
+    twig.dataset.open = open ? "1" : "0";
+    twig.querySelectorAll("[data-toggle-twig]").forEach(function (b) { b.setAttribute("aria-expanded", String(open)); });
+  }
+  function setServiceOpen(btn, open) {
+    btn.setAttribute("aria-expanded", String(open));
+    btn.closest(".svc").querySelector(".svc-more").hidden = !open;
+  }
+  function setFoldOpen(tree, open) {
+    var fold = tree.querySelector(".fold");
+    if (!fold) return;
+    fold.dataset.open = open ? "1" : "0";
+    var row = fold.querySelector("[data-toggle-fold]"), word = row.querySelector(".fold-word");
+    row.setAttribute("aria-expanded", String(open));
+    word.textContent = open ? "Hide" : "Show";
+  }
+
+  // sortTree orders the repositories. The server sends them with what runs first.
+  function sortTree() {
+    var list = document.getElementById("tree-list");
+    var trees = Array.prototype.slice.call(list.querySelectorAll(".tree"));
+    var want = trees.slice().sort(function (a, b) {
+      if (state.sort === "name") return a.dataset.app.toLowerCase() < b.dataset.app.toLowerCase() ? -1 : 1;
+      if (state.sort === "used" && a.dataset.used !== b.dataset.used) return b.dataset.used - a.dataset.used;
+      return a.dataset.rank - b.dataset.rank;
+    });
+    if (want.some(function (t, i) { return t !== trees[i]; })) want.forEach(function (t) { list.appendChild(t); });
+    document.querySelectorAll("[data-tree-sort]").forEach(function (b) { b.setAttribute("aria-checked", String(b.dataset.treeSort === state.sort)); });
+  }
+
+  // twigShown says whether a row passes the filter and the search. The name of
+  // the repository is part of what the search looks in.
+  function twigShown(d, filter, find) {
+    if (find && d.search.indexOf(find) < 0) return false;
+    return filter === "all" || (filter === "problems" ? d.problem === "1" : d.filterKey === filter);
+  }
+
+  // narrowTree hides what the filter and the search leave out, and ends the
+  // trunk of each repository at the last row that shows.
+  function narrowTree() {
+    var list = document.getElementById("tree-list"), find = state.find.trim().toLowerCase();
+    var narrowed = !!find || state.filter !== "all", any = false;
+    list.dataset.narrowed = narrowed ? "1" : "0";
+    var trees = list.querySelectorAll(".tree");
+    trees.forEach(function (tree) {
+      var fold = tree.querySelector(".fold"), folded = !!fold && !narrowed && fold.dataset.open !== "1";
+      var last = null, shown = false;
+      tree.querySelectorAll(".twig").forEach(function (t) {
+        t.hidden = !twigShown(t.dataset, state.filter, find);
+        delete t.dataset.last;
+        if (t.hidden) return;
+        shown = true;
+        if (!folded || !t.closest(".fold-body")) last = t;
+      });
+      if (last && !folded) last.dataset.last = "1";
+      tree.hidden = !shown;
+      any = any || shown;
+    });
+    document.getElementById("tree-none").hidden = any || !trees.length;
+  }
+
   var proxyHintDismissed = "";
-  function setStatus(id, st, name, word) {
-    var el = document.getElementById(id);
-    el.dataset.state = st;
-    el.className = "chip chip-" + st + " status-pill";
-    el.querySelector(".status-glyph").textContent = statusGlyphs[st];
-    el.querySelector(".status-text").textContent = name + " \u00B7 " + word;
+
+  // render shows what is wrong with the whole page. One poll without an answer is
+  // a restart or a slow moment. After the second the page says that what it shows
+  // is old (design.md D6).
+  function render() {
+    var stale = state.misses > 1, inv = state.inventory;
+    document.getElementById("stale-banner").hidden = !stale;
+    document.getElementById("view-environments").classList.toggle("stale", stale);
+    if (!inv) return;
+    document.getElementById("docker-banner").hidden = inv.docker.reachable || !!inv.docker.deferred;
+    document.getElementById("proxy-banner").hidden = !inv.proxy.hint || proxyHintDismissed === inv.proxy.hint;
+  }
+
+  // The dashboard was replaced by another version while the page was open: its
+  // rows need the styles and the script that come with them.
+  function updated(version) {
+    var el = document.getElementById("version");
+    return !!el && !!version && el.textContent !== version && !document.querySelector("dialog[open]");
   }
 
   function poll() {
+    // an answer older than the page says nothing about it, and neither does a miss
+    var mine = ++asked;
     return fetch("/api/instances", { credentials: "same-origin" })
       .then(function (r) {
         if (!r.ok) throw new Error("status " + r.status);
         return r.json();
       })
       .then(function (inv) {
+        if (mine < painted) return;
+        if (updated(inv.version)) { location.reload(); return; }
         state.inventory = inv;
-        state.stale = false;
         noteLiveRuns(inv.instances || [], toast);
-        render();
+        return loadTree(mine);
       })
-      .catch(function () {
-        // Keep the last known data, marked stale (design.md D6).
-        state.stale = true;
-        render();
-      });
+      .then(function () { if (mine >= painted) state.misses = 0; }, function () { if (mine > painted) state.misses++; }) // the last known data stays
+      .then(render);
+  }
+
+  // Dismiss hides the notice of a failed run for good in this browser. A newer
+  // run has another id and shows again.
+  function dismissedRuns() {
+    try { return JSON.parse(recall("sf-dismissed-runs") || "{}"); } catch (e) { return {}; }
+  }
+  function dismissRun(project, id) {
+    var d = dismissedRuns();
+    d[project] = id;
+    remember("sf-dismissed-runs", JSON.stringify(d));
   }
 
   // A live run starts without a click, so the page learns of it from the poll.
   // A run that succeeded says nothing; one that failed toasts once, when the
   // poll first sees it end (add-live-mode D14). The runs already there when
-  // the page opens only show on their cards.
+  // the page opens only show on their rows.
   var liveSeen = null;
 
   function noteLiveRuns(insts, notify) {
@@ -860,15 +404,52 @@
     });
   }
 
+  // Actions on their way, by what they do to what. The row of a branch and its
+  // menu, or a notice and the engine, can offer the same one: all of them are busy
+  // and take no second click until the answer, however often the tree is written
+  // meanwhile. They are not disabled: that would take the focus away.
+  var pending = {};
+
+  function setBusy(btn, busy) {
+    ["aria-busy", "aria-disabled"].forEach(function (a) { if (busy) btn.setAttribute(a, "true"); else btn.removeAttribute(a); });
+  }
+  function isBusy(btn) { return btn.disabled || btn.getAttribute("aria-busy") === "true"; }
+  function operation(d) { return [d.action, d.project || "", d.service || ""].join(" "); }
+
+  function paintPending() {
+    document.querySelectorAll("#view-environments [data-action], .banners [data-action], #engine-pop [data-action]").forEach(function (b) {
+      var busy = !!pending[operation(b.dataset)];
+      if (busy !== (b.getAttribute("aria-busy") === "true")) setBusy(b, busy);
+    });
+  }
+
+  // clickAction runs the action of a button and asks for the new state at once.
+  function clickAction(btn) {
+    var d = btn.dataset, what = operation(d);
+    if (btn.disabled || pending[what]) return;
+    pending[what] = true;
+    paintPending();
+    return runAction(d.action, d.project || "", d.service).then(function () {
+      delete pending[what];
+      paintPending();
+      return poll();
+    });
+  }
+
+  // DONE says that an action worked. An answer with more to tell goes as it is.
+  var DONE = { up: "started", down: "stopped", restart: "restarted", "service-start": "started", "service-stop": "stopped", "host-remove": "removed" };
+
   function runAction(action, project, service) {
+    var what = project ? branchName(project) + (service ? " " + service.replace(/^host:/, "") : "") : "";
+    function tell(ok, text) { log(text, ok ? "ok" : "failed"); toast(ok ? "ok" : "failed", text); }
     return post("/api/actions", { action: action, project: project, service: service || "" })
       .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
       .then(function (result) {
-        var msg = project + " " + action + ": " + (result.body.message || (result.ok ? "ok" : "failed"));
-        log(msg);
-        toast(result.ok && result.body.ok !== false ? "ok" : "failed", msg);
+        var ok = result.ok && result.body.ok !== false, msg = result.body.message || "";
+        if (ok && DONE[action] && (!msg || / complete$/.test(msg))) tell(true, what + " " + DONE[action]);
+        else tell(ok, (what ? what + ": " : "") + (msg || action + (ok ? " done" : " failed")));
       })
-      .catch(function (err) { var msg = project + " " + action + ": " + err.message; log(msg); toast("failed", msg); });
+      .catch(function (err) { tell(false, (what ? what + ": " : "") + err.message); });
   }
 
   // fetchCopyValue is D3b's one exception: a placeholder-bearing pill's
@@ -905,7 +486,6 @@
   function openDrawer(title, project, bodyText, opener) {
     var panel = document.getElementById("logs-panel");
     if (panel.hidden) drawerOpener = openerOf(opener);
-    panel.className = "log-drawer" + (project ? " lane-" + (stackColorIndex(appOfProject(project)) + 1) : "");
     document.getElementById("logs-title").textContent = title;
     document.getElementById("logs-body").textContent = bodyText;
     document.getElementById("logs-run").hidden = true;
@@ -918,11 +498,12 @@
 
   function closeDrawer() {
     var panel = document.getElementById("logs-panel");
-    if (panel.hidden) return;
+    if (panel.hidden) return false;
     panel.hidden = true;
     stopRunFollow();
     focusBack(drawerOpener);
     drawerOpener = null;
+    return true;
   }
 
   // The log view refuses to show a log it cannot redact without a prompt
@@ -947,7 +528,7 @@
   var logGate = null;
 
   function showLogs(project, service, opener, afterCheck) {
-    openDrawer(project + (service ? " / " + service : ""), project, "loading...", opener);
+    openDrawer(branchName(project) + (service ? " / " + service.replace(/^host:/, "") : ""), project, "Reading\u2026", opener);
     var body = document.getElementById("logs-body");
     var url = "/api/logs?project=" + encodeURIComponent(project) + "&tail=200";
     if (service) url += "&service=" + encodeURIComponent(service);
@@ -973,12 +554,12 @@
   function checkForLogs() {
     var g = logGate;
     if (!g) return;
-    var inst = ((state.inventory || {}).instances || []).filter(function (i) { return i.project === g.project; })[0];
+    var inst = instanceOf(g.project);
     var b = document.getElementById("logs-gate-check");
     b.disabled = true;
     b.textContent = "Checking\u2026";
     log("secrets: checking for the logs of " + g.project);
-    postSecretCheck(inst ? repoRoot(inst.root) : "").then(function (res) {
+    postSecretCheck(inst ? inst.repo || inst.root : "").then(function (res) {
       if (logGate !== g) return; // the drawer moved on
       if (!res.ok) {
         g.note = "The check did not run: " + res.message + " Run stackfork secret check in a terminal instead.";
@@ -1017,7 +598,7 @@
   }
 
   function openRunLog(project, runId, step, opener) {
-    openDrawer(project + " / run " + runId + (step ? " / " + step : ""), project, "loading...", opener);
+    openDrawer(branchName(project) + " / run " + runId + (step ? " / " + step : ""), project, "Reading\u2026", opener);
     var st = runLog = { project: project, runId: runId, step: step || "", run: null, timer: null };
     document.getElementById("logs-run").hidden = false;
     document.getElementById("logs-steps").innerHTML = "";
@@ -1034,7 +615,7 @@
         if (runLog !== st || mine !== st.seq) return;
         st.run = run;
         st.step = pickStep(run, st.step);
-        document.getElementById("logs-title").textContent = st.project + " / run " + st.runId + (st.step ? " / " + st.step : "");
+        document.getElementById("logs-title").textContent = branchName(st.project) + " / run " + st.runId + (st.step ? " / " + st.step : "");
         var steps = document.getElementById("logs-steps");
         var html = stepsHtml(run, st.step);
         if (steps.dataset.html !== html) {
@@ -1070,40 +651,131 @@
   }
 
   function wireControls() {
-    document.getElementById("filter").addEventListener("input", function (e) {
-      state.filter = e.target.value;
-      render();
+    var $ = function (id) { return document.getElementById(id); };
+    $("filter").addEventListener("input", function (e) { state.find = e.target.value; narrowTree(); });
+    $("filter").addEventListener("keydown", function (e) {
+      if (e.key !== "Escape" || !e.target.value) return;
+      e.preventDefault(); // the first Escape clears, the next one closes what is open
+      e.target.value = state.find = "";
+      narrowTree();
     });
-    document.getElementById("running-only").addEventListener("change", function (e) {
-      state.runningOnly = e.target.checked;
-      render();
+    $("tree-pills").addEventListener("click", function (e) {
+      var pill = e.target.closest(".pill");
+      if (!pill) return;
+      state.filter = pill.dataset.filter;
+      paintPills();
+      narrowTree();
     });
-    // Outside #view-instances (toolbar-level, design.md D3b §5), so it needs its
-    // own listener rather than the delegated one in wireActions.
-    document.getElementById("proxy-start").addEventListener("click", function () {
-      runAction("proxy-up", "");
+    $("tree-clear").addEventListener("click", function () {
+      state.filter = "all";
+      $("filter").value = state.find = "";
+      paintPills();
+      narrowTree();
+      $("filter").focus();
     });
-    document.getElementById("proxy-stop").addEventListener("click", function () {
-      runAction("proxy-down", "");
+    document.addEventListener("click", function (e) {
+      var sort = e.target.closest("[data-tree-sort]");
+      if (sort) { state.sort = sort.dataset.treeSort; remember("stackfork:sort", state.sort); sortTree(); return; }
+      var to = e.target.closest("[data-goto]");
+      if (to) { closeEngine(false); setView(to.dataset.goto); return; }
+      var retry = e.target.closest("[data-docker-retry]");
+      if (retry && !isBusy(retry)) {
+        setBusy(retry, true);
+        poll().then(function () { setBusy(retry, false); });
+        return;
+      }
+      var act = e.target.closest(".banners [data-action], #engine-pop [data-action]");
+      if (act) { clickAction(act); return; }
+      var resume = e.target.closest("[data-resume]");
+      if (resume && !isBusy(resume)) {
+        setBusy(resume, true);
+        post("/api/config", { op: "set-resume-on-start", value: resume.dataset.resume })
+          .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
+          .then(function (res) {
+            log("resume after a restart: " + (res.ok ? resume.dataset.resume : res.body.message || "refused"), res.ok ? "ok" : "failed");
+            if (!res.ok) toast("failed", res.body.message || "refused");
+          })
+          .catch(function (err) { toast("failed", err.message); })
+          .then(function () { setBusy(resume, false); return loadTree(); })
+          .catch(function () { /* the next poll shows it */ });
+      }
     });
-    document.getElementById("docker-retry").addEventListener("click", function (e) {
-      var btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = "Checking\u2026";
-      poll().then(function () { btn.disabled = false; btn.textContent = "Try again"; });
-    });
-    document.getElementById("proxy-banner-dismiss").addEventListener("click", function () {
-      proxyHintDismissed = document.getElementById("proxy-banner-text").textContent;
-      document.getElementById("proxy-banner").hidden = true;
+    $("proxy-banner-dismiss").addEventListener("click", function () {
+      proxyHintDismissed = (state.inventory && state.inventory.proxy.hint) || "";
+      $("proxy-banner").hidden = true;
     });
   }
 
-  // Header "..." menu: "Clean up" shows the prune commands with dry-run
-  // counts. Read-only by design: nothing here deletes, it only copies text.
+  // --- Shell: the sidebar, the engine card, Activity, back and forward --------------
+
+  // The sidebar shows its names on a wide page. A person can ask for the other form.
+  function sideNamed() {
+    var side = document.documentElement.dataset.side;
+    return side ? side === "names" : !window.matchMedia("(max-width: 1240px)").matches;
+  }
+  function paintSide() { document.getElementById("side-toggle").setAttribute("aria-expanded", String(sideNamed())); }
+
+  function openEngine() {
+    var card = document.getElementById("engine-card"), pop = document.getElementById("engine-pop");
+    pop.hidden = false;
+    card.setAttribute("aria-expanded", "true");
+    pop.focus();
+  }
+  function closeEngine(returnFocus) {
+    var card = document.getElementById("engine-card"), pop = document.getElementById("engine-pop");
+    if (pop.hidden) return false;
+    pop.hidden = true;
+    card.setAttribute("aria-expanded", "false");
+    if (returnFocus) card.focus();
+    return true;
+  }
+
+  function showActivity(open, returnFocus) {
+    var panel = document.getElementById("activity");
+    if (panel.hidden === !open) return false;
+    panel.hidden = !open;
+    ["activity-toggle", "status-last"].forEach(function (id) { document.getElementById(id).setAttribute("aria-expanded", String(open)); });
+    if (open) panel.focus();
+    else if (returnFocus) document.getElementById("activity-toggle").focus();
+    return true;
+  }
+
+  function wireShell() {
+    var $ = function (id) { return document.getElementById(id); };
+    paintSide();
+    window.addEventListener("resize", paintSide);
+    $("side-toggle").addEventListener("click", function () {
+      var side = sideNamed() ? "icons" : "names";
+      document.documentElement.dataset.side = side;
+      remember("stackfork-side", side);
+      paintSide();
+    });
+    $("nav-back").addEventListener("click", function () { history.back(); });
+    $("nav-forward").addEventListener("click", function () { history.forward(); });
+    $("engine-card").addEventListener("click", function () { if (!closeEngine(true)) openEngine(); });
+    ["activity-toggle", "status-last"].forEach(function (id) {
+      $(id).addEventListener("click", function () { showActivity($("activity").hidden, false); });
+    });
+    $("activity-close").addEventListener("click", function () { showActivity(false, true); });
+    $("activity-copy").addEventListener("click", function (e) {
+      var text = Array.prototype.map.call($("activity-log").children, function (li) { return li.textContent; }).join("\n");
+      copyText(text, "activity", e.currentTarget);
+    });
+    document.addEventListener("click", function (e) {
+      if (!e.target.closest(".engine")) closeEngine(false);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (closeEngine(true) || (document.getElementById("logs-panel").hidden && showActivity(false, true))) e.preventDefault();
+    });
+    setInterval(paintLastLine, 30000);
+  }
+
+  // Disk lists the prune commands with their dry-run counts.
   var cleanupLabels = [
-    ["stopped", "Stopped instances", "Nothing running in them"],
-    ["orphaned", "Orphaned instances", "Checkout or branch is gone"],
-    ["all", "Everything", "Running instances included"]
+    ["stopped", "Stopped", "Nothing runs in them"],
+    ["orphaned", "Branch or checkout is gone", "Left behind by a removed worktree"],
+    ["all", "Everything", "Running environments included"]
   ];
 
   function loadCleanup() {
@@ -1114,16 +786,16 @@
         list.innerHTML = cleanupLabels.map(function (l) {
           var g = data[l[0]], cmd = escapeHtml(g.command), key = "cleanup/" + l[0];
           return '<tr class="prune-row"><td class="prune-target"><span class="prune-name">' + l[1] + '</span><span class="muted">' + l[2] + "</span></td>" +
-            '<td class="num prune-count" data-label="Instances">' + g.count + "</td>" +
+            '<td class="num prune-count" data-label="Environments">' + g.count + "</td>" +
             '<td class="prune-cmd"><span class="command-row"><code class="mono cmd-text" title="' + cmd + '">' + cmd + "</code>" +
             '<button type="button" class="btn btn-ghost copyable" data-key="' + key + '/copy" data-copy="' + cmd + '" aria-label="Copy ' + cmd + '">Copy</button></span></td>' +
-            '<td class="prune-act"><button type="button" class="btn" data-key="' + key + '/run" data-run="' + cmd + '" title="Shows what would be removed first">Run</button></td></tr>';
+            '<td class="prune-act"><button type="button" class="btn" data-key="' + key + '/run" data-run="' + cmd + '" title="Shows what would go, and asks">Preview</button></td></tr>';
         }).join("");
       })
       .catch(function () { list.innerHTML = '<tr><td colspan="4">Docker is unreachable; run <code>stackfork prune</code> in a terminal.</td></tr>'; });
   }
 
-  // Docker disk: the banner shows from 85% used; the cleanup view always
+  // Docker disk: the banner shows from 85% used; the Disk view always
   // shows the gauge. Measured server-side at most every 5 minutes.
   function loadDisk() {
     fetch("/api/disk", { credentials: "same-origin" })
@@ -1131,9 +803,9 @@
       .then(function (d) {
         var banner = document.getElementById("disk-banner");
         banner.hidden = !d.full;
-        // attention from 85 %, failed only from 95 % (DESIGN.md Banner strip).
-        banner.className = "banner " + (d.percent >= 95 ? "banner-failed" : "banner-attention");
-        document.getElementById("disk-text").textContent = d.text || "";
+        // attention from 85 %, failed only from 95 %
+        banner.className = "notice " + (d.percent >= 95 ? "notice-failed" : "notice-attention");
+        document.getElementById("disk-text").textContent = d.percent ? "Docker's disk is " + d.percent + " % full" : "";
         var text = (d.text || "").replace(/^Docker disk:\s*/, "");
         document.getElementById("cleanup-disk").textContent = text || "Not measured yet";
         var meter = document.getElementById("disk-meter");
@@ -1142,8 +814,8 @@
         meter.setAttribute("aria-valuetext", text || "not measured yet");
         meter.dataset.tone = pct >= 95 ? "failed" : pct >= 85 ? "attention" : "ok";
         meter.firstElementChild.style.width = pct + "%";
-        var count = document.getElementById("rail-count-cleanup");
-        count.textContent = d.percent ? d.percent + "%" : "";
+        var count = document.getElementById("count-disk");
+        count.textContent = d.percent ? d.percent + " %" : "";
         count.dataset.tone = d.full ? "attention" : "";
       })
       .catch(function () { /* keep the last state */ });
@@ -1152,9 +824,9 @@
   function freeSpace(btn) {
     var buttons = document.querySelectorAll(".free-space-btn");
     buttons.forEach(function (b) { b.disabled = true; });
-    btn.textContent = "Freeing...";
-    runAction("free-space", "docker").then(function () {
-      buttons.forEach(function (b) { b.disabled = false; b.textContent = "Free Docker space"; });
+    btn.textContent = "Freeing\u2026";
+    runAction("free-space", "").then(function () {
+      buttons.forEach(function (b) { b.disabled = false; b.textContent = "Free space"; });
       loadDisk();
     });
   }
@@ -1164,7 +836,7 @@
       var btn = e.target.closest(".free-space-btn");
       if (btn && !btn.disabled) freeSpace(btn);
     });
-    var panel = document.getElementById("view-cleanup");
+    var panel = document.getElementById("view-disk");
     panel.addEventListener("click", function (e) {
       var copy = e.target.closest(".copyable");
       if (copy) copyText(copy.dataset.copy, copy.textContent.trim(), copy);
@@ -1172,78 +844,52 @@
   }
 
   function wireActions() {
-    document.getElementById("view-instances").addEventListener("click", function (e) {
-      var toggleStack = e.target.closest("[data-toggle-stack]");
-      if (toggleStack) {
-        var article = toggleStack.closest(".stack");
-        var collapsed = article.dataset.collapsed !== "1";
-        article.dataset.collapsed = collapsed ? "1" : "0";
-        toggleStack.setAttribute("aria-expanded", String(!collapsed));
-        setCollapsed(toggleStack.dataset.project, collapsed);
+    document.getElementById("view-environments").addEventListener("click", function (e) {
+      function on(sel) { return e.target.closest(sel); }
+      var el;
+      if ((el = on("[data-toggle-twig]"))) {
+        var twig = el.closest(".twig"), open = twig.dataset.open !== "1";
+        setTwigOpen(twig, open);
+        remember("stackfork:open:" + twig.dataset.project, open ? "1" : null);
         return;
       }
-      var toggleProject = e.target.closest("[data-toggle-project]");
-      if (toggleProject) {
-        var section = toggleProject.closest(".project");
-        var pc = section.dataset.collapsed !== "1";
-        section.dataset.collapsed = pc ? "1" : "0";
-        toggleProject.setAttribute("aria-expanded", String(!pc));
-        setProjectCollapsed(toggleProject.dataset.app, pc);
+      if ((el = on("[data-toggle-fold]"))) {
+        var tree = el.closest(".tree"), unfold = el.closest(".fold").dataset.open !== "1";
+        setFoldOpen(tree, unfold);
+        remember("stackfork:fold:" + tree.dataset.repo, unfold ? "1" : null);
+        narrowTree();
         return;
       }
-      var projAct = e.target.closest("[data-project-action]");
-      if (projAct) { showInRepos(projAct.dataset.repo, projAct.dataset.projectAction === "start"); return; }
-      var toggleSettings = e.target.closest("[data-toggle-settings]");
-      if (toggleSettings) {
-        var settings = toggleSettings.closest("tbody").querySelector(".service-settings");
-        var openNow = settings.hasAttribute("hidden");
-        if (openNow) settings.removeAttribute("hidden");
-        else settings.setAttribute("hidden", "");
-        toggleSettings.setAttribute("aria-expanded", String(openNow));
-        openSettings[toggleSettings.dataset.key.replace(/\/settings$/, "")] = openNow;
+      if ((el = on("[data-toggle-service]"))) {
+        openServices[el.dataset.key] = el.getAttribute("aria-expanded") !== "true";
+        setServiceOpen(el, openServices[el.dataset.key]);
         return;
       }
-      var dis = e.target.closest("[data-dismiss-run]");
-      if (dis) { dismissRun(dis.dataset.project, Number(dis.dataset.dismissRun)); dis.closest(".callout").remove(); return; }
-      var runLog = e.target.closest("[data-run-log]");
-      if (runLog) { openRunLog(runLog.dataset.project, Number(runLog.dataset.runId), runLog.dataset.step, runLog); return; }
-      var startAgain = e.target.closest("button[data-repo-action]"); // Retry of a failed Start
-      if (startAgain) { if (!startAgain.disabled) runRepoAction(startAgain); return; }
-      var btn = e.target.closest("button[data-action]");
-      if (btn) {
-        runAction(btn.dataset.action, btn.dataset.project, btn.dataset.service);
-        return;
-      }
-      var logsBtn = e.target.closest(".logs-button");
-      if (logsBtn) {
-        showLogs(logsBtn.dataset.project, logsBtn.dataset.service, logsBtn);
-        return;
-      }
-      var copy = e.target.closest("[data-copy]");
-      if (copy) {
-        // Anything actually carrying the placeholder routes through
-        // /api/copy for the real value (design.md D3b); the value never
-        // gets logged or rendered, only written to the clipboard.
-        var label = (copy.querySelector(".menu-label") || copy).textContent.trim();
-        if (copy.dataset.copyKind && copy.dataset.copy.indexOf("<password>") !== -1) {
-          fetchCopyValue(copy.dataset.copyKind, copy.dataset.copyProject, copy.dataset.copyService)
-            .then(function (value) {
-              copyText(value, label, copy);
-            })
-            .catch(function (err) {
-              log("copy failed: " + err.message);
-            });
-        } else {
-          copyText(copy.dataset.copy, label, copy);
-        }
-      }
+      if ((el = on("[data-project-action]"))) { showInRepos(el.dataset.repo, el.dataset.projectAction === "start"); return; }
+      if ((el = on("[data-dismiss-run]"))) { dismissRun(el.dataset.project, Number(el.dataset.dismissRun)); el.closest(".notice").remove(); return; }
+      if ((el = on("[data-run-log]"))) { openRunLog(el.dataset.project, Number(el.dataset.runId), el.dataset.step, el); return; }
+      if ((el = on("button[data-repo-action]"))) { if (!el.disabled) runRepoAction(el); return; }
+      if ((el = on("button[data-action]"))) { clickAction(el); return; }
+      if ((el = on(".logs-button"))) { showLogs(el.dataset.project, el.dataset.service, el); return; }
+      if ((el = on("[data-copy]"))) copyFrom(el);
     });
+  }
+
+  // copyFrom copies what a control carries. Anything with the placeholder goes
+  // through /api/copy for the real value (design.md D3b), which is never logged
+  // or shown, only written to the clipboard.
+  function copyFrom(el) {
+    var d = el.dataset, label = el.getAttribute("aria-label") || (el.querySelector(".menu-label") || el).textContent.trim();
+    if (!d.copyKind || d.copy.indexOf("<password>") === -1) { copyText(d.copy, label, el); return; }
+    fetchCopyValue(d.copyKind, d.copyProject, d.copyService)
+      .then(function (value) { copyText(value, label, el); })
+      .catch(function (err) { log("copy failed: " + err.message, "failed"); toast("failed", "The value could not be copied."); });
   }
 
   // --- OverflowMenu (DESIGN.md Components) ------------------------------
   // Any button[aria-haspopup="menu"] opens the role="menu" that follows it
-  // (or the one named by aria-controls). Wired once, on document, so cards
-  // and Repos rows both get it however often their HTML is replaced.
+  // (or the one named by aria-controls). Wired once, on document, so every row
+  // has it however often its HTML is replaced.
 
   function menuOf(trigger) {
     var id = trigger.getAttribute("aria-controls");
@@ -1251,8 +897,8 @@
   }
 
   function menuItems(menu) {
-    return Array.prototype.filter.call(menu.querySelectorAll('[role="menuitem"]'), function (el) {
-      return !el.disabled && el.offsetParent !== null; // mobile-only items are display:none on desktop
+    return Array.prototype.filter.call(menu.querySelectorAll('[role^="menuitem"]'), function (el) {
+      return !el.disabled && el.getClientRects().length > 0; // an item for a phone is display:none on a wide page
     });
   }
 
@@ -1260,17 +906,29 @@
     closeMenus(false, trigger);
     var menu = menuOf(trigger);
     if (!menu) return;
-    menu.classList.remove("menu-up");
     menu.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
-    // Flip above the trigger when the menu would run off the bottom.
-    var r = menu.getBoundingClientRect();
-    var t = trigger.getBoundingClientRect();
-    if (r.bottom > window.innerHeight && t.top > r.height) menu.classList.add("menu-up");
+    placeMenu(trigger, menu);
     if (focusFirst !== false) {
       var first = menuItems(menu)[0];
-      if (first) first.focus();
+      if (first) first.focus({ preventScroll: true });
     }
+  }
+
+  // placeMenu puts an open menu under its button, or above it when there is more
+  // room, and always inside the window. A longer one scrolls.
+  function placeMenu(trigger, menu) {
+    var t = trigger.getBoundingClientRect(), gap = 4, edge = 12;
+    menu.style.maxHeight = "";
+    var w = menu.offsetWidth, h = menu.scrollHeight + 2;
+    var below = window.innerHeight - t.bottom - gap - edge, above = t.top - gap - edge;
+    var up = h > below && above > below;
+    var left = menu.classList.contains("menu-left") ? t.left : t.right - w;
+    menu.classList.toggle("menu-up", up);
+    menu.style.maxHeight = Math.max(120, up ? above : below) + "px";
+    menu.style.left = Math.max(edge, Math.min(left, window.innerWidth - w - edge)) + "px";
+    menu.style.top = up ? "auto" : t.bottom + gap + "px";
+    menu.style.bottom = up ? window.innerHeight - t.top + gap + "px" : "auto";
   }
 
   function closeMenus(returnFocus, except) {
@@ -1291,7 +949,7 @@
         else openMenu(trigger);
         return;
       }
-      var item = e.target.closest('[role="menu"] [role="menuitem"]');
+      var item = e.target.closest('[role="menu"] [role^="menuitem"]');
       // A copy item stays open so its "Copied" feedback can be read.
       if (item) { if (!item.hasAttribute("data-copy")) closeMenus(true); return; }
       if (!e.target.closest('[role="menu"]')) closeMenus(false);
@@ -1312,6 +970,9 @@
       e.preventDefault();
       items[(to + items.length) % items.length].focus();
     });
+    // a fixed menu does not follow its button
+    document.addEventListener("scroll", function (e) { if (e.target.id === "content" || e.target === document) closeMenus(false); }, true);
+    window.addEventListener("resize", function () { closeMenus(false); });
   }
 
   function wireLogsPanel() {
@@ -1327,7 +988,7 @@
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || document.querySelector("dialog[open]")) return;
-      closeDrawer();
+      if (closeDrawer()) e.preventDefault();
     });
   }
 
@@ -1336,7 +997,7 @@
   // repo and branch name); this code only swaps it in, filters it, and posts
   // the actions. Branch and path values travel in data-* attributes.
 
-  var reposState = { tab: "instances", filter: "", readyOnly: false, autoShownSettings: false, errors: {}, open: {}, sort: "activity", group: false,
+  var reposState = { tab: "environments", filter: "", readyOnly: false, autoShownSettings: false, errors: {}, open: {}, sort: "activity", group: false,
     runs: {}, starts: {}, secrets: {} };
 
   // copyText writes to the clipboard and says so on the clicked element
@@ -1344,17 +1005,17 @@
   // activity log is not visible on every tab.
   function copyText(text, label, el) {
     var done = function (ok) {
-      log((ok ? "copied " : "copy failed: ") + label);
+      log(ok ? label.replace(/^Copy /, "Copied ") : "copy failed: " + label, ok ? "ok" : "failed");
       if (!el) return;
-      var label = el.classList.contains("menu-item") && el.querySelector(".menu-label");
-      if (label) {
-        if (!el.dataset.label) el.dataset.label = label.textContent;
-        label.textContent = ok ? "Copied \u2713" : "Copy failed";
+      var word = el.classList.contains("menu-item") && el.querySelector(".menu-label");
+      if (word) {
+        if (!el.dataset.label) el.dataset.label = word.textContent;
+        word.textContent = ok ? "Copied \u2713" : "Copy failed";
         clearTimeout(el._copyTimer);
-        el._copyTimer = setTimeout(function () { label.textContent = el.dataset.label; }, 1500);
-      } else if (el.tagName === "BUTTON" && !el.classList.contains("copyable")) {
+        el._copyTimer = setTimeout(function () { word.textContent = el.dataset.label; }, 1500);
+      } else if (el.tagName === "BUTTON" && !el.classList.contains("copyable") && !el.querySelector(".i")) {
         if (!el.dataset.label) el.dataset.label = el.textContent;
-        el.textContent = ok ? "Copied \u2713 paste it into your agent" : "Copy failed";
+        el.textContent = ok ? (el.id === "learn-copy" ? "Copied \u2713 paste it into your agent" : "Copied \u2713") : "Copy failed";
         clearTimeout(el._copyTimer);
         el._copyTimer = setTimeout(function () { el.textContent = el.dataset.label; }, 2500);
       } else {
@@ -1378,34 +1039,44 @@
     navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
   }
 
-  // Views, switched by the rail and mirrored in the URL hash (#repos, ...).
-  var views = ["instances", "repos", "cleanup", "settings", "project"];
-  var viewTitles = { instances: "Instances", repos: "Repos", cleanup: "Clean up", settings: "Settings", project: "Repos" };
+  // Views, switched by the sidebar and mirrored in the URL hash (#repos, ...).
+  var views = ["environments", "repos", "disk", "settings", "project"];
+  var viewTitles = { environments: "Environments", repos: "Repositories", disk: "Disk", settings: "Settings", project: "Repositories" };
+  var oldViews = { instances: "environments", cleanup: "disk" }; // links from before the views had these names
 
   // #project/NAME?... is the Project page (project.js reads the rest of the hash).
   function viewFromHash() {
     var h = location.hash.replace(/^#/, "");
     if (/^project\/./.test(h)) return "project";
-    return views.indexOf(h) >= 0 ? h : "instances";
+    h = oldViews[h] || h;
+    return views.indexOf(h) >= 0 ? h : "environments";
   }
 
-  function setView(view) {
-    if (views.indexOf(view) < 0) view = "instances";
+  // setView shows a view. Each one is a step in the history, so Back and Forward
+  // walk through them; the first one of the page is not.
+  function setView(view, first) {
+    if (views.indexOf(view) < 0) view = "environments";
     reposState.tab = view;
     closeMenus(false);
     if (view !== "project" && (viewFromHash() !== view || !location.hash)) {
-      try { history.replaceState(null, "", "#" + view); } catch (e) { /* ignore */ }
+      try { history[first ? "replaceState" : "pushState"](null, "", "#" + view); } catch (e) { /* ignore */ }
     }
-    document.querySelectorAll(".rail-item").forEach(function (b) {
-      var on = b.dataset.view === (view === "project" ? "repos" : view); // the page is a child of Repos
+    document.querySelectorAll(".side-item").forEach(function (b) {
+      var on = b.dataset.view === (view === "project" ? "repos" : view); // the page is a child of Repositories
       if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
       b.tabIndex = on ? 0 : -1;
     });
     views.forEach(function (v) { document.getElementById("view-" + v).hidden = v !== view; });
-    document.querySelectorAll(".toolbar-tools").forEach(function (t) { t.hidden = t.dataset.for !== view; });
+    document.querySelectorAll(".page-tools").forEach(function (t) { t.hidden = t.dataset.for !== view; });
     document.getElementById("view-title").textContent = viewTitles[view];
+    document.getElementById("topbar-title").textContent = viewTitles[view];
+    document.getElementById("content").scrollTop = 0;
+    if (window.navigation) { // not every browser says if there is a way back
+      document.getElementById("nav-back").disabled = !window.navigation.canGoBack;
+      document.getElementById("nav-forward").disabled = !window.navigation.canGoForward;
+    }
     if (view === "repos") loadRepos();
-    if (view === "cleanup") { loadCleanup(); loadDisk(); }
+    if (view === "disk") { loadCleanup(); loadDisk(); }
     if (view === "settings") loadSettings();
     if (window.sfProject) { if (view === "project") window.sfProject.enter(); else window.sfProject.leave(); }
   }
@@ -1474,8 +1145,22 @@
         return;
       }
       if (++tries < 15) setTimeout(find, 200);
-      else toast("failed", "This repo is not in Repos. Check the scan folders in Settings.");
+      else toast("failed", "This repository is not in the list. Check the scan folders in Settings.");
     })();
+  }
+
+  // showBranch opens Environments at one branch, whatever hides it there.
+  function showBranch(project) {
+    setView("environments");
+    var twig = Array.prototype.filter.call(document.querySelectorAll("#tree-list .twig"), function (t) { return t.dataset.project === project; })[0];
+    if (!twig) return;
+    if (twig.hidden) document.getElementById("tree-clear").click();
+    if (twig.closest(".fold-body")) { setFoldOpen(twig.closest(".tree"), true); remember("stackfork:fold:" + twig.closest(".tree").dataset.repo, "1"); narrowTree(); }
+    setTwigOpen(twig, true);
+    remember("stackfork:open:" + project, "1");
+    twig.scrollIntoView({ block: "center" });
+    var name = twig.querySelector("[data-toggle-twig]");
+    if (name) name.focus({ preventScroll: true });
   }
 
   function setRepoOpen(repo, open) {
@@ -1502,7 +1187,7 @@
           var focusKey = active && active.closest && active.closest("#repos-list") && active.dataset ? active.dataset.key : "";
           var menu = document.querySelector('#repos-list [aria-haspopup="menu"][aria-expanded="true"]');
           var menuKey = menu ? menu.dataset.key : "";
-          var scrollY = window.scrollY;
+          var content = document.getElementById("content"), top = content ? content.scrollTop : 0;
           list.innerHTML = html;
           list.querySelectorAll(".repo").forEach(function (d) { if (reposState.open[d.dataset.key]) setRepoOpen(d, true); });
           applyRepoView();
@@ -1516,14 +1201,14 @@
             var again = keyedIn("#repos-list", focusKey);
             if (again && again !== document.activeElement) again.focus({ preventScroll: true });
           }
-          if (window.scrollY !== scrollY) window.scrollTo(0, scrollY);
+          if (content && content.scrollTop !== top) content.scrollTop = top;
           meta = document.getElementById("repos-meta");
         }
         renderRepoErrors(); // errors change without the fragment changing (failed/dismissed action)
-        document.getElementById("rail-count-repos").textContent = list.querySelectorAll(".repo").length || "";
+        document.getElementById("count-repos").textContent = list.querySelectorAll(".repo").length || "";
         var scanning = meta && meta.dataset.scanning === "true";
         var n = meta ? Number(meta.dataset.count) : 0;
-        document.getElementById("scan-state").textContent = scanning ? "◔ Scanning folders…" : n ? n + (n === 1 ? " repo" : " repos") : "";
+        document.getElementById("scan-state").textContent = scanning ? "Scanning folders…" : "";
         if (meta && meta.dataset.configured === "false" && !reposState.autoShownSettings) {
           reposState.autoShownSettings = true;
           setView("settings");
@@ -1600,11 +1285,11 @@
     paintSecrets();
     log("secrets: checking " + name);
     postSecretCheck(repo).then(function (res) {
-      if (!res.ok) { log("secrets: " + name + ": " + res.message); toast("failed", name + ": " + res.message); }
+      if (!res.ok) { log("secrets: " + name + ": " + res.message, "failed"); toast("failed", name + ": " + res.message); }
       else {
         var bad = res.rows.filter(function (r) { return r.status !== "resolves" && r.status !== "shell only"; }).length;
         var msg = bad ? name + ": " + bad + " of " + plural(res.rows.length, "secret") + " need attention" : name + ": " + (res.rows.length === 1 ? "the secret resolves" : "all " + res.rows.length + " secrets resolve");
-        log("secrets: " + msg);
+        log("secrets: " + msg, bad ? "attention" : "ok");
         toast(bad ? "attention" : "ok", msg);
       }
       finishSecretCall(key, "Check");
@@ -1621,10 +1306,10 @@
     post("/api/secrets/set", { repo: repo, name: name })
       .then(function (r) { return r.json().then(function (b) { return b; }, function () { return { message: "status " + r.status }; }); })
       .then(function (b) {
-        log("secrets: " + name + ": " + b.message);
+        log("secrets: " + name + ": " + b.message, b.ok ? "ok" : "failed");
         toast(b.ok ? "ok" : "failed", name + ": " + b.message);
       })
-      .catch(function (e) { log("secrets: " + name + ": " + e.message); toast("failed", name + ": " + e.message); })
+      .catch(function (e) { log("secrets: " + name + ": " + e.message, "failed"); toast("failed", name + ": " + e.message); })
       .then(function () { finishSecretCall(key, "Set value\u2026"); loadSettings(true); });
   }
 
@@ -1665,7 +1350,7 @@
 
   function sdRefresh(msg) {
     toast("ok", msg);
-    log("secrets: " + msg);
+    log("secrets: " + msg, "ok");
     lastRepos = null;
     loadRepos();
     loadSettings(true);
@@ -1704,7 +1389,7 @@
     post("/api/secrets/set", { repo: sd.path, name: sd.name })
       .then(function (r) { return r.json().then(function (b) { return b; }, function () { return { message: "status " + r.status }; }); })
       .then(function (b) {
-        log("secrets: " + sd.name + ": " + b.message);
+        log("secrets: " + sd.name + ": " + b.message, b.ok ? "ok" : "failed");
         toast(b.ok ? "ok" : "failed", sd.name + ": " + b.message);
         if (b.ok) { document.getElementById("secret-dialog").close(); lastRepos = null; loadRepos(); loadSettings(true); }
         else { text.textContent = b.message; set.disabled = false; }
@@ -1746,7 +1431,7 @@
       post("/api/secrets/unmap", { path: ud.path, name: ud.name })
         .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }, function () { return { ok: false, body: { message: "status " + r.status } }; }); })
         .then(function (res) {
-          log("secrets: " + (res.body.message || "refused"));
+          log("secrets: " + (res.body.message || "refused"), res.ok ? "ok" : "failed");
           toast(res.ok ? "ok" : "failed", res.body.message || "refused");
           und.close();
           lastRepos = null; loadRepos(); loadSettings(true);
@@ -1756,7 +1441,7 @@
   }
 
   // --- Environment panel (add-env-overrides D7) ----------------------------
-  // A dialog per service, outside the cards, so a poll's re-render cannot
+  // A dialog per service, outside the tree, so a poll's re-render cannot
   // wipe an edit in progress. GET /api/env never carries a masked value.
 
   var FLAG_NAME = /^(ENABLE_|FEATURE_|VITE_ENABLE_)|_ENABLED$/;
@@ -1910,7 +1595,7 @@
       if (!ov.length) return "";
       var n = escapeHtml(svc.name);
       return '<section class="env-ov-svc"><div class="env-ov-head"><h3 class="mono">' + n + '</h3>' +
-        '<button type="button" class="btn btn-ghost" data-env-open data-project="' + p + '" data-service="' + n + '" data-key="' + p + '/envchip">Environment&hellip;</button></div><ul class="env-ov-rows">' +
+        '<button type="button" class="btn btn-ghost" data-env-open data-project="' + p + '" data-service="' + n + '" data-key="' + p + '/envchip">Edit&hellip;</button></div><ul class="env-ov-rows">' +
         ov.map(function (v) {
           var val = v.masked || v.value === null || v.value === undefined
             ? '<span class="env-masked mono" title="Hidden: this page never receives the value">••••</span>'
@@ -1941,8 +1626,8 @@
     var $ = function (id) { return document.getElementById(id); };
     var project = btn.dataset.project, service = btn.dataset.service, name = service.replace(/^host:/, "");
     envSt = { project: project, service: name, opener: btn, svc: { name: name, vars: [] }, rows: [], allOpen: false };
-    $("env-title").textContent = "Environment · " + name;
-    $("env-lede").textContent = "Overrides for " + name + " in this worktree. Saving applies only " + name + ".";
+    $("env-title").textContent = "Variables · " + name;
+    $("env-lede").textContent = "What you change here replaces the project's values for " + name + " in this branch.";
     $("env-rows").innerHTML = '<li class="muted env-empty" role="status">loading…</li>';
     $("env-save").disabled = true;
     $("env-save").textContent = "Save and restart " + name;
@@ -1958,7 +1643,7 @@
         envSt.svc = (body.services || []).filter(function (s) { return s.name === name; })[0] || { name: name, vars: [] };
         envSt.rows = envRowsOf(envSt.svc);
         var host = envSt.svc.kind === "host";
-        $("env-lede").textContent = "Overrides for " + name + " in this worktree. Saving " + (host ? "restarts " + name + "." : "recreates its container.");
+        $("env-lede").textContent = "What you change here replaces the project's values for " + name + " in this branch. Saving " + (host ? "restarts " + name + "." : "recreates its container.");
         $("env-add-form").hidden = false;
         envPaint();
       })
@@ -1967,7 +1652,7 @@
 
   function envDone(res, what, opener) {
     var b = res.body, msg = what + ": " + (b.message || (res.ok ? "ok" : "failed"));
-    log(msg);
+    log(msg, res.ok && b.ok !== false ? "ok" : "failed");
     toast(res.ok && b.ok !== false ? "ok" : "failed", msg);
     poll();
     if (b.run) openRunLog(b.project, b.run, "", opener);
@@ -2002,7 +1687,7 @@
       if (rs) {
         envReset = { project: rs.dataset.project, opener: rs };
         var n = Number(rs.dataset.count);
-        $("er-text").textContent = "Removes " + plural(n, "env override") + " from this instance. Every service that has one goes back to the project's values and is recreated or restarted, one step per service in a single run.";
+        $("er-text").textContent = "Removes " + plural(n, "change") + " from this branch. Every service that has one goes back to the project's values and starts again, one step per service in a single run.";
         $("er-error").textContent = "";
         $("er-confirm").disabled = false;
         rdlg.showModal();
@@ -2151,8 +1836,8 @@
 
   // Starts in flight, by the Start button's data-key: a render replaces the
   // button and the floating progress text, so paintStarts puts them back.
-  // startEl finds a Start's button: in the Repos list, or the card's Retry.
-  function startEl(key) { return keyedIn("#repos-list", key) || keyedIn("#view-instances", key); }
+  // startEl finds a Start's button: in the Repos list, or the Retry of a branch.
+  function startEl(key) { return keyedIn("#repos-list", key) || keyedIn("#view-environments", key); }
 
   // finishStart forgets one Start and removes only its own progress text; the
   // others in flight keep theirs. It returns the Start's current button.
@@ -2322,7 +2007,7 @@
       .then(function (r) {
         if ((r.headers.get("Content-Type") || "").indexOf("ndjson") === -1) {
           return r.json().then(function (b) {
-            log(label + ": " + (b.message || (r.ok ? "ok" : "failed")));
+            log(label + ": " + (b.message || (r.ok ? "ok" : "failed")), r.ok && b.ok !== false ? "ok" : "failed");
             if (!r.ok || b.ok === false) { fail(b.message || "refused (status " + r.status + ")"); toast("failed", label + ": " + (b.message || "refused")); }
             else toast("ok", label + ": " + (b.message || "ok"));
           });
@@ -2345,7 +2030,7 @@
             onStreamObject(d.repo, o);
             paintStarts();
           } else {
-            log(label + ": " + (o.ok ? "done - " : "failed - ") + o.message);
+            log(label + ": " + (o.ok ? "done - " : "failed - ") + o.message, o.ok ? "ok" : "failed");
             if (runRef && o.failed_step) runRef.step = o.failed_step;
             if (!o.ok) fail(o.message);
             // the callout and the step log hold the detail; the toast names the step
@@ -2363,7 +2048,7 @@
         }
         return pump();
       })
-      .catch(function (e) { log(label + ": " + e.message); fail(e.message); toast("failed", label + ": " + e.message); })
+      .catch(function (e) { log(label + ": " + e.message, "failed"); fail(e.message); toast("failed", label + ": " + e.message); })
       .then(function () {
         var live = startKey && finishStart(startKey);
         [btn, live].forEach(function (b) {
@@ -2379,16 +2064,16 @@
   }
 
   function wireRepos() {
-    var rail = document.querySelector("nav.rail");
-    rail.addEventListener("click", function (e) {
-      var b = e.target.closest(".rail-item");
+    var side = document.getElementById("side");
+    side.addEventListener("click", function (e) {
+      var b = e.target.closest(".side-item");
       if (b) setView(b.dataset.view);
     });
     // Arrow keys move between items; Enter/Space select (native button click).
-    rail.addEventListener("keydown", function (e) {
+    side.addEventListener("keydown", function (e) {
       var step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
       if (!step) return;
-      var items = Array.prototype.slice.call(rail.querySelectorAll(".rail-item"));
+      var items = Array.prototype.slice.call(side.querySelectorAll(".side-item"));
       var i = items.indexOf(document.activeElement);
       if (i < 0) return;
       e.preventDefault();
@@ -2407,21 +2092,7 @@
       var inst = e.target.closest(".instance-link");
       if (inst) {
         e.preventDefault();
-        setView("instances");
-        var art = document.querySelector('.stack[data-project="' + inst.dataset.project.replace(/"/g, "") + '"]');
-        if (art) {
-          // same path as the chevrons, so the next poll keeps both open
-          var proj = art.closest(".project");
-          if (proj) {
-            proj.dataset.collapsed = "0";
-            var pchev = proj.querySelector("[data-toggle-project]");
-            if (pchev) { pchev.setAttribute("aria-expanded", "true"); setProjectCollapsed(pchev.dataset.app, false); }
-          }
-          art.dataset.collapsed = "0";
-          var chev = art.querySelector("[data-toggle-stack]");
-          if (chev) { chev.setAttribute("aria-expanded", "true"); setCollapsed(chev.dataset.project, false); }
-          art.scrollIntoView({ block: "center" });
-        }
+        showBranch(inst.dataset.project);
         return;
       }
       var tog = e.target.closest("[data-toggle-repo]");
@@ -2435,8 +2106,6 @@
         }
         return;
       }
-      var goto = e.target.closest("[data-goto]");
-      if (goto) { setView(goto.dataset.goto); return; }
       if (e.target.closest("[data-rescan]")) { rescan(); return; }
       var row = e.target.closest(".repo-row");
       if (row && !e.target.closest("button, a, .menu-anchor, .copyable")) { var rt = row.querySelector(".repo-toggle"); if (rt) rt.click(); return; }
@@ -2450,7 +2119,7 @@
       if (setv) { setSecretValue(setv); return; }
       var act = e.target.closest("[data-repo-action]");
       if (act) { runRepoAction(act); return; }
-      var up = e.target.closest("button[data-action]"); // a branch's own action, as on its card
+      var up = e.target.closest("button[data-action]"); // a branch's own action, as in Environments
       if (up) { up.disabled = true; runAction(up.dataset.action, up.dataset.project).then(function () { up.disabled = false; loadRepos(); poll(); }); return; }
       var copy = e.target.closest(".copyable, .menu-item[data-copy]");
       if (copy) {
@@ -2489,24 +2158,18 @@
       var form = e.target.closest("form[data-config-op]");
       if (form) postConfig(form.dataset.configOp, form.elements.value.value);
     });
-    setView(viewFromHash());
-    loadRepos(); // fills the rail count even when another view is open
+    setView(viewFromHash(), true);
+    loadRepos(); // fills the count in the sidebar even when another view is open
     setInterval(function () {
       if (document.visibilityState === "visible" && reposState.tab === "repos") loadRepos();
     }, 3000);
   }
 
-  // Every command chip the page shows can also run from here (POST
-  // /api/run). The server allowlists it and asks for a native macOS
-  // confirmation before anything that deletes data. Chips with a
-  // placeholder (PATH, CMD, <name>) stay copy-only.
-  function runnable(cmd) {
-    return /^(stackfork|git|docker) /.test(cmd) && !/[<>…]|\b[A-Z]{3,}\b/.test(cmd);
-  }
-
-  // Commands still running, by the button's data-key. A card re-render
-  // replaces the button, so writeCards re-applies this state to the new
-  // one: a second click cannot start the same command twice.
+  // A button with data-run posts its command to /api/run. The server checks it
+  // against its allowlist, and a native dialog asks before anything that deletes
+  // data. inFlight has the commands still running, by the button's data-key. A
+  // poll can replace the button, so paintTree puts this state on the new one: a
+  // second click cannot start the same command twice.
   var inFlight = {};
 
   function markRunning(btn) {
@@ -2517,10 +2180,10 @@
   function runCommand(btn) {
     var key = btn.dataset.key || "";
     if (key && inFlight[key]) return;
-    var card = btn.closest("[data-project]");
-    var project = card ? card.dataset.project : "";
+    var row = btn.closest("[data-project]");
+    var project = row ? row.dataset.project : "";
     var cmd = btn.dataset.run;
-    var label = btn.textContent;
+    var label = btn.innerHTML; // with its icon
     if (key) inFlight[key] = { label: label };
     markRunning(btn);
     log("run: " + cmd);
@@ -2530,14 +2193,14 @@
         var msg = res.message || "";
         if (msg.indexOf("\n") >= 0) {
           openDrawer(cmd, project, msg, btn);
-          log("run: " + (res.ok ? "done" : "failed") + " (output in the logs panel)");
+          log("run: " + (res.ok ? "done" : "failed") + " (output in the logs panel)", res.ok ? "ok" : "failed");
           toast(res.ok ? "ok" : "failed", cmd + ": " + (res.ok ? "done, output in the logs panel" : "failed, output in the logs panel"));
         } else {
-          log("run: " + msg);
+          log("run: " + msg, res.ok === false ? "failed" : "ok");
           toast(res.ok === false ? "failed" : "ok", cmd + ": " + (msg || (res.ok === false ? "failed" : "done")));
         }
       })
-      .catch(function (err) { log("run: " + err.message); toast("failed", cmd + ": " + err.message); })
+      .catch(function (err) { log("run: " + err.message, "failed"); toast("failed", cmd + ": " + err.message); })
       .then(function () {
         if (key) delete inFlight[key];
         // the button may have been replaced by a re-render: find the live one
@@ -2545,7 +2208,7 @@
         [btn, live].forEach(function (el) {
           if (!el) return;
           el.disabled = false;
-          if (!el.classList.contains("menu-item")) el.textContent = label;
+          if (!el.classList.contains("menu-item")) el.innerHTML = label;
         });
         poll();
         if (typeof loadRepos === "function" && reposState.tab === "repos") loadRepos();
@@ -2563,7 +2226,7 @@
 
   function paintLive() {
     Object.keys(liveBusy).forEach(function (key) {
-      var b = keyedIn("#repos-list", key) || keyedIn("#view-instances", key);
+      var b = keyedIn("#repos-list", key) || keyedIn("#view-environments", key);
       if (b) b.disabled = true;
     });
   }
@@ -2576,7 +2239,7 @@
 
   function finishLive(res, repo, label) {
     var msg = res.message || (res.ok ? "done" : "refused");
-    log("live: " + msg);
+    log("live: " + msg, res.ok || /^cancelled/.test(msg) ? "ok" : "failed");
     if (res.ok || /^cancelled/.test(msg)) toast("ok", msg);
     else {
       toast("failed", msg.split("\n")[0]);
@@ -2597,7 +2260,7 @@
     return post("/api/live", body)
       .then(function (r) { return r.text().then(function (t) { try { return JSON.parse(t); } catch (e) { return { message: t }; } }); })
       .then(function (res) { finishLive(res, d.repo, d.liveOp === "on" ? "Turning live mode on" : d.liveOp === "off" ? "Turning live mode off" : d.liveOp === "resume" ? "Resume" : d.liveOp === "keep" ? "Keep" : "Clean up"); })
-      .catch(function (err) { log("live: " + err.message); toast("failed", err.message); })
+      .catch(function (err) { log("live: " + err.message, "failed"); toast("failed", err.message); })
       .then(function () {
         if (key) delete liveBusy[key];
         btn.disabled = false;
@@ -2686,7 +2349,7 @@
         .then(function (r) { return r.json(); })
         .then(function (res) {
           status.textContent = res.message;
-          log("learn: " + res.message);
+          log("learn: " + res.message, res.ok ? "ok" : "failed");
           if (res.ok) setTimeout(function () { if (modal.open) modal.close(); }, 1200);
           else start.disabled = false;
         })
@@ -2710,12 +2373,21 @@
   }
 
   function start() {
+    state.sort = recall("stackfork:sort") || "rank";
+    // what the first page has: a poll that brings the same writes nothing
+    ["tree-pills", "tree-list", "engine-face", "engine-body", "status-engine", "count-environments"].forEach(function (id) {
+      parts[id] = document.getElementById(id).innerHTML;
+    });
+    paintPills();
+    paintTree();
+    log("Dashboard opened");
     wireRun();
     wireControls();
     wireActions();
     wireMenus();
     wireCleanup();
     wireLogsPanel();
+    wireShell();
     wireRepos();
     wireSecretDialogs();
     wireEnv();
@@ -2730,14 +2402,17 @@
     }, 60000);
   }
 
-  // The script tests (appscript_runs_test.go) load this file in Node and ask
-  // for the functions they exercise; a browser never defines __sfExport.
   // The Project page (project.js) reuses these helpers instead of posting on its own.
   window.sfDash = { post: post, toast: toast, log: log, copyText: copyText, runRepoAction: runRepoAction, runAction: runAction, showLogs: showLogs, openRunLog: openRunLog,
-    openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup, stackColorIndex: stackColorIndex };
+    openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup };
 
+  // The script tests load this file in Node and ask for the functions they
+  // exercise; a browser never defines __sfExport.
   if (typeof window.__sfExport === "function") {
-    window.__sfExport({ reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, runChip: runChip, versionHtml: versionHtml, cleanupNoteHtml: cleanupNoteHtml, agoText: agoText, pickStep: pickStep, stepsHtml: stepsHtml, runCalloutHtml: runCalloutHtml, paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, paintLive: paintLive, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets, needsSecretCheck: needsSecretCheck, isStreamAction: isStreamAction, retryCommand: retryCommand, projectChips: projectChips, isFlagLike: isFlagLike, flagNext: flagNext, envRowsOf: envRowsOf, envRowHtml: envRowHtml, envOverridesHtml: envOverridesHtml, envEdit: envEdit, envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges });
+    window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, pickStep: pickStep, stepsHtml: stepsHtml,
+      paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets, needsSecretCheck: needsSecretCheck,
+      isStreamAction: isStreamAction, retryCommand: retryCommand, isFlagLike: isFlagLike, flagNext: flagNext, envRowsOf: envRowsOf, envRowHtml: envRowHtml, envOverridesHtml: envOverridesHtml, envEdit: envEdit,
+      envToggleReset: envToggleReset, envRowsHtml: envRowsHtml, envAdd: envAdd, envChanges: envChanges, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll });
   }
 
   if (document.readyState === "loading") {

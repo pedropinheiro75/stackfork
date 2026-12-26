@@ -67,7 +67,7 @@ func TestConnectionURLRenderedAsCopyButton(t *testing.T) {
 	if strings.Contains(body, canary) {
 		t.Fatalf("page leaked the password value")
 	}
-	if !strings.Contains(body, `class="endpoint-copy copyable connection-url"`) {
+	if !strings.Contains(body, `class="mini-btn connection-url"`) {
 		t.Fatalf("expected a connection-url copy button:\n%s", body)
 	}
 	if !strings.Contains(body, "postgres://appuser:&lt;password&gt;@127.0.0.1:20030/appdb") &&

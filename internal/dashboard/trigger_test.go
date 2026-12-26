@@ -57,7 +57,7 @@ func TestReposStartRecordsDashboardTrigger(t *testing.T) {
 	}
 }
 
-// The card's Start without a host step runs `up` itself: its run is the dashboard's too.
+// Start without a host step runs `up` itself: its run is the dashboard's too.
 func TestCardStartRecordsDashboardTrigger(t *testing.T) {
 	newBase, legacyBase, project := preparedFixture(t)
 	srv, err := dashboard.New(newBase, legacyBase, "test", 55301)
@@ -73,7 +73,7 @@ func TestCardStartRecordsDashboardTrigger(t *testing.T) {
 	}
 }
 
-// The card's Start of a plan with a host step goes through StartEnv.
+// Start of a plan with a host step goes through StartEnv.
 func TestCardHybridStartRecordsDashboardTrigger(t *testing.T) {
 	e := newBrowserEnv(t)
 	e.realStartEnv()

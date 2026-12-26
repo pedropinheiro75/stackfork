@@ -3,6 +3,7 @@ package dashboard_test
 import (
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -111,7 +112,8 @@ func TestResetIsGuardedLikeStart(t *testing.T) {
 	}
 }
 
-// "Reset environment..." is in the worktree row's menu and the VersionCard's, only where an environment exists.
+// Reset environment is in the menu of the worktree in Repositories and in
+// Environments, only where an environment exists.
 func TestResetMenuItems(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := e.readyRepo("ready")
@@ -126,6 +128,30 @@ func TestResetMenuItems(t *testing.T) {
 	}
 	page := e.get("/").Body.String()
 	if !strings.Contains(page, `data-repo-action="reset" data-repo="`+repo+`" data-path="`+repo+`"`) {
-		t.Errorf("VersionCard menu lacks Reset:\n%s", page)
+		t.Errorf("the menu in Environments lacks Reset:\n%s", page)
+	}
+}
+
+// A worktree can live anywhere. The request that its row sends names the
+// repository, the only thing that the server accepts.
+func TestResetOfAWorktreeOutsideItsRepository(t *testing.T) {
+	e := newBrowserEnv(t)
+	repo := e.readyRepo("ready")
+	elsewhere, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(elsewhere, "login")
+	gitIn(t, repo, "worktree", "add", "-q", "-b", "login", wt)
+	writeFixtureInstance(t, e.newDir, "sf-ready-login-1", wt, "login", "web")
+	e.get("/api/repos")
+	_, calls := e.withReset(t, "Reset?", false, true)
+	sent := regexp.MustCompile(`data-repo-action="reset" data-repo="([^"]*)" data-path="([^"]*)"`).FindStringSubmatch(e.get("/").Body.String())
+	if sent == nil {
+		t.Fatal("the row has no Reset")
+	}
+	rec := e.post("/api/actions", map[string]string{"action": "reset", "repo": sent[1], "path": sent[2]}, reqOpts{})
+	if rec.Code != 200 || len(*calls) != 1 || (*calls)[0].checkout != wt {
+		t.Fatalf("%q answers %d %s, calls %v", sent[1:], rec.Code, rec.Body.String(), *calls)
 	}
 }

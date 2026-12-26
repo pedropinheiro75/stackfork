@@ -34,13 +34,13 @@ func TestRunLogDrawerStepSelector(t *testing.T) {
 	runAppJS(t, "runs_drawer.case.js")
 }
 
-// A click inside the run callout (Retry, View log, the body) must not reach
-// the document's [data-run] handler, which posts /api/run.
-func TestRunCalloutIsNotAClickTarget(t *testing.T) {
-	runAppJS(t, "run_callout.case.js")
+// Environments on the page: what a filter and a search leave, the order, a poll
+// that changes something under a person, and an action on its way.
+func TestTreeOnThePage(t *testing.T) {
+	runAppJS(t, "tree.case.js")
 }
 
-// A finished Start removes only its own progress text, and a card's Retry
+// A finished Start removes only its own progress text, and the Retry of a branch
 // stays disabled while its Start is in flight.
 func TestStartsKeepOwnProgressAndDisabledRetry(t *testing.T) {
 	runAppJS(t, "starts.case.js")

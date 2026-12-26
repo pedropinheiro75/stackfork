@@ -47,6 +47,7 @@ The page view is `#project/NAME` (query part after `?`: `mode=container|hybrid`,
  "changes": true, "ahead": 3, "behind": 12, "upstream": "origin/feature/invoices",
  "mode": "hybrid", "state": "running|partial|starting|stopped|no-stack", // what runs; view has every state
  "project": "sf-…",                      // instance name, "" when no stack
+ "lane": 2,                               // the colour of the branch, 1 to 4; absent for the branch that the others fork from
  "view": View,                            // absent when no stack
  "open_url": "http://…",                  // Open App target, "" when none
  "last_run": {"id": 44, "command": "start-env", "outcome": "succeeded|failed|running", "mode": "hybrid",

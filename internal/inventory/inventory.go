@@ -194,8 +194,14 @@ type Instance struct {
 	// App is the folder name of the repo's main checkout (for a worktree,
 	// the main repo it belongs to), empty when Root is not a git checkout.
 	App string `json:"app,omitempty"`
+	// Repo is the path of that main checkout, wherever the worktree is. Two
+	// repositories can have the same App.
+	Repo string `json:"repo,omitempty"`
 	// IsMain marks a repo's own checkout (RelRoot "main checkout").
-	IsMain bool   `json:"is_main,omitempty"`
+	IsMain bool `json:"is_main,omitempty"`
+	// Lane is the colour of the branch, 1 to Lanes. It is 0 for the one that
+	// the others fork from (see setLanes).
+	Lane   int    `json:"lane,omitempty"`
 	Legacy bool   `json:"legacy"`
 	State  string `json:"state"`
 	// View is how the branch reads and what can be done with it (see Decide).
@@ -430,6 +436,7 @@ func collect(opts Options, retry bool) (Inventory, error) {
 		}
 		return a.Project < b.Project
 	})
+	setLanes(inv.Instances)
 	now := time.Now()
 	for i := range inv.Instances {
 		inv.Instances[i].View = Decide(inv.Instances[i], Facts{Docker: inv.Docker, Now: now})
@@ -452,7 +459,7 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, docker
 
 	hostname, _ := identity.BrowserHostname(info.Project, info.Hostname)
 	inst := Instance{
-		Project: info.Project, Root: info.Root, RelRoot: relRoot(info.Root), App: appName(info.Root), Branch: info.Branch,
+		Project: info.Project, Root: info.Root, RelRoot: relRoot(info.Root), App: appName(info.Root), Repo: mainCheckout(info.Root), Branch: info.Branch,
 		Hostname: hostname, Legacy: legacy, Files: info.Files,
 		Secrets: info.ResolvedSecrets(),
 	}
@@ -1333,6 +1340,8 @@ type InstanceRef struct {
 	View    View   `json:"view"`
 	// FromMain: Instance.FromMain (a linked worktree whose main checkout is prepared).
 	FromMain bool `json:"from_main,omitempty"`
+	// Lane is the colour of its branch (Instance.Lane).
+	Lane int `json:"lane,omitempty"`
 }
 
 // fillSeed flags a failed seed: the manifest says not seeded yet, and
@@ -1565,6 +1574,18 @@ func appName(root string) string {
 	gitdir := filepath.ToSlash(string(data))
 	if i := strings.Index(gitdir, "/.git/worktrees/"); i > 0 {
 		return filepath.Base(gitdir[:i])
+	}
+	return ""
+}
+
+// mainCheckout is Instance.Repo. Like appName, it takes a folder under .worktrees
+// for a part of the repository above it, also when the folder is gone.
+func mainCheckout(root string) string {
+	if main := identity.MainRepoOf(root); main != "" {
+		return main
+	}
+	if i := strings.LastIndex(filepath.ToSlash(root), "/.worktrees/"); i > 0 {
+		return root[:i]
 	}
 	return ""
 }

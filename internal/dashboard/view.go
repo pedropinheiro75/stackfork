@@ -55,8 +55,7 @@ func (s *Server) view(in inventory.Instance, docker inventory.DockerStatus, now 
 	return inventory.Decide(in, inventory.Facts{Docker: docker, Now: now, Seen: seen.at, SeenRunning: seen.up, IdleProblem: problem})
 }
 
-// viewChip is the StatusChip of a branch. app.js and project.js build it from
-// the same View.
+// viewChip is the state of a branch. project.js builds it from the same View.
 func viewChip(v inventory.View) chipView {
 	return chipView{Class: v.Tone, Glyph: v.Glyph, Label: v.Label, Title: v.Detail}
 }
@@ -70,8 +69,8 @@ func rowChip(v inventory.View) chipView {
 	return c
 }
 
-// viewStates is the order in which a project says what its branches do: what
-// runs, what needs a look, what sleeps. app.js's viewStates must match.
+// viewStates is the order in which a repository says what its branches do: what
+// runs, what needs a look, what sleeps.
 var viewStates = []struct{ state, word string }{
 	{inventory.StateRunning, "running"},
 	{inventory.StatePartial, "partial"},

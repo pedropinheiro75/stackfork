@@ -19,16 +19,12 @@ func section(t *testing.T, body, open, close string) string {
 	return body[i : i+j]
 }
 
-func TestCleanupViewShowsDiskBarAndOnePrimary(t *testing.T) {
+func TestDiskViewShowsDiskBarAndOnePrimary(t *testing.T) {
 	srv := newTestServer(t)
 	body := doRequest(srv, "GET", "/", "127.0.0.1:55123", nil).Body.String()
-	v := section(t, body, `<main id="view-cleanup"`, "</main>")
-	if n := strings.Count(v, "btn-primary"); n != 1 {
-		t.Fatalf("want exactly one .btn-primary in Clean up, got %d:\n%s", n, v)
-	}
-	if !regexp.MustCompile(`btn-primary[^>]*free-space-btn[^>]*>Free Docker space<|free-space-btn[^>]*btn-primary[^>]*>Free Docker space<`).MatchString(v) &&
-		!regexp.MustCompile(`class="[^"]*btn-primary[^"]*"[^>]*>Free Docker space<`).MatchString(v) {
-		t.Errorf("the primary must be Free Docker space:\n%s", v)
+	v := section(t, body, `<main id="view-disk"`, "</main>")
+	if strings.Count(v, "btn-primary") != 1 || !strings.Contains(v, `btn-primary free-space-btn">Free space<`) {
+		t.Errorf("Free space is the one primary button:\n%s", v)
 	}
 	if !strings.Contains(v, `role="meter"`) || !strings.Contains(v, `id="disk-meter"`) {
 		t.Errorf("disk gauge must be a role=meter element:\n%s", v)

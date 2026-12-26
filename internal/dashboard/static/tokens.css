@@ -1,57 +1,73 @@
 /* Berth tokens (DESIGN.md). Dark is the default; light follows the OS unless
-   data-theme pins it. Only this file holds colour values. */
+   data-theme pins it. Only this file holds colour values. The two light blocks
+   are equal: one for a pinned theme, one for the OS. */
 :root, [data-theme="dark"] {
   color-scheme: dark;
-  --bg:#0B0B0E; --surface-1:#131318; --surface-2:#1A1A21; --surface-3:#22222B;
-  --line:#272730; --line-strong:#3A3A46; --line-control:#5E5D70;
-  --fg:#F2F1F5; --fg-muted:#A9A8B8; --fg-subtle:#8E8D9E;
-  --accent:#614DFF; --accent-strong:#7462FF; --accent-text:#A295FF; --on-accent:#fff;
-  --focus:#A295FF; --accent-soft:#614DFF29;
-  --ok:#34C286; --attention:#F0BF4A; --failed:#FF6B83; --busy:#5CCBEE; --off:#8E8D9E;
-  --ok-bg:#34C2862E; --ok-line:#34C28666; --attention-bg:#F0BF4A2E; --attention-line:#F0BF4A66;
-  --failed-bg:#FF6B832E; --failed-line:#FF6B8366; --busy-bg:#5CCBEE2E; --busy-line:#5CCBEE66;
-  --off-bg:#8E8D9E24; --off-line:#8E8D9E52;
-  --shadow-popover:0 8px 24px rgba(0,0,0,.55); --shadow-modal:0 20px 48px rgba(0,0,0,.65);
-  --backdrop:rgba(11,11,14,.6);
+  --canvas:#0F1116; --chrome:#14161D; --raised:#1A1D26; --overlay:#232733; --selected:#262B38; --hover:#FFFFFF0A; --well:#0B0C10; --tile:#232733;
+  --line:#252935; --line-strong:#363C4D; --line-control:#626A82;
+  --fg:#F1F0EC; --fg-muted:#A8ADBC; --fg-subtle:#8E94A6;
+  --accent:#614DFF; --accent-strong:#6D5AFF; --accent-text:#AEA2FF; --on-accent:#fff; --accent-soft:#614DFF38; --accent-line:#7C6BFFA6;
+  --focus:#AEA2FF;
+  --ok:#3CC48A; --attention:#F0BF4A; --failed:#FF7D74; --busy:#5CC6EA; --off:#8E94A6;
+  --ok-bg:#3CC48A26; --ok-line:#3CC48A52; --attention-bg:#F0BF4A1F; --attention-line:#F0BF4A52;
+  --failed-bg:#FF7D741C; --failed-line:#FF7D744D; --busy-bg:#5CC6EA24; --busy-line:#5CC6EA52;
+  --off-bg:#8E94A61F; --off-line:#8E94A647;
+  --dot-ok:#3CC48A; --dot-attention:#F0BF4A; --dot-failed:#FF7D74; --dot-busy:#5CC6EA; --dot-off:#6B7386;
+  --branch-main:#6B7386; --branch-1:#4C8DF6; --branch-2:#E0569B; --branch-3:#D9772B; --branch-4:#8F7BF0;
+  --tech-postgres:#86A2FF; --tech-redis:#FF7468; --tech-node:#74C653; --tech-nginx:#35BE68; --tech-go:#55C7E4;
+  --tech-python:#7FB2E5; --tech-mail:#F2A65A; --tech-minio:#F36F87; --tech-host:#C9CDD8; --tech-service:#A8ADBC;
+  --shadow-popover:0 12px 32px rgba(5,5,13,.42),0 2px 6px rgba(5,5,13,.22); --shadow-modal:0 20px 48px rgba(5,5,13,.6);
+  --backdrop:#08090CB8;
+  /* names of the pages that still have their first layout */
+  --bg:var(--canvas); --surface-1:var(--chrome); --surface-2:var(--raised); --surface-3:var(--overlay);
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg:#F4F3F8; --surface-1:#FFFFFF; --surface-2:#F1F0F6; --surface-3:#FFFFFF;
-  --line:#E2E0EB; --line-strong:#C7C4D6; --line-control:#8A889C;
-  --fg:#15151C; --fg-muted:#56556B; --fg-subtle:#6B6A7F;
-  --accent:#614DFF; --accent-strong:#4F3AEF; --accent-text:#4B36F0; --on-accent:#fff;
-  --focus:#4B36F0; --accent-soft:#614DFF40;
-  --ok:#116A42; --attention:#7A5200; --failed:#B01B38; --busy:#0A6276; --off:#5F5E73;
-  --ok-bg:#116A421A; --ok-line:#116A4252; --attention-bg:#7A52001A; --attention-line:#7A520052;
-  --failed-bg:#B01B381A; --failed-line:#B01B3852; --busy-bg:#0A62761A; --busy-line:#0A627652;
-  --off-bg:#5F5E7314; --off-line:#5F5E7340;
-  --shadow-popover:0 8px 24px rgba(21,21,28,.12); --shadow-modal:0 20px 48px rgba(21,21,28,.18);
-  --backdrop:rgba(21,21,28,.45);
+  --canvas:#FAFAFC; --chrome:#F1F2F6; --raised:#FFFFFF; --overlay:#FFFFFF; --selected:#FFFFFF; --hover:#15171E0A; --well:#F4F5F8; --tile:#E7E9F0;
+  --line:#E3E5EC; --line-strong:#CDD1DC; --line-control:#8B91A3;
+  --fg:#15171E; --fg-muted:#535A6B; --fg-subtle:#5F6678;
+  --accent:#614DFF; --accent-strong:#4F3AEF; --accent-text:#4B36F0; --on-accent:#fff; --accent-soft:#614DFF1A; --accent-line:#614DFF73;
+  --focus:#4B36F0;
+  --ok:#12734A; --attention:#855800; --failed:#B4232A; --busy:#0A6680; --off:#5F6678;
+  --ok-bg:#12734A1A; --ok-line:#12734A47; --attention-bg:#8558001A; --attention-line:#85580047;
+  --failed-bg:#B4232A12; --failed-line:#B4232A47; --busy-bg:#0A66801A; --busy-line:#0A668047;
+  --off-bg:#5F667814; --off-line:#5F667840;
+  --dot-ok:#1E9E6A; --dot-attention:#D99A00; --dot-failed:#DC3B36; --dot-busy:#1195BD; --dot-off:#9AA1B2;
+  --branch-main:#8B91A3; --branch-1:#2563EB; --branch-2:#DB2777; --branch-3:#D9660F; --branch-4:#7356E8;
+  --tech-postgres:#385CCC; --tech-redis:#C3261B; --tech-node:#38702D; --tech-nginx:#00762A; --tech-go:#006F8A;
+  --tech-python:#2C689E; --tech-mail:#9B5205; --tech-minio:#BB2B45; --tech-host:#4B5262; --tech-service:#535A6B;
+  --shadow-popover:0 12px 32px rgba(21,23,30,.14),0 2px 6px rgba(21,23,30,.08); --shadow-modal:0 20px 48px rgba(21,23,30,.2);
+  --backdrop:#15171E66;
+  --bg:var(--canvas); --surface-1:var(--raised); --surface-2:var(--well); --surface-3:var(--overlay);
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --bg:#F4F3F8; --surface-1:#FFFFFF; --surface-2:#F1F0F6; --surface-3:#FFFFFF;
-    --line:#E2E0EB; --line-strong:#C7C4D6; --line-control:#8A889C;
-    --fg:#15151C; --fg-muted:#56556B; --fg-subtle:#6B6A7F;
-    --accent:#614DFF; --accent-strong:#4F3AEF; --accent-text:#4B36F0; --on-accent:#fff;
-    --focus:#4B36F0; --accent-soft:#614DFF40;
-    --ok:#116A42; --attention:#7A5200; --failed:#B01B38; --busy:#0A6276; --off:#5F5E73;
-    --ok-bg:#116A421A; --ok-line:#116A4252; --attention-bg:#7A52001A; --attention-line:#7A520052;
-    --failed-bg:#B01B381A; --failed-line:#B01B3852; --busy-bg:#0A62761A; --busy-line:#0A627652;
-    --off-bg:#5F5E7314; --off-line:#5F5E7340;
-    --shadow-popover:0 8px 24px rgba(21,21,28,.12); --shadow-modal:0 20px 48px rgba(21,21,28,.18);
-    --backdrop:rgba(21,21,28,.45);
+    --canvas:#FAFAFC; --chrome:#F1F2F6; --raised:#FFFFFF; --overlay:#FFFFFF; --selected:#FFFFFF; --hover:#15171E0A; --well:#F4F5F8; --tile:#E7E9F0;
+    --line:#E3E5EC; --line-strong:#CDD1DC; --line-control:#8B91A3;
+    --fg:#15171E; --fg-muted:#535A6B; --fg-subtle:#5F6678;
+    --accent:#614DFF; --accent-strong:#4F3AEF; --accent-text:#4B36F0; --on-accent:#fff; --accent-soft:#614DFF1A; --accent-line:#614DFF73;
+    --focus:#4B36F0;
+    --ok:#12734A; --attention:#855800; --failed:#B4232A; --busy:#0A6680; --off:#5F6678;
+    --ok-bg:#12734A1A; --ok-line:#12734A47; --attention-bg:#8558001A; --attention-line:#85580047;
+    --failed-bg:#B4232A12; --failed-line:#B4232A47; --busy-bg:#0A66801A; --busy-line:#0A668047;
+    --off-bg:#5F667814; --off-line:#5F667840;
+    --dot-ok:#1E9E6A; --dot-attention:#D99A00; --dot-failed:#DC3B36; --dot-busy:#1195BD; --dot-off:#9AA1B2;
+    --branch-main:#8B91A3; --branch-1:#2563EB; --branch-2:#DB2777; --branch-3:#D9660F; --branch-4:#7356E8;
+    --tech-postgres:#385CCC; --tech-redis:#C3261B; --tech-node:#38702D; --tech-nginx:#00762A; --tech-go:#006F8A;
+    --tech-python:#2C689E; --tech-mail:#9B5205; --tech-minio:#BB2B45; --tech-host:#4B5262; --tech-service:#535A6B;
+    --shadow-popover:0 12px 32px rgba(21,23,30,.14),0 2px 6px rgba(21,23,30,.08); --shadow-modal:0 20px 48px rgba(21,23,30,.2);
+    --backdrop:#15171E66;
+    --bg:var(--canvas); --surface-1:var(--raised); --surface-2:var(--well); --surface-3:var(--overlay);
   }
 }
 :root {
-  --lane-1:#2F5BD8; --lane-2:#6D3FD6; --lane-3:#B8266A; --lane-4:#A85A00;
-  --lane-5:#137A4B; --lane-6:#0B6F86; --lane-7:#B9231F; --lane-8:#4A4AD0;
   --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px; --space-5:20px; --space-6:24px; --space-8:32px;
   --radius-xs:4px; --radius-sm:6px; --radius-md:8px; --radius-lg:12px; --radius-full:9999px;
   --duration-fast:120ms; --duration-base:180ms; --duration-slow:240ms;
-  --ease-out:cubic-bezier(.23,1,.32,1); --ease-in-out:cubic-bezier(.77,0,.175,1);
-  --font-sans:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  --font-sans:"Geist",system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;
   --font-mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
 }
+@font-face { font-family:"Geist"; src:url(/static/fonts/Geist-Variable.woff2) format("woff2"); font-weight:100 900; font-display:swap; }
 @font-face { font-family:"Geist Mono"; src:url(/static/fonts/GeistMono-Variable.woff2) format("woff2"); font-weight:100 900; font-display:swap; }

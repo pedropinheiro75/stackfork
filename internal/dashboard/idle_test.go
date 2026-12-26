@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -451,17 +450,14 @@ func TestIdleWriteDuringWake(t *testing.T) {
 	}
 }
 
-func TestIdleCardAndResume(t *testing.T) {
+func TestIdleRowAndResume(t *testing.T) {
 	in := decided(inventory.Instance{Project: "sf-sleep", App: "Store", Branch: "feature", State: inventory.StateStopped, WantRunning: true, Sleeping: true, IdleMinutes: 30, Memory: "0 MiB", WakeURL: "http://feature.localhost"})
 	if len(resumable([]inventory.Instance{in})) != 0 {
 		t.Fatal("resumed sleeper")
 	}
-	var b bytes.Buffer
-	if err := indexTemplate.ExecuteTemplate(&b, "project", buildProjects([]inventory.Instance{in})[0]); err != nil {
-		t.Fatal(err)
-	}
-	for _, part := range []string{"Sleeping", "RAM 0 MiB", "Sleep · 30 min", "Wake</a>", "Stop and disable wake"} {
-		if !strings.Contains(b.String(), part) {
+	row := rowHTML(t, in)
+	for _, part := range []string{"Sleeping", "0 MB", ">Wake</a>", "Stop and disable wake"} {
+		if !strings.Contains(row, part) {
 			t.Errorf("missing %s", part)
 		}
 	}
@@ -473,11 +469,8 @@ func TestIdlePendingRecoveryMenu(t *testing.T) {
 		if len(resumable([]inventory.Instance{in})) != 0 {
 			t.Fatal("resumed a pending branch")
 		}
-		var b bytes.Buffer
-		if err := indexTemplate.ExecuteTemplate(&b, "project", buildProjects([]inventory.Instance{in})[0]); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Count(b.String(), `data-action="up"`) != 1 || !strings.Contains(b.String(), "Start manually") || strings.Contains(b.String(), "Pin to keep awake") {
+		row := rowHTML(t, in)
+		if strings.Count(row, `data-action="up"`) != 1 || !strings.Contains(row, "Start manually") || strings.Contains(row, "Pin to keep awake") {
 			t.Fatal("missing or duplicate recovery action", status)
 		}
 	}

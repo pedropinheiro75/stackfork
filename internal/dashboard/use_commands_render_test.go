@@ -12,10 +12,9 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
-// TestUseCommandsAndEnvBlockRendered covers task 3.10's page wiring: a
-// Postgres service's use-it commands render as copy pills and the stack's
-// "Copy .env for host app" block renders inside the stack menu, both
-// placeholder-only (no password value reaches the page).
+// The commands that use a Postgres service are items of its menu, and the .env
+// for a local app is one of the menu of the branch. Both have a placeholder
+// where the password goes: no value reaches the page.
 func TestUseCommandsAndEnvBlockRendered(t *testing.T) {
 	installFakeDocker(t)
 	newBase, legacyBase := t.TempDir(), t.TempDir()
@@ -67,13 +66,13 @@ func TestUseCommandsAndEnvBlockRendered(t *testing.T) {
 	if strings.Contains(body, canary) {
 		t.Fatalf("page leaked the password value")
 	}
-	if !strings.Contains(body, `class="endpoint-copy copyable use-command"`) {
-		t.Fatalf("expected use-command pills:\n%s", body)
+	if !strings.Contains(body, `class="menu-item use-command"`) {
+		t.Fatalf("expected the use commands in the menu of the service:\n%s", body)
 	}
 	if !strings.Contains(body, `psql &#34;postgres://appuser:&lt;password&gt;@127.0.0.1:20090/appdb&#34;`) {
 		t.Fatalf("expected the placeholder-safe psql command:\n%s", body)
 	}
-	if !strings.Contains(body, `data-copy-kind="env_block"`) || !strings.Contains(body, "Copy .env for host app") {
+	if !strings.Contains(body, `data-copy-kind="env_block"`) || !strings.Contains(body, "Copy .env for the local app") {
 		t.Fatalf("expected the env-block copy item in the overflow menu:\n%s", body)
 	}
 	if !strings.Contains(body, "DATABASE_URL=postgres://appuser:") {

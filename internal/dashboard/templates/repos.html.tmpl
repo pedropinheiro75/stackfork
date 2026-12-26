@@ -165,20 +165,20 @@
       <div class="wt-table">
         <div class="wt-head micro" aria-hidden="true"><span>Lane</span><span>Branch</span><span>Path</span><span>Ahead / behind upstream</span><span>State</span><span></span></div>
         {{$nwt := len $r.Worktrees}}
-        {{range $j, $w := $r.Worktrees}}{{$lane := laneOf $r $w}}
-        <div class="wt-row{{if $lane}} lane-{{$lane}}{{end}}{{if $w.Main}} wt-main{{end}}{{if isLast $j $nwt}} wt-last{{end}}" data-key="{{$r.Path}}/wt/{{$w.Path}}">
-          <span class="wt-lane" aria-hidden="true"><svg width="24" height="100%" focusable="false"><rect class="lane-trunk" x="11" y="0" width="2" height="100%"/>{{if not $w.Main}}<rect class="lane-stub{{if not $lane}} lane-none{{end}}" x="11" y="50%" width="9" height="2"/>{{end}}<circle class="lane-dot{{if not $lane}} lane-none{{end}}" cx="{{if $w.Main}}12{{else}}20{{end}}" cy="50%" r="3"/></svg></span>
+        {{range $j, $w := $r.Worktrees}}
+        <div class="wt-row{{with $w.Instance}} fork-{{.Lane}}{{end}}{{if $w.Main}} wt-main{{end}}{{if isLast $j $nwt}} wt-last{{end}}" data-key="{{$r.Path}}/wt/{{$w.Path}}">
+          <span class="wt-lane" aria-hidden="true"><svg width="24" height="100%" focusable="false"><rect class="lane-trunk" x="11" y="0" width="2" height="100%"/>{{if not $w.Main}}<rect class="lane-stub{{if not $w.Instance}} lane-none{{end}}" x="11" y="50%" width="9" height="2"/>{{end}}<circle class="lane-dot{{if not $w.Instance}} lane-none{{end}}" cx="{{if $w.Main}}12{{else}}20{{end}}" cy="50%" r="3"/></svg></span>
           <span class="wt-branch">
-            {{if detached $w.Branch}}<span class="branch-pill{{if not $lane}} branch-pill-plain{{end}}" title="{{$w.Branch}}">detached @ <span class="mono">{{shortSha $w.Branch}}</span></span>
-            {{else}}<span class="branch-pill{{if not $lane}} branch-pill-plain{{end}}" title="{{$w.Branch}}">{{$w.Branch}}</span>{{end}}
+            {{if detached $w.Branch}}<span class="branch-pill{{if not $w.Instance}} branch-pill-plain{{end}}" title="{{$w.Branch}}">detached @ <span class="mono">{{shortSha $w.Branch}}</span></span>
+            {{else}}<span class="branch-pill{{if not $w.Instance}} branch-pill-plain{{end}}" title="{{$w.Branch}}">{{$w.Branch}}</span>{{end}}
             {{if $w.Main}}<span class="chip chip-off">main checkout</span>{{end}}
             {{if $w.Dirty}}<span class="chip chip-attention" title="uncommitted changes"><span class="chip-glyph" aria-hidden="true">&#9679;</span>changes</span>{{end}}
           </span>
           <span class="wt-path mono" title="{{$w.Path}}">{{relPath $r.Path $w.Path}}</span>
           <span class="wt-ab">{{template "aheadbehind" $w}}</span>
-          {{$lw := $row.Live.WorktreeFor $w.Path}}<span class="wt-state"{{if and $lw $lw.Behind}} title="&#9650; {{$lw.Behind}}"{{else if and $lw $lw.Switched}} title="&#9650; Branch switched"{{end}}>{{if $w.Instance}}{{$c := rowChip $w.Instance.View}}<a href="#" class="instance-link" data-project="{{$w.Instance.Project}}" data-key="{{$r.Path}}/wt/{{$w.Path}}/state" title="Show {{$w.Instance.Project}} on Instances"><span class="chip chip-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}><span class="chip-glyph" aria-hidden="true">{{$c.Glyph}}</span>{{$c.Label}}</span></a>{{else}}<span class="chip chip-off"><span class="chip-glyph" aria-hidden="true">&#9675;</span>No stack</span>{{end}}</span>
+          {{$lw := $row.Live.WorktreeFor $w.Path}}<span class="wt-state"{{if and $lw $lw.Behind}} title="&#9650; {{$lw.Behind}}"{{else if and $lw $lw.Switched}} title="&#9650; Branch switched"{{end}}>{{if $w.Instance}}{{$c := rowChip $w.Instance.View}}<a href="#" class="instance-link" data-project="{{$w.Instance.Project}}" data-key="{{$r.Path}}/wt/{{$w.Path}}/state" title="Show {{$w.Branch}} in Environments"><span class="chip chip-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}><span class="chip-glyph" aria-hidden="true">{{$c.Glyph}}</span>{{$c.Label}}</span></a>{{else}}<span class="chip chip-off"><span class="chip-glyph" aria-hidden="true">&#9675;</span>No stack</span>{{end}}</span>
           <span class="wt-actions">
-            {{$a := rowAction $w.Instance}}{{if not $a.ID}}<a href="#" class="btn instance-link" data-project="{{$w.Instance.Project}}" data-key="{{$r.Path}}/wt/{{$w.Path}}/show">Show instance</a>
+            {{$a := rowAction $w.Instance}}{{if not $a.ID}}<a href="#" class="btn instance-link" data-project="{{$w.Instance.Project}}" data-key="{{$r.Path}}/wt/{{$w.Path}}/show">Show environment</a>
             {{else if eq $a.ID "run"}}<button type="button" class="btn" data-key="{{$r.Path}}/wt/{{$w.Path}}/start" data-run-log data-project="{{$w.Instance.Project}}" data-run-id="{{$a.Run}}" data-step="">{{$a.Label}}</button>
             {{else if and $w.Instance $w.Instance.View.Blocked}}<button type="button" class="btn" data-key="{{$r.Path}}/wt/{{$w.Path}}/start" disabled title="{{$w.Instance.View.Blocked}}">{{$a.Label}}</button>
             {{else if eq $a.ID "wake"}}<a class="btn" href="{{$a.URL}}" target="_blank" rel="noopener" data-key="{{$r.Path}}/wt/{{$w.Path}}/wake">{{$a.Label}}</a>

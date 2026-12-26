@@ -57,7 +57,6 @@ var reposFuncs = template.FuncMap{
 	"rowChip":         rowChip,
 	"aheadBehindText": aheadBehindText,
 	"bar":             bar,
-	"laneOf":          laneOf,
 	"detached":        func(branch string) bool { return strings.HasPrefix(branch, "detached-") },
 	"shortSha":        shortSha,
 	"isLast":          func(i, n int) bool { return i == n-1 },
@@ -157,9 +156,9 @@ func repoChip(r repos.Repo) chipView {
 	return chipView{Class: "ok", Glyph: "\u2713", Label: "Ready"}
 }
 
-// rowAction is what a worktree's row offers instead of Show instance: to start
-// or wake a branch where nothing runs, or to follow its run. The zero Action
-// means that the card has the rest.
+// rowAction is what a worktree's row offers instead of Show environment: to
+// start or wake a branch where nothing runs, or to follow its run. The zero
+// Action means that Environments has the rest.
 func rowAction(ref *inventory.InstanceRef) inventory.Action {
 	if ref == nil {
 		return inventory.Action{ID: inventory.ActUp, Label: "Start"}
@@ -208,15 +207,6 @@ func bar(ahead, behind int) barView {
 		a = total - min
 	}
 	return barView{Ahead: a, Behind: total - a}
-}
-
-// laneOf is the 1-based lane colour of a worktree (its app's colour, same as the instance card),
-// 0 when it has no instance.
-func laneOf(r repos.Repo, w repos.Worktree) int {
-	if w.Instance == nil {
-		return 0
-	}
-	return stackColorIndex(r.Name) + 1
 }
 
 func shortSha(branch string) string {

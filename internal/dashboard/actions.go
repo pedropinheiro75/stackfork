@@ -176,9 +176,9 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		}
 		if req.Action == "up" && req.trigger == "" && s.StartEnv != nil && planRunsHost(root) {
 			// lifecycle.Execute only knows compose; a hybrid up runs the plan.
-			// StartEnv starts the checkout's current branch: it must be this card's.
+			// StartEnv starts the checkout's current branch: it must be this instance's.
 			if cur, _ := exec.Command("git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD").Output(); strings.TrimSpace(string(cur)) != branch {
-				return actionResponse{Message: fmt.Sprintf("%s is now on %s, not %s; switch back or start it from Repos", root, strings.TrimSpace(string(cur)), branch)}
+				return actionResponse{Message: fmt.Sprintf("%s is now on %s, not %s; switch back or start it from Repositories", root, strings.TrimSpace(string(cur)), branch)}
 			}
 			if err := s.StartEnv(&out, &out, root, TriggerDashboard, nil); err != nil {
 				return actionResponse{Message: err.Error()}

@@ -58,7 +58,7 @@ func (s *Server) instanceDirOf(project string) string {
 }
 
 // Resume starts, one at a time, every instance that wants to run and is down,
-// through the same up the card's Start button runs (the services the plan's
+// through the same up that Start in Environments runs (the services the plan's
 // mode starts, no seed). It prints what it starts and skips, and returns how
 // many it started. The data volumes survive a reboot, so nothing is seeded.
 func (s *Server) Resume(out io.Writer) (int, error) { return s.resume(out, false) }
@@ -298,7 +298,7 @@ func (s *Server) watchTick(polls *watchPolls, cw cascadeTicker, cascadeDue bool)
 		cw.Reset()
 		if back {
 			if cfg, err := config.Load(); err == nil && cfg.ResumeEnabled() {
-				s.Resume(resumeLog{}) //nolint:errcheck // each failure is on its instance's run card
+				s.Resume(resumeLog{}) //nolint:errcheck // each failure shows on the row of its branch
 			}
 		}
 		return false

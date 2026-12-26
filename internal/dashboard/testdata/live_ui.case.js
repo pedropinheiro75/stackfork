@@ -9,7 +9,7 @@ module.exports = function (ex, t) {
   const said = [];
   const say = (tone, text) => said.push([tone, text]);
   ex.noteLiveRuns([inst("p1", run(5, "failed", "rebuild"))], say);
-  assert.deepEqual(said, [], "a failure that was there when the page opened only shows on its card");
+  assert.deepEqual(said, [], "a failure that was there when the page opened only shows on its row");
   ex.noteLiveRuns([inst("p1", run(5, "failed", "rebuild"))], say);
   assert.deepEqual(said, []);
   ex.noteLiveRuns([inst("p1", run(6, "running"))], say);
@@ -35,7 +35,7 @@ module.exports = function (ex, t) {
   const fakes = {
     "repos-list": list,
     "repos-meta": el({ dataset: { configured: "true", scanning: "false", count: "1" } }),
-    "rail-count-repos": el({}), "scan-state": el({}), "activity-log": el({}),
+    "count-repos": el({}), "scan-state": el({}),
   };
   doc.getElementById = (id) => fakes[id] || null;
   doc.querySelector = (sel) => (sel.indexOf("aria-haspopup") >= 0 ? null : { content: "tok" });

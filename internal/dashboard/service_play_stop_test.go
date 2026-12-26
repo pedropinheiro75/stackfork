@@ -12,11 +12,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
-// TestServicePlayStopButtonMatchesState covers fix 5: a stopped service
-// inside a partial stack gets a per-service play button (service-start),
-// and a running one gets a stop button (service-stop) - the fix's whole
-// point being that restart alone isn't a way to start a stopped service
-// sitting next to a running one.
+// A stopped service has Start and a running one has Stop: Restart alone does not
+// start a service that is down next to one that runs.
 func TestServicePlayStopButtonMatchesState(t *testing.T) {
 	installFakeDocker(t)
 	newBase, legacyBase := t.TempDir(), t.TempDir()
@@ -61,19 +58,7 @@ func TestServicePlayStopButtonMatchesState(t *testing.T) {
 	}
 	body := rec.Body.String()
 
-	serviceSection := func(service string) string {
-		start := strings.Index(body, `class="service-row" data-service="`+service+`"`)
-		if start < 0 {
-			t.Fatalf("service %s not found", service)
-		}
-		end := strings.Index(body[start:], `class="service-settings"`) + start
-		if end < start {
-			t.Fatalf("service-settings marker not found after %s", service)
-		}
-		return body[start:end]
-	}
-
-	web := serviceSection("web")
+	web := rowOf(t, body, "web")
 	if !strings.Contains(web, `data-action="service-stop"`) {
 		t.Errorf("running web service: expected a service-stop button, got:\n%s", web)
 	}
@@ -81,7 +66,7 @@ func TestServicePlayStopButtonMatchesState(t *testing.T) {
 		t.Errorf("running web service: did not expect a service-start button, got:\n%s", web)
 	}
 
-	db := serviceSection("db")
+	db := rowOf(t, body, "db")
 	if !strings.Contains(db, `data-action="service-start"`) {
 		t.Errorf("stopped db service: expected a service-start button, got:\n%s", db)
 	}

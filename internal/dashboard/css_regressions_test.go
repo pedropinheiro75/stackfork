@@ -1,39 +1,26 @@
 package dashboard_test
 
 import (
+	"fmt"
+	"maps"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
 )
 
-// TestProxyStartButtonHiddenWhenRunning is the regression test for the
-// maintainer's screenshot review: the server-rendered template and app.js's
-// re-render both already set the "Start proxy" button's `hidden` attribute
-// correctly when the proxy is running, but .icon-btn's own `display:
-// inline-flex` (an author-stylesheet rule) beat the browser's default
-// `[hidden] { display: none }`, so the button stayed visible right next to
-// "Proxy: running on <port>" regardless. This only catches a regression of
-// the CSS override itself - the actual "is it visible" behaviour needs a
-// real browser, verified live when the dashboard screenshots were retaken.
-func TestProxyStartButtonHiddenWhenRunning(t *testing.T) {
+// A class with its own display beats the browser's [hidden] rule: a button that
+// the page hid once stayed in sight. One rule for every element ends that.
+func TestHiddenAlwaysHides(t *testing.T) {
 	srv := newTestServer(t)
 	rec := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil)
-	if rec.Code != 200 {
-		t.Fatalf("GET /static/app.css: status %d", rec.Code)
-	}
-	css := rec.Body.String()
-	if !strings.Contains(css, "#proxy-start[hidden]") {
-		t.Fatal("expected an explicit #proxy-start[hidden] override so .icon-btn's display rule can't win")
+	if !strings.Contains(rec.Body.String(), "\n[hidden] { display: none !important; }\n") {
+		t.Fatal("app.css needs the rule that hides every [hidden] element")
 	}
 }
 
-// TestCopyActionsStyledAsClickable is the regression test for the
-// maintainer's other screenshot finding: copy actions (connection URL,
-// psql, stackfork exec, SMTP_HOST/PORT, "Copy .env for host app") rendered
-// as plain text with no visual affordance. Every .copyable element now gets
-// a copy icon and a hover color shift, and .endpoint-copy/.cli-command are
-// shaped as a pill/chip rather than bare text - pinned here so it can't
-// silently regress back to plain text.
+// Text that copies on a click has a copy icon and reacts to the pointer, so it
+// does not read as plain text.
 func TestCopyActionsStyledAsClickable(t *testing.T) {
 	srv := newTestServer(t)
 	rec := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil)
@@ -62,21 +49,76 @@ func TestTokensServedAndComplete(t *testing.T) {
 		t.Errorf("Content-Type = %q, want text/css", ct)
 	}
 	css := rec.Body.String()
-	for _, want := range []string{"--surface-1:#131318", "--surface-1:#FFFFFF", "--lane-8:#4A4AD0", "prefers-color-scheme: light", `[data-theme="light"]`, `:root:not([data-theme="dark"])`, "GeistMono-Variable.woff2"} {
+	for _, want := range []string{"--canvas:#0F1116", "--canvas:#FAFAFC", "--branch-4:#8F7BF0", "prefers-color-scheme: light", `[data-theme="light"]`, `:root:not([data-theme="dark"])`, "/Geist-Variable.woff2", "/GeistMono-Variable.woff2"} {
 		if !strings.Contains(css, want) {
 			t.Errorf("tokens.css missing %q", want)
 		}
 	}
 }
 
-func TestGeistMonoEmbedded(t *testing.T) {
+func TestFontsEmbedded(t *testing.T) {
 	srv := newTestServer(t)
-	rec := doRequest(srv, "GET", "/static/fonts/GeistMono-Variable.woff2", "127.0.0.1:55123", nil)
-	if rec.Code != 200 {
-		t.Fatalf("status %d", rec.Code)
+	for _, font := range []string{"Geist-Variable.woff2", "GeistMono-Variable.woff2"} {
+		rec := doRequest(srv, "GET", "/static/fonts/"+font, "127.0.0.1:55123", nil)
+		if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "wOF2") {
+			t.Errorf("%s: status %d, or it is not a woff2 file", font, rec.Code)
+		}
 	}
-	if !strings.HasPrefix(rec.Body.String(), "wOF2") {
-		t.Fatal("body is not a woff2 file")
+}
+
+// themeTokens are the colours of a block of tokens.css, by name.
+func themeTokens(t *testing.T, css, selector string) map[string]string {
+	t.Helper()
+	_, block, ok := strings.Cut(css, selector+" {")
+	if !ok {
+		t.Fatalf("tokens.css has no block %s", selector)
+	}
+	block, _, _ = strings.Cut(block, "}")
+	out := map[string]string{}
+	for _, m := range regexp.MustCompile(`--([a-z0-9-]+):([^;]+);`).FindAllStringSubmatch(block, -1) {
+		out[m[1]] = m[2]
+	}
+	return out
+}
+
+// luminance is the relative luminance of #RRGGBB (WCAG 2).
+func luminance(t *testing.T, hex string) float64 {
+	t.Helper()
+	var c [3]uint8
+	if _, err := fmt.Sscanf(hex, "#%02x%02x%02x", &c[0], &c[1], &c[2]); err != nil {
+		t.Fatalf("%q: %v", hex, err)
+	}
+	var l float64
+	for i, w := range []float64{0.2126, 0.7152, 0.0722} {
+		v := float64(c[i]) / 255
+		if v <= 0.04045 {
+			v /= 12.92
+		} else {
+			v = math.Pow((v+0.055)/1.055, 2.4)
+		}
+		l += w * v
+	}
+	return l
+}
+
+// Text reads on every surface in both themes (WCAG AA, 4.5), and the light theme
+// is the same whether the system asks for it or a person does.
+func TestThemesHaveContrast(t *testing.T) {
+	srv := newTestServer(t)
+	css := doRequest(srv, "GET", "/static/tokens.css", "127.0.0.1:55123", nil).Body.String()
+	dark, light := themeTokens(t, css, `:root, [data-theme="dark"]`), themeTokens(t, css, `:root[data-theme="light"]`)
+	if system := themeTokens(t, css, `:root:not([data-theme="dark"])`); !maps.Equal(light, system) {
+		t.Error("the two light blocks of tokens.css differ")
+	}
+	for theme, tokens := range map[string]map[string]string{"dark": dark, "light": light} {
+		for _, text := range []string{"fg", "fg-muted", "fg-subtle", "accent-text", "ok", "attention", "failed", "busy", "off"} {
+			for _, surface := range []string{"canvas", "chrome", "raised", "overlay", "selected", "tile", "well"} {
+				a, b := luminance(t, tokens[text]), luminance(t, tokens[surface])
+				if ratio := (max(a, b) + 0.05) / (min(a, b) + 0.05); ratio < 4.5 {
+					t.Errorf("%s: %s on %s is %.2f", theme, text, surface, ratio)
+				}
+			}
+		}
 	}
 }
 
@@ -132,44 +174,22 @@ func TestThemeInitIsExternalScript(t *testing.T) {
 	}
 }
 
-// The filter input must not inherit the system cluster's flex/margin rule,
-// and an unconfigured user lands on Settings whatever view is open.
-func TestTask2Regressions(t *testing.T) {
+// A person without a folder lands on Settings, whatever view is open.
+func TestNoFolderYetOpensSettings(t *testing.T) {
 	srv := newTestServer(t)
-	css := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil).Body.String()
-	if strings.Contains(css, "#filter,") {
-		t.Error("#filter must not share the .system-cluster rule")
-	}
 	js := doRequest(srv, "GET", "/static/app.js", "127.0.0.1:55123", nil).Body.String()
 	if !strings.Contains(js, "autoShownSettings = true;\n          setView(\"settings\");") {
 		t.Error("loadRepos must show Settings once, whatever view is open")
 	}
 }
 
-// TestToastRegionsAndLightStateTokens pins the ActionToast live regions in
-// the page shell and the AA-safe light state colours (DESIGN.md Colors).
-func TestToastRegionsAndLightStateTokens(t *testing.T) {
+// A success waits for its turn, a failure interrupts.
+func TestToastRegions(t *testing.T) {
 	srv := newTestServer(t)
 	page := doRequest(srv, "GET", "/", "127.0.0.1:55123", nil).Body.String()
 	for _, want := range []string{`id="toast-status" role="status" aria-live="polite"`, `id="toast-alert" role="alert"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page missing %s", want)
 		}
-	}
-	css := doRequest(srv, "GET", "/static/tokens.css", "127.0.0.1:55123", nil).Body.String()
-	for _, want := range []string{"--ok:#116A42", "--attention:#7A5200", "--failed:#B01B38", "--busy:#0A6276", "--off:#5F5E73"} {
-		if strings.Count(css, want) != 2 {
-			t.Errorf("tokens.css should hold %s in both light blocks", want)
-		}
-	}
-}
-
-// The log gate is a .callout (display:flex); without its own [hidden] rule
-// it would show on every log, not only when a check is needed.
-func TestLogGateHiddenOverridesCalloutDisplay(t *testing.T) {
-	srv := newTestServer(t)
-	rec := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil)
-	if !strings.Contains(rec.Body.String(), "#logs-gate[hidden]") {
-		t.Fatal("expected a #logs-gate[hidden] override so .callout's display rule can't win")
 	}
 }

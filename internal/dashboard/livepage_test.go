@@ -408,7 +408,7 @@ func TestInstancesJSONCarriesTheCleanupNoteOfItsWorktree(t *testing.T) {
 	cfg.Save()
 	f.st = cleanupStatus(repo, wt, "suggest", live.CandidateStatus{State: "merged", Eligible: true, Project: "sf-acme-web-feature-login", PR: 42})
 	time.Sleep(2100 * time.Millisecond) // the inventory cache (2 s) was filled by the scan before the instance existed
-	e.get("/api/repos")                 // the card joins the scan
+	e.get("/api/repos")                 // the branch joins the scan
 	var inv struct {
 		Instances []struct {
 			Project string

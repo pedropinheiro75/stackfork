@@ -98,9 +98,9 @@ func TestIndexRendersFixtureAndEscapesHostileNames(t *testing.T) {
 	}
 }
 
-// Every focusable element in a card carries a data-key, so a poll's
-// re-render can hand keyboard focus back to it.
-func TestEveryFocusableInCardHasDataKey(t *testing.T) {
+// Every focusable element of the list carries a data-key, so a poll that writes
+// it again can hand keyboard focus back to it.
+func TestEveryFocusableInTheTreeHasDataKey(t *testing.T) {
 	installFakeDocker(t)
 	newBase, legacyBase := t.TempDir(), t.TempDir()
 	root := fixtureGitRepo(t, "main")
@@ -153,16 +153,15 @@ func TestEveryFocusableInCardHasDataKey(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	body := rec.Body.String()
-	start := strings.Index(body, `<article class="stack`)
-	card := body[start : start+strings.Index(body[start:], "</article>")]
-	for _, want := range []string{"endpoint-link", "connection-url", "use-command", "app-chip", "mono-log"} {
-		if !strings.Contains(card, want) {
+	list := section(t, body, `<div id="tree-list">`, `<p id="tree-none"`)
+	for _, want := range []string{"port-link", "connection-url", "use-command", "twig-address", "mono-log"} {
+		if !strings.Contains(list, want) {
 			t.Fatalf("fixture lacks a %s to check", want)
 		}
 	}
 	focusable := regexp.MustCompile(`<(?:a|button)\b[^>]*>|<[a-z]+\b[^>]*\btabindex=[^>]*>`)
 	n := 0
-	for _, tag := range focusable.FindAllString(card, -1) {
+	for _, tag := range focusable.FindAllString(list, -1) {
 		if strings.HasPrefix(tag, "<a ") && !strings.Contains(tag, "href=") {
 			continue
 		}

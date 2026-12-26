@@ -38,7 +38,7 @@
   };
   var PALETTE = [
     ["stackfork", "secrets", "Preflight. Resolves secret names before anything runs."],
-    ["stackfork", "prepare", "Writes the instance: ports, env, Compose overrides."],
+    ["stackfork", "prepare", "Writes the environment: ports, variables, Compose overrides."],
     ["docker", "compose-up", "Starts the services, or some of them in hybrid."],
     ["docker", "exec", "Runs a command in a service, or on: host. once: schema or data."],
     ["host", "host app", "A dev server on this machine, with its port in env."],

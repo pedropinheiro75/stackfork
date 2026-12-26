@@ -137,9 +137,9 @@ func TestRepoChipTitleExplainsPartialInstances(t *testing.T) {
 	}
 }
 
-// The Repos row sends the request that the card sends. Only a stopped checkout
-// starts with its plan.
-func TestRepoRowSendsTheCardsRequest(t *testing.T) {
+// The Repositories row sends the request that Environments sends. Only a stopped
+// checkout starts with its plan.
+func TestRepoRowSendsTheRequestOfTheRule(t *testing.T) {
 	s := resourcesServer(t)
 	defer s.Close()
 	s.cache.last.Docker.Reachable, s.repos.res.Configured = true, true
@@ -163,11 +163,11 @@ func TestRepoRowSendsTheCardsRequest(t *testing.T) {
 		mutate func(*inventory.Instance)
 		want   string
 	}{
-		"stopped":                      {func(*inventory.Instance) {}, `data-repo-action="start" data-repo="/r/acme" data-path="/r/acme">Start</button>`},
-		"sleeping without an address":  {func(i *inventory.Instance) { i.Sleeping = true }, `data-action="up" data-project="sf-a">Start manually</button>`},
-		"sleeping":                     {func(i *inventory.Instance) { i.Sleeping, i.WakeURL = true, "http://a.localhost" }, `href="http://a.localhost" target="_blank" rel="noopener" data-key="/r/acme/wt//r/acme/wake">Wake</a>`},
-		"a run in progress":            {func(i *inventory.Instance) { i.LastRun = &inventory.LastRun{ID: 7, Outcome: "running"} }, `data-run-log data-project="sf-a" data-run-id="7" data-step="">View run</button>`},
-		"partial, the card has it all": {func(i *inventory.Instance) { i.State = inventory.StatePartial }, `>Show instance</a>`},
+		"stopped":                          {func(*inventory.Instance) {}, `data-repo-action="start" data-repo="/r/acme" data-path="/r/acme">Start</button>`},
+		"sleeping without an address":      {func(i *inventory.Instance) { i.Sleeping = true }, `data-action="up" data-project="sf-a">Start manually</button>`},
+		"sleeping":                         {func(i *inventory.Instance) { i.Sleeping, i.WakeURL = true, "http://a.localhost" }, `href="http://a.localhost" target="_blank" rel="noopener" data-key="/r/acme/wt//r/acme/wake">Wake</a>`},
+		"a run in progress":                {func(i *inventory.Instance) { i.LastRun = &inventory.LastRun{ID: 7, Outcome: "running"} }, `data-run-log data-project="sf-a" data-run-id="7" data-step="">View run</button>`},
+		"partial, Environments has it all": {func(i *inventory.Instance) { i.State = inventory.StatePartial }, `>Show environment</a>`},
 	} {
 		if got := row(c.mutate); !strings.HasSuffix(got, c.want) || strings.Count(got, "class=\"btn") != 1 {
 			t.Errorf("%s: got %s, want %s", name, got, c.want)
@@ -176,7 +176,7 @@ func TestRepoRowSendsTheCardsRequest(t *testing.T) {
 }
 
 // A worktree's row starts or wakes a branch where nothing runs, or follows its
-// run. For every other state its card has the actions.
+// run. For every other state Environments has the actions.
 func TestRowActionFollowsTheRule(t *testing.T) {
 	for state, want := range map[string]string{
 		"": "Start", "sleeping": "Wake", inventory.StateStopped: "Start",

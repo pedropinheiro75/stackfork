@@ -370,7 +370,7 @@ func TestOverLongPlanOffersNoApprovalDialog(t *testing.T) {
 	}
 }
 
-// The card's Start on a hybrid instance runs the plan (StartEnv), not a
+// Start on a hybrid instance runs the plan (StartEnv), not a
 // plain compose up that would start the app container too.
 func TestCardStartOnHybridRunsThePlan(t *testing.T) {
 	for _, mode := range []string{"hybrid", "container"} {
@@ -418,7 +418,7 @@ func hostExecPlan(t *testing.T, repo string) knowledge.Plan {
 	return p
 }
 
-// The card's Start of a container-mode plan with a host migrate goes through
+// Start of a container-mode plan with a host migrate goes through
 // StartEnv (trust check, run record), not a plain compose up.
 func TestCardStartWithHostExecRunsThePlan(t *testing.T) {
 	e := newBrowserEnv(t)
