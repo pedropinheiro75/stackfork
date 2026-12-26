@@ -1,0 +1,139 @@
+package cli
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/pedropinheiro75/stackfork/internal/compose"
+	"github.com/pedropinheiro75/stackfork/internal/identity"
+	"github.com/pedropinheiro75/stackfork/internal/state"
+)
+
+func TestGuestCheckArguments(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", "")
+	for _, args := range [][]string{
+		{"doctor", "--guest-check"},
+		{"doctor", "--guest-check", dir, "."},
+		{"doctor", "--guest-check", dir, dir, "--free-space"},
+		{"doctor", "--guest-check", dir, dir, "--secret", "private"},
+		{"--root", dir, "doctor", "--guest-check", dir, dir},
+		{"doctor", "--guest-check", dir, dir, "--guest-check"},
+	} {
+		out, stderr, code := runCLI(t, args...)
+		if code == 0 || out != "" || stderr != "stackfork: usage: stackfork doctor --guest-check ROOT STATE_DIR\n" {
+			t.Fatalf("unexpected result for %v: %d %q %q", args, code, out, stderr)
+		}
+	}
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		out, stderr, code := runCLI(t, "doctor", "--guest-check", dir, dir)
+		if code == 0 || out != "" || stderr != "stackfork: the guest API trial requires an Apple silicon Mac\n" {
+			t.Fatalf("unsupported platform: %d %q %q", code, out, stderr)
+		}
+	}
+}
+
+func TestGuestCheckPrepared(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("guest API trial needs an Apple silicon Mac")
+	}
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, base := filepath.Join(tmp, "sample"), filepath.Join(tmp, "state")
+	project, err := identity.ProjectName(root, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, project)
+	for _, path := range []string{filepath.Join(root, ".git"), dir} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture := filepath.Join(moduleRoot(t), "internal", "engine", "composeplan", "testdata")
+	source := read(filepath.Join(fixture, "compose.yaml"))
+	model, err := compose.DecodeJSON(read(filepath.Join(fixture, "rendered.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated, err := compose.Isolate(model, root, project, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := isolated.(map[string]any)["services"].(map[string]any)["api"].(map[string]any)
+	api["ports"].([]any)[0].(map[string]any)["published"] = "23456"
+	snapshot, err := json.Marshal(isolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "compose.yaml")
+	manifest := filepath.Join(dir, "manifest.json")
+	write(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"))
+	write(file, source)
+	write(filepath.Join(dir, "compose.json"), snapshot)
+	m := state.Manifest{Project: project, Root: root, Branch: "main", Hostname: "stable.localhost", Files: []string{file},
+		Inputs:       map[string]string{file: fmt.Sprintf("%x", sha256.Sum256(source))},
+		ConfigSHA256: fmt.Sprintf("%x", sha256.Sum256(snapshot)),
+		Ports:        []state.PortAlloc{{Service: "api", Target: 18080, Host: 23456}}}
+	if err := state.WritePrivate(manifest, m); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "")
+	t.Setenv("HOME", tmp)
+	check := func(r string, ok bool) {
+		t.Helper()
+		before := string(read(manifest))
+		out, stderr, code := runCLI(t, "doctor", "--guest-check", r, base)
+		if ok {
+			if code != 0 || stderr != "" || out != "Prepared guest API at 127.0.0.1:23456. Startup was not checked.\n" {
+				t.Fatalf("valid input: %d %q %q", code, out, stderr)
+			}
+		} else if code == 0 || out != "" || stderr != "stackfork: checkout does not match the prepared guest API trial\n" {
+			t.Fatalf("invalid input: %d %q %q", code, out, stderr)
+		}
+		if string(read(manifest)) != before {
+			t.Fatal("changed the manifest")
+		}
+	}
+	check(root, true)
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	check(link, false)
+	write(file, append(source, ' '))
+	check(root, false)
+	write(file, source)
+	write(filepath.Join(dir, "compose.json"), []byte("{}"))
+	check(root, false)
+	write(filepath.Join(dir, "compose.json"), snapshot)
+	m.Secrets = map[string]string{"token": "private"}
+	if err := state.WritePrivate(manifest, m); err != nil {
+		t.Fatal(err)
+	}
+	check(root, false)
+	write(manifest, make([]byte, 1<<20+1))
+	check(root, false)
+}

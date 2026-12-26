@@ -592,6 +592,8 @@ stackfork doctor
 stackfork doctor --free-space
 ```
 
+On an Apple silicon Mac, `stackfork doctor --guest-check ROOT STATE_DIR` checks only the [experimental guest API fixture](../internal/engine/apple/README.md#check-a-prepared-api-without-booting-a-vm). Pass absolute paths without symlinks and no other flags. The command reads the prepared files and prints the saved loopback address. It skips the usual Docker checks. It does not test the port, boot a VM or change how `up` starts the project.
+
 ### version
 Print the version.
 ```sh

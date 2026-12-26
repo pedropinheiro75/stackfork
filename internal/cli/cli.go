@@ -106,6 +106,15 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		}
 		return 2, errors.New("an action is required")
 	}
+	// The guest trial must see the original paths, before state resolution
+	// follows symlinks. Never combine it with the ordinary doctor probes.
+	if action == "doctor" && slices.Contains(args, "--guest-check") {
+		if len(args) != 4 || args[0] != "doctor" || args[1] != "--guest-check" ||
+			!filepath.IsAbs(args[2]) || !filepath.IsAbs(args[3]) {
+			return 2, errors.New("usage: stackfork doctor --guest-check ROOT STATE_DIR")
+		}
+		return checkGuestAPI(stdout, args[2], args[3])
+	}
 	if err := top.Parse(globalArgs); err != nil {
 		return 2, fmt.Errorf("%s", err.Error())
 	}

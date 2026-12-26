@@ -1,5 +1,3 @@
-//go:build enginevm
-
 // Package apple checks the pinned API used in the Apple silicon VM trial.
 package apple
 
