@@ -82,10 +82,14 @@ func RestartHostAppsForProxy(out io.Writer, what, newBase, legacyBase string, lo
 }
 
 // ProxyApps are the local apps that RestartHostAppsForProxy would restart now, by
-// project. One whose plan is not trusted here keeps running as it is.
+// project. One whose plan is not trusted here keeps running as it is, and so do the ones
+// of a branch with a run in progress.
 func ProxyApps(newBase, legacyBase string) map[string][]string {
 	out := map[string][]string{}
-	eachWithProxyApps(newBase, legacyBase, func(m *state.Manifest, _ string, plan knowledge.Plan, mode string, targets []proxyTarget) {
+	eachWithProxyApps(newBase, legacyBase, func(m *state.Manifest, instanceDir string, plan knowledge.Plan, mode string, targets []proxyTarget) {
+		if runs.Busy(instanceDir) {
+			return
+		}
 		trusted, _ := TrustedHere(newBase, identity.MainRepoOf(m.Root), plan, mode)
 		for _, t := range targets {
 			if t.Step == nil || trusted {

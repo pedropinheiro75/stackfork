@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -256,12 +258,12 @@ var reposTemplate = template.Must(
 // obs receives the run's state changes for the stream (nil: none wanted).
 type StartFunc func(out, errOut io.Writer, checkout, trigger string, obs func(runs.Event)) error
 
-// ResetFunc throws away the environment of one checkout and starts it from
-// zero (cli.StartEnv with Reset). current: go on with the code as it is when
-// the checkout is behind and cannot be updated. fingerprint is the one the
-// confirmation showed; the run refuses when the recipe changed. fromMain: prepare with the
-// main checkout's recipe, the worktree's own adapter files moved aside.
-type ResetFunc func(out, errOut io.Writer, checkout string, current, fromMain bool, fingerprint string, obs func(runs.Event)) error
+// ResetFunc throws away the environment of one checkout and starts it from zero
+// (cli.StartEnv with Reset). approved is what the person agreed to: the run refuses when
+// the checkout is another environment by then, when the recipe of main changed, and when
+// more volumes would go. It goes on with the code as it is when approved says that it
+// cannot be updated.
+type ResetFunc func(out, errOut io.Writer, approved lifecycle.ResetPreview, obs func(runs.Event)) error
 
 // ResetPreviewFunc is what a reset would do (cli.PreviewReset). With sync it asks the
 // upstream if the code can be updated: that takes some seconds.
@@ -353,9 +355,30 @@ func (s *Server) currentRepos() (res repos.Result, scanning bool) {
 	scanning = s.repos.scanning
 	s.repos.mu.Unlock()
 	if cur == nil {
-		return s.scanNow(false), false
+		return s.withDoing(s.scanNow(false)), false
 	}
-	return *cur, scanning
+	return s.withDoing(*cur), scanning
+}
+
+// withDoing says in the last scan what the dashboard does to a branch since then. The run
+// of a reset says more, once a scan has it.
+func (s *Server) withDoing(res repos.Result) repos.Result {
+	res.Repos = slices.Clone(res.Repos) // every request shares the ones of the scan
+	for i := range res.Repos {
+		trees := slices.Clone(res.Repos[i].Worktrees)
+		for j := range trees {
+			if trees[j].Instance == nil || trees[j].Instance.View.State == inventory.ViewStarting {
+				continue
+			}
+			if word, ok := s.doing.Load(trees[j].Instance.Project); ok {
+				in := *trees[j].Instance
+				in.View = inventory.Decide(inventory.Instance{State: in.State}, inventory.Facts{Docker: inventory.DockerStatus{Reachable: true}, Doing: word.(string)})
+				trees[j].Instance = &in
+			}
+		}
+		res.Repos[i].Worktrees = trees
+	}
+	return res
 }
 
 // rescanAsync forces a refresh now (after a config change or an action).
@@ -657,7 +680,7 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 
 	lockKey := repo.Path
 	if checkout != "" {
-		if p, err := identity.ProjectName(checkout, branch); err == nil {
+		if p, _, err := lifecycle.CheckoutInstance(checkout, branch, s.NewStateBase, s.LegacyStateBase); err == nil {
 			lockKey = p
 		}
 	}
@@ -686,7 +709,7 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 	case "start":
 		s.streamStart(w, repo, checkout, branch)
 	case "reset":
-		s.streamReset(w, repo, checkout, req.FromMain)
+		s.streamReset(w, repo, checkout, cmp.Or(req.Project, lockKey), req.FromMain)
 	}
 }
 
@@ -772,11 +795,27 @@ func (s *Server) approveHostSteps(lw io.Writer, repo *repos.Repo, checkout, verb
 	return nil
 }
 
+// lastLook is how long the look right before the native dialog can take: a page waits for
+// it, and nothing there can stop it. A reset asks the upstream too.
+const lastLook = 30 * time.Second
+
+// previewReset is what a reset of project would do now. A checkout has an environment for
+// each branch that it was on, and a reset is always the one of the branch that it is on.
+func (s *Server) previewReset(ctx context.Context, checkout, project string, fromMain, sync bool) (lifecycle.ResetPreview, error) {
+	p, err := s.ResetPreview(ctx, checkout, fromMain, sync)
+	if err == nil && p.Project != project {
+		err = fmt.Errorf("the checkout is on %s now. Switch it back to the branch of this environment to reset it", p.Branch)
+	}
+	return p, err
+}
+
 // streamReset confirms with a native dialog that names the volumes (and the
 // blocked update), then streams the reset like a Start.
-func (s *Server) streamReset(w http.ResponseWriter, repo *repos.Repo, checkout string, fromMain bool) {
+func (s *Server) streamReset(w http.ResponseWriter, repo *repos.Repo, checkout, project string, fromMain bool) {
 	lw, finish := stream(w, "reset "+repo.Name)
-	p, err := s.ResetPreview(context.Background(), checkout, fromMain, true)
+	ctx, cancel := context.WithTimeout(context.Background(), lastLook)
+	p, err := s.previewReset(ctx, checkout, project, fromMain, true)
+	cancel()
 	if err == nil {
 		err = confirm(p.Describe(), "nothing was changed")
 	}
@@ -790,7 +829,7 @@ func (s *Server) streamReset(w http.ResponseWriter, repo *repos.Repo, checkout s
 	s.doing.Store(p.Project, "Resetting…")
 	defer s.doing.Delete(p.Project)
 	lw.approved()
-	finish(s.ResetEnv(lw, lw, checkout, p.Blocked, fromMain, p.Fingerprint, s.events(lw)))
+	finish(s.ResetEnv(lw, lw, p, s.events(lw)))
 }
 
 // streamStart answers with newline-delimited JSON: {"line": "..."} for each

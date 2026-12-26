@@ -24,8 +24,8 @@
     $("ask-cancel").focus(); // nothing goes away with Enter alone
   }
 
-  // open asks about the action of a button. follow gets the promise of the action, for a
-  // page that waits for its end.
+  // open asks about the action of a button. follow gets the promise of the action when it
+  // begins, for a page that waits for its end.
   function open(btn, follow) {
     if (now || btn.disabled) return;
     var d = btn.dataset, q = now = { btn: btn, what: d.ask, project: d.project || "", service: d.service || "", follow: follow, waits: false, late: 0 };
@@ -61,16 +61,17 @@
   function go(q) {
     var btn = q.btn.isConnected ? q.btn : dash().keyed(q.btn.dataset.key) || q.btn, done;
     if (q.what === "stop" || q.what === "proxy") {
+      var also = $("ask-do") && $("ask-do").dataset.also; // what the person saw stops too, and nothing else
       end(q);
-      done = dash().clickAction(btn);
-    } else {
-      wait(q, true);
-      done = (q.what === "remove" ? dash().removeBranch : dash().runRepoAction)(btn, {
-        approved: function () { end(q); },
-        refused: function (o) { refused(q, o); }
-      });
+      done = dash().clickAction(btn, also ? also.split(" ") : []);
+      if (q.follow) q.follow(done);
+      return;
     }
-    if (q.follow) q.follow(done);
+    wait(q, true);
+    done = (q.what === "remove" ? dash().removeBranch : dash().runRepoAction)(btn, {
+      approved: function () { end(q); if (q.follow) q.follow(done); },
+      refused: function (o) { refused(q, o); }
+    });
   }
 
   // wait is for the time until somebody answers in the window of the system. Nothing here

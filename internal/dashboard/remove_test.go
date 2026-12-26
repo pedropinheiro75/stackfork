@@ -12,6 +12,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -131,10 +132,14 @@ func TestRemoveThatFailsOrMayNotRun(t *testing.T) {
 	t.Setenv("DOCKER_FAKE_VOLUMES", project+"_a\n"+project+"_b\n")
 	t.Setenv("DOCKER_FAKE_EXIT", "7")
 	rec := postRemove(srv, host, project, nil)
-	if _, final := ndjson(t, rec.Body.String()); final["ok"] != false || final["cancelled"] != nil || final["message"] == "" || !strings.Contains(rec.Body.String(), "approved") {
+	if _, final := ndjson(t, rec.Body.String()); final["ok"] != false || final["cancelled"] != nil || final["message"] != "down exited with status 7" || !strings.Contains(rec.Body.String(), "approved") {
 		t.Errorf("%s", rec.Body)
 	}
-	if len(*asked) != 1 || !strings.Contains((*asked)[0], "This deletes these volumes. Their data is lost.\n  "+project+"_a\n  "+project+"_b\n") {
+	t.Setenv("DOCKER_FAKE_SAYS", "Volume a  Removing\nError response from daemon: volume is in use")
+	if _, final := ndjson(t, postRemove(srv, host, project, nil).Body.String()); final["message"] != "Error response from daemon: volume is in use" {
+		t.Errorf("the last words of the command: %v", final)
+	}
+	if len(*asked) != 2 || !strings.Contains((*asked)[0], "This deletes these volumes. Their data is lost.\n  "+project+"_a\n  "+project+"_b\n") {
 		t.Errorf("%q", *asked)
 	}
 	if m, err := state.ReadManifest(filepath.Join(dir, "manifest.json")); err != nil || m == nil {
@@ -193,5 +198,54 @@ func TestAskEndpoint(t *testing.T) {
 	}
 	if rec := doRequest(srv, "GET", "/fragments/ask?what=proxy", "evil.example", nil); rec.Code != 421 {
 		t.Errorf("another host: %d", rec.Code)
+	}
+}
+
+// While the person reads the question of the system, a terminal can start the branch. Then
+// nothing is deleted: neither during that run, nor a volume that the question did not have.
+func TestRemoveDeletesOnlyWhatItAskedAbout(t *testing.T) {
+	srv, host, project, dir := envServer(t, 55421)
+	log := filepath.Join(t.TempDir(), "docker.log")
+	t.Setenv("DOCKER_FAKE_LOG", log)
+	var asked int
+	var meanwhile func()
+	old := dashboard.Confirm
+	t.Cleanup(func() { dashboard.Confirm = old })
+	dashboard.Confirm = func(string, string) (bool, error) { asked++; meanwhile(); return true, nil }
+	begin := func() *runs.Run {
+		t.Helper()
+		rec, err := runs.Begin(dir, runs.Meta{Command: "start-env", Trigger: "cli"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	stays := func(what, message string) {
+		t.Helper()
+		rec := postRemove(srv, host, project, nil)
+		if _, final := ndjson(t, rec.Body.String()); final["ok"] != false || !strings.Contains(fmt.Sprint(final["message"]), message) {
+			t.Errorf("%s: %s", what, rec.Body)
+		}
+		if m, err := state.ReadManifest(filepath.Join(dir, "manifest.json")); err != nil || m == nil {
+			t.Errorf("%s: stackfork forgot it: %v", what, err)
+		}
+		if b, _ := os.ReadFile(log); strings.Contains(string(b), " down ") {
+			t.Fatalf("%s: it was deleted:\n%s", what, b)
+		}
+	}
+	rec := begin()
+	stays("a run before the question", "a run of this branch is in progress")
+	if asked != 0 {
+		t.Error("it asked for nothing")
+	}
+	rec.Finish(nil)
+	meanwhile = func() { rec = begin() }
+	stays("a run that began during the question", "another run is in progress for this instance (run 2, start-env from cli")
+	rec.Finish(nil)
+	meanwhile = func() { t.Setenv("DOCKER_FAKE_VOLUMES", project+"_db\n") }
+	stays("a volume that came during the question", "more Docker volumes than you confirmed ("+project+"_db)")
+	meanwhile = func() { t.Setenv("DOCKER_FAKE_VOLUMES", "") }
+	if rec := postRemove(srv, host, project, nil); !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Errorf("fewer volumes are fine: %s", rec.Body)
 	}
 }

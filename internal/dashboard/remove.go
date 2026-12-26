@@ -4,14 +4,20 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
+)
+
+const (
+	notInTheList  = "This environment is not in the list any more."
+	runInProgress = "a run of this branch is in progress. Wait for its end, then try again"
 )
 
 // removeCommand deletes the volumes of an environment and what stackfork knows of it.
@@ -31,35 +37,52 @@ func (s *Server) handleRemove(w http.ResponseWriter, project string) {
 	}
 	at := slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == project })
 	if at < 0 {
-		refuse(http.StatusNotFound, "This environment is not in the list any more.")
+		refuse(http.StatusNotFound, notInTheList)
 		return
 	}
-	in := inv.Instances[at]
 	if !s.tryLockProject(project) {
 		refuse(http.StatusConflict, stillRunning)
 		return
 	}
 	defer s.unlockProject(project)
 	defer s.rescanAsync(false)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-	lw, finish := stream(w, "removed "+appName(in)+" "+in.Branch)
-	volumes, err := lifecycle.ProjectVolumes(ctx, project)
+	lw, finish := stream(w, "removed "+appName(inv.Instances[at])+" "+inv.Instances[at].Branch)
+	finish(s.remove(lw, inv.Instances[at]))
+}
+
+// remove asks, and then does what `down --volumes --forget` does. It deletes no volume
+// that the dialog did not name.
+func (s *Server) remove(lw *lineWriter, in inventory.Instance) error {
+	dir, root, branch, _, err := s.resolveInstance(in.Project)
+	if err != nil {
+		return err
+	}
+	if runs.Busy(dir) {
+		return errors.New(runInProgress)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lastLook)
+	volumes, err := lifecycle.ProjectVolumes(ctx, in.Project)
+	cancel()
 	if err == nil {
 		err = confirm(removeText(in, volumes), "nothing was changed")
 	}
 	if err != nil {
-		finish(err)
-		return
+		return err
 	}
-	s.doing.Store(project, "Removing…")
-	defer s.doing.Delete(project)
+	s.doing.Store(in.Project, "Removing…")
+	defer s.doing.Delete(in.Project)
 	lw.approved()
 	var out bytes.Buffer
-	if err = s.execTo(ctx, io.MultiWriter(lw, &out), "stackfork", strings.Fields(removeCommand(project))[1:]); err != nil {
-		err = errors.New(lastLine(out.String(), err))
+	both := io.MultiWriter(lw, &out)
+	code, err := lifecycle.Remove(both, both, root, branch, in.Project, dir, s.NewStateBase, s.LegacyStateBase, func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), lastLook)
+		defer cancel()
+		return lifecycle.NoMoreVolumes(ctx, in.Project, volumes)
+	})
+	if err == nil && code != 0 {
+		err = errors.New(lastLine(out.String(), fmt.Errorf("down exited with status %d", code)))
 	}
-	finish(err)
+	return err
 }
 
 // removeText is the question of the native dialog before a removal.

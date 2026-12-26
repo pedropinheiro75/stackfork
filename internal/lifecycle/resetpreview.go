@@ -1,11 +1,7 @@
 package lifecycle
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"os/exec"
-	"sort"
 	"strings"
 )
 
@@ -59,22 +55,4 @@ func (p ResetPreview) Describe() string {
 		b.WriteString("\nThe checkout is behind its upstream and has local work, so it cannot be updated: the reset will use the current code.")
 	}
 	return b.String()
-}
-
-// ProjectVolumes lists the Docker volumes of one instance, which `down --volumes`
-// deletes: the label filter is exact on the value, and the project name is unique to
-// the instance.
-func ProjectVolumes(ctx context.Context, project string) ([]string, error) {
-	out, err := exec.CommandContext(ctx, "docker", "volume", "ls", "--filter", "label=com.docker.compose.project="+project, "--format", "{{.Name}}").Output()
-	if err != nil {
-		if exit := new(exec.ExitError); ctx.Err() != nil {
-			err = errors.New("Docker does not answer")
-		} else if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-			err = errors.New(strings.TrimSpace(string(exit.Stderr)))
-		}
-		return nil, fmt.Errorf("could not list the Docker volumes of %s: %w", project, err)
-	}
-	v := strings.Fields(string(out))
-	sort.Strings(v)
-	return v, nil
 }

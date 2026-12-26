@@ -549,6 +549,9 @@
     busy++;
     return Promise.resolve(promise).then(function () {}, function () {}).then(function () { busy--; if (st) load(); });
   }
+  // follow is for an action whose state comes from the server while it runs: the page keeps
+  // reading, and reads once more at both ends.
+  function follow(promise) { load(); promise.then(load, load); }
   function makeDefault() {
     var p = st.data, mode = viewMode();
     window.sfDash.post("/api/config", { op: "set-mode", value: p.path + "=" + mode })
@@ -589,7 +592,7 @@
     if ((el = t.closest("[data-mode-to]"))) { setMode(el.dataset.modeTo); return; }
     if ((el = t.closest("[data-clear]"))) { selectCheckout(""); return; }
     if ((el = t.closest("[data-make-default]"))) { makeDefault(); return; }
-    if ((el = t.closest("[data-ask]"))) { window.sfAsk.open(el, track); return; }
+    if ((el = t.closest("[data-ask]"))) { window.sfAsk.open(el, follow); return; }
     if ((el = t.closest("[data-repo-action]"))) {
       if (el.disabled) return;
       track(d.runRepoAction(el));
@@ -659,6 +662,6 @@
   window.sfProject = api;
   if (typeof window.__sfProjectExport === "function") {
     window.__sfProjectExport({ api: api, open: open, setState: function (s) { st = s; }, getState: function () { return st; }, selectedCheckout: selectedCheckout, viewMode: viewMode, page: page, header: header,
-      checkoutsBody: checkoutsBody, workflowTools: workflowTools, configBody: configBody, skeleton: skeleton, notFound: notFound, cssq: cssq, relPath: relPath });
+      checkoutsBody: checkoutsBody, workflowTools: workflowTools, configBody: configBody, skeleton: skeleton, notFound: notFound, cssq: cssq, relPath: relPath, track: track, follow: follow });
   }
 })();

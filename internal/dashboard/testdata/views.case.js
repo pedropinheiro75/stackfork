@@ -39,6 +39,30 @@ module.exports = function (ex, t) {
   assert.deepEqual([lands("#environments", link), lands("#environments", { getClientRects: () => [] }), lands("#disk", doc.body), lands("#environment/sf-a", doc.body), lands("#environments", doc.body, true)],
     ["stays", "view-title", "view-title", "stays", "stays"]);
 
+  // a dialog gives the focus back to what opened it, also when a poll wrote that again: in
+  // the list, on the page of a project, in the popover of the engine. An item of a closed
+  // menu gives it to the button of the menu.
+  const views = {}, was = doc.querySelectorAll;
+  doc.querySelectorAll = (sel) => Object.keys(views).filter((v) => sel.includes(v) && sel.endsWith(" [data-key]")).flatMap((v) => views[v]);
+  const control = (key, more) => Object.assign({ dataset: { key }, isConnected: true, offsetParent: {}, focus() { doc.activeElement = this; } }, more);
+  const back = (view, key, now) => {
+    const opener = ex.openerOf(control(key));
+    opener.node.isConnected = false;
+    views[view] = now;
+    doc.activeElement = null;
+    ex.focusBack(opener);
+    delete views[view];
+    return doc.activeElement === null ? "lost" : doc.activeElement.dataset.key;
+  };
+  assert.deepEqual([
+    back("#view-environments", "sf-a/service/db/stop", [control("sf-a/service/db/stop")]),
+    back("#engine-pop", "engine/proxy", [control("engine/proxy")]),
+    back("#view-project", "/r/co/x/menu/reset", [control("/r/co/x/menu"), control("/r/co/x/menu/reset", { offsetParent: null })]),
+    back("#view-repos", "/r/wt/x/menu/reset", [control("/r/wt/x/menu")]),
+    back("#view-repos", "/r/wt/x/menu/reset", [control("/r/wt/y/menu")]),
+  ], ["sf-a/service/db/stop", "engine/proxy", "/r/co/x/menu", "/r/wt/x/menu", "lost"]);
+  doc.querySelectorAll = was;
+
   // the popover of the engine closes with a click elsewhere, and a question about the proxy is not elsewhere
   Object.assign(el("engine-pop"), { hidden: false });
   Object.assign(el("engine-card"), { setAttribute() {} });

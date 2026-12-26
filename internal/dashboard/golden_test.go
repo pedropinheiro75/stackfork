@@ -23,6 +23,7 @@ import (
 //   - `docker ps --filter label=<legacy root label>=...` -> $DOCKER_FAKE_PS_LEGACY (empty by default)
 //   - `docker ps ...`                                    -> $DOCKER_FAKE_PS (empty by default)
 //   - `docker volume ls ...`                             -> $DOCKER_FAKE_VOLUMES (empty by default), with the status $DOCKER_FAKE_VOLUMES_EXIT
+//   - `docker compose ...`                               -> $DOCKER_FAKE_SAYS on stderr, with the status $DOCKER_FAKE_EXIT
 //   - `docker container inspect ...`                     -> $DOCKER_FAKE_MADE, what the one container was made with (none by default)
 func installFakeDocker(t *testing.T) {
 	t.Helper()
@@ -47,6 +48,7 @@ if [ "$1" = "compose" ]; then
   case " $* " in
     *" logs "*) printf '%s' "$DOCKER_FAKE_LOGS" ;;
   esac
+  [ -n "$DOCKER_FAKE_SAYS" ] && printf '%s\n' "$DOCKER_FAKE_SAYS" >&2
   exit "${DOCKER_FAKE_EXIT:-0}"
 fi
 if [ "$1" = "context" ] && [ "$2" = "inspect" ]; then

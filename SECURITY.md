@@ -97,11 +97,17 @@ names the branch, the volumes and the command. The dialog in the page that
 comes before it is for the person to read. It is no control: a request can
 come without it.
 
+A removal and a reset delete only what the native dialog named. Both look
+again right before the deletion, with the locks of the environment held. They
+stop when Docker has one more volume, and a reset also when the checkout is
+on another branch by then. A removal and a run of the same environment keep
+each other out, from any process.
+
 ## Environment reset
 
 | Threat | Control | Residual risk |
 |---|---|---|
-| An agent, or a forged dashboard request, deletes an environment's volumes with `reset` | The guard blocks `stackfork reset` (any flags, global flags first, wrappers) and its forged-call check covers the dashboard's actions endpoint. The dashboard asks in a native dialog that names the volumes. The CLI asks `y/N` on a terminal and refuses without one unless `--yes` is given | `--yes` is the person's choice, and the guard is not a sandbox: an agent can run other tools as the person. Reset never touches the code, but a person may lose data they kept only in the volumes. |
+| An agent, or a forged dashboard request, deletes an environment's volumes with `reset` | The guard blocks `stackfork reset` (any flags, global flags first, wrappers) and its forged-call check covers the dashboard's actions endpoint. The dashboard asks in a native dialog that names the volumes, also the ones without a name that a container has. The CLI asks `y/N` on a terminal and refuses without one unless `--yes` is given | `--yes` is the person's choice, and the guard is not a sandbox: an agent can run other tools as the person. Reset never touches the code, but a person may lose data they kept only in the volumes. |
 
 ## Live mode
 

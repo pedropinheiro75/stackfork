@@ -37,6 +37,7 @@ type askView struct {
 	Hint        string
 	Do          string // the word on the button
 	Danger      bool
+	Also        []string // what stops together with a service: the page sends it with the stop
 }
 
 type askList struct {
@@ -66,6 +67,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	q := r.URL.Query()
+	s.cache.stale() // a service that started a second ago counts
 	inv, err := s.collect()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -73,11 +75,13 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	var v *askView
 	if q.Get("what") == "proxy" {
-		v = askProxy(inv, lifecycle.ProxyApps(s.NewStateBase, s.LegacyStateBase))
+		apps := lifecycle.ProxyApps(s.NewStateBase, s.LegacyStateBase)
+		maps.DeleteFunc(apps, func(project string, _ []string) bool { return s.ActionLocked(project) }) // it leaves them alone
+		v = askProxy(inv, apps)
 	} else {
 		at := slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == q.Get("project") })
 		if at < 0 {
-			http.Error(w, "This environment is not in the list any more.", http.StatusNotFound)
+			http.Error(w, notInTheList, http.StatusNotFound)
 			return
 		}
 		in := inv.Instances[at]
@@ -87,6 +91,8 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 			case "reset", "reset-main", "remove":
 				if inv.Docker.Silent() {
 					err = errors.New("Docker does not answer. Start Docker, then try again.")
+				} else if runs.Busy(dir) || s.ActionLocked(in.Project) {
+					err = errors.New(runInProgress)
 				} else if what == "remove" {
 					v, err = askRemove(ctx, in, dir, info)
 				} else {
@@ -122,7 +128,7 @@ func (s *Server) askReset(ctx context.Context, in inventory.Instance, info *stat
 	if s.ResetPreview == nil {
 		return nil, errors.New("reset is not available in this build")
 	}
-	p, err := s.ResetPreview(ctx, in.Root, fromMain, false)
+	p, err := s.previewReset(ctx, in.Root, in.Project, fromMain, false)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +143,7 @@ func (s *Server) askReset(ctx context.Context, in inventory.Instance, info *stat
 			Text: "It starts again from zero, and it is prepared the way the main checkout is."}
 	}
 	v = deleting(in, v)
-	gone := append(volumeRows(in, p.Volumes), madeOf(in, "built again", "start again")...)
+	gone := append(volumeRows(in, p.Volumes), madeOf(in, "built again")...)
 	code := askRow{Icon: "folder", Name: "Code", What: in.RelRoot, Note: "not touched"}
 	if wt := s.lastScan(in.Root); wt != nil && wt.Behind > 0 {
 		behind := plural(wt.Behind, "commit") + " behind"
@@ -175,7 +181,7 @@ func askRemove(ctx context.Context, in inventory.Instance, dir string, info *sta
 	v := deleting(in, askView{Title: "Remove " + in.Branch + " and its data?", Do: "Remove", Command: removeCommand(in.Project),
 		Text: "The environment of " + appName(in) + " leaves the list."})
 	data := volumeRows(in, volumes)
-	gone := append(append(data, madeOf(in, "removed", "stop")...), overrideRows(in, "removed")...)
+	gone := append(append(data, madeOf(in, "")...), overrideRows(in, "removed")...)
 	if list, _ := runs.List(dir); len(list) > 0 { //nolint:errcheck // a folder without runs
 		gone = append(gone, askRow{Icon: "history", Name: "Runs", What: plural(len(list), "run") + " with the logs", Note: "removed"})
 	}
@@ -218,7 +224,8 @@ func volumeRows(in inventory.Instance, volumes []string) []askRow {
 	var data, other []askRow
 	for _, name := range volumes {
 		ofDatabase := slices.ContainsFunc(in.Services, func(s inventory.Service) bool {
-			return slices.Contains(databaseKinds, s.Kind) && slices.ContainsFunc(s.Volumes, func(m inventory.VolumeMount) bool { return in.Project+"_"+m.Name == name })
+			return slices.Contains(databaseKinds, s.Kind) && (strings.HasPrefix(name, s.Name+lifecycle.Nameless) ||
+				slices.ContainsFunc(s.Volumes, func(m inventory.VolumeMount) bool { return in.Project+"_"+m.Name == name }))
 		})
 		if ofDatabase {
 			data = append(data, askRow{Icon: "database", Name: "Database", What: name, Note: "its data is lost", Lost: true})
@@ -229,12 +236,16 @@ func volumeRows(in inventory.Instance, volumes []string) []askRow {
 	return append(data, other...)
 }
 
-// madeOf are the containers and the local apps of a branch.
-func madeOf(in inventory.Instance, containers, apps string) []askRow {
-	var made, local []string
+// madeOf are the containers and the local apps of a branch. again is what happens to the
+// containers of a reset, "" when they only go. The plan starts its own local apps again,
+// and nobody starts the ones that a person began by hand.
+func madeOf(in inventory.Instance, again string) []askRow {
+	var made, local, planned []string
 	for _, s := range in.Services {
 		switch {
-		case strings.HasPrefix(s.Name, "host:"):
+		case s.Host != nil && s.Planned && again != "":
+			planned = append(planned, envName(s))
+		case s.Host != nil:
 			local = append(local, envName(s))
 		case s.State != inventory.StateNotStarted && s.State != inventory.ServiceOptional:
 			made = append(made, s.Name)
@@ -242,10 +253,13 @@ func madeOf(in inventory.Instance, containers, apps string) []askRow {
 	}
 	var rows []askRow
 	if len(made) > 0 {
-		rows = append(rows, askRow{Icon: "box", Name: "Containers", What: strings.Join(made, ", "), Note: containers})
+		rows = append(rows, askRow{Icon: "box", Name: "Containers", What: strings.Join(made, ", "), Note: cmp.Or(again, "removed")})
+	}
+	if len(planned) > 0 {
+		rows = append(rows, askRow{Icon: "laptop", Name: "Local apps", What: strings.Join(planned, ", "), Note: "start again"})
 	}
 	if len(local) > 0 {
-		rows = append(rows, askRow{Icon: "laptop", Name: "Local apps", What: strings.Join(local, ", "), Note: apps})
+		rows = append(rows, askRow{Icon: "laptop", Name: "Local apps", What: strings.Join(local, ", "), Note: "stop"})
 	}
 	return rows
 }
@@ -284,15 +298,30 @@ func (s *Server) lastScan(root string) *repos.Worktree {
 	return nil
 }
 
-// askStop has what a plan with stop_cascade stops together with a service. Nil says that
-// the service stops alone.
-func askStop(in inventory.Instance, dir, service string) *askView {
+// stopsWith names what runs and stops together with a service, because the plan of the
+// branch has stop_cascade.
+func stopsWith(in inventory.Instance, dir, service string) []string {
 	services, apps := lifecycle.CascadeFor(in.Root, dir, []string{service})
 	if strings.HasPrefix(service, "host:") {
 		services = nil // a local app takes only local apps along (lifecycle.StopHostCascadeLocked)
 	}
 	for _, a := range apps {
 		services = append(services, "host:"+a)
+	}
+	names := []string{}
+	for _, s := range in.Services {
+		if s.Name != service && slices.Contains(services, s.Name) && (s.State == inventory.StateRunning || s.State == "starting") {
+			names = append(names, s.Name)
+		}
+	}
+	return names
+}
+
+// askStop has what stops together with a service. Nil says that the service stops alone.
+func askStop(in inventory.Instance, dir, service string) *askView {
+	also := stopsWith(in, dir, service)
+	if len(also) == 0 {
+		return nil
 	}
 	var rows []askRow
 	for _, s := range in.Services {
@@ -306,15 +335,12 @@ func askStop(in inventory.Instance, dir, service string) *askView {
 				row.Note = "its data stays"
 			}
 			rows = append([]askRow{row}, rows...)
-		case slices.Contains(services, s.Name) && (s.State == inventory.StateRunning || s.State == "starting"):
+		case slices.Contains(also, s.Name):
 			row.Note = "needs " + strings.TrimPrefix(service, "host:")
 			rows = append(rows, row)
 		}
 	}
-	if len(rows) < 2 {
-		return nil
-	}
-	v := askView{Title: "Stop " + rows[0].Name + " and what needs it?", Text: "The plan of " + appName(in) + " stops the services that need another one together with it.",
+	v := askView{Title: "Stop " + rows[0].Name + " and what needs it?", Also: also, Text: "The plan of " + appName(in) + " stops the services that need another one together with it.",
 		Lists: []askList{{"Stops", rows}}, Do: fmt.Sprintf("Stop all %d", len(rows)), Hint: fmt.Sprintf("Start brings all %d back.", len(rows))}
 	switch len(rows) {
 	case 2:

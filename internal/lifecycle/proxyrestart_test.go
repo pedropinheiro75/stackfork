@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -84,6 +85,16 @@ func TestProxyApps(t *testing.T) {
 	if got := ProxyApps(newBase, t.TempDir()); !reflect.DeepEqual(got, map[string][]string{"sf-a-0123456789ab": {"app", "mine"}}) {
 		t.Errorf("%v", got)
 	}
+
+	// a run in progress keeps its apps as they are
+	rec, err := runs.Begin(filepath.Join(newBase, "sf-a-0123456789ab"), runs.Meta{Command: "start-env"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ProxyApps(newBase, t.TempDir()); len(got) != 0 {
+		t.Errorf("a run is in progress: %v", got)
+	}
+	rec.Finish(nil)
 
 	// a legacy instance, whose only app has its own address
 	mine.Restart = []string{"--", "vite", "--origin", "{{url}}"}

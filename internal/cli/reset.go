@@ -114,8 +114,9 @@ func mainRecipe(root, newBase, legacyBase string) (*mainPlan, error) {
 
 // resetDown is the `down` step of a reset: containers, networks and volumes
 // go, and the seeded marker is cleared so the data step runs on the new
-// database. An instance that was never prepared has nothing to remove.
-func resetDown(rec *runs.Run, clearEnv bool, root, branch, project, instanceDir, newBase, legacyBase string) error {
+// database. An instance that was never prepared has nothing to remove. It deletes no
+// volume that is not in approved, nil when nobody was asked.
+func resetDown(rec *runs.Run, clearEnv bool, root, branch, project, instanceDir, newBase, legacyBase string, approved *lifecycle.ResetPreview) error {
 	st := rec.Step("down", "down", "remove the containers and delete the volumes")
 	if _, err := os.Stat(filepath.Join(instanceDir, "manifest.json")); err != nil {
 		st.Skip("nothing prepared")
@@ -128,6 +129,12 @@ func resetDown(rec *runs.Run, clearEnv bool, root, branch, project, instanceDir,
 		return err
 	}
 	defer lock.Release()
+	if approved != nil {
+		if err := lifecycle.NoMoreVolumes(context.Background(), project, approved.Volumes); err != nil {
+			st.End(err, 0)
+			return err
+		}
+	}
 	fmt.Fprintf(w, "removing %s with its volumes\n", project)
 	code, err := lifecycle.Execute(w, w, "down", root, branch, project, instanceDir, newBase, legacyBase, lifecycle.Options{Volumes: true})
 	if err == nil && code != 0 {
@@ -196,6 +203,11 @@ func askYN(out io.Writer, in *bufio.Reader, question string) bool {
 	return strings.EqualFold(line, "y") || strings.EqualFold(line, "yes")
 }
 
+// approvedReset is the reset that a person agreed to, after they saw p.
+func approvedReset(p lifecycle.ResetPreview) StartOptions {
+	return StartOptions{Checkout: p.Root, Reset: true, Approved: &p, Current: p.Blocked, FromMain: p.FromMain, Fingerprint: p.Fingerprint}
+}
+
 // cmdReset is `stackfork reset [--yes] [--from-main]` for the checkout in checkout.
 func cmdReset(stdout, stderr io.Writer, subArgs []string, checkout, newBase, legacyBase string, global []string) (int, error) {
 	fs := newFlagSet(stdout, "reset")
@@ -212,8 +224,10 @@ func cmdReset(stdout, stderr io.Writer, subArgs []string, checkout, newBase, leg
 	if err != nil {
 		return 0, err
 	}
-	current := *yes
-	if !*yes {
+	o := approvedReset(pv)
+	if *yes { // nobody was asked: it takes what is there
+		o.Current, o.Approved = true, nil
+	} else {
 		if !resetIsTTY() {
 			return 2, errors.New("reset deletes this environment's data; pass --yes to confirm, or run it in a terminal")
 		}
@@ -231,15 +245,12 @@ func cmdReset(stdout, stderr io.Writer, subArgs []string, checkout, newBase, leg
 				fmt.Fprintln(stdout, "cancelled; nothing was changed")
 				return 1, nil
 			}
-			current = true
 		}
 	}
 	profiles, err := resolveProfileDirs(nil)
 	if err != nil {
 		return 0, err
 	}
-	return 0, StartEnv(stdout, stderr, StartOptions{
-		Checkout: pv.Root, NewStateBase: newBase, LegacyStateBase: legacyBase,
-		Global: global, ProfileDirs: profiles, Reset: true, ClearEnv: *clearEnv, Current: current, FromMain: *fromMain, Fingerprint: pv.Fingerprint,
-	})
+	o.NewStateBase, o.LegacyStateBase, o.Global, o.ProfileDirs, o.ClearEnv = newBase, legacyBase, global, profiles, *clearEnv
+	return 0, StartEnv(stdout, stderr, o)
 }

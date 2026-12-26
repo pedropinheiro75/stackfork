@@ -299,24 +299,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 // and a second copy is never created. Anything else gets the current (sf-)
 // identity.
 func checkoutInstance(root, branch, newStateBase, legacyStateBase string) (project, instanceDir string, err error) {
-	project, err = identity.ProjectName(root, branch)
-	if err != nil {
-		return "", "", err
-	}
-	stateBase := newStateBase
-	legacyProject, err := identity.LegacyProjectName(root, branch)
-	if err != nil {
-		return "", "", err
-	}
-	legacyManifest, err := state.ReadManifest(filepath.Join(legacyStateBase, legacyProject, "manifest.json"))
-	if err != nil {
-		return "", "", err
-	}
-	if legacyManifest != nil {
-		project = legacyProject
-		stateBase = legacyStateBase
-	}
-	return project, filepath.Join(stateBase, project), nil
+	return lifecycle.CheckoutInstance(root, branch, newStateBase, legacyStateBase)
 }
 
 // dispatch runs a per-instance action once root, branch, project and
@@ -1132,6 +1115,9 @@ func cmdUpDownRunExec(stdout, stderr io.Writer, action string, subArgs []string,
 		if err != nil {
 			return 2, err
 		}
+		if forget {
+			return lifecycle.Remove(stdout, stderr, root, branch, project, instanceDir, newStateBase, legacyStateBase, nil)
+		}
 	case "restart", "start", "stop":
 		if isHelpRequest(subArgs) {
 			printFlaglessUsage(stdout, action, action+" SERVICE [SERVICE...]")
@@ -1254,15 +1240,7 @@ func cmdUpDownRunExec(stdout, stderr io.Writer, action string, subArgs []string,
 			return 0, perr
 		}
 	}
-	code, err := lifecycle.Execute(stdout, stderr, action, root, branch, project, instanceDir, newStateBase, legacyStateBase, opts)
-	if forget && code == 0 && err == nil {
-		unlock() // Windows cannot delete the open lock file
-		if err := lifecycle.ForgetInstance(stderr, instanceDir, newStateBase, legacyStateBase); err != nil {
-			return 1, err
-		}
-		fmt.Fprintf(stdout, "removed %s\n", project)
-	}
-	return code, err
+	return lifecycle.Execute(stdout, stderr, action, root, branch, project, instanceDir, newStateBase, legacyStateBase, opts)
 }
 
 // inRunDirs are the instances whose StartEnv in this process is running its

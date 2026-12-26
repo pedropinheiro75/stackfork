@@ -431,13 +431,13 @@ Services   3 in Docker
 
 `Reset`, `Reset from main` and `Remove` ask, because a volume goes away. A stop asks when it takes along more than its button says: a service that the plan stops with others, and the proxy.
 
-- **What goes, then what stays.** Each line says what it is, which one, and what happens to it. The databases come first. What nobody can get back is in `attention`.
+- **What goes, then what stays.** Each line says what it is, which one, and what happens to it. The databases come first. What nobody can get back is in `attention`. A volume without a name has the service that it belongs to.
 - **Two questions before data goes.** A page cannot prove that a person clicked, so macOS or Windows asks once more, in a window that names the volumes. The dialog says so before, then `Waiting for macOS`, and closes with the yes. On another system it has the command for a terminal in place of the button.
 - **A no is no failure.** `Cancel` has the focus when the dialog opens, and `Escape` cancels until macOS asks. After a no in the window of macOS a toast says that the branch keeps its data. Something that went wrong before the yes shows in the dialog, and a person can try again.
 - **No question without a reason.** A stop that takes nothing along happens at once. An answer that needs more than 400 ms has a dialog that says that it reads.
 - After the yes the state of the branch is `Resetting…` or `Removing…`, on every page and in the menu of the Mac.
 
-The server writes the dialog (`GET /fragments/ask`). It reads again what goes before the window of macOS opens, so the window is right when the dialog is old.
+The server writes the dialog (`GET /fragments/ask`) from what is there at that moment. It reads again what goes before the window of macOS opens, and once more before it deletes: one more volume, or another branch in the checkout, stops it. A stop looks again too, and asks a person to look when it would take more along than the dialog said. While a run of the branch is in progress there is no question, only a sentence that says so.
 
 ### Repositories
 

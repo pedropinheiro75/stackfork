@@ -42,7 +42,7 @@ module.exports = function (ex, t) {
   live = [btn];
   let q = asked();
   ex.runRepoAction(btn, q);
-  assert.deepEqual([last().body, btn.disabled, progress(btn), said], [{ action: "reset", repo: "/src/a", path: "/src/a/.worktrees/x", branch: "" }, false, "", []], "the row says nothing yet");
+  assert.deepEqual([last().body, btn.disabled, progress(btn), said], [{ action: "reset", repo: "/src/a", path: "/src/a/.worktrees/x", branch: "", project: "sf-a" }, false, "", []], "the row says nothing yet");
   last().stream();
   last().send('{"ok":false,"message":"cancelled; nothing was changed","cancelled":true}\n');
   last().end();
@@ -53,10 +53,10 @@ module.exports = function (ex, t) {
     q = asked();
     ex.runRepoAction(btn, q);
     last().stream();
-    last().send('{"approved":tr');
+    last().send('{"line":"trusted the host steps on this machine"}\n{"approved":tr'); // it asked about the commands too
     return next();
   }).then(() => {
-    assert.deepEqual([q.got, btn.disabled, take(reads).length], [[], false, 0]);
+    assert.deepEqual([q.got, btn.disabled, take(reads).length, take(said)], [[], false, 0, ["acme-web / fix/login reset: trusted the host steps on this machine"]], "a line is no answer");
     last().send('ue}\n{"line":"removing sf-a with its volumes"}\n');
     return next();
   }).then(() => {
@@ -124,9 +124,9 @@ module.exports = function (ex, t) {
     ex.removeBranch(rm, q);
     assert.deepEqual(last().body, { action: "remove", project: "sf-a" });
     last().stream();
-    last().send('{"approved":true}\n');
+    last().send('{"line":"looking"}\n{"approved":true}\n');
     return next().then(() => {
-      assert.deepEqual([q.got, take(reads).length, said], [["approved"], 1, []], "the page looks at once");
+      assert.deepEqual([q.got, take(reads).length, take(said)], [["approved"], 1, ["acme-web / fix/login: looking"]], "the page looks at once");
       last().send('{"line":"Container sf-a-db-1 Removed"}\n');
       return next();
     }).then(() => {

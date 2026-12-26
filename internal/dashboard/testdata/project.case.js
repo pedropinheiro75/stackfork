@@ -28,13 +28,13 @@ module.exports = function (_ex, t) {
     getElementById: (id) => (id === "project-body" ? body : id === "view-title" ? title : null),
     addEventListener() {},
   };
-  const fetched = [];
+  const fetched = [], ticks = [];
   const win = {};
   let exported = null;
   win.__sfProjectExport = (e) => { exported = e; };
   const ctx = {
     window: win, document: doc, console, URLSearchParams, location: { hash: "" }, history: { replaceState(_a, _b, h) { ctx.location.hash = h; } },
-    setInterval() { return 1; }, clearInterval() {}, setTimeout() {}, Date,
+    setInterval(f) { ticks.push(f); return 1; }, clearInterval() {}, setTimeout() {}, Date,
     fetch(url) {
       fetched.push(url);
       const ok = (j) => Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(j)) });
@@ -189,6 +189,26 @@ module.exports = function (_ex, t) {
     assert.match(title.innerHTML, /<a href="#repos">Repositories<\/a>[\s\S]*aria-current="page">acme-web</);
     assert.equal(title.attrs.role, "navigation");
 
+    // a reset and a removal show in the state that the server sends: the page reads when
+    // they begin, while they run and at the end. Other actions write on the row, so there
+    // the page waits.
+    const settle = () => new Promise((resolve) => setImmediate(() => setImmediate(() => setImmediate(resolve))));
+    const reads = () => fetched.splice(0).filter((u) => u.startsWith("/api/project?")).length;
+    let end = null;
+    const action = () => new Promise((_ok, no) => { end = no; }), n = [];
+    ticks.splice(0, ticks.length - 2);
+    reads();
+    exported.follow(action());
+    return settle().then(() => { n.push(reads()); ticks[0](); return settle(); }).then(() => { n.push(reads()); end(new Error("it failed")); return settle(); }).then(() => {
+      n.push(reads());
+      exported.track(action());
+      ticks[0]();
+      return settle();
+    }).then(() => { n.push(reads()); end(new Error("it failed")); return settle(); }).then(() => {
+      n.push(reads());
+      assert.deepEqual(n, [1, 1, 1, 0, 1]);
+    });
+  }).then(() => {
     // an unknown project is the not-found page
     ctx.location.hash = "#project/ghost";
     P.enter();

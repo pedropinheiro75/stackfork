@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
@@ -35,6 +36,9 @@ type actionRequest struct {
 	Branch string `json:"branch,omitempty"`
 	// FromMain: reset rebuilds the worktree from the main checkout's recipe.
 	FromMain bool `json:"from_main,omitempty"`
+	// Also: what the page said would stop together with a service, nil when
+	// it did not look.
+	Also *[]string `json:"also,omitempty"`
 
 	// trigger labels the run an "up" records; "" is the dashboard. "resume" also
 	// takes the plain up path (no re-prepare, no plan steps) even for a hybrid plan.
@@ -63,6 +67,29 @@ var validActions = map[string]bool{
 	"service-start": true, "service-stop": true, "host-remove": true,
 	"proxy-up": true, "proxy-down": true, "proxy-reload": true,
 	"free-space": true, "idle-on": true, "idle-off": true, "idle-pin": true, "idle-unpin": true,
+}
+
+// grown says what else a stop would take along now, when it is more than the page showed:
+// a service that needs this one can start while a person reads the question.
+func (s *Server) grown(req actionRequest, instanceDir string) error {
+	if req.Also == nil { // not from a page that asked
+		return nil
+	}
+	s.cache.stale()
+	inv, err := s.collect()
+	if err != nil {
+		return err
+	}
+	for _, in := range inv.Instances {
+		if in.Project != req.Project {
+			continue
+		}
+		more := slices.DeleteFunc(stopsWith(in, instanceDir, req.Service), func(name string) bool { return slices.Contains(*req.Also, name) })
+		if len(more) > 0 {
+			return fmt.Errorf("%s runs now and would stop too. Nothing stopped: look at the question again", strings.TrimPrefix(more[0], "host:"))
+		}
+	}
+	return nil
 }
 
 // stillRunning is the answer to a second action on the same branch, or on the proxy.
@@ -146,6 +173,11 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		instanceDir, root, branch, info, err := s.resolveInstance(req.Project)
 		if err != nil {
 			return actionResponse{Message: err.Error()}
+		}
+		if req.Action == "service-stop" {
+			if err := s.grown(req, instanceDir); err != nil {
+				return actionResponse{Message: err.Error()}
+			}
 		}
 		name, isHost := hostName(info, req.Service)
 		if isHost && req.Action != "up" && req.Action != "down" {

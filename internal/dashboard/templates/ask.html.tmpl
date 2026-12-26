@@ -11,5 +11,5 @@ the dialog, and knows the ids. */}}
 {{else if .Command}}<div class="ask-next">{{icon "lock"}}<span>stackfork cannot ask you once more on this system. Run it in a terminal: <code class="mono">{{.Command}}</code></span><button type="button" class="icon-btn" data-copy="{{.Command}}" aria-label="Copy the command" title="Copy the command">{{icon "copy"}}</button></div>{{end}}
 </div>
 <div class="ask-foot"><p id="ask-status" role="status">{{.Hint}}</p><p id="ask-error" class="form-error" role="alert"></p>
-<button type="button" id="ask-cancel" class="btn btn-ghost" data-ask-cancel>Cancel</button>{{if not .Command}}<button type="button" id="ask-do" class="btn{{if .Danger}} btn-danger{{end}}"{{if .System}} data-system="{{.System}}"{{end}}>{{.Do}}</button>{{end}}</div>
+<button type="button" id="ask-cancel" class="btn btn-ghost" data-ask-cancel>Cancel</button>{{if not .Command}}<button type="button" id="ask-do" class="btn{{if .Danger}} btn-danger{{end}}"{{if .System}} data-system="{{.System}}"{{end}}{{if .Also}} data-also="{{range $i, $n := .Also}}{{if $i}} {{end}}{{$n}}{{end}}"{{end}}>{{.Do}}</button>{{end}}</div>
 {{end}}

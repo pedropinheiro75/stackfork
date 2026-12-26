@@ -230,14 +230,7 @@ func dashboardCleanup(newBase, legacyBase string) *dashboard.LiveCleanup {
 				if job.Instance == nil {
 					return nil
 				}
-				vols, err := lifecycle.ProjectVolumes(context.Background(), job.Instance.Project)
-				if err != nil {
-					return err
-				}
-				if extra := notIn(vols, confirmed.Volumes); len(extra) > 0 {
-					return fmt.Errorf("more Docker volumes than you confirmed (%s)", strings.Join(extra, ", "))
-				}
-				return nil
+				return lifecycle.NoMoreVolumes(context.Background(), job.Instance.Project, confirmed.Volumes)
 			}
 			if job.Instance != nil {
 				job.Down = cleanupDown(newBase, legacyBase)(*job.Instance)

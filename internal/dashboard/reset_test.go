@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
+	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
@@ -23,6 +25,15 @@ type resetCall struct {
 	fp       string
 }
 
+func branchOf(t *testing.T, checkout string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", checkout, "symbolic-ref", "--short", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // withReset installs a fake preview and a fake reset on the server and
 // answers the native dialog with answer; it returns what each saw.
 func (e *browserEnv) withReset(t *testing.T, blocked, answer bool, volumes ...string) (asked *string, calls *[]resetCall) {
@@ -33,7 +44,8 @@ func (e *browserEnv) withReset(t *testing.T, blocked, answer bool, volumes ...st
 	dashboard.Confirm = func(title, body string) (bool, error) { *asked = body; return answer, nil }
 	var mu sync.Mutex
 	e.srv.ResetPreview = func(_ context.Context, checkout string, fromMain, sync bool) (lifecycle.ResetPreview, error) {
-		p := lifecycle.ResetPreview{Project: "sf-x", Branch: "main", Volumes: volumes, Blocked: blocked}
+		p := lifecycle.ResetPreview{Root: checkout, Branch: branchOf(t, checkout), Volumes: volumes, Blocked: blocked}
+		p.Project, _, _ = lifecycle.CheckoutInstance(checkout, p.Branch, e.srv.NewStateBase, e.srv.LegacyStateBase)
 		if !sync {
 			return p, errors.New("the last question needs to know if the code can be updated")
 		}
@@ -42,9 +54,9 @@ func (e *browserEnv) withReset(t *testing.T, blocked, answer bool, volumes ...st
 		}
 		return p, nil
 	}
-	e.srv.ResetEnv = func(out, _ io.Writer, checkout string, current, fromMain bool, fp string, _ func(runs.Event)) error {
+	e.srv.ResetEnv = func(out, _ io.Writer, p lifecycle.ResetPreview, _ func(runs.Event)) error {
 		mu.Lock()
-		*calls = append(*calls, resetCall{checkout, current, fromMain, fp})
+		*calls = append(*calls, resetCall{p.Root, p.Blocked, p.FromMain, p.Fingerprint})
 		mu.Unlock()
 		io.WriteString(out, "rebuilding it\n")
 		return nil
@@ -70,6 +82,57 @@ func TestResetAsksNamingTheVolumesThenStreams(t *testing.T) {
 	}
 	if len(*calls) != 1 || (*calls)[0] != (resetCall{repo, false, false, ""}) {
 		t.Fatalf("%v", *calls)
+	}
+}
+
+// The row of a branch that its checkout left asks for the environment of that branch. A
+// reset takes the one of the branch that is there, so it does nothing.
+func TestResetIsForTheEnvironmentOfTheRow(t *testing.T) {
+	e := newBrowserEnv(t)
+	repo := e.readyRepo("ready")
+	e.get("/api/repos")
+	asked, calls := e.withReset(t, false, true, "sf-x_db-data")
+	mine, _, err := lifecycle.CheckoutInstance(repo, "main", e.srv.NewStateBase, e.srv.LegacyStateBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo, "project": "sf-other-0123456789ab"}, reqOpts{}).Body.String()
+	if !strings.Contains(body, `"message":"the checkout is on main now. Switch it back`) || *asked != "" || len(*calls) != 0 {
+		t.Errorf("%s asked %q, calls %v", body, *asked, *calls)
+	}
+	// the last scan has the branch that was there before
+	gitIn(t, repo, "checkout", "-q", "-b", "later")
+	body = e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo, "project": mine}, reqOpts{}).Body.String()
+	if !strings.Contains(body, "the checkout is on later now.") || *asked != "" || len(*calls) != 0 {
+		t.Errorf("%s asked %q, calls %v", body, *asked, *calls)
+	}
+	gitIn(t, repo, "checkout", "-q", "main")
+	if body = e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo, "project": mine}, reqOpts{}).Body.String(); !strings.Contains(body, `"ok":true`) || len(*calls) != 1 {
+		t.Errorf("%s calls %v", body, *calls)
+	}
+}
+
+// One environment has one lock, also the one from before its project had the name of today.
+// The look before the question has an end: the page waits for it, and nothing can stop it.
+func TestResetLocksTheEnvironmentThatItDeletes(t *testing.T) {
+	e := newBrowserEnv(t)
+	repo := e.readyRepo("ready")
+	old, err := identity.LegacyProjectName(repo, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixtureInstance(t, e.srv.LegacyStateBase, old, repo, "main", "web")
+	e.get("/api/repos")
+	e.withReset(t, false, true, "x_data")
+	look, limited, locked := e.srv.ResetPreview, false, false
+	e.srv.ResetPreview = func(ctx context.Context, checkout string, fromMain, sync bool) (lifecycle.ResetPreview, error) {
+		_, limited = ctx.Deadline()
+		return look(ctx, checkout, fromMain, sync)
+	}
+	dashboard.Confirm = func(string, string) (bool, error) { locked = e.srv.ActionLocked(old); return false, nil }
+	e.post("/api/actions", map[string]string{"action": "reset", "repo": repo, "path": repo}, reqOpts{})
+	if !locked || !limited {
+		t.Errorf("locked %v, limited %v", locked, limited)
 	}
 }
 

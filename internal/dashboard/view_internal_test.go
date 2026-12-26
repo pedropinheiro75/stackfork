@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -245,11 +246,11 @@ func TestTheStateOfABranchThatIsReset(t *testing.T) {
 	s.ResetPreview = func(context.Context, string, bool, bool) (lifecycle.ResetPreview, error) {
 		return lifecycle.ResetPreview{Project: "sf-up"}, nil
 	}
-	s.ResetEnv = func(io.Writer, io.Writer, string, bool, bool, string, func(runs.Event)) error {
+	s.ResetEnv = func(io.Writer, io.Writer, lifecycle.ResetPreview, func(runs.Event)) error {
 		during = lines(t, s, time.Now())
 		return nil
 	}
-	s.streamReset(httptest.NewRecorder(), &repos.Repo{Name: "acme", Path: root}, root, false)
+	s.streamReset(httptest.NewRecorder(), &repos.Repo{Name: "acme", Path: root}, root, "sf-up", false)
 	const before = "sf-down: stopped, sf-up: running live"
 	if after := lines(t, s, time.Now()); asks != before || during != "sf-down: stopped, sf-up: resetting live" || after != before {
 		t.Errorf("asks: %s\nduring: %s\nafter: %s", asks, during, after)
@@ -270,7 +271,7 @@ func TestWhatMakesTheListOld(t *testing.T) {
 		return nil
 	}
 	s.StartEnv = func(_, _ io.Writer, _, _ string, obs func(runs.Event)) error { return step(obs) }
-	s.ResetEnv = func(_, _ io.Writer, _ string, _, _ bool, _ string, obs func(runs.Event)) error { return step(obs) }
+	s.ResetEnv = func(_, _ io.Writer, _ lifecycle.ResetPreview, obs func(runs.Event)) error { return step(obs) }
 	s.ResetPreview = func(context.Context, string, bool, bool) (lifecycle.ResetPreview, error) {
 		return lifecycle.ResetPreview{Project: "sf-up"}, nil
 	}
@@ -295,10 +296,42 @@ func TestWhatMakesTheListOld(t *testing.T) {
 		"a page without a token": {send("POST", "/api/actions", ""), false},
 		"an action":              {send("POST", "/api/actions", s.Token), true},
 		"a step of a start":      {func() { s.streamStart(httptest.NewRecorder(), repo, repo.Path, "") }, true},
-		"a step of a reset":      {func() { s.streamReset(httptest.NewRecorder(), repo, repo.Path, false) }, true},
+		"a step of a reset":      {func() { s.streamReset(httptest.NewRecorder(), repo, repo.Path, "sf-up", false) }, true},
 	} {
 		if got := old(c.do); got != c.want {
 			t.Errorf("%s: %v", what, got)
 		}
+	}
+}
+
+// Repositories and the page of a project show the last scan, some seconds old. What the
+// dashboard does to a branch since then is on them too.
+func TestTheScanHasWhatTheDashboardDoes(t *testing.T) {
+	s := silentDockerServer(t)
+	ref := func(project, state string) *inventory.InstanceRef {
+		return &inventory.InstanceRef{Project: project, State: "running", Lane: 2, View: inventory.View{State: state, Label: "Before", Live: true}}
+	}
+	s.repos.at = time.Now()
+	s.repos.res = &repos.Result{Repos: []repos.Repo{{Path: "/a", Worktrees: []repos.Worktree{{Path: "/a"}, {Path: "/a/1", Instance: ref("sf-a", "running")}, {Path: "/a/2", Instance: ref("sf-b", "running")}, {Path: "/a/3", Instance: ref("sf-c", inventory.ViewStarting)}}}}}
+	read := func() string {
+		res, _ := s.currentRepos()
+		var out []string
+		for _, w := range res.Repos[0].Worktrees[1:] {
+			out = append(out, fmt.Sprint(w.Instance.Project, " ", w.Instance.View.Label, " ", w.Instance.Lane))
+		}
+		return strings.Join(out, ", ")
+	}
+	const before = "sf-a Before 2, sf-b Before 2, sf-c Before 2"
+	if got := read(); got != before {
+		t.Errorf("%s", got)
+	}
+	s.doing.Store("sf-a", "Removing…")
+	s.doing.Store("sf-c", "Resetting…")
+	if got := read(); got != "sf-a Removing… 2, sf-b Before 2, sf-c Before 2" {
+		t.Errorf("the run of sf-c says more: %s", got)
+	}
+	s.doing.Clear()
+	if got := read(); got != before {
+		t.Errorf("the scan itself changed: %s", got)
 	}
 }

@@ -182,8 +182,11 @@
     for (var i = 0; i < els.length; i++) if (els[i].dataset.key === key) return els[i];
     return null;
   }
-  // The list and the page of a branch have the same controls. Only one of them shows.
-  function keyed(key) { return keyedIn(reposState.tab === "environment" ? "#view-environment" : "#view-environments", key); }
+  // The list and the page of a branch have the same controls. Only one of them shows. The
+  // others have keys of their own.
+  function keyed(key) {
+    return keyedIn(reposState.tab === "environment" ? "#view-environment" : "#view-environments", key) || keyedIn(":is(#view-repos, #view-project, #engine-pop)", key);
+  }
 
   // --- The tree, and the parts of the shell that follow it ----------------------
   // GET /fragments/environments sends every part with the id of its element.
@@ -446,12 +449,13 @@
   }
 
   // clickAction runs the action of a button and asks for the new state at once.
-  function clickAction(btn) {
+  // clickAction runs the action of a button. also is what the question about a stop named.
+  function clickAction(btn, also) {
     var d = btn.dataset, what = operation(d);
     if (btn.disabled || pending[what]) return;
     pending[what] = true;
     paintPending();
-    return runAction(d.action, d.project || "", d.service).then(function () {
+    return runAction(d.action, d.project || "", d.service, also).then(function () {
       delete pending[what];
       paintPending();
       return poll();
@@ -461,10 +465,10 @@
   // DONE says that an action worked. An answer with more to tell goes as it is.
   var DONE = { up: "started", down: "stopped", restart: "restarted", "service-start": "started", "service-stop": "stopped", "host-remove": "removed" };
 
-  function runAction(action, project, service) {
+  function runAction(action, project, service, also) {
     var what = project ? branchName(project) + (service ? " " + service.replace(/^host:/, "") : "") : "";
     function tell(ok, text) { log(text, ok ? "ok" : "failed"); toast(ok ? "ok" : "failed", text); }
-    return post("/api/actions", { action: action, project: project, service: service || "" })
+    return post("/api/actions", { action: action, project: project, service: service || "", also: also })
       .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
       .then(function (result) {
         var ok = result.ok && result.body.ok !== false, msg = result.body.message || "";
@@ -493,11 +497,11 @@
 
   function focusBack(o) {
     if (!o) return;
-    var el = o.node.isConnected ? o.node : o.key && (keyed(o.key) || keyedIn("#view-repos", o.key));
+    var el = o.node.isConnected ? o.node : o.key && keyed(o.key);
     // an item inside a closed menu cannot take focus: use the menu's button
     if ((!el || !el.offsetParent) && o.key) {
       var menuKey = o.key.replace(/\/menu\/[^/]+$/, "/menu");
-      el = keyed(menuKey) || keyedIn("#view-repos", menuKey) || el;
+      el = keyed(menuKey) || el;
     }
     if (el) el.focus();
   }
@@ -1492,6 +1496,7 @@
 
   // postLines posts an action. A long one answers with an object for each thing that
   // happens (newline-delimited JSON), the last one with ok. The others have only that one.
+  // A line before the person agreed is no answer: it only goes to the log.
   function postLines(body, each) {
     return post("/api/actions", body).then(function (r) {
       if ((r.headers.get("Content-Type") || "").indexOf("ndjson") === -1) {
@@ -1531,6 +1536,7 @@
     if (d.confirm && !window.confirm(d.confirm)) return;
     var body = { action: d.repoAction, repo: d.repo, path: d.path || "", branch: d.branch || "" };
     if (d.fromMain) body.from_main = true;
+    if (d.project) body.project = d.project; // the checkout can be on another branch by now
     var name = d.repo.split("/").pop();
     var what = d.branch || (d.path && d.path !== d.repo ? d.path.split("/").pop() : "");
     var label = (d.project ? branchName(d.project) : name + (what ? ":" + what : "")) + " " + d.repoAction;
@@ -1572,8 +1578,8 @@
         if (!progress) begin();
         if (asked) asked.approved();
         poll(); // the state of the branch says it
-      } else if (!progress) { // nothing happened
-        asked.refused(o);
+      } else if (!progress) {
+        if (o.ok === undefined) log(label + ": " + o.line); else asked.refused(o); // then nothing happened
       } else if (o.atOnce) {
         log(label + ": " + o.message, o.ok ? "ok" : "failed");
         if (!o.ok) fail(o.message);
@@ -1629,8 +1635,8 @@
         begun = true;
         asked.approved();
         poll();
-      } else if (!begun) asked.refused(o);
-      else if (o.line !== undefined) log(what + ": " + o.line);
+      } else if (o.line !== undefined) log(what + ": " + o.line);
+      else if (!begun) asked.refused(o);
       else if (!o.ok) tell(false, what + " was not removed: " + o.message);
       else {
         tell(true, what + " removed, with its data");
@@ -1983,7 +1989,7 @@
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView, leaveEngine: leaveEngine });
+      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

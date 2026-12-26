@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,21 +58,32 @@ func askInst(t *testing.T) (in inventory.Instance, dir string, info *state.Manif
 		{Name: "app", Kind: "node", State: "running", Volumes: []inventory.VolumeMount{{Name: "node_modules"}}},
 		{Name: "db", Kind: "postgres", State: "running", Volumes: []inventory.VolumeMount{{Name: "pg-data"}}},
 		{Name: "mail", Kind: "mail", State: inventory.ServiceOptional}, {Name: "worker", Kind: "node", State: inventory.StateNotStarted},
-		{Name: "host:web", Label: "web", Kind: "host", State: "running", Host: &inventory.HostInfo{}},
+		{Name: "host:web", Label: "web", Kind: "host", State: "running", Host: &inventory.HostInfo{}, Planned: true},
+		{Name: "host:tunnel", Label: "tunnel", Kind: "host", State: "running", Host: &inventory.HostInfo{}},
 	}}
 	dir = t.TempDir()
 	return in, dir, &state.Manifest{Project: "sf-a", Root: root, Branch: "fix/login", Secrets: map[string]string{"STRIPE_KEY": "op://Dev/stripe/key", "NPM_TOKEN": "env:NPM_TOKEN"}}
 }
 
-// withVolumes is a docker that knows only volumes. With fail it does not answer.
+// withVolumes is a docker that knows only volumes. An id is one without a name, of db.
+// With fail it does not answer.
 func withVolumes(t *testing.T, fail bool, names ...string) {
 	t.Helper()
 	dir := t.TempDir()
-	end := "exit 0"
+	end, mounts := "exit 0", ""
 	if fail {
 		end = "exit 1"
 	}
-	testsupport.FakeExe(t, filepath.Join(dir, "docker"), "#!/bin/sh\n[ \"$1 $2 $4\" = 'volume ls label=com.docker.compose.project=sf-a' ] || exit 9\nprintf '%s\\n' '"+strings.Join(names, "' '")+"'\n"+end+"\n")
+	names = slices.DeleteFunc(names, func(n string) bool {
+		if len(n) == 64 {
+			mounts = "db\\t" + n + ",sf-a_x\\n"
+		}
+		return len(n) == 64
+	})
+	testsupport.FakeExe(t, filepath.Join(dir, "docker"), `#!/bin/sh
+case "$*" in *label=com.docker.compose.project=sf-a*) ;; *) exit 9 ;; esac
+case "$1" in volume) printf '%s\n' '`+strings.Join(names, "' '")+`' ;; ps) printf '`+mounts+`' ;; *) exit 9 ;; esac
+`+end+"\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
@@ -100,7 +112,7 @@ Goes away:
 Database sf-a_pg-data : its data is lost!
 Volume sf-a_node_modules : its data is lost!
 Containers app, db : removed
-Local apps web : stop
+Local apps web, tunnel : stop
 Variables 3 overrides : removed
 Runs 2 runs with the logs : removed
 Stays:
@@ -127,6 +139,13 @@ macOS |  | To keep the data, use Stop. | Remove`
 	if got := ask(); !strings.Contains(got, "with empty volumes.\n") {
 		t.Errorf("no database:\n%s", got)
 	}
+	// a database that nobody gave a volume has one all the same
+	in.Services = []inventory.Service{{Name: "db", Kind: "postgres", State: "running"}, {Name: "d", Kind: "node", State: "running"}}
+	withVolumes(t, false, "sf-a_files", strings.Repeat("9f", 32))
+	if got := ask(); !strings.Contains(got, "with an empty database.\nGoes away:\nDatabase db, without a name (9f9f9f9f9f9f) : its data is lost!\nVolume sf-a_files : its data is lost!\n") {
+		t.Errorf("a volume without a name:\n%s", got)
+	}
+	in.Services = nil
 
 	// a folder that is gone takes the references of the secrets along (ForgetInstance)
 	in.Root, info.Secrets = filepath.Join(in.Root, "gone"), map[string]string{"NPM_TOKEN": "env:NPM_TOKEN"}
@@ -147,7 +166,7 @@ func TestAskReset(t *testing.T) {
 		t.Error("this build has no reset")
 	}
 	var asked string
-	preview := lifecycle.ResetPreview{Volumes: []string{"sf-a_pg-data"}}
+	preview := lifecycle.ResetPreview{Project: "sf-a", Branch: "fix/login", Volumes: []string{"sf-a_pg-data"}}
 	var fail error
 	s.ResetPreview = func(_ context.Context, checkout string, fromMain, sync bool) (lifecycle.ResetPreview, error) {
 		asked = fmt.Sprint(checkout == in.Root, fromMain, sync)
@@ -167,6 +186,7 @@ Goes away:
 Database sf-a_pg-data : its data is lost!
 Containers app, db : built again
 Local apps web : start again
+Local apps tunnel : stop
 Stays:
 Code .worktrees/fix-login : not touched
 Variables 3 overrides : kept
@@ -207,6 +227,7 @@ Goes away:
 Database sf-a_pg-data : its data is lost!
 Containers app, db : built again
 Local apps web : start again
+Local apps tunnel : stop
 Setup compose.yml, dev/compose.yml, .env.dev : replaced by the one of main!
 Stays:
 Code .worktrees/fix-login : not touched
@@ -229,6 +250,13 @@ Warning: The main checkout uses one more file.
 	fail = errors.New("the main checkout has no prepared instance; start it first")
 	if _, err := s.askReset(t.Context(), in, info, true); !errors.Is(err, fail) {
 		t.Errorf("%v", err)
+	}
+	// the row of a branch that its checkout left: a reset would take the data of another one
+	fail, preview.Project, preview.Branch = nil, "sf-other", "main"
+	for _, fromMain := range []bool{false, true} {
+		if v, err := s.askReset(t.Context(), in, info, fromMain); v != nil || err == nil || !strings.HasPrefix(err.Error(), "the checkout is on main now.") {
+			t.Errorf("%v %v", v, err)
+		}
 	}
 }
 
@@ -262,8 +290,9 @@ app in Docker: needs db
 api on this machine: needs db
 web on this machine: needs db
  |  | Start brings all 4 back. | Stop all 4`
-	if got := words(askStop(in, dir, "db")); got != want {
-		t.Errorf("\n%s\nwant\n%s", got, want)
+	v := askStop(in, dir, "db")
+	if got := words(v); got != want || strings.Join(v.Also, " ") != "app host:api host:web" {
+		t.Errorf("%v\n%s\nwant\n%s", v.Also, got, want)
 	}
 	in.Services[0].State = "exited"
 	if got := words(askStop(in, dir, "db")); strings.Contains(got, "app in Docker") || !strings.HasSuffix(got, "Start brings the three back. | Stop all three") {
@@ -303,10 +332,9 @@ func TestAskOnTheServer(t *testing.T) {
 	}
 	t.Setenv("FAKE_PS", row("db")+"\n"+row("web"))
 	s.ResetPreview = func(context.Context, string, bool, bool) (lifecycle.ResetPreview, error) {
-		return lifecycle.ResetPreview{}, nil
+		return lifecycle.ResetPreview{Project: "sf-up", Branch: "main"}, nil
 	}
 	get := func(query string) string {
-		s.cache.stale()
 		req := httptest.NewRequest("GET", "/fragments/ask?project=sf-up&"+query, nil)
 		req.Host = "127.0.0.1:55513"
 		rec := httptest.NewRecorder()
@@ -321,6 +349,15 @@ func TestAskOnTheServer(t *testing.T) {
 		if got := get(query); got != want {
 			t.Errorf("%s: %q, want %q", query, got, want)
 		}
+	}
+	// a service that starts between two looks counts at once
+	t.Setenv("FAKE_PS", row("db"))
+	if got := get("what=stop&service=db"); got != "204 " {
+		t.Errorf("db runs alone: %q", got)
+	}
+	t.Setenv("FAKE_PS", row("db")+"\n"+row("web"))
+	if got := get("what=stop&service=db"); got != "200 Stop db and what needs it?" {
+		t.Errorf("web needs db since a moment ago: %q", got)
 	}
 	if got := get("what=proxy"); got != "204 " {
 		t.Errorf("no local app has the address of the proxy: %q", got)
@@ -340,6 +377,31 @@ func TestAskOnTheServer(t *testing.T) {
 	if got := get("what=proxy"); got != "200 Stop the proxy?" {
 		t.Errorf("a local app has the address of the proxy: %q", got)
 	}
+
+	// what runs now is not asked about, and the proxy leaves its apps alone
+	busy := func(what string) {
+		t.Helper()
+		for _, what := range []string{"reset", "reset-main", "remove"} {
+			if got := get("what=" + what); got != "409 "+runInProgress {
+				t.Errorf("%s: %q", what, got)
+			}
+		}
+		if got := get("what=proxy"); got != "204 " {
+			t.Errorf("%s: %q", what, got)
+		}
+	}
+	rec, err := runs.Begin(dir, runs.Meta{Command: "start-env", Trigger: "cli"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy("a run of a terminal")
+	rec.Finish(nil)
+	if !s.tryLockProject("sf-up") {
+		t.Fatal("it is free")
+	}
+	busy("an action of another page")
+	s.unlockProject("sf-up")
+
 	t.Setenv("FAKE_PS_EXIT", "1")
 	for _, what := range []string{"reset", "reset-main", "remove"} {
 		if got := get("what=" + what); got != "409 Docker does not answer. Start Docker, then try again." {
@@ -389,6 +451,11 @@ func TestAskMarkup(t *testing.T) {
 	}
 	v := askView{Title: "Remove <b>?", Text: "It goes.", System: "macOS", Hint: "Use Stop.", Do: "Remove", Danger: true, Warnings: []string{"Run `x`."},
 		Lists: []askList{{"Goes away", []askRow{{Icon: "database", Name: "Database", What: "<v>", Note: "lost", Lost: true}, {Tile: "node", Name: "app", Where: "in Docker", Note: "stops"}}}, {"Empty", nil}}}
+	v.Also = []string{"api", "host:web"}
+	if got := html(v); !strings.Contains(got, ` data-also="api host:web">Remove</button>`) {
+		t.Errorf("the page sends what it showed:\n%s", got)
+	}
+	v.Also = nil
 	lacks(t, "a removal", html(v), `<h2 id="ask-title">Remove &lt;b&gt;?</h2><p id="ask-text">It goes.</p>`, `data-ask-cancel aria-label="Close"`,
 		`<span class="ask-name">Database</span><span class="ask-what mono">&lt;v&gt;</span><span class="ask-note ask-lost">lost</span>`,
 		`<span class="tile" data-kind="node">`, `<span class="ask-name">app</span><span class="ask-where">in Docker</span><span class="ask-note">stops</span>`,
@@ -404,5 +471,48 @@ func TestAskMarkup(t *testing.T) {
 	v.Command, v.Danger = "", false
 	if got := html(v); !strings.Contains(got, `id="ask-do" class="btn">Remove</button>`) || strings.Contains(got, "ask-next") {
 		t.Errorf("a stop has no second question:\n%s", got)
+	}
+}
+
+// A service that needs the one of a stop can start while a person reads the question. The
+// page says what it showed, and a stop that would take more along does nothing.
+func TestAStopThatGrew(t *testing.T) {
+	s := silentDockerServer(t)
+	dir, root, _, _, err := s.resolveInstance("sf-up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cascadePlan(t, root, true)
+	if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(`{"services": {"db": {}, "web": {"depends_on": {"db": {}}}, "api": {"depends_on": {"db": {}}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for _, name := range []string{"db", "web", "api"} {
+		rows = append(rows, `{"State": "running", "Status": "Up 5 minutes", "Labels": "com.docker.compose.project=sf-up,com.docker.compose.service=`+name+`,io.stackfork.root=/x"}`)
+	}
+	t.Setenv("FAKE_PS", rows[0])
+	if _, err := s.collect(); err != nil { // the list has only db
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_PS", strings.Join(rows, "\n"))
+	if err := s.grown(actionRequest{Project: "sf-up", Service: "db", Also: &[]string{}}, dir); err == nil {
+		t.Error("web started a moment ago")
+	}
+	for name, c := range map[string]struct {
+		also *[]string
+		want string
+	}{
+		"the page showed both":     {&[]string{"web", "api"}, ""},
+		"one of two":               {&[]string{"api"}, "web runs now and would stop too. Nothing stopped: look at the question again"},
+		"it said that db is alone": {&[]string{}, "api runs now"},
+		"nobody looked":            {nil, ""},
+	} {
+		err := s.grown(actionRequest{Project: "sf-up", Service: "db", Also: c.also}, dir)
+		if (err == nil) != (c.want == "") || err != nil && !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+	if got := s.runAction(actionRequest{Action: "service-stop", Project: "sf-up", Service: "db", Also: &[]string{}}); got.OK || !strings.Contains(got.Message, "Nothing stopped") {
+		t.Errorf("%+v", got)
 	}
 }

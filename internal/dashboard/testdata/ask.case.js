@@ -20,7 +20,7 @@ module.exports = function (ex, t) {
   let asked = null; // what the action calls back
   ctx.window.sfDash = { openerOf: (b) => ({ node: b }), focusBack: (o) => said.push("focus " + o.node.dataset.key), branchName: (p) => "acme-web / " + p, keyed: (key) => (live[key] ? live[key] : null), copyText: (text) => said.push("copy " + text),
     log: (m, tone) => said.push(tone + " " + m), toast: (tone, m) => said.push("toast " + tone + " " + m),
-    clickAction: (b) => { ran.push("click " + b.dataset.key); return "stopped"; }, removeBranch: (b, a) => { ran.push("remove " + b.dataset.key); asked = a; return "removed"; }, runRepoAction: (b, a) => { ran.push("reset " + b.dataset.key); asked = a; return "reset"; } };
+    clickAction: (b, also) => { ran.push("click " + b.dataset.key + " " + JSON.stringify(also)); return "stopped"; }, removeBranch: (b, a) => { ran.push("remove " + b.dataset.key); asked = a; return "removed"; }, runRepoAction: (b, a) => { ran.push("reset " + b.dataset.key); asked = a; return "reset"; } };
   const live = {};
   let gets = [];
   ctx.fetch = (url) => new Promise((ok, no) => gets.push({ url, answer: (status, text) => ok({ status, text: () => Promise.resolve(text || "") }), fail: () => no(new Error("network")) }));
@@ -77,6 +77,16 @@ module.exports = function (ex, t) {
     asked.approved();
     assert.deepEqual([box.open, take(ran), take(said)], [false, ["reset k/reset", "reset k/reset"], ["focus k/reset"]], "the row says the rest");
 
+    // a page that waits for the end hears of it when it begins, and not before
+    const heard = [];
+    ex.open(button("reset"), (done) => heard.push(done));
+    return answer(200, QUESTION).then(() => {
+      press("#ask-do");
+      assert.deepEqual(heard, []);
+      asked.approved();
+      assert.deepEqual([heard, take(ran), take(said)], [["reset"], ["reset k/reset"], ["focus k/reset"]]);
+    });
+  }).then(() => {
     // a browser that closes it while macOS asks
     ex.open(button("reset"));
     return answer(200, QUESTION);
@@ -93,7 +103,7 @@ module.exports = function (ex, t) {
     let follows = null;
     ex.open(button("stop", { service: "host:web" }), (done) => { follows = done; });
     assert.equal(gets[0].url, "/fragments/ask?what=stop&project=sf-a&service=host%3Aweb");
-    return answer(204).then(() => assert.deepEqual([box.open, take(ran), follows, take(said)], [false, ["click k/stop"], "stopped", []]));
+    return answer(204).then(() => assert.deepEqual([box.open, take(ran), follows, take(said)], [false, ["click k/stop []"], "stopped", []], "the page saw that it stops alone"));
   }).then(() => {
     // a stop that takes others along has no second question. The list was written again meanwhile.
     const old = button("proxy", { project: undefined });
@@ -102,8 +112,9 @@ module.exports = function (ex, t) {
     live["k/proxy"] = button("proxy", { key: "k/new" });
     return answer(200, QUESTION);
   }).then(() => {
+    byId["ask-do"].dataset.also = "api host:web";
     press("#ask-do");
-    assert.deepEqual([box.open, take(ran), take(said)], [false, ["click k/new"], ["focus k/proxy"]]);
+    assert.deepEqual([box.open, take(ran), take(said)], [false, ['click k/new ["api","host:web"]'], ["focus k/proxy"]], "and here what goes along");
 
     // the server needs time: the dialog says so, and one can leave
     timers.length = 0;

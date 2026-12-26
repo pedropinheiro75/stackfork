@@ -164,11 +164,10 @@ func runDashboard(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer
 	srv.DerivePlan = func(checkout string, insts []inventory.Instance) (lifecycle.DerivedPlan, error) {
 		return DerivePlan(DeriveOptions{Checkout: checkout, NewStateBase: newStateBase, LegacyStateBase: legacyStateBase, ProfileDirs: profiles, Instances: insts})
 	}
-	srv.ResetEnv = func(out, errOut io.Writer, checkout string, current, fromMain bool, fingerprint string, obs func(runs.Event)) error {
-		return StartEnv(out, errOut, StartOptions{
-			Checkout: checkout, NewStateBase: newStateBase, LegacyStateBase: legacyStateBase, ProfileDirs: profiles,
-			Trigger: dashboard.TriggerDashboard, Observer: obs, Reset: true, Current: current, FromMain: fromMain, Fingerprint: fingerprint,
-		})
+	srv.ResetEnv = func(out, errOut io.Writer, approved lifecycle.ResetPreview, obs func(runs.Event)) error {
+		o := approvedReset(approved)
+		o.NewStateBase, o.LegacyStateBase, o.ProfileDirs, o.Trigger, o.Observer = newStateBase, legacyStateBase, profiles, dashboard.TriggerDashboard, obs
+		return StartEnv(out, errOut, o)
 	}
 	srv.ResetPreview = func(ctx context.Context, checkout string, fromMain, sync bool) (lifecycle.ResetPreview, error) {
 		return PreviewReset(ctx, checkout, newStateBase, legacyStateBase, fromMain, sync)
