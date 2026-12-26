@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -645,29 +646,188 @@ func TestAStopOfTheProxyThatGrew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := whileTheProxyStops(t, func() string { return stop() }, func() { run.Finish(nil) }); got != all {
+		t.Error(got)
+	}
+}
+
+// whileTheProxyStops runs meanwhile after the last look of a stop of the proxy and before
+// the proxy is down. It returns what stop says. The stop is over when this ends, also after a
+// t.Fatal in meanwhile, and no wait is for ever.
+func whileTheProxyStops(t *testing.T, stop func() string, meanwhile func()) string {
+	t.Helper()
 	at := t.TempDir()
 	testsupport.FakeExe(t, filepath.Join(at, "docker"), `#!/bin/sh
 [ "$1" = rm ] || exit 0
+end=$(($(date +%s) + 20))
 : > "`+at+`/stops"
-while [ ! -e "`+at+`/go" ]; do sleep 0.02; done
+while [ ! -e "`+at+`/go" ]; do
+	[ "$(date +%s)" -lt "$end" ] || { echo "nobody let it go on"; exit 1; }
+	sleep 0.02
+done
 `)
 	t.Setenv("PATH", at+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const limit = 30 * time.Second // longer than the docker above waits
+	release := func() error { return os.WriteFile(filepath.Join(at, "go"), nil, 0o600) }
 	done := make(chan string, 1)
-	go func() { done <- stop() }()
-	for began := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+	go func() { defer close(done); done <- stop() }()
+	defer func() { // before the cleanups take the directory and the PATH away
+		release() //nolint:errcheck // the docker gives up by itself
+		select {
+		case <-done:
+		case <-time.After(limit):
+			t.Error("the stop of the proxy still runs")
+		}
+	}()
+	for began := time.Now(); ; {
 		if _, err := os.Stat(filepath.Join(at, "stops")); err == nil {
 			break
 		}
+		select {
+		case got := <-done:
+			t.Fatal("it ended before the proxy stopped:", got)
+		case <-time.After(10 * time.Millisecond):
+		}
 		if time.Since(began) > 20*time.Second {
-			t.Fatal("the proxy does not stop:", <-done)
+			t.Fatal("the proxy does not stop")
 		}
 	}
-	run.Finish(nil)
-	if err := os.WriteFile(filepath.Join(at, "go"), nil, 0o600); err != nil {
+	meanwhile()
+	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-done; got != all {
-		t.Error(got)
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(limit):
+		t.Fatal("the stop of the proxy has no end")
+		return ""
+	}
+}
+
+// A t.Fatal while the proxy stops leaves no docker behind that waits.
+func TestAFailureWhileTheProxyStops(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the docker of the test is a shell script")
+	}
+	stopped, left := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(left)
+		whileTheProxyStops(t, func() string {
+			defer close(stopped)
+			out, err := exec.Command("docker", "rm").CombinedOutput()
+			if err != nil {
+				t.Errorf("%v %s", err, out)
+			}
+			return ""
+		}, runtime.Goexit) // what t.Fatal does, without the failure
+	}()
+	<-left
+	select {
+	case <-stopped:
+	default:
+		t.Error("docker still waits")
+	}
+}
+
+// restartsOf records the local apps that restart, as "PROJECT/web", and restarts none.
+func restartsOf(t *testing.T) *[]string {
+	t.Helper()
+	got, old := &[]string{}, lifecycle.HostRestart
+	lifecycle.HostRestart = func(_ io.Writer, _, instanceDir, name, _, _ string) error {
+		*got = append(*got, filepath.Base(instanceDir)+"/"+name)
+		return nil
+	}
+	t.Cleanup(func() { lifecycle.HostRestart = old })
+	return got
+}
+
+// twoApps are two local apps of one branch that both have the address of the proxy.
+func twoApps(t *testing.T) (web, api state.HostProc) {
+	t.Helper()
+	web = aliveApp(t)
+	api = web
+	api.Restart = []string{"--", "node", "api", "{{web.url}}"}
+	return web, api
+}
+
+// A yes is for the apps that the question named, not for every app of their branch.
+func TestARestartForTheProxyNeedsTheNameOfTheApp(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
+	web, api := twoApps(t)
+	for name, c := range map[string]struct {
+		also *[]string
+		want []string
+	}{
+		"nobody asked":                    {nil, []string{"sf-up/api", "sf-up/web"}},
+		"the question named nothing":      {&[]string{}, nil},
+		"one of two":                      {&[]string{"sf-up/web"}, []string{"sf-up/web"}},
+		"the other one":                   {&[]string{"sf-up/api"}, []string{"sf-up/api"}},
+		"both":                            {&[]string{"sf-up/web", "sf-up/api"}, []string{"sf-up/api", "sf-up/web"}},
+		"another app of the same project": {&[]string{"sf-up/job"}, nil},
+		"a part of the name, and more":    {&[]string{"sf-up/we", "sf-up/web2", "sf-up/"}, nil},
+		"the same app of another project": {&[]string{"sf-down/web", "sf-down/api"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := silentDockerServer(t)
+			dir, _, _, _, err := s.resolveInstance("sf-up")
+			if err != nil {
+				t.Fatal(err)
+			}
+			withApps(t, dir, map[string]state.HostProc{"web": web, "api": api})
+			restarted := restartsOf(t)
+			if got := s.restartForProxy("proxy down", c.also); got != "" {
+				t.Error(got)
+			}
+			if !slices.Equal(*restarted, c.want) {
+				t.Errorf("restarted %v, want %v", *restarted, c.want)
+			}
+			if s.ActionLocked("sf-up") {
+				t.Error("the next action waits for ever")
+			}
+			if c.also != nil && len(*c.also) == 0 && runs.Latest(dir) != nil {
+				t.Error("a run for a branch that nobody named")
+			}
+		})
+	}
+}
+
+// An app can start after the last look and before the proxy is down. It keeps running, also
+// next to an app that the question named.
+func TestAnAppThatStartsWhileTheProxyStops(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
+	t.Setenv("STACKFORK_PROXY_NAME", "sf-proxy-test-late")
+	t.Setenv("DOCKER_HOST", "unix:///x") // the docker of the test has no context
+	t.Setenv("DOCKER_CONTEXT", "")
+	web, api := twoApps(t)
+	for name, c := range map[string]struct {
+		before map[string]state.HostProc
+		also   *[]string
+		want   []string
+	}{
+		"next to a named one":    {map[string]state.HostProc{"web": web}, &[]string{"sf-up/web"}, []string{"sf-up/web"}},
+		"nothing ran before":     {nil, &[]string{}, nil},
+		"a page that never asks": {map[string]state.HostProc{"web": web}, nil, []string{"sf-up/api", "sf-up/web"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := silentDockerServer(t)
+			dir, _, _, _, err := s.resolveInstance("sf-up")
+			if err != nil {
+				t.Fatal(err)
+			}
+			withApps(t, dir, c.before)
+			restarted := restartsOf(t)
+			got := whileTheProxyStops(t, func() string {
+				r := s.runAction(actionRequest{Action: "proxy-down", Also: c.also})
+				return fmt.Sprint(r.OK, " ", r.Message)
+			}, func() { withApps(t, dir, map[string]state.HostProc{"web": web, "api": api}) })
+			if got != "true proxy stopped" {
+				t.Error(got)
+			}
+			if !slices.Equal(*restarted, c.want) {
+				t.Errorf("restarted %v, want %v", *restarted, c.want)
+			}
+		})
 	}
 }
 

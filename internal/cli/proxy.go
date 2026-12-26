@@ -98,7 +98,7 @@ func cmdProxy(stdout, stderr io.Writer, subArgs []string, newStateBase, legacySt
 // warnProxyRestart restarts the host apps whose URL placeholders the proxy
 // change moved. The proxy already changed, so a failure only warns.
 func warnProxyRestart(stderr io.Writer, what, newStateBase, legacyStateBase string) {
-	if err := lifecycle.RestartHostAppsForProxy(stderr, what, newStateBase, legacyStateBase, nil); err != nil {
+	if err := lifecycle.RestartHostAppsForProxy(stderr, what, newStateBase, legacyStateBase, nil, nil); err != nil {
 		fmt.Fprintf(stderr, "warning: restarting host apps after the proxy change: %s\n", err)
 	}
 }

@@ -359,7 +359,8 @@ func (s *Server) restartTargets(project string) (services, apps []string, err er
 
 // restartForProxy restarts the host apps the proxy change moved, under each
 // project's action lock, and says what went wrong (empty when nothing did). also is what
-// the question named: a branch whose run ended since then keeps its apps as they are.
+// the question named, nil when nobody asked: a branch whose run ended since then keeps its
+// apps as they are, and so does an app that started since then next to a named one.
 func (s *Server) restartForProxy(what string, also *[]string) string {
 	var out bytes.Buffer
 	err := lifecycle.RestartHostAppsForProxy(&out, what, s.NewStateBase, s.LegacyStateBase, func(project string) (func(), bool) {
@@ -368,7 +369,7 @@ func (s *Server) restartForProxy(what string, also *[]string) string {
 			return nil, false
 		}
 		return func() { s.unlockProject(project) }, true
-	})
+	}, func(project, app string) bool { return also == nil || slices.Contains(*also, project+"/"+app) })
 	if err != nil {
 		return "; host apps did not all restart: " + err.Error()
 	}
