@@ -1,0 +1,95 @@
+/* --- Processes: the local apps of every branch (processes.html.tmpl) --- */
+.procs-use { margin: 0 0 var(--space-2); color: var(--fg-muted); font-size: 13px; line-height: 18px; }
+/* Each cell has a name, and --procs says where the names go. The width of the window
+   chooses it, and so do the names in the sidebar, which take 168 px from the page. */
+#view-processes { --procs: "tile name state port env pid cpu mem act" / 28px minmax(0, 4fr) 176px 76px minmax(0, 6fr) 72px 60px 76px 142px; }
+.procs-cols, .proc { display: grid; align-items: center; gap: 2px var(--procs-gap, var(--space-3)); grid-template: var(--procs); }
+#view-processes [data-col="name"] { grid-area: name; }
+#view-processes [data-col="state"] { grid-area: state; }
+#view-processes [data-col="port"] { grid-area: port; }
+#view-processes [data-col="env"] { grid-area: env; }
+#view-processes [data-col="pid"] { grid-area: pid; display: var(--procs-pid, block); }
+#view-processes [data-col="cpu"] { grid-area: cpu; display: var(--procs-cpu, block); }
+#view-processes [data-col="mem"] { grid-area: mem; }
+.proc > .tile { grid-area: tile; }
+.proc > .svc-actions { grid-area: act; }
+.procs-cols { display: var(--procs-head, grid); height: 30px; border-bottom: 1px solid var(--line); color: var(--fg-subtle); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+
+.procs-head { display: flex; align-items: center; gap: var(--space-2); min-height: 34px; border-bottom: 1px solid transparent; }
+.procs-head:not(:has([aria-expanded="true"])) { border-bottom-color: var(--line); }
+.view .procs-head h2 { flex: none; margin: 0; font-size: 12px; line-height: 16px; }
+.procs-fold { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 28px; padding: 0 var(--space-1) 0 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); font: 500 12px/16px var(--font-sans); cursor: pointer; }
+.procs-fold > .i { width: 14px; height: 14px; color: var(--fg-subtle); transition: transform var(--duration-fast) var(--ease-out); }
+.procs-fold[aria-expanded="true"] > .i { transform: rotate(90deg); }
+.procs-fold:disabled { cursor: default; }
+.procs-fold:disabled > .i { visibility: hidden; }
+.procs-n { color: var(--fg-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.procs-note { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--fg-muted); font-size: 12px; line-height: 16px; }
+.procs-head .btn { margin-left: auto; }
+
+.proc { min-height: 56px; padding: var(--procs-pad, 0) 0; border-bottom: 1px solid var(--line); }
+.proc > * { min-width: 0; }
+.proc > .tile { align-self: var(--procs-tile, center); width: 28px; height: 28px; border-radius: 7px; }
+.proc > .tile .i { width: 15px; height: 15px; }
+/* a tag that does not fit next to the name goes to a second line that nobody sees */
+.proc-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); height: 20px; overflow: hidden; }
+.view .proc-name h3 { max-width: 100%; margin: 0; font-size: 13px; line-height: 18px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proc-name .tag { flex: none; }
+.proc-port { display: flex; }
+.proc-port .port-off { font-size: 12px; line-height: 18px; }
+.procs-cols > [data-col="env"] { display: var(--procs-under, block); }
+.proc-nil { display: var(--procs-nil, block); }
+#view-processes .proc-port:empty + .proc-env { grid-column: var(--procs-alone, env); }
+.proc-env { display: flex; align-items: center; gap: var(--space-2); font-size: 12px; line-height: 16px; }
+.proc-env a, .proc-port a { padding-block: 4px; margin-block: -4px; } /* a larger target in the same row */
+.proc-node { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--fork); }
+.proc-env a { min-width: 0; color: var(--fg); font-size: 11px; line-height: 16px; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .proc-env a:hover { text-decoration: underline; text-underline-offset: 2px; } }
+.proc-app { flex: none; max-width: 45%; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proc-pid, .proc-cpu, .proc-mem { color: var(--fg-muted); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.proc-pid:not(.proc-nil) { font-family: var(--font-mono); font-size: 11px; }
+.proc-mem { color: var(--fg); font-weight: 500; text-align: var(--procs-mem, left); }
+.proc .svc-actions > .icon-btn, .proc .svc-actions > .menu-anchor > .icon-btn { border: 1px solid var(--line); background: var(--raised); }
+
+/* nothing runs here yet: what the two modes put where */
+.procs-none { max-width: 760px; margin: 10vh auto 0; }
+.view .procs-none h2 { margin: 0 0 var(--space-4); font-size: 20px; line-height: 28px; }
+.procs-none p { margin: 0; color: var(--fg-muted); }
+.modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); margin: var(--space-6) 0; }
+.mode { padding: var(--space-4) 18px 18px; background: var(--raised); }
+.view .mode h3 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+.mode > p { font-size: 12px; line-height: 16px; }
+.mode-places { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
+.mode-place { min-height: 148px; padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--well); }
+.mode-place-free { border-style: dashed; background: none; }
+.mode-place > p { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; }
+.mode-place > .mode-files { margin-top: var(--space-2); }
+.mode-place .i { width: 13px; height: 13px; }
+.mode-place ul { margin: var(--space-2) 0 0; padding: 0; list-style: none; }
+.mode-place li { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; font-size: 13px; line-height: 18px; }
+.procs-how { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+
+@media (max-width: 1400px) {
+  #view-processes { --procs-pid: none; --procs: "tile name state port env cpu mem act" / 28px minmax(0, 4fr) 160px 62px minmax(0, 6fr) 50px 66px 142px; }
+}
+/* two lines: the branch goes under the name */
+@media (max-width: 1108px) {
+  :root[data-side="names"] #view-processes { --procs-cpu: none; --procs-under: none; --procs-pad: 8px; --procs: "tile name state port mem act" ". env env env env ." / 28px minmax(0, 1fr) 166px 66px 70px 142px; }
+}
+@media (max-width: 940px) {
+  #view-processes { --procs-cpu: none; --procs-under: none; --procs-pad: 8px; --procs: "tile name state port mem act" ". env env env env ." / 28px minmax(0, 1fr) 166px 66px 70px 142px; }
+}
+/* three lines, for any width */
+@media (max-width: 915px) {
+  :root[data-side="names"] #view-processes { --procs-head: none; --procs-tile: start; --procs-mem: right; --procs-nil: none; --procs-alone: port / env; --procs-gap: var(--space-2); --procs: "tile name name act" "tile state state mem" "tile port env env" / 28px auto minmax(0, 1fr) auto; }
+}
+@media (max-width: 719px) {
+  :root #view-processes#view-processes { --procs-head: none; --procs-tile: start; --procs-mem: right; --procs-nil: none; --procs-alone: port / env; --procs-gap: var(--space-2); --procs: "tile name name act" "tile state state mem" "tile port env env" / 28px auto minmax(0, 1fr) auto; }
+  .page-tools[data-for="processes"] { flex-wrap: nowrap; }
+  .page-tools[data-for="processes"] .pills { flex: 1 1 0; order: 0; margin-right: 0; padding-right: var(--space-2); }
+  .procs-head { flex-wrap: wrap; padding: var(--space-1) 0; }
+  .procs-note { order: 1; flex-basis: 100%; }
+  .modes { grid-template-columns: minmax(0, 1fr); }
+  .procs-none { margin-top: var(--space-6); }
+}
+@media (prefers-reduced-motion: reduce) { .procs-fold > .i { transition: none; } }

@@ -1,0 +1,58 @@
+{{/* Processes: the local apps of every branch (processes.go). Its parts go with the ones
+of Environments, and processes.js filters, sorts and folds them. */}}
+
+{{define "proc-pills"}}
+{{if and (not .Loading) .Procs.Total}}
+<button type="button" class="pill" data-procs-filter="all" data-key="procs/filter/all" aria-pressed="true">All<span class="pill-n">{{.Procs.Total}}</span></button>
+{{range .Procs.Groups}}{{if ne .Key "problems"}}<button type="button" class="pill" data-procs-filter="{{.Key}}" data-key="procs/filter/{{.Key}}" aria-pressed="false"><span class="led led-{{.Dot}}" aria-hidden="true"></span>{{.Label}}<span class="pill-n">{{len .Rows}}</span></button>{{end}}{{end}}
+{{range .Procs.Groups}}{{if eq .Key "problems"}}<span class="pill-sep" aria-hidden="true"></span><button type="button" class="pill" data-procs-filter="{{.Key}}" data-key="procs/filter/{{.Key}}" aria-pressed="false"><span class="led led-{{.Dot}}" aria-hidden="true"></span>{{.Label}}<span class="pill-n">{{len .Rows}}</span></button>{{end}}{{end}}
+{{end}}
+{{end}}
+
+{{define "proc-list"}}
+{{if .Loading}}{{template "tree-skeleton" .}}
+{{else if eq .Procs.Total 0}}{{template "proc-empty" .}}
+{{else}}
+{{with .Procs.Use}}<p class="procs-use">{{.}}</p>{{end}}
+<div class="procs-cols" aria-hidden="true"><span data-col="name">Process</span><span data-col="state">State</span><span data-col="port">Port</span><span data-col="env">Environment</span><span data-col="pid">PID</span><span data-col="cpu">CPU</span><span data-col="mem">Memory</span></div>
+{{range .Procs.Groups}}
+<section class="procs" data-group="{{.Key}}" aria-labelledby="procs-{{.Key}}">
+<header class="procs-head"><h2 id="procs-{{.Key}}"><button type="button" class="procs-fold" data-procs-toggle="{{.Key}}" data-key="procs/{{.Key}}" aria-expanded="true">{{icon "right"}}{{.Label}} <span class="procs-n">{{len .Rows}}</span></button></h2>
+{{with .Note}}<p class="procs-note">{{.}}</p>{{end}}
+{{if eq .Key "finished"}}<button type="button" class="btn btn-small btn-ghost" data-procs-clear data-key="procs/clear" title="Takes the finished commands and their logs off the list">Clear</button>{{end}}</header>
+<div class="procs-rows">{{range .Rows}}{{template "proc-row" .}}{{end}}</div>
+</section>
+{{end}}
+{{end}}
+{{end}}
+
+{{define "proc-row"}}
+{{$p := .Project}}{{$s := .Service}}{{$key := print $p "/service/" $s.Name}}{{$n := .Name}}{{$b := .Branch}}{{$c := .State}}
+<article class="proc fork-{{$b.Lane}}" data-project="{{$p}}" data-service="{{$s.Name}}" data-app="{{$s.Host.ID}}" data-at="{{.At}}" data-name="{{.Search}}" data-mem="{{$s.Host.RSSBytes}}" data-cpu="{{$s.Host.CPUPercent}}" aria-label="{{$n}} of {{$b.Name}}">
+{{template "service-tile" "host"}}
+<div class="proc-name" data-col="name"><h3 title="{{$n}}">{{$n}}</h3>{{if $s.ReloadLabel}}<span class="tag" title="{{$s.ReloadHint}}">{{$s.ReloadLabel}}</span>{{end}}</div>
+<div class="proc-state" data-col="state"><span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span></div>
+<div class="proc-port" data-col="port">{{range $i, $e := .Ports}}{{if isWeb .URL}}<a class="port-link" data-key="{{$key}}/ep{{$i}}" href="{{.URL}}" target="_blank" rel="noopener" title="{{endpointTitle . $s.State}}">{{portText .}}</a>{{end}}{{end}}{{with .QuietPort}}<span class="port-off mono" title="Nothing answers there now">{{.}}</span>{{end}}</div>
+<div class="proc-env" data-col="env"><span class="proc-node" aria-hidden="true"></span><a class="mono" data-key="{{$key}}/branch" href="#environment/{{$p}}" title="{{$b.Branch}}">{{$b.Branch}}</a><span class="proc-app">{{$b.AppName}}</span></div>
+<div data-col="pid" class="proc-pid{{if not $s.Host.PID}} proc-nil{{end}}"><span class="sr-only">PID </span>{{.PID}}</div>
+<div class="proc-cpu" data-col="cpu"><span class="sr-only">CPU </span>{{.CPU}}</div>
+<div data-col="mem" class="proc-mem{{if not $s.Host.Measured}} proc-nil{{end}}"><span class="sr-only">Memory </span>{{.Memory}}</div>
+{{template "service-actions" .}}
+</article>
+{{end}}
+
+{{define "proc-empty"}}
+<div class="procs-none">
+<h2>No app runs on this machine</h2>
+<p>In container mode every service runs in Docker, so this page stays empty. In hybrid mode your app runs here and shows up with its port, its memory and its log.</p>
+<div class="modes">
+<section class="card mode"><h3>Container mode</h3><p>Nothing to install. A change may need a rebuild.</p>
+<div class="mode-places"><div class="mode-place mode-place-free"><p>{{icon "laptop"}}This machine</p><p class="mode-files">only your files</p></div>
+<div class="mode-place"><p>{{icon "box"}}Docker</p><ul><li>{{template "service-tile" "node"}}app</li><li>{{template "service-tile" "postgres"}}db</li><li>{{template "service-tile" "redis"}}cache</li></ul></div></div></section>
+<section class="card mode"><h3>Hybrid mode</h3><p>Hot reload and a debugger. The data stays isolated.</p>
+<div class="mode-places"><div class="mode-place"><p>{{icon "laptop"}}This machine</p><ul><li>{{template "service-tile" "node"}}app</li></ul></div>
+<div class="mode-place"><p>{{icon "box"}}Docker</p><ul><li>{{template "service-tile" "postgres"}}db</li><li>{{template "service-tile" "redis"}}cache</li></ul></div></div></section>
+</div>
+<p class="procs-how"><button type="button" class="btn" data-goto="repos" data-key="procs/repos">Pick the mode in Repositories</button><span class="command-row"><code class="mono">stackfork start-env --mode hybrid</code><button type="button" class="btn btn-ghost" data-copy="stackfork start-env --mode hybrid" data-key="procs/copy">Copy</button></span></p>
+</div>
+{{end}}

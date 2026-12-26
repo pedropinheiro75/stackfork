@@ -10,6 +10,9 @@ of this file do not reach the page (parseIndexTemplate). */}}
 <div data-part="engine-body">{{template "engine-body" .}}</div>
 <div data-part="status-engine">{{template "status-engine" .}}</div>
 <div data-part="count-environments">{{.Total}}</div>
+<div data-part="proc-pills">{{template "proc-pills" .}}</div>
+<div data-part="proc-list">{{template "proc-list" .}}</div>
+<div data-part="count-processes">{{.Procs.Running}}</div>
 {{end}}
 
 {{define "tree-pills"}}
@@ -174,6 +177,33 @@ of this file do not reach the page (parseIndexTemplate). */}}
 
 {{define "service-tile"}}{{if eq . "host"}}<span class="tile" data-kind="host">{{icon "laptop"}}</span>{{else}}<span class="tile" data-kind="{{.}}"><span class="service-logo" data-kind="{{.}}"></span></span>{{end}}{{end}}
 
+{{/* What a person can do with a service, in the list, on the page of its branch and in
+Processes. */}}
+{{define "service-actions"}}
+{{$p := .Project}}{{$s := .Service}}{{$key := print $p "/service/" $s.Name}}{{$name := or $s.Label $s.Name}}
+<div class="svc-actions">
+{{if and .Can .Down .Word}}<button type="button" class="btn" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/start" aria-label="Start {{$name}}">{{icon "play"}}Start</button>{{end}}
+<a class="icon-btn wide-only" href="#environment/{{$p}}/logs/{{$s.Name}}" data-key="{{$key}}/logs" aria-label="Logs of {{$name}}" title="Logs">{{icon "logs"}}</a>
+{{if .Can}}
+{{if and .Down (or .Word .Gone)}}{{else if .Down}}<button type="button" class="icon-btn wide-only" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/start" aria-label="Start {{$name}}" title="Start">{{icon "play"}}</button>
+{{else}}{{if not .Gone}}<button type="button" class="icon-btn wide-only" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/restart" aria-label="Restart {{$name}}" title="Restart">{{icon "restart"}}</button>{{end}}
+<button type="button" class="icon-btn wide-only" data-ask="stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/stop" aria-label="Stop {{$name}}" title="Stop">{{icon "stop"}}</button>{{end}}
+{{end}}
+<div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
+<a role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/logs" href="#environment/{{$p}}/logs/{{$s.Name}}">{{icon "logs"}}<span class="menu-label">Logs</span></a>
+{{if .Can}}
+{{if and .Down .Gone}}{{else if .Down}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/start" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "play"}}<span class="menu-label">Start</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>
+{{else}}{{if not .Gone}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/stop" data-ask="stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "stop"}}<span class="menu-label">Stop</span></button>{{end}}
+{{end}}
+{{if not .Gone}}<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/env" href="#environment/{{$p}}/variables/{{envName $s}}">{{icon "variables"}}<span class="menu-label">Variables</span></a>{{end}}
+{{range $i, $u := $s.UseCommands}}<button type="button" role="menuitem" class="menu-item use-command" tabindex="-1" data-key="{{$key}}/menu/use{{$i}}" data-copy="{{.Value}}" data-copy-kind="cli" data-copy-project="{{$p}}" data-copy-service="{{$s.Name}}" title="{{.Value}}">{{icon "copy"}}<span class="menu-label">Copy {{.Label}}</span></button>{{end}}
+{{if and (eq $s.Kind "host") (or (eq $s.State "exited") (eq $s.State "finished"))}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/remove" data-action="host-remove" data-project="{{$p}}" data-service="{{$s.Name}}" data-app="{{$s.Host.ID}}">{{icon "close"}}<span class="menu-label">Remove from the list</span></button>{{end}}
+</div></div>
+</div>
+{{end}}
+
 {{define "service-row"}}
 {{$p := .Project}}{{$s := .Service}}{{$key := print $p "/service/" $s.Name}}{{$name := or $s.Label $s.Name}}{{$c := serviceChip $s}}
 <div class="svc" data-service="{{$s.Name}}">
@@ -189,26 +219,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 {{if $s.ConnectionURL}}<button type="button" class="mini-btn connection-url" data-key="{{$key}}/conn" data-copy="{{$s.ConnectionURL}}" data-copy-kind="database_url" data-copy-project="{{$p}}" data-copy-service="{{$s.Name}}" aria-label="Copy the connection URL of {{$name}}" title="Copy the connection URL ({{$s.ConnectionURL}})">{{icon "link"}}</button>{{end}}
 </div>
 {{if .Use}}<div class="svc-cpu"><span class="sr-only">CPU </span><span data-use="cpu">&mdash;</span></div><div class="svc-mem"><span class="sr-only">Memory </span><span data-use="mem">&mdash;</span><span data-use="spark" aria-hidden="true"></span></div>{{end}}
-<div class="svc-actions">
-<a class="icon-btn wide-only" href="#environment/{{$p}}/logs/{{$s.Name}}" data-key="{{$key}}/logs" aria-label="Logs of {{$name}}" title="Logs">{{icon "logs"}}</a>
-{{if .Can}}
-{{if .Down}}<button type="button" class="icon-btn wide-only" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/start" aria-label="Start {{$name}}" title="Start">{{icon "play"}}</button>
-{{else}}<button type="button" class="icon-btn wide-only" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/restart" aria-label="Restart {{$name}}" title="Restart">{{icon "restart"}}</button>
-<button type="button" class="icon-btn wide-only" data-ask="stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}" data-key="{{$key}}/stop" aria-label="Stop {{$name}}" title="Stop">{{icon "stop"}}</button>{{end}}
-{{end}}
-<div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
-<a role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/logs" href="#environment/{{$p}}/logs/{{$s.Name}}">{{icon "logs"}}<span class="menu-label">Logs</span></a>
-{{if .Can}}
-{{if .Down}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/start" data-action="service-start" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "play"}}<span class="menu-label">Start</span></button>
-<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>
-{{else}}<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/restart" data-action="restart" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "restart"}}<span class="menu-label">Restart</span></button>
-<button type="button" role="menuitem" class="menu-item narrow-only" tabindex="-1" data-key="{{$key}}/menu/stop" data-ask="stop" data-action="service-stop" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "stop"}}<span class="menu-label">Stop</span></button>{{end}}
-{{end}}
-<a role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/env" href="#environment/{{$p}}/variables/{{envName $s}}">{{icon "variables"}}<span class="menu-label">Variables</span></a>
-{{range $i, $u := $s.UseCommands}}<button type="button" role="menuitem" class="menu-item use-command" tabindex="-1" data-key="{{$key}}/menu/use{{$i}}" data-copy="{{.Value}}" data-copy-kind="cli" data-copy-project="{{$p}}" data-copy-service="{{$s.Name}}" title="{{.Value}}">{{icon "copy"}}<span class="menu-label">Copy {{.Label}}</span></button>{{end}}
-{{if and (eq $s.Kind "host") (or (eq $s.State "exited") (eq $s.State "finished"))}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/remove" data-action="host-remove" data-project="{{$p}}" data-service="{{$s.Name}}">{{icon "close"}}<span class="menu-label">Remove from the list</span></button>{{end}}
-</div></div>
-</div>
+{{template "service-actions" .}}
 </div>
 <div class="svc-more" hidden>
 {{if $s.Ports}}<div class="setting-row"><span class="setting-label">Ports</span><span class="setting-values">{{range $s.Ports}}<span class="setting-value">{{.Container}}{{if .Host}} &rarr; {{.Host}}{{end}}/{{.Protocol}}</span>{{end}}</span></div>{{end}}

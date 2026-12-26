@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="/static/tokens.css">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/branch.css">
+<link rel="stylesheet" href="/static/processes.css">
 <link rel="stylesheet" href="/static/project.css">
 <link rel="stylesheet" href="/static/project-workflow.css">
 <link rel="stylesheet" href="/static/project-resources.css">
@@ -32,6 +33,8 @@
   <p class="side-label" aria-hidden="true">Workspace</p>
   <button type="button" class="side-item" data-view="environments" aria-current="page" title="Environments">{{icon "environments"}}<span class="side-name">Environments</span><span class="side-n" id="count-environments">{{if not .Loading}}{{.Total}}{{end}}</span></button>
   <button type="button" class="side-item" data-view="repos" title="Repositories">{{icon "repo"}}<span class="side-name">Repositories</span><span class="side-n" id="count-repos"></span></button>
+  <p class="side-label" aria-hidden="true">This machine</p>
+  <button type="button" class="side-item" data-view="processes" title="Processes">{{icon "process"}}<span class="side-name">Processes</span><span class="side-n" id="count-processes">{{if not .Loading}}{{.Procs.Running}}{{end}}</span></button>
   <p class="side-label" aria-hidden="true">Engine</p>
   <button type="button" class="side-item" data-view="disk" title="Disk">{{icon "disk"}}<span class="side-name">Disk</span><span class="side-n" id="count-disk"></span></button>
   <button type="button" class="side-item side-item-last" data-view="settings" title="Settings">{{icon "settings"}}<span class="side-name">Settings</span></button>
@@ -61,6 +64,16 @@
     </div></div>
     <button type="button" id="start-branch" class="btn btn-primary" data-goto="repos" title="Pick a repository and a branch">{{icon "plus"}}<span class="btn-word">Start a branch</span></button>
   </div>
+  <div class="page-tools" data-for="processes" hidden>
+    <div class="pills" id="proc-pills" role="group" aria-label="Filter by state">{{template "proc-pills" .}}</div>
+    <span class="page-gap"></span>
+    <div class="menu-anchor"><button type="button" id="procs-sort" class="icon-btn icon-btn-line" data-key="procs/sort" aria-haspopup="menu" aria-expanded="false" aria-label="Sort processes" title="Sort">{{icon "sort"}}</button><div class="menu menu-narrow" role="menu" hidden>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-procs-sort="env" aria-checked="true">{{icon "check"}}<span class="menu-label">Environment</span></button>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-procs-sort="mem" aria-checked="false">{{icon "check"}}<span class="menu-label">Memory</span></button>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-procs-sort="cpu" aria-checked="false">{{icon "check"}}<span class="menu-label">CPU</span></button>
+      <button type="button" role="menuitemradio" class="menu-item" tabindex="-1" data-procs-sort="name" aria-checked="false">{{icon "check"}}<span class="menu-label">Name</span></button>
+    </div></div>
+  </div>
   <div class="page-tools" data-for="repos" hidden>
     <span id="scan-state" class="page-note"></span>
     <span class="page-gap"></span>
@@ -81,6 +94,10 @@
   <div class="tree-cols" aria-hidden="true"><span>Name</span><span>State</span><span>Services</span><span>Memory</span><span></span></div>
   <div id="tree-list">{{template "tree-list" .}}</div>
   <p id="tree-none" class="none" hidden>No branch matches. <button type="button" class="btn btn-small" id="tree-clear">Show all</button></p>
+</main>
+
+<main id="view-processes" class="view view-wide" hidden>
+  <div id="proc-list">{{template "proc-list" .}}</div>
 </main>
 
 <main id="view-environment" class="view view-wide" hidden>
@@ -239,6 +256,7 @@
 
 <script src="/static/app.js"></script>
 <script src="/static/ask.js"></script>
+<script src="/static/processes.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>
 <script src="/static/project.js"></script>

@@ -37,6 +37,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `stackfork down --volumes --forget` now refuses while a run of the environment is in progress, and no run can begin before it is done.
 
+- **Processes** is a new view with every app that runs on this machine and not in Docker, for all branches: its state, port, branch, PID, CPU and memory. A server that ended by itself is under **Problems**, also in a branch that you do not look at. You can stop, start and restart an app there, open its logs, and clear the commands that are done.
+
 - After an action, the dashboard now shows the new state at once. Before, the list could have the old one for some seconds.
 
 - The logs in the dashboard now also mask the values that a container or a local app still has after its secret changed, and a value that is new since a start in a terminal. Before, such a value could show.

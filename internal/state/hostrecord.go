@@ -26,8 +26,10 @@ type HostRecord struct {
 	// not a one-shot command. StoppedByPerson is set by `host stop` and the
 	// dashboard Stop; only a new start (a fresh record) clears it. `up` starts
 	// an app again only if it listened and nobody stopped it (see lifecycle).
-	Listened        bool `json:"listened,omitempty"`
-	StoppedByPerson bool `json:"stopped_by_person,omitempty"`
+	// StoppedByCascade says that it stopped because something that it needs did.
+	Listened         bool `json:"listened,omitempty"`
+	StoppedByPerson  bool `json:"stopped_by_person,omitempty"`
+	StoppedByCascade bool `json:"stopped_by_cascade,omitempty"`
 }
 
 // HostRecordPath is where the record of host app name lives.

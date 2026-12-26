@@ -101,12 +101,12 @@ func stopHost(stderr io.Writer, instanceDir, name string, timeout time.Duration,
 	} else if keep {
 		fmt.Fprintf(stderr, "stackfork: host process %s is not running\n", name)
 	}
-	if byPerson { // a person stopped it: `up` leaves it down (only host start or restart clears this)
+	if keep { // `up` leaves down what a person stopped (only host start or restart clears this)
 		r, _ := state.ReadHostRecord(instanceDir, name)
 		if r == nil || r.SupervisorPID != proc.PID { // what another process left says nothing about this one
 			r = &state.HostRecord{Name: name, SupervisorPID: proc.PID}
 		}
-		r.StoppedByPerson = true
+		r.StoppedByPerson, r.StoppedByCascade = byPerson, !byPerson
 		state.WriteHostRecord(instanceDir, *r) //nolint:errcheck // best effort
 	}
 	m, err = state.ReadManifest(manifestPath)
@@ -168,8 +168,9 @@ func StopHostLocked(stderr io.Writer, instanceDir, name, newBase, legacyBase str
 }
 
 // ForgetHostLocked drops a host app that is not running: its HostProcs entry,
-// route and record. A running one is refused (stop it first).
-func ForgetHostLocked(stderr io.Writer, instanceDir, name, newBase, legacyBase string) error {
+// route and record. A running one is refused (stop it first). check can refuse too, with
+// the lock held, or is nil.
+func ForgetHostLocked(stderr io.Writer, instanceDir, name, newBase, legacyBase string, check func(state.HostProc) error) error {
 	lock, err := state.AcquireLock(filepath.Join(instanceDir, ".lock"))
 	if err != nil {
 		return err
@@ -188,6 +189,11 @@ func ForgetHostLocked(stderr io.Writer, instanceDir, name, newBase, legacyBase s
 	}
 	if state.HostIdentity(proc) {
 		return fmt.Errorf("host process %s is running; stop it first (stackfork host stop %s)", name, name)
+	}
+	if check != nil {
+		if err := check(proc); err != nil {
+			return err
+		}
 	}
 	if err := StopHost(stderr, instanceDir, name, HostStopTimeout(), false); err != nil {
 		return err

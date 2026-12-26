@@ -26,7 +26,7 @@ func TestLoadingStatusIsBusyNotFailed(t *testing.T) {
 	}
 }
 
-func TestSidebarHasFourViews(t *testing.T) {
+func TestSidebarHasEveryView(t *testing.T) {
 	srv := newTestServer(t)
 	body := doRequest(srv, "GET", "/", "127.0.0.1:55123", nil).Body.String()
 	side := regexp.MustCompile(`(?s)<nav class="side".*?</nav>`).FindString(body)
@@ -34,10 +34,10 @@ func TestSidebarHasFourViews(t *testing.T) {
 		t.Fatal("nav.side missing")
 	}
 	items := regexp.MustCompile(`(?s)<button[^>]*data-view="([a-z]+)"[^>]*>(.*?)</button>`).FindAllStringSubmatch(side, -1)
-	if len(items) != 4 {
-		t.Fatalf("want 4 items, got %d:\n%s", len(items), side)
+	if len(items) != 5 {
+		t.Fatalf("want 5 items, got %d:\n%s", len(items), side)
 	}
-	for i, want := range []struct{ view, name string }{{"environments", "Environments"}, {"repos", "Repositories"}, {"disk", "Disk"}, {"settings", "Settings"}} {
+	for i, want := range []struct{ view, name string }{{"environments", "Environments"}, {"repos", "Repositories"}, {"processes", "Processes"}, {"disk", "Disk"}, {"settings", "Settings"}} {
 		if items[i][1] != want.view || !strings.Contains(items[i][2], `<span class="side-name">`+want.name+`</span>`) {
 			t.Errorf("item %d: got %q %q, want %q %q", i, items[i][1], items[i][2], want.view, want.name)
 		}

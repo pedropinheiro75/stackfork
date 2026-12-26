@@ -268,6 +268,8 @@ Numbers are tabular. Text is never below 11 px, and a sentence never below 12 px
 | WORKSPACE    | notices of the page                              |
 |  Environments|                                                  |
 |  Repositories| content                                          |
+| THIS MACHINE |                                                  |
+|  Processes   |                                                  |
 | ENGINE       |                                                  |
 |  Disk        |                                                  |
 |  Settings    |                                                  |
@@ -277,13 +279,13 @@ Numbers are tabular. Text is never below 11 px, and a sentence never below 12 px
 +-----------------------------------------------------------------+
 ```
 
-- **Sidebar** (232 px): the four views with their counts, in the groups Workspace and Engine. Arrow keys move, Enter selects. Up to 1240 px it shows icons only (64 px). The first button of the top bar changes the form, and the browser remembers it (`stackfork-side`).
+- **Sidebar** (232 px): the five views with their counts, in the groups Workspace, This machine and Engine. Arrow keys move, Enter selects. Up to 1240 px it shows icons only (64 px). The first button of the top bar changes the form, and the browser remembers it (`stackfork-side`).
 - **Engine card**, at the foot of the sidebar: Docker, how many environments run, and the port of the proxy. It opens a popover with a switch for the proxy (off asks first when it matters to somebody), a switch for `resume_on_start`, `Try again` when Docker is silent, and links to Disk and Settings.
 - **Page head**: the name of the view and its tools. It stays in place while the content scrolls.
 - **Notices of the page**: the dashboard does not answer (the page then fades its last state), Docker does not answer (red, no dismiss), the proxy is stopped, the Docker disk is from 85 % full (red from 95 %).
 - **Status bar**: the last thing that happened, how Docker and the proxy are, the version. A click on the left side opens **Activity**.
 - **Activity**: a panel over the lower part of the content with the results since the page opened, the last 500 at most. A command that prints more than a line opens it, with the output under the result. It lives in the page. The dashboard keeps no record of it.
-- **Back and forward** walk through the views. Each view has a hash (`#environments`, `#environment/PROJECT`, `#repos`, `#disk`, `#settings`, `#project/NAME`). `#instances` and `#cleanup` still work. When the focus was in the view that goes away, the name of the next one takes it.
+- **Back and forward** walk through the views. Each view has a hash (`#environments`, `#environment/PROJECT`, `#processes`, `#repos`, `#disk`, `#settings`, `#project/NAME`). `#instances` and `#cleanup` still work. When the focus was in the view that goes away, the name of the next one takes it.
 
 | Width | What changes |
 |---|---|
@@ -439,6 +441,30 @@ Services   3 in Docker
 
 The server writes the dialog (`GET /fragments/ask`) from what is there at that moment. It reads again what goes before the window of macOS opens, and once more before it deletes: one more volume, or another branch in the checkout, stops it. A stop of a service or of the proxy looks again too. When it would take more along than the dialog said, it changes nothing and says so. While a run of the branch is in progress there is no question, only a sentence that says so.
 
+### Processes
+
+```
+Processes   (All 5)(Running 2)(Stopped 1)(Finished 1) | (Problems 1)                         [sort]
+2 apps use 295 MB of memory and 5.8 % of one core. Each number adds up the process tree of the app.
+      PROCESS              STATE               PORT     ENVIRONMENT          PID    CPU    MEMORY
+v Running 2
+[pc]  web  hot reload      o Running, 26 min   :27183   o main  acme-api     48213  4.2 %  187 MB  [logs][restart][stop][...]
+v Problems 1   Servers that ended by themselves or do not answer.
+[pc]  web                  / Exited 1 at 11:02 :27191   o chore/vite  acme-api                     [Start][logs][...]
+> Finished 1   Commands that ended. They never count as a problem.                           Clear
+```
+
+`#processes` has everything that stackfork runs outside Docker: the local apps of every branch. A branch that nobody looks at shows here that its server ended. The number in the sidebar is how many run.
+
+- **Groups**: `Running`, then `Problems`, `Stopped` and `Finished`. A problem is a server that ended by itself or does not answer, by the rule that makes a branch `Partial`. An app that a person stopped, or that stopped together with something that it needs, is in `Stopped`. So is a server whose container does the work now, and an app that ended without a record. The tooltip says why. A command that ended is in `Finished`, whatever its exit code. That group is closed until somebody opens it, and `Clear` takes its rows off the list.
+- **A branch that is gone** can leave an app behind that still runs. It is here too, and it can only stop and then leave the list.
+- **A row** has the name and its reload tag, the state with its time, the port, the branch in its colour with its repository, the PID, the CPU and the memory. Its actions are the ones on the page of the branch. In `Problems` the button has the word `Start`. What nobody measured is a dash. The port of a server that does not answer now is grey, and an app that never opened its port shows none.
+- **The line over the table** adds up what runs. An app counts with every process that it started.
+- **Filters and order.** One pill per group, and `Problems` last. The one that is on shows its group open. The sort menu has `Environment` (the order of Environments), `Memory`, `CPU` and `Name`, inside each group.
+- **Nothing yet.** Without a local app the page shows what container mode and hybrid mode put where, with the way to Repositories and the command.
+- Up to 1400 px the PID goes away. Up to 940 px the branch has a line of its own under the name, and the CPU goes away. Below 720 px a row has three lines and the menu. With names in the sidebar the last two come earlier, at 1108 and 915 px.
+- **Remembered in the browser:** the groups (`stackfork:procs:GROUP`) and the order (`stackfork:procs-sort`).
+
 ### Repositories
 
 Still the first layout, in the new shell. The page head has the search, `Ready only` and `Rescan`.
@@ -543,6 +569,7 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. In E
 | **Repository** | `tree` | See Environments. |
 | **Branch** | `twig`, `fork-0` to `fork-4`, `node-on`, `node-sleep`, `node-off` | `fork-N` sets the colour (`--fork`), on every page. |
 | **Service** | `svc` | A row under a branch. |
+| **Process** | `proc` in `procs` | A local app in a group of Processes. It has the actions of a service. |
 | **State** | `state`, `g` | A shape of the sheet and the word. |
 | **Tag** | `tag` | A fact about a branch. A button when it opens something. |
 | **Notice** | `notice` | One line: icon, title, detail, actions on the right. Tones `attention` and `failed`. It goes next to what it is about. |

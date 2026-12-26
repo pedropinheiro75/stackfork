@@ -115,8 +115,8 @@ func TestWatcherStopsDependentsOfAServiceSeenUpThenGoneAndRecordsIt(t *testing.T
 	if _, ok := m.HostProcs["api"]; !ok {
 		t.Fatal("the row stays, so Start can respawn it")
 	}
-	if r, _ := state.ReadHostRecord(dir, "api"); r != nil && r.StoppedByPerson {
-		t.Fatal("a cascade is not a person's stop: Start must bring api back")
+	if r, _ := state.ReadHostRecord(dir, "api"); r == nil || r.StoppedByPerson || !r.StoppedByCascade {
+		t.Fatalf("a cascade is not a person's stop: Start must bring api back: %+v", r)
 	}
 	r, err := runs.Get(dir, 1)
 	if err != nil || r.Trigger != CascadeTrigger || r.Outcome != runs.Succeeded || len(r.Steps) != 2 {

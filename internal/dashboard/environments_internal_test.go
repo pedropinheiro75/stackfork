@@ -367,7 +367,7 @@ func TestFragmentHasThePartsOfThePage(t *testing.T) {
 			t.Errorf("app.js does not start from the part %s", id)
 		}
 	}
-	if len(ids) != 6 {
+	if len(ids) != 9 {
 		t.Errorf("parts: %v", ids)
 	}
 }

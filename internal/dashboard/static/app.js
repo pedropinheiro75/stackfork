@@ -182,10 +182,11 @@
     for (var i = 0; i < els.length; i++) if (els[i].dataset.key === key) return els[i];
     return null;
   }
-  // The list and the page of a branch have the same controls. Only one of them shows. The
-  // others have keys of their own.
+  // The list, the page of a branch and Processes have the same controls. Only one of them
+  // shows. The others have keys of their own.
   function keyed(key) {
-    return keyedIn(reposState.tab === "environment" ? "#view-environment" : "#view-environments", key) || keyedIn(":is(#view-repos, #view-project, #engine-pop)", key);
+    var tab = reposState.tab === "environment" || reposState.tab === "processes" ? reposState.tab : "environments";
+    return keyedIn("#view-" + tab, key) || keyedIn(":is(#view-repos, #view-project, #engine-pop)", key);
   }
 
   // --- The tree, and the parts of the shell that follow it ----------------------
@@ -209,15 +210,16 @@
     if (id === "tree-pills") paintPills();
     if (id === "engine-body") paintPending();
     if (id.indexOf("branch-") === 0) { paintShared(el); window.sfBranch.written(id); }
+    if (id.indexOf("proc-") === 0) { paintPending(); window.sfProcesses.written(); }
     if (menuKey) {
       var trigger = keyedIn("#" + id, menuKey);
-      if (trigger) openMenu(trigger, false);
+      if (seen(trigger)) openMenu(trigger, false); // its row can be in a closed group now
     }
     if (focusKey) {
-      // last, the filter that hides the row, the popover that the button was in, or
-      // the name of the branch
-      var home = id === "engine-body" ? document.getElementById("engine-pop") : document.querySelector(id.indexOf("branch-") === 0 ? "#view-environment .bp-name" : '.pill[aria-pressed="true"]');
-      var again = [keyedIn("#" + id, focusKey), besideKey(id, focusKey), home].filter(seen)[0];
+      // last, the filter that hides the row, the popover that the button was in, the name
+      // of the branch, or the name of the view when its last row went
+      var home = id === "engine-body" ? document.getElementById("engine-pop") : document.querySelector(id.indexOf("branch-") === 0 ? "#view-environment .bp-name" : (id.indexOf("proc-") === 0 ? "#proc-pills" : "#tree-pills") + ' .pill[aria-pressed="true"]');
+      var again = [keyedIn("#" + id, focusKey), besideKey(id, focusKey), home, document.getElementById("view-title")].filter(seen)[0];
       if (again && again !== document.activeElement) again.focus({ preventScroll: true });
     }
     if (content && content.scrollTop !== top) content.scrollTop = top;
@@ -357,7 +359,7 @@
   function render() {
     var stale = state.misses > 1, inv = state.inventory;
     document.getElementById("stale-banner").hidden = !stale;
-    ["view-environments", "view-environment"].forEach(function (id) { document.getElementById(id).classList.toggle("stale", stale); });
+    ["view-environments", "view-environment", "view-processes"].forEach(function (id) { document.getElementById(id).classList.toggle("stale", stale); });
     if (!inv) return;
     document.getElementById("docker-banner").hidden = inv.docker.reachable || !!inv.docker.deferred;
     document.getElementById("proxy-banner").hidden = !inv.proxy.hint || proxyHintDismissed === inv.proxy.hint;
@@ -442,20 +444,20 @@
   function operation(d) { return [d.action, d.project || "", d.service || ""].join(" "); }
 
   function paintPending() {
-    document.querySelectorAll(":is(#view-environments, #view-environment, .banners, #engine-pop) [data-action]").forEach(function (b) {
+    document.querySelectorAll(":is(#view-environments, #view-environment, #view-processes, .banners, #engine-pop) [data-action]").forEach(function (b) {
       var busy = !!pending[operation(b.dataset)];
       if (busy !== (b.getAttribute("aria-busy") === "true")) setBusy(b, busy);
     });
   }
 
   // clickAction runs the action of a button and asks for the new state at once. also is
-  // what the question about a stop named.
+  // what the question about a stop named, and data-app the run of an app that it removes.
   function clickAction(btn, also) {
     var d = btn.dataset, what = operation(d);
     if (btn.disabled || pending[what]) return;
     pending[what] = true;
     paintPending();
-    return runAction(d.action, d.project || "", d.service, also).then(function () {
+    return runAction(d.action, d.project || "", d.service, also, d.app).then(function () {
       delete pending[what];
       paintPending();
       return poll();
@@ -465,10 +467,10 @@
   // DONE says that an action worked. An answer with more to tell goes as it is.
   var DONE = { up: "started", down: "stopped", restart: "restarted", "service-start": "started", "service-stop": "stopped", "host-remove": "removed" };
 
-  function runAction(action, project, service, also) {
+  function runAction(action, project, service, also, app) {
     var what = project ? branchName(project) + (service ? " " + service.replace(/^host:/, "") : "") : "";
     function tell(ok, text) { log(text, ok ? "ok" : "failed"); toast(ok ? "ok" : "failed", text); }
-    return post("/api/actions", { action: action, project: project, service: service || "", also: also })
+    return post("/api/actions", { action: action, project: project, service: service || "", also: also, app: app })
       .then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
       .then(function (result) {
         var ok = result.ok && result.body.ok !== false, msg = result.body.message || "";
@@ -708,7 +710,7 @@
 
   // The list and the page of a branch share their controls.
   function wireActions() {
-    ["view-environments", "view-environment"].forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
+    ["view-environments", "view-environment", "view-processes"].forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
     function onAction(e) {
       function on(sel) { return e.target.closest(sel); }
       var el;
@@ -887,8 +889,8 @@
   }
 
   // Views, switched by the sidebar and mirrored in the URL hash (#repos, ...).
-  var views = ["environments", "environment", "repos", "disk", "settings", "project"];
-  var viewTitles = { environments: "Environments", environment: "Environments", repos: "Repositories", disk: "Disk", settings: "Settings", project: "Repositories" };
+  var views = ["environments", "environment", "processes", "repos", "disk", "settings", "project"];
+  var viewTitles = { environments: "Environments", environment: "Environments", processes: "Processes", repos: "Repositories", disk: "Disk", settings: "Settings", project: "Repositories" };
   var oldViews = { instances: "environments", cleanup: "disk" }; // links from before the views had these names
 
   // #project/NAME?... is the Project page and #environment/PROJECT... the page of a
@@ -1955,7 +1957,7 @@
   function start() {
     state.sort = recall("stackfork:sort") || "rank";
     // what the first page has: a poll that brings the same writes nothing
-    ["tree-pills", "tree-list", "engine-face", "engine-body", "status-engine", "count-environments"].forEach(function (id) {
+    ["tree-pills", "tree-list", "engine-face", "engine-body", "status-engine", "count-environments", "proc-pills", "proc-list", "count-processes"].forEach(function (id) {
       parts[id] = document.getElementById(id).innerHTML;
     });
     paintPills();
@@ -1981,7 +1983,7 @@
   }
 
   // The Project page (project.js) reuses these helpers instead of posting on its own.
-  window.sfDash = { post: post, toast: toast, log: log, poll: poll, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
+  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
     openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
@@ -1989,7 +1991,7 @@
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, finishStart: finishStart, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
+      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, wireActions: wireActions, clickAction: clickAction, poll: poll, viewFromHash: viewFromHash, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

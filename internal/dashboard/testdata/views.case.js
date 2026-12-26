@@ -5,7 +5,7 @@ module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
   const page = {}, calls = [], made = [];
   const el = (id) => page[id] || (page[id] = { id, dataset: {}, classList: { toggle() {}, contains: () => false }, querySelectorAll: () => [], querySelector: () => null, getClientRects: () => [1], focus() { doc.activeElement = this; } });
-  const items = ["environments", "repos", "disk", "settings"].map((view) => ({ dataset: { view }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } }));
+  const items = ["environments", "processes", "repos", "disk", "settings"].map((view) => ({ dataset: { view }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } }));
   doc.getElementById = el;
   doc.querySelectorAll = (sel) => (sel === ".side-item" ? items : []);
   ctx.history = { pushState: (_s, _t, url) => made.push("push " + url), replaceState: (_s, _t, url) => made.push("replace " + url) };
@@ -30,6 +30,8 @@ module.exports = function (ex, t) {
   assert.equal(go("#instances"), "environments | environments | leave project, leave environment | ", "a link from before the views had these names");
   assert.equal(go("#nothing-like-it"), "environments | environments | leave project, leave environment | ");
   assert.equal(go("#settings"), "settings | settings | leave project, leave environment | ");
+  assert.equal(go("#processes"), "processes | processes | leave project, leave environment | ");
+  assert.equal(el("view-title").textContent, "Processes");
 
   // the focus: a link that is still there keeps it, and the name of the view takes it when
   // its place went away with the last view. The pages with a script do that themselves.
@@ -61,6 +63,9 @@ module.exports = function (ex, t) {
     back("#view-repos", "/r/wt/x/menu/reset", [control("/r/wt/x/menu")]),
     back("#view-repos", "/r/wt/x/menu/reset", [control("/r/wt/y/menu")]),
   ], ["sf-a/service/db/stop", "engine/proxy", "/r/co/x/menu", "/r/wt/x/menu", "lost"]);
+  go("#processes");
+  assert.equal(back("#view-processes", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "sf-a/service/host:web/stop");
+  assert.equal(back("#view-environments", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "lost", "the list has the same button, and nobody sees it");
   doc.querySelectorAll = was;
 
   // the popover of the engine closes with a click elsewhere, and a question about the proxy is not elsewhere

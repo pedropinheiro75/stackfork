@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -229,6 +230,59 @@ func TestHostRecordOfAnotherSupervisorIsUnknown(t *testing.T) {
 	}
 }
 
+// What another supervisor wrote does not say either when this app started.
+func TestAnAppStartedWhenItsOwnSupervisorSays(t *testing.T) {
+	start, err := state.ProcStart(os.Getpid())
+	if err != nil {
+		t.Skip("no process start time on this platform")
+	}
+	base, dir := hostInstance(t, map[string]state.HostProc{"app": {PID: os.Getpid(), StartedAt: start, Cmdline: os.Args}})
+	for pid, want := range map[int]string{12345: start, os.Getpid(): "2020-06-01T10:00:00Z"} {
+		if err := state.WriteHostRecord(dir, state.HostRecord{Name: "app", SupervisorPID: pid, StartedAt: "2020-06-01T10:00:00Z"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range collectOne(t, base).Services {
+			if s.Host != nil && s.Host.StartedAt != want {
+				t.Errorf("supervisor %d: %s, want %s", pid, s.Host.StartedAt, want)
+			}
+		}
+	}
+}
+
+// A branch that is gone has no services, and an app of it can still run.
+func TestTheAppsOfABranchThatIsGone(t *testing.T) {
+	start, err := state.ProcStart(os.Getpid())
+	if err != nil {
+		t.Skip("no process start time on this platform")
+	}
+	base, dir := hostInstance(t, map[string]state.HostProc{"app": {PID: os.Getpid(), StartedAt: start, Cmdline: os.Args}})
+	if got := collectOne(t, base); len(got.Stray) != 0 || len(got.Services) != 2 {
+		t.Fatalf("it is there: %+v %+v", got.Stray, got.Services)
+	}
+	path := filepath.Join(dir, "manifest.json")
+	m, err := state.ReadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := m.Root
+	for want, change := range map[string]func(){
+		StateMissingBranch:   func() { m.Root, m.Branch = root, "gone" },
+		StateMissingCheckout: func() { m.Root, m.Branch = filepath.Join(root, "gone"), "main" },
+	} {
+		change()
+		if err := state.WritePrivate(path, m); err != nil {
+			t.Fatal(err)
+		}
+		got := collectOne(t, base)
+		if got.State != want || len(got.Services) != 0 || len(got.Stray) != 1 || got.Stray[0].State != "running" || got.Stray[0].Host.PID != os.Getpid() {
+			t.Errorf("%s: %s %+v %+v", want, got.State, got.Services, got.Stray)
+		}
+		if b, err := json.Marshal(got); err != nil || strings.Contains(string(b), "host:app") {
+			t.Errorf("%s: nobody else hears of it: %s %v", want, b, err)
+		}
+	}
+}
+
 // A pid that lives past the grace period while its port does not answer is
 // "running" with Listening false: the chip says it is not answering.
 func TestAliveHostAppNotAnsweringAfterGraceIsRunningNotListening(t *testing.T) {
@@ -252,21 +306,21 @@ func TestAliveHostAppNotAnsweringAfterGraceIsRunningNotListening(t *testing.T) {
 	}
 }
 
-func finishedInstance(t *testing.T, code int, listened bool) Instance {
+func finishedInstance(t *testing.T, code int, listened, cascade bool) Instance {
 	t.Helper()
 	base, dir := hostInstance(t, map[string]state.HostProc{
 		"review-checks": {PID: 999999, StartedAt: "1970-01-01T00:00:00Z", Cmdline: []string{"x"}, Port: 40999},
 	})
 	exited := time.Date(2026, 10, 23, 18, 10, 0, 0, time.Local)
 	if err := state.WriteHostRecord(dir, state.HostRecord{Name: "review-checks", PID: 999999, SupervisorPID: 999999, StartedAt: "1970-01-01T00:00:00Z",
-		ExitedAt: exited.UTC().Format(time.RFC3339), ExitCode: &code, Listened: listened}); err != nil {
+		ExitedAt: exited.UTC().Format(time.RFC3339), ExitCode: &code, Listened: listened, StoppedByCascade: cascade}); err != nil {
 		t.Fatal(err)
 	}
 	return collectOne(t, base)
 }
 
 func TestOneoffHostAppThatExitedZeroIsFinishedWithoutWarning(t *testing.T) {
-	inst := finishedInstance(t, 0, false)
+	inst := finishedInstance(t, 0, false, false)
 	for _, s := range inst.Services {
 		if s.Name == "host:review-checks" && (s.State != "finished" || s.Meta != "exit 0 at 18:10") {
 			t.Errorf("one-shot: state=%s meta=%q", s.State, s.Meta)
@@ -286,10 +340,35 @@ func TestOnlyAServerThatEndedIsMissing(t *testing.T) {
 		state    string
 		warnings int
 	}{{0, true, StatePartial, 1}, {2, true, StatePartial, 1}, {2, false, StateRunning, 0}} {
-		inst := finishedInstance(t, c.code, c.listened)
+		inst := finishedInstance(t, c.code, c.listened, false)
 		if inst.State != c.state || len(inst.Warnings) != c.warnings {
 			t.Errorf("code %d listened %v: state=%s warnings=%q", c.code, c.listened, inst.State, inst.Warnings)
 		}
+	}
+}
+
+// A worker that stopped with something that it needs has not finished, and it is no
+// problem of its own. A server that ended by itself is one.
+func TestAnAppThatAStopTookAlong(t *testing.T) {
+	host := func(services []Service) (out []Service) {
+		for _, s := range services {
+			if s.Host != nil {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	for _, listened := range []bool{false, true} {
+		apps := host(finishedInstance(t, 0, listened, true).Services)
+		if len(apps) != 1 || apps[0].State != "exited" || !apps[0].Host.StoppedByCascade {
+			t.Fatalf("%+v", apps)
+		}
+		if got := AppProblems(apps); len(got) != 0 {
+			t.Errorf("listened %v: %v", listened, got)
+		}
+	}
+	if got := AppProblems(host(finishedInstance(t, 0, true, false).Services)); !got["review-checks"] || len(got) != 1 {
+		t.Errorf("%v", got)
 	}
 }
 

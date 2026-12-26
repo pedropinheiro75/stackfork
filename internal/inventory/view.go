@@ -146,9 +146,9 @@ func Decide(i Instance, f Facts) View {
 		case len(alive) > 0:
 			reason = NameList(alive) + plural(alive, " still runs", " still run")
 		case f.SeenRunning:
-			reason = "running " + when(f.Seen, f.Now)
+			reason = "running " + When(f.Seen, f.Now)
 		case !f.Seen.IsZero():
-			reason = "stopped " + when(f.Seen, f.Now)
+			reason = "stopped " + When(f.Seen, f.Now)
 		}
 		v.show("attention", "?", "Unknown", reason)
 		v.act(open)
@@ -330,6 +330,7 @@ func (r LastRun) Verb() string {
 type lack struct {
 	name, why, note string
 	restart         bool
+	app             bool // a local app that ended by itself or does not answer
 }
 
 const (
@@ -370,13 +371,13 @@ func lacking(services []Service) []lack {
 		switch h := s.Host; {
 		case h != nil && inStack[s.Label]:
 		case h != nil && s.State == "exited" && !h.StoppedByPerson && (s.Planned || h.Listened):
-			l := lack{name: s.Label, why: lackEnded}
+			l := lack{name: s.Label, why: lackEnded, app: !h.StoppedByCascade}
 			if h.ExitCode != nil {
 				l.note, l.restart = fmt.Sprintf(", exit %d", *h.ExitCode), *h.ExitCode == 0 && !s.Planned
 			}
 			add(l)
 		case h != nil && s.State == "running" && h.Port != 0 && !h.Listening && (s.Serves || h.Listened):
-			add(lack{name: s.Label, why: lackSilent, restart: true})
+			add(lack{name: s.Label, why: lackSilent, restart: true, app: true})
 		case h != nil:
 		case s.Finished || s.LeftOut || s.State == "running" || s.State == ServiceOptional || s.State == StateUnknown:
 		case s.State == "restarting":
@@ -392,6 +393,19 @@ func lacking(services []Service) []lack {
 	var out []lack
 	for _, w := range lackWords {
 		out = append(out, by[w.why]...)
+	}
+	return out
+}
+
+// AppProblems are the local apps that keep a branch from being complete, by name: a
+// server that ended by itself or does not answer (see lacking). One that stopped with
+// something that it needs is no problem of its own.
+func AppProblems(services []Service) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range lacking(services) {
+		if l.app {
+			out[l.name] = true
+		}
 	}
 	return out
 }
@@ -473,8 +487,8 @@ func localApps(services []Service) []string {
 	return out
 }
 
-// when is "at 14:30", with the day when it is not today.
-func when(t, now time.Time) string {
+// When is "at 14:30", with the day when it is not today.
+func When(t, now time.Time) string {
 	t, now = t.Local(), now.Local()
 	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
 		return "at " + t.Format("15:04")
