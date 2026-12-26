@@ -303,9 +303,13 @@ type reposState struct {
 	at       time.Time
 	scanning bool
 	bg       sync.WaitGroup // background scans in flight
-	insts    []inventory.Instance
+	// asked counts the actions that can have changed a repository, and seen is how many of
+	// them res knows. While they differ, a request waits for the scan (currentRepos).
+	asked, seen int
+	full        bool // the next scan also looks for new repositories
+	insts       []inventory.Instance
 	// derived caches DerivePlan per repo path. It is dropped when a scan
-	// replaces res and when an action asks for one (rescanAsync).
+	// replaces res and when somebody asks for one (rescan).
 	// ponytail: a cache cleared by events, not file watching; add a mtime key on
 	// knowledge.json and the manifest if a stale list shows up.
 	derived map[string]derivedEntry
@@ -315,11 +319,14 @@ type reposState struct {
 // never outlives its temp directories).
 func (s *Server) Wait() { s.repos.bg.Wait() }
 
-func (s *Server) goScan(full bool) {
+// goScan begins a scan. Its caller holds the lock and saw that none is on its way: with two
+// of them the older one could end later, and take the place of the newer one.
+func (s *Server) goScan() {
+	s.repos.scanning = true
 	s.repos.bg.Add(1)
 	go func() {
 		defer s.repos.bg.Done()
-		s.scanNow(full)
+		s.scan()
 	}()
 }
 
@@ -334,7 +341,14 @@ func (s *Server) rescanAfter() time.Duration {
 // off a background refresh (git data is cached, so a refresh is cheap).
 const rescanAfter = 5 * time.Second
 
-func (s *Server) scanNow(full bool) repos.Result {
+// scanWait is how long a request waits for the scan after an action.
+const scanWait = 2 * time.Second
+
+func (s *Server) scan() {
+	s.repos.mu.Lock()
+	asked, full := s.repos.asked, s.repos.full
+	s.repos.full = false
+	s.repos.mu.Unlock()
 	cfg, err := config.Load()
 	if err != nil {
 		cfg = &config.Config{}
@@ -349,28 +363,39 @@ func (s *Server) scanNow(full bool) repos.Result {
 		Config: cfg, Instances: insts, ProfileDirs: s.ProfileDirs,
 		CacheFile: filepath.Join(s.NewStateBase, "repos-cache.json"), Rescan: full,
 	})
+	s.scanned(res, insts, asked)
+}
+
+// scanned keeps a scan. asked is how many actions had ended when it began: one that ended
+// since then is not in it, so another scan follows.
+func (s *Server) scanned(res repos.Result, insts []inventory.Instance, asked int) {
 	s.repos.mu.Lock()
-	s.repos.res, s.repos.at, s.repos.scanning = &res, time.Now(), false
+	defer s.repos.mu.Unlock()
+	s.repos.res, s.repos.at, s.repos.seen = &res, time.Now(), asked
 	s.repos.insts, s.repos.derived = insts, nil
-	s.repos.mu.Unlock()
-	return res
+	s.repos.scanning = false
+	if asked != s.repos.asked || s.repos.full {
+		s.goScan()
+	}
 }
 
 // currentRepos returns the last scan at once and refreshes it in the
-// background when it is old; the very first call has to scan.
+// background when it is old. The first calls have to wait for one. After an
+// action the last scan is wrong, and the call waits for the next one, but not
+// for ever.
 func (s *Server) currentRepos() (res repos.Result, scanning bool) {
 	s.repos.mu.Lock()
-	cur := s.repos.res
-	if cur != nil && !s.repos.scanning && time.Since(s.repos.at) > s.rescanAfter() {
-		s.repos.scanning = true
-		s.goScan(false)
+	if !s.repos.scanning && time.Since(s.repos.at) > s.rescanAfter() {
+		s.goScan()
 	}
-	scanning = s.repos.scanning
+	for end := time.Now().Add(scanWait); s.repos.res == nil || s.repos.seen != s.repos.asked && time.Now().Before(end); {
+		s.repos.mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		s.repos.mu.Lock()
+	}
+	res, scanning = *s.repos.res, s.repos.scanning
 	s.repos.mu.Unlock()
-	if cur == nil {
-		return s.withDoing(s.scanNow(false)), false
-	}
-	return s.withDoing(*cur), scanning
+	return s.withDoing(res), scanning
 }
 
 // withDoing says in the last scan what the dashboard does to a branch since then. The run
@@ -394,17 +419,22 @@ func (s *Server) withDoing(res repos.Result) repos.Result {
 	return res
 }
 
-// rescanAsync forces a refresh now (after a config change or an action).
-func (s *Server) rescanAsync(full bool) {
+// rescanAsync forces a refresh now, after a change of the settings.
+func (s *Server) rescanAsync(full bool) { s.rescan(full, 0) }
+
+// acted is for the end of an action. It can have changed what the scan reads, so the next
+// request waits for a new one.
+func (s *Server) acted() { s.rescan(false, 1) }
+
+func (s *Server) rescan(full bool, actions int) {
 	s.repos.mu.Lock()
-	s.repos.derived = nil // an action or a config change may have changed what a Start runs
-	if s.repos.scanning {
-		s.repos.mu.Unlock()
-		return
+	defer s.repos.mu.Unlock()
+	s.repos.derived = nil // both can have changed what a Start runs
+	s.repos.full = s.repos.full || full
+	s.repos.asked += actions
+	if !s.repos.scanning {
+		s.goScan()
 	}
-	s.repos.scanning = true
-	s.repos.mu.Unlock()
-	s.goScan(full)
 }
 
 func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
@@ -710,7 +740,7 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 		return
 	}
 	defer func() { s.unlockProject(lockKey) }() // streamStart takes another one
-	defer s.rescanAsync(false)
+	defer s.acted()
 
 	switch req.Action {
 	case "fetch":
