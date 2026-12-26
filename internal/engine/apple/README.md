@@ -143,8 +143,9 @@ client or VM files, and the commands do not call Git.
 4. Remove only that state directory when you finish.
 
 Each prepare creates a new directory under `/private/tmp` and leaves
-earlier ones alone. It picks a free loopback port in 20000–25999 but
-does not reserve it. The check reads the branch, source file, manifest
+earlier ones alone. It tries an exclusive bind on loopback in 20000–25999
+and releases the port immediately. Startup can still fail if the port
+becomes busy. The check reads the branch, source file, manifest
 and snapshot. It writes nothing and does not test the port.
 
 Both commands accept only the pinned source, image, target port 18081,
