@@ -172,6 +172,12 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	// The guest trial must see the original paths, before state resolution
 	// follows symlinks. Never combine it with the ordinary doctor probes.
+	if action == "doctor" && slices.Contains(args, "--guest-prepare") {
+		if len(args) != 3 || args[0] != "doctor" || args[1] != "--guest-prepare" || !filepath.IsAbs(args[2]) {
+			return 2, errors.New("usage: stackfork doctor --guest-prepare ROOT")
+		}
+		return prepareGuestAPI(stdout, args[2])
+	}
 	if action == "doctor" {
 		for _, mode := range []string{"--guest-probe", "--guest-idle", "--guest-recoverable", "--guest-recover", "--guest-handoff", "--guest-checkpoint"} {
 			if !slices.Contains(args, mode) {

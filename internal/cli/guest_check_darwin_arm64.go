@@ -12,6 +12,18 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple"
 )
 
+func prepareGuestAPI(stdout io.Writer, root string) (int, error) {
+	base, err := apple.PrepareSample(root)
+	if err != nil {
+		return 1, errors.New("cannot prepare the guest API trial")
+	}
+	if _, err := fmt.Fprintln(stdout, base); err != nil {
+		os.RemoveAll(base)
+		return 1, errors.New("cannot print the guest trial directory")
+	}
+	return 0, nil
+}
+
 func checkGuestAPI(stdout io.Writer, root, base string) (int, error) {
 	port, err := apple.CheckPrepared(root, base)
 	if err != nil {

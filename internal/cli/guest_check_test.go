@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -322,6 +323,122 @@ func TestGuestCheckpointOptions(t *testing.T) {
 	for _, invocation := range invalid {
 		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor --guest-") || strings.Contains(stderr, "private-input") {
 			t.Errorf("unexpected checkpoint syntax result: %d %q %q", code, out, stderr)
+		}
+	}
+}
+
+func TestGuestPrepare(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(tmp, "home")
+	root := filepath.Join(tmp, "sample$1")
+	for _, path := range []string{home, filepath.Join(root, ".git")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "")
+	t.Setenv("STACKFORK_PORT_RANGE_START", "1")
+	t.Setenv("STACKFORK_PORT_RANGE_END", "1")
+	const opt = "--guest-prepare"
+	for _, args := range [][]string{
+		{"doctor", opt}, {"doctor", opt, "."}, {"doctor", opt, root, opt},
+		{"doctor", opt, root, "--free-space"}, {"doctor", opt, root, "--secret", "hidden"},
+		{"--state-dir", home, "doctor", opt, root}, {"doctor", opt, root, home},
+	} {
+		if out, stderr, code := runCLI(t, args...); code == 0 || out != "" || stderr != "stackfork: usage: stackfork doctor --guest-prepare ROOT\n" {
+			t.Fatalf("invalid options: %d %q %q", code, out, stderr)
+		}
+	}
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		out, stderr, code := runCLI(t, "doctor", opt, root)
+		if code == 0 || out != "" || stderr != "stackfork: the guest API trial requires an Apple silicon Mac\n" {
+			t.Fatalf("unsupported platform: %d %q %q", code, out, stderr)
+		}
+		return
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject := func(path string) {
+		t.Helper()
+		out, stderr, code := runCLI(t, "doctor", opt, path)
+		if code == 0 || out != "" || stderr != "stackfork: cannot prepare the guest API trial\n" {
+			t.Fatalf("invalid checkout: %d %q %q", code, out, stderr)
+		}
+	}
+	head := filepath.Join(root, ".git", "HEAD")
+	file := filepath.Join(root, "compose.yaml")
+	source, err := os.ReadFile(filepath.Join(moduleRoot(t), "internal", "engine", "composeplan", "testdata", "compose.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(file, source)
+	write(head, []byte("ref: refs/heads/topic\n"))
+	reject(root)
+	write(head, []byte("ref: refs/heads/main\n"))
+	write(file, append(source, []byte("# hidden\n")...))
+	reject(root)
+	write(file, source)
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	reject(link)
+	reject(root + "/.")
+	check := func(base string) int {
+		t.Helper()
+		out, stderr, code := runCLI(t, "doctor", "--guest-check", root, base)
+		var port int
+		_, err := fmt.Sscanf(out, "Prepared guest API at 127.0.0.1:%d.", &port)
+		if err != nil || code != 0 || stderr != "" || port < 20000 || port > 25999 {
+			t.Fatalf("admission: %d %q %q", code, out, stderr)
+		}
+		return port
+	}
+	prepare := func() string {
+		t.Helper()
+		out, stderr, code := runCLI(t, "doctor", opt, root)
+		base := strings.TrimSuffix(out, "\n")
+		if code != 0 || stderr != "" || filepath.Dir(base) != "/private/tmp" || !strings.HasPrefix(filepath.Base(base), "sf-guest-state-") {
+			t.Fatalf("prepare: %d %q %q", code, out, stderr)
+		}
+		t.Cleanup(func() { os.RemoveAll(base) })
+		project, err := identity.ProjectName(root, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(base, project)
+		for path, mode := range map[string]os.FileMode{
+			base: os.ModeDir | 0700, dir: os.ModeDir | 0700,
+			filepath.Join(dir, "manifest.json"): 0600, filepath.Join(dir, "compose.json"): 0600,
+		} {
+			if st, err := os.Lstat(path); err != nil || st.Mode() != mode {
+				t.Fatalf("wrong private mode on %s: %v %v", path, st, err)
+			}
+		}
+		return base
+	}
+	first := prepare()
+	port := check(first)
+	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	second := prepare()
+	if first == second || check(second) == port || check(first) != port {
+		t.Fatal("reused a busy port or replaced an earlier preparation")
+	}
+	for path, count := range map[string]int{home: 0, root: 2} {
+		if entries, err := os.ReadDir(path); err != nil || len(entries) != count {
+			t.Fatalf("unexpected writes under %s: %v %v", path, entries, err)
 		}
 	}
 }
