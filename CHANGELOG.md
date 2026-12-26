@@ -9,6 +9,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon Macs, `stackfork doctor --guest-check ROOT STATE_DIR` checks the prepared experimental API files without starting a VM or contacting Docker. The separate `doctor --guest-probe` option can start the diskless API trial with a trusted local build and its SHA-256 digest.
 
+- On Apple silicon, `stackfork doctor --guest-idle` can save a sample value on a disposable disk and read it back after two automatic VM shutdowns and wakes. This requires a trusted local build of the experimental API trial. Docker remains the default.
+
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.

@@ -17,11 +17,11 @@ const probeCommand = "stackfork-guest"
 
 var errProbeBundle = errors.New("invalid guest probe bundle")
 
-// RunGuestProbe starts only the diskless trial. The caller supplies the
+// RunGuestProbe starts the diskless or two-wake trial. The caller supplies the
 // digest from a trusted build, independently of the checkout and state.
 // The child rechecks the preparation, boot files and port under its own
 // launch policy. It owns the VM, journal and shutdown.
-func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, out io.Writer) (result error) {
+func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, idle bool, out io.Writer) (result error) {
 	p, err := readPrepared(root, base)
 	if err != nil || !filepath.IsAbs(inputs) || filepath.Clean(inputs) != inputs || !outsidePreparation(bundle, root, base) {
 		return errProbeBundle
@@ -34,15 +34,24 @@ func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte,
 	if err := stageProbe(bundle, dir, pin); err != nil {
 		return err
 	}
+	args, limit := []string{"probe"}, 30*time.Second
+	if idle {
+		// The owner verifies the template against its embedded digest
+		// before reserving the port or creating a private disk.
+		if err := copyProbeFile(bundle, dir, "blank.img", pin); err != nil {
+			return err
+		}
+		args, limit = []string{"repeat", "-auto-idle"}, 80*time.Second
+	}
 	if err := p.current(root, base); err != nil {
 		return err
 	}
 
-	// The owner has its own 20 second deadline. Give it time to retire
-	// the listener and shut down the launcher on an interrupt.
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	// Leave ten seconds beyond the owner's 20 or 70 second deadline.
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), "probe", "-boot-inputs", inputs, root, base)
+	args = append(args, "-boot-inputs", inputs, root, base)
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), args...)
 	cmd.Dir, cmd.Env, cmd.Stdout = dir, []string{}, out
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 8 * time.Second
@@ -110,7 +119,14 @@ func copyProbeFile(bundle, dir, name string, pin [32]byte) error {
 	}
 	defer src.Close()
 	info, err := src.Stat()
-	if err != nil || info.Mode() != 0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+	if err != nil || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return errProbeBundle
+	}
+	if name == "blank.img" {
+		if info.Mode() != 0600 || info.Size() != 32<<20 {
+			return errProbeBundle
+		}
+	} else if info.Mode() != 0700 {
 		return errProbeBundle
 	}
 	dst, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

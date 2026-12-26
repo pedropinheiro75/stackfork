@@ -596,6 +596,8 @@ On an Apple silicon Mac, `stackfork doctor --guest-check ROOT STATE_DIR` checks 
 
 To boot that sample once, use `stackfork doctor --guest-probe ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS`. Follow the [diskless probe instructions](../internal/engine/apple/README.md#run-a-diskless-probe) in a disposable checkout. This runs a local program on the Mac. Use the digest recorded when you built it from trusted source. Never take the digest from the project you are testing. The trial uses a private journal and two one-use URLs. It leaves `stackfork up` on Docker.
 
+To keep one sample value through two automatic shutdowns and wakes, run `stackfork doctor --guest-idle ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS`. This requires a [trusted disk build and fresh disposable state](../internal/engine/apple/README.md#allow-an-unused-warm-url-to-expire). The trial ends after the second wake and leaves its disk in the trial state. It cannot reopen an earlier disk.
+
 ### version
 Print the version.
 ```sh

@@ -113,7 +113,24 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	failedStop := mode == "repeat-failed-stop"
 	recoverable := handoffRecovery || mode == "repeat-recover" || mode == "repeat-manual" || failedStop
 	skipWarm := recoverable && !session || mode == "repeat-idle" || mode == "repeat-idle-stop"
+	throughCLI := mode == "repeat-idle" || mode == "repeat-active" || mode == "repeat-idle-stop"
+	var helperPin string
+	failure := "guest probe failed\n"
+	if throughCLI {
+		helper, err := os.ReadFile(filepath.Join(bundle, "stackfork-guest"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		helperPin = digest(helper)
+		failure = "stackfork: guest API idle trial failed\n"
+	}
 	command := func() *exec.Cmd {
+		if throughCLI {
+			cmd := exec.CommandContext(ctx, f.cli, "doctor", "--guest-idle", f.root, base, bundle, helperPin, inputs)
+			cmd.Dir = f.root
+			cmd.Env = []string{}
+			return cmd
+		}
 		args := []string{invocation}
 		if checkpoint {
 			args = append(args, "-checkpoint-after", "3")
@@ -124,7 +141,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if recoverable {
 			args = append(args, "-recoverable")
 		}
-		if invocation == "repeat" && (skipWarm || mode == "repeat-active") {
+		if invocation == "repeat" && skipWarm {
 			args = append(args, "-auto-idle")
 		}
 		args = append(args, "-boot-inputs", inputs, f.root, base)
@@ -206,7 +223,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	reject := func() {
 		t.Helper()
 		cmd := command()
-		if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || string(out) != "guest probe failed\n" {
+		if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || string(out) != failure {
 			t.Fatalf("expected refusal, got %v %q", err, out)
 		}
 	}
@@ -806,7 +823,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		if scanner.Scan() || scanner.Err() != nil {
 			t.Fatal("unexpected output on abort", scanner.Err())
 		}
-		if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 1 || stderr.String() != "guest probe failed\n" {
+		if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 1 || stderr.String() != failure {
 			t.Fatal("expected cycle failure", err, stderr.String())
 		}
 		after := inspect()
