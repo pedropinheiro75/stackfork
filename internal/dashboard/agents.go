@@ -155,6 +155,27 @@ func (s *Server) handleLearn(w http.ResponseWriter, r *http.Request) {
 	writeActionResult(w, http.StatusOK, actionResponse{OK: true, Message: fmt.Sprintf("opened %s in %s for %s", agent.Name, term, repo.Name)})
 }
 
+// removeOldLaunchFiles removes the launch files in launchDir that are more
+// than an hour old at now: a terminal needs them only for the second it takes
+// to read them. launchDir is under a path that the person chose, and can have
+// characters such as [ that mean something in a pattern, so it is listed and
+// never matched. Only regular files go, not links or directories. A file that
+// cannot be read or removed stays, and does not stop the launch.
+func removeOldLaunchFiles(launchDir string, now time.Time) {
+	entries, _ := os.ReadDir(launchDir) //nolint:errcheck // best effort
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "learn-") {
+			continue
+		}
+		// Info does not follow a link.
+		fi, err := e.Info()
+		if err != nil || !fi.Mode().IsRegular() || now.Sub(fi.ModTime()) <= time.Hour {
+			continue
+		}
+		_ = os.Remove(filepath.Join(launchDir, e.Name()))
+	}
+}
+
 // OpenAgentTerminal writes a launch script (cd, run the agent with the
 // prompt, then stay in a login shell) and opens it in the terminal. A var
 // so tests do not open windows.
@@ -166,15 +187,7 @@ var OpenAgentTerminal = func(stateBase, term, dir string, a agentDef, prompt str
 	if err := os.MkdirAll(launchDir, 0o700); err != nil {
 		return err
 	}
-	// Old launch files are only needed for the second the terminal takes
-	// to read them.
-	if old, _ := filepath.Glob(filepath.Join(launchDir, "learn-*")); len(old) > 0 {
-		for _, f := range old {
-			if fi, err := os.Stat(f); err == nil && time.Since(fi.ModTime()) > time.Hour {
-				os.Remove(f)
-			}
-		}
-	}
+	removeOldLaunchFiles(launchDir, time.Now())
 	id := fmt.Sprintf("learn-%d", time.Now().UnixNano())
 	if runtime.GOOS == "windows" {
 		return openWindowsTerminal(launchDir, id, dir, a, prompt)

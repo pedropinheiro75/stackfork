@@ -51,6 +51,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Stackfork now finds the saved manifests and the hostname reservations in a state directory with `[`, `]`, `*` or `?` in its path. Before, these two scans read the path as a pattern: with `--state-dir 'state[1]'` they missed what was there and could use what was in `state1`. Two branches could then get the same address.
 
+- When the dashboard opens an agent in a terminal, it now removes old launch files only from the state directory in use. Before, with `--state-dir 'state[1]'` it could remove the ones in `state1`, and a `[` without its `]` stopped the cleanup.
+
 - After an action, the dashboard now shows the new state at once. Before, the list could have the old one for some seconds.
 
 - The logs in the dashboard now also mask the values that a container or a local app still has after its secret changed, and a value that is new since a start in a terminal. Before, such a value could show.
