@@ -592,7 +592,9 @@ stackfork doctor
 stackfork doctor --free-space
 ```
 
-On an Apple silicon Mac, `stackfork doctor --guest-check ROOT STATE_DIR` checks only the [experimental guest API fixture](../internal/engine/apple/README.md#check-a-prepared-api-without-booting-a-vm). Pass absolute paths without symlinks and no other flags. The command reads the prepared files and prints the saved loopback address. It skips the usual Docker checks. It does not test the port, boot a VM or change how `up` starts the project.
+On an Apple silicon Mac, `stackfork doctor --guest-prepare ROOT` prepares only the [experimental guest API fixture](../internal/engine/apple/README.md#check-a-prepared-api-without-booting-a-vm). It checks the exact Compose file on `main` and uses a built-in rendering without calling Docker or Git. Each call prints a new private state directory under `/private/tmp`. Keep this path as `STATE_DIR` for the trial and remove it when you finish. The port probe does not reserve the address.
+
+`stackfork doctor --guest-check ROOT STATE_DIR` checks the prepared fixture. Pass absolute paths without symlinks and no other flags. The command reads the prepared files and prints the saved loopback address. It skips the usual Docker checks. It does not test the port, boot a VM or change how `up` starts the project.
 
 To boot that sample once, use `stackfork doctor --guest-probe ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS`. Follow the [diskless probe instructions](../internal/engine/apple/README.md#run-a-diskless-probe) in a disposable checkout. This runs a local program on the Mac. Use the digest recorded when you built it from trusted source. Never take the digest from the project you are testing. The trial uses a private journal and two one-use URLs. It leaves `stackfork up` on Docker.
 

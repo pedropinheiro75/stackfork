@@ -116,9 +116,28 @@ from the repository root. Stackfork still uses Docker for `up`.
 
 For a trusted, disposable Git checkout on `main`, use the pinned
 [Compose file](../composeplan/testdata/compose.yaml) as `compose.yaml`.
-Use a fresh private state directory and a private home. Run the ordinary
-CLI's `learn` and `prepare --hostname stable.localhost -f compose.yaml`
-with that state directory and `STACKFORK_PORT_RANGE_END=25999`. Then run
+Use a private home. For this exact file you can prepare the trial without
+the Docker or Git client. Set `root` to the absolute physical checkout path
+and run the following in Bash.
+
+```sh
+state=$(stackfork doctor --guest-prepare "$root") || exit 1
+printf 'Trial state in %s\n' "$state"
+stackfork doctor --guest-check "$root" "$state"
+```
+
+The command checks the branch and file digest, then isolates the saved
+rendering built into the CLI. Each call creates a private directory under
+`/private/tmp`. Keep its path for the rest of the trial. The command probes
+a loopback port in 20000–25999. It does not reserve the port or consult
+other state directories. Launch can still fail if the port is busy.
+Remove only that trial directory after the owner exits and you no longer
+need its disk or checkpoint. Temporary storage may disappear on reboot.
+
+To exercise Docker Compose rendering instead, use a fresh private state
+directory. Run the ordinary CLI's `learn` and
+`prepare --hostname stable.localhost -f compose.yaml` with that state
+directory and `STACKFORK_PORT_RANGE_END=25999`. Then run
 `stackfork doctor --guest-check "$root" "$state"` with the absolute checkout
 and state directories. You can also use
 `"$out/stackfork-guest" check "$root" "$state"` for the same inputs.

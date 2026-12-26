@@ -7,6 +7,10 @@ import (
 	"io"
 )
 
+func prepareGuestAPI(io.Writer, string) (int, error) {
+	return 1, errors.New("the guest API trial requires an Apple silicon Mac")
+}
+
 func checkGuestAPI(io.Writer, string, string) (int, error) {
 	return 1, errors.New("the guest API trial requires an Apple silicon Mac")
 }
