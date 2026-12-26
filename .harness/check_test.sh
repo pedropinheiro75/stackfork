@@ -63,7 +63,7 @@ case "$*" in
       skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       fail) exit 1 ;;
     esac ;;
-  *' -tags enginevm,enginecli -run ^(TestDormantView|TestPairDiskAdmission|TestReadSession|TestReadRenewal|TestPreparedCheckouts)$ '*)
+  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli -run ^(TestDormantView|TestPairDiskAdmission|TestReadSession|TestReadRenewal|TestPreparedCheckouts)$ ./internal/engine/apple')
     [ "$OMIT" = TestDormantView ] || echo '--- PASS: TestDormantView (0s)'
     [ "$OMIT" = TestPairDiskAdmission ] || echo '--- PASS: TestPairDiskAdmission (0s)'
     [ "$OMIT" = TestReadSession ] || echo '--- PASS: TestReadSession (0s)'
