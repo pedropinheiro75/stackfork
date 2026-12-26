@@ -1,0 +1,8 @@
+services:
+  status:
+    image: local.invalid/status@sha256:e23ec8c8e18386daf07e93ab818134950c8473993d86ed5aefede56ed1a7d001
+    read_only: true
+    cpus: 0.5
+    mem_limit: 64m
+    pids_limit: 32
+    ports: ["127.0.0.1::18081"]

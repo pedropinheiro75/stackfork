@@ -28,6 +28,12 @@ daemon is needed. On Apple silicon, `doctor --guest-prepare` uses the
 same saved rendering after verifying the exact source file. It never
 renders a different project. See the [guest trial](../apple/README.md#check-a-prepared-api-without-booting-a-vm).
 
+The separate build status sample is in `testdata/status`. It has the same
+limits and differs only in the service name, image and target port. Run
+the same Compose command from that directory to reproduce its rendering.
+`doctor --guest-status-prepare` accepts only this source file. See
+[Prepare a build status checkout](../apple/README.md#prepare-a-build-status-checkout).
+
 ## Evaluate dependencies offline
 
 Use `PlanLaunch` to retain required dependencies from a rendered model.

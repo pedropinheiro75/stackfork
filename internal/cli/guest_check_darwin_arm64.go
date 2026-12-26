@@ -17,6 +17,27 @@ func prepareGuestAPI(stdout io.Writer, root string) (int, error) {
 	if err != nil {
 		return 1, errors.New("cannot prepare the guest API trial")
 	}
+	return printGuestState(stdout, base)
+}
+
+func prepareGuestStatus(stdout io.Writer, root string) (int, error) {
+	base, err := apple.PrepareStatusSample(root)
+	if err != nil {
+		return 1, errors.New("cannot prepare the guest status trial")
+	}
+	defer catchClosedOutput()()
+	return printGuestState(stdout, base)
+}
+
+// Go ends the process when a write to a closed stdout pipe raises SIGPIPE.
+// Until the returned function runs, that write returns an error instead.
+func catchClosedOutput() (stop func()) {
+	_, stop = signal.NotifyContext(context.Background(), syscall.SIGPIPE)
+	return stop
+}
+
+// Without its path the caller cannot find the new directory, so remove it.
+func printGuestState(stdout io.Writer, base string) (int, error) {
 	if _, err := fmt.Fprintln(stdout, base); err != nil {
 		os.RemoveAll(base)
 		return 1, errors.New("cannot print the guest trial directory")
@@ -30,6 +51,18 @@ func checkGuestAPI(stdout io.Writer, root, base string) (int, error) {
 		return 1, errors.New("checkout does not match the prepared guest API trial")
 	}
 	fmt.Fprintf(stdout, "Prepared guest API at 127.0.0.1:%d. Startup was not checked.\n", port)
+	return 0, nil
+}
+
+func checkGuestStatus(stdout io.Writer, root, base string) (int, error) {
+	port, err := apple.CheckPreparedStatus(root, base)
+	if err != nil {
+		return 1, errors.New("checkout does not match the prepared guest status trial")
+	}
+	defer catchClosedOutput()()
+	if _, err := fmt.Fprintf(stdout, "Prepared guest status at 127.0.0.1:%d. Startup was not checked.\n", port); err != nil {
+		return 1, errors.New("cannot print the guest status check")
+	}
 	return 0, nil
 }
 

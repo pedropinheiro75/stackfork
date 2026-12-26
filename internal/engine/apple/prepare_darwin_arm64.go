@@ -12,9 +12,34 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
+// Each sample has a fixed source, rendering and service. None of these
+// come from the checkout or the caller of the exported functions.
+type sample struct {
+	pin, host string
+	isolate   func(root, project string) (any, error)
+	choose    func(composeplan.Plan) (composeplan.Service, error)
+	check     func(root, base string) (int, error)
+}
+
 // PrepareSample creates a new private state root for the pinned API.
 // It never reads ordinary instance state or reserves a port for later use.
 func PrepareSample(root string) (string, error) {
+	return prepare(root, sample{
+		pin: checkoutPin, host: stableHost, isolate: composeplan.IsolateSample,
+		choose: selectAPI, check: CheckPrepared,
+	})
+}
+
+// PrepareStatusSample does the same for the pinned build status program.
+// The API commands refuse its state directory.
+func PrepareStatusSample(root string) (string, error) {
+	return prepare(root, sample{
+		pin: statusCheckoutPin, host: statusHost, isolate: composeplan.IsolateStatusSample,
+		choose: selectStatus, check: CheckPreparedStatus,
+	})
+}
+
+func prepare(root string, want sample) (string, error) {
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		return "", composeplan.ErrIdentity
 	}
@@ -24,7 +49,7 @@ func PrepareSample(root string) (string, error) {
 	}
 	file := filepath.Join(root, "compose.yaml")
 	source, err := trialFile(file, false)
-	if err != nil || digest(source) != checkoutPin {
+	if err != nil || digest(source) != want.pin {
 		return "", composeplan.ErrIdentity
 	}
 	// Check the checkout files before resolving the directory. On
@@ -37,7 +62,7 @@ func PrepareSample(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	model, err := composeplan.IsolateSample(root, project)
+	model, err := want.isolate(root, project)
 	if err != nil {
 		return "", err
 	}
@@ -45,11 +70,11 @@ func PrepareSample(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	api, err := selectAPI(plan)
+	service, err := want.choose(plan)
 	if err != nil {
 		return "", err
 	}
-	port := state.PortAlloc{Service: api.Name, Target: int(api.Target)}
+	port := state.PortAlloc{Service: service.Name, Target: int(service.Target)}
 	window := ports.Range{Start: ports.DefaultStart, End: stablePortEnd}
 	port.Host, err = ports.Allocate(project, port.Service, port.Target, window, ports.Bound)
 	if err != nil {
@@ -61,8 +86,8 @@ func PrepareSample(root string) (string, error) {
 		return "", err
 	}
 	manifest := state.Manifest{
-		Project: project, Root: root, Branch: "main", Hostname: stableHost,
-		Files: []string{file}, Inputs: map[string]string{file: checkoutPin},
+		Project: project, Root: root, Branch: "main", Hostname: want.host,
+		Files: []string{file}, Inputs: map[string]string{file: want.pin},
 		ConfigSHA256: digest(snapshot), Ports: []state.PortAlloc{port},
 	}
 
@@ -70,14 +95,14 @@ func PrepareSample(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := writeSampleState(base, manifest, snapshot); err != nil {
+	if err := writeSampleState(base, manifest, snapshot, want.check); err != nil {
 		os.RemoveAll(base)
 		return "", err
 	}
 	return base, nil
 }
 
-func writeSampleState(base string, manifest state.Manifest, snapshot []byte) error {
+func writeSampleState(base string, manifest state.Manifest, snapshot []byte, check func(root, base string) (int, error)) error {
 	dir := filepath.Join(base, manifest.Project)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
@@ -89,6 +114,6 @@ func writeSampleState(base string, manifest state.Manifest, snapshot []byte) err
 		return err
 	}
 	// Repeat admission after the port probe, including both checkout files.
-	_, err := CheckPrepared(manifest.Root, base)
+	_, err := check(manifest.Root, base)
 	return err
 }

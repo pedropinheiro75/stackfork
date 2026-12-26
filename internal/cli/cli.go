@@ -193,6 +193,20 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		}
 		return checkGuestAPI(stdout, args[2], args[3])
 	}
+	// The status sample has its own options. The API options never accept it.
+	if action == "doctor" && slices.Contains(args, "--guest-status-prepare") {
+		if len(args) != 3 || args[0] != "doctor" || args[1] != "--guest-status-prepare" || !filepath.IsAbs(args[2]) {
+			return 2, errors.New("usage: stackfork doctor --guest-status-prepare ROOT")
+		}
+		return prepareGuestStatus(stdout, args[2])
+	}
+	if action == "doctor" && slices.Contains(args, "--guest-status-check") {
+		if len(args) != 4 || args[0] != "doctor" || args[1] != "--guest-status-check" ||
+			!filepath.IsAbs(args[2]) || !filepath.IsAbs(args[3]) {
+			return 2, errors.New("usage: stackfork doctor --guest-status-check ROOT STATE_DIR")
+		}
+		return checkGuestStatus(stdout, args[2], args[3])
+	}
 	if err := top.Parse(globalArgs); err != nil {
 		return 2, fmt.Errorf("%s", err.Error())
 	}
