@@ -18,9 +18,9 @@ func resourcesServer(t *testing.T) *Server {
 	insts := []inventory.Instance{
 		{Project: "sf-a", Branch: "main", State: "running", Services: []inventory.Service{
 			{Name: "app", Image: "acme-app:dev", State: "running", ContainerIDs: []string{"aaaa11112222"}},
-			{Name: "db", Image: "postgres:17", State: "running", ContainerIDs: []string{"bbbb11112222"}},
+			{Name: "db", Image: "postgres:17", Kind: "postgres", State: "running", ContainerIDs: []string{"bbbb11112222"}},
 		}},
-		{Project: "sf-b", Branch: "feature/x", State: "partial", Services: []inventory.Service{
+		{Project: "sf-b", Branch: "feature/x", State: "partial", Lane: 3, View: inventory.View{State: "partial"}, Services: []inventory.Service{
 			{Name: "db", Image: "postgres:17", State: "running", ContainerIDs: []string{"cccc11112222"}},
 			{Name: "host:web", Label: "web", Kind: "host", State: "running", Host: &inventory.HostInfo{
 				PID: 4242, Measured: true, RSSBytes: 300 << 20, CPUPercent: 2.5, StartedAt: "2026-10-26T10:00:00Z"}},
@@ -112,6 +112,18 @@ func TestProjectResourcesShape(t *testing.T) {
 	}
 	if web := res.Services[3]; web.PID != 4242 || web.MemBytes != 300<<20 {
 		t.Errorf("web = %+v", web)
+	}
+	// the charts have the colour of each branch, and the tile of each container
+	if body := rec.Body.String(); !strings.Contains(body, `"branches":[{"project":"sf-a","branch":"main","lane":0,"state":"running","tiles":{"app":"","db":"postgres"}},{"project":"sf-b","branch":"feature/x","lane":3,"state":"partial","tiles":{"db":""}}]`) {
+		t.Errorf("branches: %s", body)
+	}
+}
+
+func TestBranchLabel(t *testing.T) {
+	for branch, want := range map[string]string{"fix/one": "fix/one", "detached-07c0f1ab99": "detached @ 07c0f1a", "detached-07": "detached @ 07", "x-detached-07c0f1ab99": "x-detached-07c0f1ab99"} {
+		if got := branchLabel(branch); got != want {
+			t.Errorf("%s: %q, want %q", branch, got, want)
+		}
 	}
 }
 

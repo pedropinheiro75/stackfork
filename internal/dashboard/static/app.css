@@ -14,9 +14,9 @@ body {
 /* --- Base: utilities, focus, controls --- */
 .mono { font-family: var(--font-mono); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .micro { font-size: 11px; line-height: 14px; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600; }
-/* The text of a run that begins is for a screen reader in the row of a branch and on its
-   page: the state next to it says the rest. */
-.sr-only, :is(.twig-actions, .bp-actions) .row-progress {
+/* The text of a run that begins is for a screen reader in the row of a branch, on its page
+   and beside Fetch: the state or the button says the rest. */
+.sr-only, :is(.twig-actions, .bp-actions, .rp-bar) .row-progress {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }

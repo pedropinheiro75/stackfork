@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -476,7 +477,8 @@ func TestIconsAreOnTheSheet(t *testing.T) {
 	for _, m := range regexp.MustCompile(`<use href="#([a-z-]+)"`).FindAllStringSubmatch(page.String(), -1) {
 		names[m[1]] = true
 	}
-	for _, f := range []string{"static/app.js", "static/project.js"} {
+	scripts, _ := filepath.Glob("static/*.js")
+	for _, f := range scripts {
 		js, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

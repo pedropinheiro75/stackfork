@@ -1,74 +1,53 @@
-# Project page: API contract and file ownership
+# The page of a repository: its API
 
-The design is in `design.md` and `prototype/` (the prototype's `data.js` is the
-shape every UI part renders). This file fixes the JSON the server returns so
-the parts can be built in parallel. Field names are snake_case. Times are RFC 3339.
+The JSON that the tabs Startup and Resources read. The server writes the rest of
+the page (`GET /fragments/repository`). Field names are snake_case. Times are RFC 3339.
+`design.md` and `prototype/` are the first design of the page, before it had tabs.
 
 ## Routes
 
-| Route | Owner | Returns |
-|---|---|---|
-| `GET /api/project?name=NAME` | B | `Project` (below) |
-| `GET /api/project/resources?name=NAME&range=15m\|1h\|6h` | A | `Resources` (below) |
-| `GET /api/project/resources?project=PROJECT&range=…` | A | the same, for the repository of one environment. The page of a branch uses it. Unknown environment: 404 |
+| Route | Returns |
+|---|---|
+| `GET /api/project?name=NAME` | `Project` (below) |
+| `GET /api/project/resources?name=NAME&range=15m\|1h\|6h` | `Resources` (below) |
+| `GET /api/project/resources?project=PROJECT&range=…` | the same, for the repository of one environment. The page of a branch uses it. Unknown environment: 404 |
 
-`GET /api/project` also takes `checkout=KEY` (a checkout `key`) (default `main`): the checkout whose run history fills `recent_runs`.
+`GET /api/project` also takes `checkout=KEY` (a checkout `key`): the checkout whose earlier runs fill `recent_runs`. Without
+it the server takes the one with the newest run that ended. An empty `checkout=` takes none. `checkout` in the answer says which one it is.
 
 `NAME` is the repo name as the Repos list shows it (`repos.Repo.Name`); when two
 repos share a name, `path=` (the main checkout path) disambiguates. Unknown
 project: 404 `{"error": "..."}`. Both routes are read-only GETs with the
 dashboard's usual Host check; no token needed (same as `/api/instances`).
 
-The page view is `#project/NAME` (query part after `?`: `mode=container|hybrid`,
-`checkout=<checkout key>`). The Repos list links each repo name to it.
+The page is `#project/NAME`, `/startup`, `/resources` and `/configuration`. Its query has
+`path=`, `mode=container|hybrid`, `checkout=<checkout key>` and `step=` for Startup, and
+`range=` for Resources. The Repos list links each repo name to it.
 
 ## Project
 
+How the repository starts in each mode, and the last run of each checkout. What the page
+shows of a branch, a secret or a setting is not here: the server writes it.
 ```json
 {
-  "name": "acme-web", "path": "/abs/main/checkout", "default_branch": "main",
+  "name": "acme-web", "path": "/abs/main/checkout",
   "default_mode": "container", "modes": ["container", "hybrid"],
-  "knowledge": {"state": "verified|draft|borrowed|none", "from": "worktree name when borrowed", "verified_at": "..."},
-  "live": {"on": false, "state": "off|on|paused", "reason": ""},
-  "entry": {"state": "recorded|guessed|none", "target": "app:5173 on host|nginx:80/", "url": "http://…"},
+  "checkout": "main",                      // whose earlier runs the steps carry, or ""
   "checkouts": [Checkout],
-  "branches_not_checked_out": [{"branch": "backup/x", "upstream": "none|ahead N behind M"}],
-  "workflow": {"container": Graph, "hybrid": Graph},
-  "config": {
-    "secrets": [ {"name","reference","status","source","from","hint"} ],
-    "env_overrides": [ {"service","name","value","masked","checkout"} ],
-    "branch_cleanup": "off|suggest|auto"
-  }
+  "workflow": {"container": Graph, "hybrid": Graph}
 }
 ```
 
 `Checkout`:
 ```json
-{"key": "<main, or the worktree path>", "branch": "feature/invoices", "path": "…", "main": false,
- "changes": true, "ahead": 3, "behind": 12, "upstream": "origin/feature/invoices",
- "mode": "hybrid", "state": "running|partial|starting|stopped|no-stack", // what runs; view has every state
+{"key": "<main, or the worktree path>", "branch": "feature/invoices",
  "project": "sf-…",                      // instance name, "" when no stack
  "lane": 2,                               // the colour of the branch, 1 to 4; absent for the branch that the others fork from
- "view": View,                            // absent when no stack
- "open_url": "http://…",                  // Open App target, "" when none
  "last_run": {"id": 44, "command": "start-env", "outcome": "succeeded|failed|running", "mode": "hybrid",
               "failed_step": "", "started_at": "…", "duration_ms": 52000,
               "steps": {"<step id>": {"state": "succeeded|failed|skipped|running|pending", "ms": 4200, "reason": "",
                           "log_tail": "last 30 lines, failed steps only (logs are redacted when written)"}}}}
 ```
-
-`View` is the server's decision about the instance (`inventory.Decide`). The page shows it and decides nothing:
-```json
-{"state": "running|partial|starting|changing|unconfirmed|unknown|sleeping|stopped|missing-checkout|missing-branch",
- "tone": "ok|busy|attention|failed|off", "glyph": "◐", "label": "Partial",
- "reason": "db is down",                 // the second line, "" when the state says it all
- "detail": "step 3 of 6: migrate",       // tooltip
- "problem": "Seed failed",               // a failed operation, beside the state
- "live": true,                           // services run, or may run
- "blocked": "Docker does not answer",    // only open and run can work now
- "actions": [{"id": "up|down|restart|wake|open|run|clean", "label": "Start", "url": "wake and open", "service": "host:web, the one app a restart is about", "run": 7}]}
-```
-The first action is the row's button. The rest go in its menu.
 
 `Graph` (one per mode; built by `lifecycle.PlanGraph(plan, mode)` from the same
 rules the runner uses: `Plan.ForMode`, seed decision, host steps, derived plan
@@ -91,6 +70,8 @@ A step node also carries `"recent_runs": [{"id": 44, "state": "failed", "ms": 42
 the last 3 runs that ran that step (newest first) for the `checkout=` checkout, omitted when none.
 
 When the plan has two modes, each mode branch ends on its own terminal: `ready` (first mode) and `ready-<mode>` (the others), each `in_mode` only in its mode.
+A step that both modes have after they part has a node in each branch. The one of the viewed mode has the id of the step, as a run has it. The other one is `<id>-<mode>`.
+The id of a step can be any text, so an id that a step has already (`ready`, `mode`) gets a `-` at its end on the other nodes.
 
 Host apps that start together are listed in `parallel`. An unlabelled predecessor links to every member with the label "start together". A decision (Mode, New data volume) links to the group through its first member only, with the decision's own branch label (`yes`, `no`, a mode name); the rest of the group follows from `parallel`.
 
@@ -111,8 +92,14 @@ Every step node has `in_mode` (false = shown dimmed on the inactive branch).
                 "cpu_pct": 6.2, "mem_bytes": 1825361100, "mem_limit_bytes": 2147483648,
                 "disk_bytes": 0, "uptime_s": 7200} ],
  "disk": [ {"project": "sf-acme-web-88aaf640eb6f", "checkout": "main", "volumes_bytes": 854589440} ],
- "images": [ {"name": "postgres:17", "bytes": 459276288} ]}
+ "images": [ {"name": "postgres:17", "bytes": 459276288} ],
+ "branches": [ {"project": "sf-acme-web-88aaf640eb6f", "branch": "main", "lane": 0, "state": "running",
+                "tiles": {"app": "node", "db": "postgres"}} ]}
 ```
+`branches` has every environment of the repository, also one that is stopped.
+`lane` is its colour, as in the tree: 0 for the trunk, 1 to 4 for the others.
+`state` is the one of its view, and `tiles` has the kind of each container.
+
 `checkout` is the name of the branch. Two worktrees can have the same one, such
 as two that are detached at one commit. `project` tells them apart.
 
@@ -145,14 +132,9 @@ When `disk_deferred` is true, the dashboard skips the Docker disk query.
 Sizes come from the last available reading. A zero total in this state can
 mean there is no reading yet. The field is absent during normal polling.
 
-## File ownership (each agent edits only its files; shared files below are done)
+## Where it is
 
-- **A (metrics backend):** new `internal/metrics/` (sampler, ring buffer, docker stats, volume and image sizes, host app samples via the existing host process code), `internal/dashboard/project_resources.go` (`handleProjectResources`, starts/stops the sampler with the server).
-- **B (project read model):** new `internal/lifecycle/plangraph.go` (+ tests), `internal/dashboard/project.go` (`handleProject`).
-- **C (page shell, checkouts, config):** `internal/dashboard/static/project.js`, `internal/dashboard/static/project.css`, the `#view-project` markup in `templates/index.html.tmpl` (already stubbed), the Repos list link to the page (`templates/repos.html.tmpl` name cell only).
-- **D (workflow canvas):** `internal/dashboard/static/project-workflow.js`, `project-workflow.css`. Exposes `window.sfProjectWorkflow.render(el, project, {mode, checkout, onSelect})`.
-- **E (resources charts):** `internal/dashboard/static/project-resources.js`, `project-resources.css`. Exposes `window.sfProjectResources.render(el, resources, {range, onRange})`.
-
-Shared, already in place: routes in `dashboard.go`, stub handlers, the empty
-static files and their `<script>`/`<link>` tags, `<main id="view-project">`.
-C wires D and E into the page.
+- `internal/metrics/` and `internal/dashboard/project_resources.go`: the samples and the sizes.
+- `internal/lifecycle/plangraph.go` and `internal/dashboard/project.go`: the steps and the last runs.
+- `internal/dashboard/repository.go`, `templates/repository.html.tmpl` and `static/repository.js`: the page and its tabs.
+- `static/project-workflow.js` draws the tab Startup, and `static/project-resources.js` the tab Resources and the measures of one branch.

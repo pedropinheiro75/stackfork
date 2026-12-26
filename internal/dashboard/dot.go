@@ -10,7 +10,7 @@ import (
 )
 
 // chipView is one StatusChip: a state tone, a glyph and a word (never colour
-// alone). project.js's viewChip must produce the same values.
+// alone).
 type chipView struct{ Class, Glyph, Label, Title string }
 
 const (

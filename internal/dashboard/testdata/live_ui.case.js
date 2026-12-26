@@ -77,7 +77,30 @@ module.exports = function (ex, t) {
       ex.liveOp(el({ dataset: { key, liveOp: "on", repo: "/src/acme-web" }, disabled: true }));
       assert.equal(posts.length, 1, "another dashboard runs live mode");
       const clean = el({ dataset: { key: "/w/cleanup/clean", liveOp: "clean", repo: "/src/acme-web", path: "/w" }, disabled: false });
-      return ex.liveOp(clean).then(() => assert.deepEqual(posts[posts.length - 1][1], { repo: "/src/acme-web", op: "clean", path: "/w" }));
+      return ex.liveOp(clean).then(() => assert.deepEqual(posts[posts.length - 1][1], { repo: "/src/acme-web", op: "clean", path: "/w" })).then(() => {
+        // a cleanup setting that a person cancelled: the server brings the same page as before,
+        // and it is written again, or the select would keep what nobody has
+        fakes["rp-config"] = Object.assign(el({}), { contains: () => false });
+        ex.writePart("rp-config", "suggest");
+        assert.equal(ex.writePart("rp-config", "suggest"), false);
+        const box = { querySelector: (q) => (q === "select[data-cleanup-for]" ? { value: "auto", dataset: { cleanupFor: "/src/acme-web" } } : null) };
+        return ctx.window.sfDash.postCleanup({ closest: () => box }).then(() => {
+          assert.deepEqual(posts[posts.length - 1][1], { repo: "/src/acme-web", op: "cleanup", mode: "auto" });
+          assert.equal(ex.writePart("rp-config", "suggest"), true);
+        }).then(() => {
+          // what the answer of the server says to a person. Without a dialog there is a command
+          const told = [], logged = [];
+          fakes["toast-status"] = fakes["toast-alert"] = { appendChild() {} };
+          fakes["activity-log"] = { firstChild: null, children: [], insertBefore(li) { logged.push([li.said, li.more || ""]); } };
+          doc.createElement = (tag) => ({ setAttribute() {}, appendChild(pre) { this.more = pre.textContent; }, tag, querySelector(q) { const at = this; return { set textContent(v) { if (q === ".toast-text") told.push(at.className.split("-")[1] + ": " + v); if (q === "span") at.said = v; }, addEventListener() {} }; } });
+          const says = (body) => { ctx.fetch = (url) => (url === "/api/live" ? Promise.resolve({ status: 200, text: () => Promise.resolve(JSON.stringify(body)) }) : new Promise(() => {})); return ex.liveOp(el({ dataset: { key, liveOp: "on", repo: "/src/new" }, disabled: false })); };
+          return says({ ok: true }).then(() => says({ ok: false, message: "cancelled; live mode is still off" })).then(() => says({ ok: false })).then(() => says({ ok: false, message: "a rebase is in progress\nsecond line" }))
+            .then(() => says({ ok: false, message: "no dialog here; live mode is still off.", command: "stackfork live on /src/new" })).then(() => {
+              assert.deepEqual(told, ["ok: done", "ok: cancelled; live mode is still off", "failed: refused", "failed: a rebase is in progress", "failed: no dialog here; live mode is still off. Activity has the command for a terminal."]);
+              assert.deepEqual(logged.slice(-2), [["live: a rebase is in progress\nsecond line", ""], ["live: no dialog here; live mode is still off.", "stackfork live on /src/new"]]);
+            });
+        });
+      });
     });
   });
 };

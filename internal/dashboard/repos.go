@@ -213,6 +213,14 @@ func bar(ahead, behind int) barView {
 	return barView{Ahead: a, Behind: total - a}
 }
 
+// branchLabel is a branch as a person reads it.
+func branchLabel(branch string) string {
+	if strings.HasPrefix(branch, "detached-") {
+		return "detached @ " + shortSha(branch)
+	}
+	return branch
+}
+
 func shortSha(branch string) string {
 	sha := strings.TrimPrefix(branch, "detached-")
 	if len(sha) > 7 {

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/pedropinheiro75/stackfork/internal/config"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
@@ -184,11 +183,7 @@ func startOf(repo repos.Repo, inv inventory.Inventory, cfg *config.Config) start
 	}
 	var trees []startChoice
 	for _, t := range repo.Worktrees {
-		name := t.Branch
-		if strings.HasPrefix(name, "detached-") {
-			name = "detached @ " + shortSha(name)
-		}
-		c, in := choice(name, t.Path, t.Branch, startPlanOf(t.Path, repo.Path, cfg))
+		c, in := choice(branchLabel(t.Branch), t.Path, t.Branch, startPlanOf(t.Path, repo.Path, cfg))
 		c.Note, c.When, c.Where, c.Branch, c.Path = "checked out", ago(t.LastCommit), "Uses "+relPath(repo.Path, t.Path), t.Branch, t.Path
 		if t.Path == repo.Path {
 			c.Where = "Uses the main checkout"

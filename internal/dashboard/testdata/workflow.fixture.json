@@ -92,7 +92,8 @@
    "nodes": [
     {
      "id": "start",
-     "kind": "terminal"
+     "kind": "terminal",
+     "in_mode": true
     },
     {
      "id": "secrets",
@@ -131,14 +132,14 @@
      "branches": [
       "container",
       "hybrid"
-     ]
+     ],
+     "in_mode": true
     },
     {
      "id": "up",
      "kind": "step",
      "step_kind": "compose-up",
      "where": "docker",
-     "service": "app, db, nginx, mailpit",
      "title": "up",
      "subtitle": "compose up",
      "command": "compose up",
@@ -155,7 +156,8 @@
      "branches": [
       "yes",
       "no"
-     ]
+     ],
+     "in_mode": true
     },
     {
      "id": "seed",
@@ -190,14 +192,15 @@
     {
      "id": "ready",
      "kind": "terminal",
-     "entry_url": "nginx:80/"
+     "in_mode": true,
+     "label": "nginx:80/",
+     "entry_url": "http://acme-web.localhost"
     },
     {
      "id": "up-deps",
      "kind": "step",
      "step_kind": "compose-up",
      "where": "docker",
-     "service": "db, mailpit",
      "title": "up-deps",
      "subtitle": "compose up",
      "command": "compose up without app, nginx",
@@ -214,7 +217,8 @@
      "branches": [
       "yes",
       "no"
-     ]
+     ],
+     "in_mode": false
     },
     {
      "id": "seed-host",
@@ -228,7 +232,7 @@
      "command_expanded": "",
      "once": "data",
      "plan_state": "draft",
-     "skip_reason": "",
+     "skip_reason": "setup is a draft",
      "in_mode": false
     },
     {
@@ -279,7 +283,7 @@
     {
      "id": "ready-host",
      "kind": "terminal",
-     "entry_url": "app:5173 on host"
+     "in_mode": false
     }
    ],
    "edges": [
@@ -385,7 +389,8 @@
    "nodes": [
     {
      "id": "start",
-     "kind": "terminal"
+     "kind": "terminal",
+     "in_mode": true
     },
     {
      "id": "secrets",
@@ -424,14 +429,14 @@
      "branches": [
       "container",
       "hybrid"
-     ]
+     ],
+     "in_mode": true
     },
     {
      "id": "up",
      "kind": "step",
      "step_kind": "compose-up",
      "where": "docker",
-     "service": "app, db, nginx, mailpit",
      "title": "up",
      "subtitle": "compose up",
      "command": "compose up",
@@ -448,7 +453,8 @@
      "branches": [
       "yes",
       "no"
-     ]
+     ],
+     "in_mode": false
     },
     {
      "id": "seed",
@@ -483,14 +489,15 @@
     {
      "id": "ready",
      "kind": "terminal",
-     "entry_url": "nginx:80/"
+     "in_mode": false,
+     "label": "nginx:80/",
+     "entry_url": "http://acme-web.localhost"
     },
     {
      "id": "up-deps",
      "kind": "step",
      "step_kind": "compose-up",
      "where": "docker",
-     "service": "db, mailpit",
      "title": "up-deps",
      "subtitle": "compose up",
      "command": "compose up without app, nginx",
@@ -507,7 +514,8 @@
      "branches": [
       "yes",
       "no"
-     ]
+     ],
+     "in_mode": true
     },
     {
      "id": "seed-host",
@@ -521,7 +529,7 @@
      "command_expanded": "",
      "once": "data",
      "plan_state": "draft",
-     "skip_reason": "",
+     "skip_reason": "setup is a draft",
      "in_mode": true
     },
     {
@@ -542,22 +550,19 @@
       {
        "id": 38,
        "state": "failed",
-       "ms": 1400
+       "ms": 1400,
+       "started_at": "2026-01-01T00:00:40Z"
       },
       {
        "id": 30,
        "state": "succeeded",
-       "ms": 2100
+       "ms": 2100,
+       "started_at": "2025-12-30T00:00:00Z"
       },
       {
        "id": 22,
-       "state": "succeeded",
-       "ms": 2000
-      },
-      {
-       "id": 10,
-       "state": "succeeded",
-       "ms": 1
+       "state": "pending",
+       "ms": 0
       }
      ]
     },
@@ -594,7 +599,7 @@
     {
      "id": "ready-host",
      "kind": "terminal",
-     "entry_url": "app:5173 on host"
+     "in_mode": true
     }
    ],
    "edges": [

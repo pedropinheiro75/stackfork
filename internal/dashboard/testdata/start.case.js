@@ -43,7 +43,7 @@ module.exports = function (ex, t) {
       node("start-sleep", { tag: 1, attrs: { "aria-checked": "false" } });
       const radio = (name, value, dataset) => node("", { tag: 1, type: "radio", name, value, dataset });
       if (v.modes) { node("start-mode"); ["container", "hybrid"].forEach((m) => radio("mode", m)); }
-      v.picks.forEach((p, i) => { const r = radio("branch", p[0], Object.assign({ do: "Start", address: p[0] + ".localhost", modes: v.modes ? "container hybrid" : "container", mode: v.modes || "container" }, p[1])); r.pick = { hidden: false, querySelector: () => r, scrollIntoView: () => { inView = r.value; } }; r.closest = () => r.pick; r.checked = !i; });
+      v.picks.forEach((p, i) => { const r = radio("branch", p[0], Object.assign({ branch: p[0], do: "Start", address: p[0] + ".localhost", modes: v.modes ? "container hybrid" : "container", mode: v.modes || "container" }, p[1])); r.pick = { hidden: false, querySelector: () => r, scrollIntoView: () => { inView = r.value; } }; r.closest = () => r.pick; r.checked = !i; });
     } };
   byId.start = box;
   doc.getElementById = (id) => byId[id] || null;
@@ -64,7 +64,7 @@ module.exports = function (ex, t) {
   const press = (sel) => on.click({ target: { closest: (s) => (s === sel ? byId[sel.slice(1)] || {} : null) } });
   const enter = () => { let stopped = false; on.submit({ preventDefault() { stopped = true; } }); assert.ok(stopped, "a form that sends itself loads the page again"); };
   const type = (text) => { byId["start-find"].value = text; on.input({ target: byId["start-find"] }); };
-  const key = (k) => { let stopped = false; on.keydown({ key: k, target: byId["start-find"], preventDefault() { stopped = true; } }); return stopped; };
+  const key = (k, target) => { let stopped = false; on.keydown({ key: k, target: target || byId["start-find"], preventDefault() { stopped = true; } }); return stopped; };
   const choose = (name, value) => { const r = named(name).find((n) => n.value === value); r.checked = true; on.change({ target: r }); };
   const repo = (path) => { byId["start-repo"].value = path; on.change({ target: byId["start-repo"] }); };
   const shown = () => named("branch").filter((n) => !n.pick.hidden).map((n) => n.value).join(" ");
@@ -73,10 +73,12 @@ module.exports = function (ex, t) {
   const DEPS = ["chore/deps", { branch: "chore/deps", where: "Creates .worktrees/chore-deps" }], OLD = ["fix/old", { path: "/a/old", where: "Uses .worktrees/old" }], NAP = ["spike/NAP", { project: "sf-nap", do: "Wake", where: "Uses .worktrees/nap" }];
   const A = { repo: "/a", picks: [DEPS, OLD, NAP], modes: "container" }, B = { repo: "/b", picks: [["main", { branch: "main", path: "/b", where: "Uses the main checkout" }]] };
 
+  const TWINS = { repo: "/a", picks: ["/a/one", "/a/two"].map((path) => ["detached @ 1", { branch: "detached-1", path, where: "Uses it" }]) };
+
   doc.addEventListener = (type, f) => { on["page " + type] = f; };
   ex.wire();
   // open is a click on a button that opens the dialog, or on something else
-  const open = (name, path) => on["page click"]({ target: { closest: (s) => (s === "[data-start-branch]" && name ? { name, dataset: { startBranch: path || "" } } : null) } });
+  const open = (name, path, want) => on["page click"]({ target: { closest: (s) => (s === "[data-start-branch]" && name ? { name, dataset: Object.assign({ startBranch: path || "" }, want) } : null) } });
   open();
   kept["stackfork:start-repo"] = "/a & b";
   open("button");
@@ -102,6 +104,7 @@ module.exports = function (ex, t) {
     type("/");
     assert.deepEqual([says()[2], inView], ["Start fix/old", "fix/old"], "a choice that still matches stays");
     assert.deepEqual([key("ArrowDown"), doc.activeElement.value, key("a")], [true, "fix/old", false]);
+    assert.deepEqual([key("Escape", doc.activeElement), doc.activeElement.value], [false, "fix/old"], "in the list it closes at once");
 
     // what sleeps has its mode and its sleep already
     choose("branch", "spike/NAP");
@@ -214,6 +217,8 @@ module.exports = function (ex, t) {
       assert.deepEqual([box.open, take()], [true, ["log a.com / chore/deps: created /a/x", "log a.com / chore/deps is starting", "poll"]]);
       first.line({ run: 3, ok: false, failed_step: "up" });
       assert.deepEqual(take(), ["failed a.com / chore/deps failed at step up", "toast failed a.com / chore/deps failed at step up", "poll"]);
+      first.line({ run: 4, ok: false, message: "docker: no space" }); // no step failed
+      assert.equal(take()[0], "failed a.com / chore/deps failed: docker: no space");
       choose("mode", "hybrid");
       enter();
       assert.deepEqual([sent.mode, sent.sleep], ["hybrid", false], "it cannot sleep, so the start turns it off, as the switch says");
@@ -240,6 +245,11 @@ module.exports = function (ex, t) {
     assert.equal(sent, null);
     type("old");
     assert.equal(says()[2], "Start fix/old", "a choice of its own");
+    enter();
+    act.no(new Error("It has its own full stop."));
+    return next().then(() => answer({ repo: "/a", picks: [NAP] }));
+  }).then(() => {
+    assert.equal(byId["start-error"].textContent, "S: It has its own full stop. fix/old is not in this list any more: look at its row in Environments.");
     box.close();
     take();
 
@@ -322,6 +332,49 @@ module.exports = function (ex, t) {
   }).then(() => {
     press("[data-start-cancel]");
     assert.deepEqual(take(), ["focus nothing"]);
+
+    // the row of a branch opens it with that one chosen, and Enter starts it
+    inView = "";
+    open("row", "/a", { branch: "fix/old", path: "/a/old", name: "fix/old" });
+    assert.deepEqual(urls(), ["/fragments/start?repo=%2Fa"]);
+    return answer(A);
+  }).then(() => {
+    assert.deepEqual([says()[2], doc.activeElement.id, inView, byId["start-error"].textContent], ["Start fix/old", "start-do", "fix/old", ""]);
+    box.close();
+    open("row", "/a", { branch: "fix/old", path: "/a/old", name: "fix/old" });
+    return answer(Object.assign({ off: 1 }, A));
+  }).then(() => {
+    assert.deepEqual([says()[2], doc.activeElement.id], ["Start fix/old", "start-find"], "a button that is off takes no focus");
+    box.close();
+    open("row", "/a", { branch: "fix/gone", name: "fix/gone" });
+    return answer(A);
+  }).then(() => {
+    assert.deepEqual([says()[2], byId["start-do"].disabled, doc.activeElement.id, byId["start-error"].textContent], ["Start", true, "start-find", "fix/gone is not in this list. It can run already."]);
+    box.close();
+    open("row", "/new", { branch: "fix/old", name: "fix/old" });
+    return answer({ repo: "/new" });
+  }).then(() => {
+    assert.equal(doc.activeElement.id, "start-cancel", "nothing to choose there");
+    box.close();
+
+    // two worktrees at one commit have one name: the row says which one, also after a start
+    // that failed. When that one is gone, the other one is not chosen in its place
+    open("row", "/a", { branch: "detached-1", path: "/a/two", name: "detached @ 1" });
+    return answer(TWINS);
+  }).then(() => {
+    enter();
+    assert.equal(sent.path, "/a/two");
+    act.no(new Error("no space"));
+    return next().then(() => answer(TWINS));
+  }).then(() => {
+    enter();
+    assert.equal(sent.path, "/a/two");
+    act.no(new Error("no space"));
+    return next().then(() => answer({ repo: "/a", picks: TWINS.picks.slice(0, 1) }));
+  }).then(() => {
+    assert.deepEqual([says()[2], byId["start-do"].disabled], ["Start", true]);
+    assert.match(byId["start-error"].textContent, /^S: no space\. detached @ 1 is not in this list any more/);
+    box.close();
     assert.deepEqual(timers.filter(Boolean), []);
   });
 };

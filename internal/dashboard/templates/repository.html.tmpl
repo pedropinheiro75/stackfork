@@ -1,0 +1,145 @@
+{{/* The page of one repository, in parts (repository.go). GET /fragments/repository sends
+the head, what waits for a person and the parts of one tab, and app.js puts the ones that
+changed in the element with that id. Startup and Resources have scripts that draw them. As
+in the list, line breaks and indents do not reach the page. */}}
+
+{{define "repository-parts"}}
+<div data-part="rp-head">{{template "repository-head" .}}</div>
+<div data-part="rp-notices">{{template "repository-notices" .}}</div>
+{{if eq .Tab "branches"}}<div data-part="rp-branches">{{template "repository-branches" .}}</div>
+{{else if eq .Tab "configuration"}}<div data-part="rp-config">{{template "repository-config" .}}</div>{{end}}
+{{end}}
+
+{{define "live-switch"}}<button type="button" role="switch" class="switch" aria-checked="{{.Live.Enabled}}" data-live-op="{{if .Live.Enabled}}off{{else}}on{{end}}" data-repo="{{.Live.Repo}}" data-key="{{.Key}}"{{if eq .Live.State "elsewhere"}} disabled title="Another dashboard runs live mode"{{end}} aria-label="Live mode"><span class="switch-label">{{.Word}}</span><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></button>{{end}}
+
+{{define "repository-head"}}
+{{$r := .Repo}}{{$p := $r.Path}}{{$k := print "rp/" $p}}{{$tab := .Tab}}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="#repos" data-key="{{$k}}/crumb">Repositories</a>{{icon "right"}}<span aria-current="page">{{$r.Name}}</span></nav>
+<div class="bp-title">
+<span class="tree-tile" aria-hidden="true"><svg class="tree-stack" focusable="false"><use href="#i-stack"/></svg></span>
+<h1 class="bp-name" tabindex="-1" data-name="{{$r.Name}}" data-ready="{{if .Ready}}1{{end}}">{{$r.Name}}</h1>
+<div class="bp-state">{{with .Chip}}<span class="state state-{{.Class}}">{{glyph .}}{{.Label}}</span>{{end}}</div>
+<span class="bp-address"><span class="mono" title="{{$p}}">{{tilde $p}}</span></span>
+<div class="bp-actions">
+{{if .Live.Show}}{{template "live-switch" (liveSwitch .Live "Live" (print $k "/live"))}}{{end}}
+<div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$k}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$r.Name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/fetch" data-repo-action="fetch" data-repo="{{$p}}" title="git fetch --prune, in this repository only">{{icon "refresh"}}<span class="menu-label">Fetch</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/path" data-copy="{{$p}}" title="{{$p}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
+<button type="button" role="menuitem" class="menu-item learn-btn" tabindex="-1" data-key="{{$k}}/menu/learn" data-repo="{{$p}}" data-name="{{$r.Name}}" data-prompt="{{prompt $r.Name $p $r.DefaultBranch}}">{{icon "wrench"}}<span class="menu-label">{{if .Ready}}Verify{{else}}Set up{{end}} with your agent&hellip;</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/rescan" data-rescan>{{icon "restart"}}<span class="menu-label">Scan the folders again</span></button>
+</div></div>
+{{if .Ready}}<button type="button" class="btn btn-primary" data-key="{{$k}}/start" data-start-branch="{{$p}}">{{icon "plus"}}Start a branch</button>{{end}}
+</div>
+</div>
+<nav class="tabs" aria-label="Parts of {{$r.Name}}">
+<a href="{{.Href "branches"}}" data-key="{{$k}}/tab/branches"{{if eq $tab "branches"}} aria-current="page"{{end}}>Branches <span class="tab-n">{{.Total}}</span></a>
+<a href="{{.Href "startup"}}" data-key="{{$k}}/tab/startup"{{if eq $tab "startup"}} aria-current="page"{{end}}>Startup</a>
+<a href="{{.Href "resources"}}" data-key="{{$k}}/tab/resources"{{if eq $tab "resources"}} aria-current="page"{{end}}>Resources</a>
+<a href="{{.Href "configuration"}}" data-key="{{$k}}/tab/configuration"{{if eq $tab "configuration"}} aria-current="page"{{end}}>Configuration</a>
+</nav>
+{{end}}
+
+{{/* What waits for a person, on every tab. */}}
+{{define "repository-notices"}}
+{{$r := .Repo}}{{$p := $r.Path}}{{$k := print "rp/" $p}}
+{{if not .Ready}}<div class="notice notice-attention" data-notice="setup">{{icon "warning"}}<div class="notice-text"><span class="notice-title">stackfork does not know how {{$r.Name}} starts</span><span class="notice-detail">{{$r.ReadinessReason}}</span></div>
+<div class="notice-actions"><button type="button" class="btn btn-small btn-primary learn-btn" data-key="{{$k}}/setup" data-repo="{{$p}}" data-name="{{$r.Name}}" data-prompt="{{prompt $r.Name $p $r.DefaultBranch}}">Set up with your agent</button></div></div>{{end}}
+{{with .Plan}}
+{{if .LoadError}}<div class="notice notice-failed" data-notice="plan">{{icon "alert"}}<div class="notice-text"><span class="notice-title">stackfork cannot read how it starts</span><span class="notice-detail mono" title="{{.LoadError}}">{{.LoadError}}</span></div></div>{{end}}
+{{if .Refusal}}<div class="notice notice-attention" data-notice="refusal">{{icon "warning"}}<div class="notice-text"><span class="notice-title">A start would be refused</span><span class="notice-detail">{{.Refusal}}</span></div></div>{{end}}
+{{if .Gap}}<div class="notice notice-attention" data-notice="gap">{{icon "warning"}}<div class="notice-text"><span class="notice-title">A worktree prepares with fewer Compose files</span><span class="notice-detail">{{.Gap}}</span></div></div>{{end}}
+{{if and .NeedsTrust .Diff}}<div class="notice notice-failed" data-notice="trust">{{icon "alert"}}<div class="notice-text"><span class="notice-title">{{.TrustTitle}}</span><span class="notice-detail">A start asks before it runs them.</span></div>
+<div class="notice-actions"><button type="button" class="btn btn-small" data-key="{{$k}}/trust" data-run="stackfork --root {{shq $p}} plan --trust" title="Shows every step that it trusts, and asks">Trust on this machine&hellip;</button></div>
+<pre class="mono-log" tabindex="0" aria-label="Host steps">{{lines .Diff}}</pre></div>{{end}}
+{{end}}
+{{with .Live}}{{if eq .State "paused"}}<div class="notice notice-attention" data-notice="live">{{icon "warning"}}<div class="notice-text"><span class="notice-title">Live mode is paused</span><span class="notice-detail">{{.Reason}}</span></div>
+<div class="notice-actions">{{if .Trust}}<button type="button" class="btn btn-small" data-key="{{$k}}/live/trust" data-run="stackfork --root {{shq $p}} plan --trust" title="Shows every step that it trusts, and asks">Trust on this machine&hellip;</button>{{end}}<button type="button" class="btn btn-small" data-live-op="resume" data-repo="{{$p}}" data-key="{{$k}}/live/resume">Resume</button></div>
+{{if .Trust}}{{with .Diff}}<pre class="mono-log" tabindex="0" aria-label="Host steps">{{lines .}}</pre>{{end}}{{end}}</div>{{end}}{{end}}
+{{end}}
+
+{{define "repository-branches"}}
+{{$r := .Repo}}{{$p := $r.Path}}{{$k := print "rp/" $p}}{{$ready := .Ready}}
+<div class="rp-bar"><div class="pills" role="group" aria-label="Filter the branches">
+<button type="button" class="pill" data-rp-filter="all" data-key="{{$k}}/filter/all" aria-pressed="true">All<span class="pill-n">{{.N "all"}}</span></button>
+<button type="button" class="pill" data-rp-filter="tree" data-key="{{$k}}/filter/tree" aria-pressed="false">With a worktree<span class="pill-n">{{.N "tree"}}</span></button>
+<button type="button" class="pill" data-rp-filter="other" data-key="{{$k}}/filter/other" aria-pressed="false">Other branches<span class="pill-n">{{.N "other"}}</span></button></div>
+<span class="bp-note">{{.Fetched}}</span><button type="button" class="btn" data-key="{{$k}}/fetch" data-repo-action="fetch" data-repo="{{$p}}" title="git fetch --prune, in this repository only">{{icon "refresh"}}Fetch</button></div>
+<div class="rp-cols" aria-hidden="true"><span>Branch</span><span>State</span><span>Last run</span><span>Sync</span><span>Last commit</span><span></span></div>
+{{range .Rows}}{{$row := .}}{{$key := print $k "/" (or .Path .Ref)}}{{$node := .Node}}
+<article class="twig rp-row{{if .Main}} twig-trunk{{else}} fork-{{.Lane}}{{end}} node-{{$node}}" data-of="{{if .Path}}tree{{else}}other{{end}}"{{if .Last}} data-last="1"{{end}}{{with .Env}} data-project="{{.Project}}"{{end}} aria-label="{{.Name}}">
+<svg class="fork" width="60" height="56" viewBox="0 0 60 56" aria-hidden="true" focusable="false">{{if .Main}}<circle class="fork-gap" cx="14" cy="28" r="8"/><circle class="fork-node" cx="14" cy="28" r="5"/>{{else}}<path class="fork-line" d="M14 4C14 20 19 28 32 28"/><circle class="fork-node" cx="38" cy="28" r="5"/>{{end}}</svg>
+<div class="twig-row">
+<div class="twig-name"><div class="twig-title"><h3 class="twig-branch" title="{{.Ref}}">{{if .Env}}<a href="#environment/{{.Env.Project}}" data-key="{{$key}}/page">{{.Name}}</a>{{else}}{{.Name}}{{end}}</h3>{{if .Dirty}}<span class="tag tag-attention" title="This worktree has changes that are not committed">changes</span>{{end}}</div>
+<span class="twig-address mono"{{if .Path}} title="{{.Path}}"{{end}}>{{.Place}}</span></div>
+<div class="twig-state">{{$c := .Chip}}<span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span>{{with .Problem}}<span class="state-problem"><svg class="g g-failed" aria-hidden="true" focusable="false"><use href="#g-slash"/></svg>{{.}}</span>{{end}}</div>
+<div class="rp-run">{{if .Run}}{{$c := .Run.Chip}}<a href="#environment/{{.Env.Project}}/runs/{{.Run.ID}}" data-key="{{$key}}/run"><span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span><span class="bp-note">run {{.Run.ID}}, {{.Run.When}}</span></a>{{else}}<span class="bp-note">No run yet</span>{{end}}</div>
+<div class="rp-sync"><span class="sr-only">Sync </span>{{.Sync}}</div>
+<div class="rp-commit" title="{{stamp .Commit}}"><span class="sr-only">Last commit </span>{{ago .Commit}}</div>
+<div class="twig-actions">{{template "repository-button" (rowIn $r $ready $row $key)}}
+<div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{.Name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>{{template "repository-menu" (rowIn $r $ready $row $key)}}</div></div></div>
+</div>
+{{with .Live}}{{if or .Note .Switched}}<div class="notice notice-attention" data-notice="live-row">{{icon "warning"}}<div class="notice-text"><span class="notice-title">{{if .Switched}}Branch switched{{else if .Behind}}{{.Behind}}{{else}}Live mode{{end}}</span><span class="notice-detail">{{.Note}}</span></div>{{if .Command}}<div class="notice-actions"><button type="button" class="btn btn-small btn-ghost" data-copy="{{.Command}}" data-key="{{$key}}/note" title="{{.Command}}">Copy command</button></div>{{end}}</div>{{end}}{{end}}
+{{with .Cleanup}}{{template "cleanupnotice" .}}{{end}}
+</article>
+{{end}}
+<p id="rp-none" class="none" hidden>No branch here. <button type="button" class="btn btn-small" data-rp-filter="all">Show all</button></p>
+{{if .N "other"}}<p class="bp-note rp-foot">A start of a branch without a worktree creates one in <code>.worktrees</code>.</p>{{end}}
+{{end}}
+
+{{define "repository-button"}}
+{{$p := .Repo.Path}}{{$key := .Key}}{{$row := .Row}}{{$env := .Row.Env}}{{with .Row.Button}}
+{{if eq .ID "show"}}<a class="btn btn-small" href="#environment/{{$env.Project}}" data-key="{{$key}}/show" title="Show the environment of {{$row.Name}}">Show</a>
+{{else if eq .ID "run"}}<a class="btn btn-small" href="#environment/{{$env.Project}}/runs/{{.Run}}" data-key="{{$key}}/first">{{.Label}}</a>
+{{else if and $env $env.View.Blocked}}<button type="button" class="btn btn-small" data-key="{{$key}}/first" disabled title="{{$env.View.Blocked}}">{{.Label}}</button>
+{{else if eq .ID "wake"}}<a class="btn btn-small" href="{{.URL}}" target="_blank" rel="noopener" data-key="{{$key}}/first">{{icon "wake"}}{{.Label}}</a>
+{{else if not $.Ready}}<button type="button" class="btn btn-small" data-key="{{$key}}/first" disabled title="Set up this repository first">{{icon "play"}}Start</button>
+{{else if not $env}}<button type="button" class="btn btn-small" data-key="{{$key}}/first" data-start-branch="{{$p}}" data-branch="{{$row.Ref}}" data-name="{{$row.Name}}"{{with $row.Path}} data-path="{{.}}"{{end}} aria-label="Start {{$row.Name}}">{{icon "play"}}Start</button>
+{{else if eq $env.View.State "stopped"}}<button type="button" class="btn btn-small" data-key="{{$key}}/first" data-repo-action="start" data-repo="{{$p}}" data-path="{{$row.Path}}" data-branch="{{$row.Ref}}" aria-label="Start {{$row.Name}}">{{icon "play"}}{{.Label}}</button>
+{{else}}<button type="button" class="btn btn-small" data-key="{{$key}}/first" data-action="{{.ID}}" data-project="{{$env.Project}}">{{icon "play"}}{{.Label}}</button>{{end}}{{end}}
+{{end}}
+
+{{define "repository-menu"}}
+{{$r := .Repo}}{{$p := $r.Path}}{{$key := .Key}}{{$row := .Row}}
+{{if .Row.Env}}{{template "branch-menu" .Row.Env}}
+{{else if .Row.Path}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/path" data-copy="{{.Row.Path}}" title="{{.Row.Path}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
+{{else}}{{if .Ready}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/wt" data-repo-action="worktree-add" data-repo="{{$p}}" data-branch="{{.Row.Ref}}" data-confirm="Create the worktree {{relPath $p (worktreeAt $p .Row.Ref)}} without starting it?">{{icon "folder"}}<span class="menu-label">Create the worktree only</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/name" data-copy="{{.Row.Ref}}">{{icon "copy"}}<span class="menu-label">Copy branch name</span></button>{{end}}
+{{if .Row.Path}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/cd" data-copy="cd {{shq .Row.Path}}" title="cd {{shq .Row.Path}}">{{icon "copy"}}<span class="menu-label">Copy terminal command</span></button>
+{{if not .Row.Main}}<button type="button" role="menuitem" class="menu-item menu-item-danger" tabindex="-1" data-key="{{$key}}/menu/remove-tree" data-run="git -C {{shq $p}} worktree remove {{shq .Row.Path}}" title="Asks first. Git refuses while there are changes that are not committed">{{icon "trash"}}<span class="menu-label">Remove the worktree&hellip;</span></button>{{end}}{{end}}
+{{end}}
+
+{{define "repository-config"}}
+{{$r := .Repo}}{{$p := $r.Path}}{{$k := print "rp/" $p}}
+<section class="rp-set" aria-labelledby="rp-entry-h"><div><h2 id="rp-entry-h">Entry</h2><p>Where Open App goes.</p></div><div class="rp-now">
+{{with .Entry}}{{if eq .State "none"}}<span class="muted">This repository has no web entry.</span>{{else}}{{if .Target}}<code class="mono">{{.Target}}</code>{{else}}<span class="muted">Nobody recorded one.</span>{{end}}
+{{if eq .State "recorded"}}<span class="state state-ok"><svg class="g g-ok" aria-hidden="true" focusable="false"><use href="#g-dot"/></svg>Recorded</span>{{else}}{{if .Target}}<span class="state state-attention"><svg class="g g-attention" aria-hidden="true" focusable="false"><use href="#g-half"/></svg>Guessed</span>{{end}}
+<button type="button" class="btn btn-ghost" data-key="{{$k}}/entry/copy" data-copy="{{entryCommand .}}" title="{{entryCommand .}}">Copy the command that records it</button>{{end}}{{end}}{{else}}<span class="muted">Not known yet.</span>{{end}}</div></section>
+{{with .Plan}}{{if not .LoadError}}{{$plan := .}}
+<section class="rp-set" aria-labelledby="rp-mode-h"><div><h2 id="rp-mode-h">Default mode</h2><p>What a new environment uses. Hybrid runs the app on this machine, for hot reload and a debugger.</p></div><div class="rp-now">
+{{if or .Unsupported (gt (len .Modes) 1)}}<fieldset class="segmented"><legend class="sr-only">Default mode</legend>{{range .Modes}}<label><input type="radio" name="rp-mode" value="{{.}}" data-mode-for="{{$p}}" data-key="{{$k}}/mode/{{.}}"{{if eq . $plan.Mode}} checked{{end}}><span>{{if eq . "hybrid"}}Hybrid{{else}}Container{{end}}</span></label>{{end}}</fieldset>{{else}}<span>{{if eq .Mode "hybrid"}}Hybrid{{else}}Container{{end}}</span>{{end}}
+{{if .Unsupported}}<span class="state state-attention"><svg class="g g-attention" aria-hidden="true" focusable="false"><use href="#g-half"/></svg>{{.Mode}} is not a mode of its startup steps</span>{{end}}
+{{if .Diff}}<span class="bp-note">Host steps</span><span class="state state-attention"><svg class="g g-attention" aria-hidden="true" focusable="false"><use href="#g-half"/></svg>Not trusted on this machine</span><button type="button" class="btn btn-ghost" data-key="{{$k}}/mode/trust" data-run="stackfork --root {{shq $p}} plan --trust" title="Shows every step that it trusts, and asks">Trust&hellip;</button>{{else if .NeedsTrust}}<span class="bp-note">Host steps</span><span class="state state-ok"><svg class="g g-ok" aria-hidden="true" focusable="false"><use href="#g-dot"/></svg>Trusted on this machine</span>{{end}}</div></section>
+{{end}}{{end}}
+<section class="rp-set" aria-labelledby="rp-reload-h"><div><h2 id="rp-reload-h">Code changes</h2><p>How an edit reaches each running app.</p></div><div class="rp-now rp-list">
+{{range .Reload}}<p>{{template "service-tile" .Kind}}<span>{{.Service}}</span><span class="tag" title="{{.Hint}}">{{.Label}}</span><span class="bp-note">{{.From}}{{with .Note}}. {{.}}{{end}}</span></p>{{else}}<span class="muted">Not known yet. Your agent records it with the startup steps.</span>{{end}}</div></section>
+{{with .Live}}{{if .Show}}<section class="rp-set" aria-labelledby="rp-live-h"><div><h2 id="rp-live-h">Live mode</h2><p>Follows the pull requests of this repository. A push updates the environment, and a merge can remove it.</p></div><div class="rp-now rp-live">
+<p>{{template "live-switch" (liveSwitch . "" (print $k "/config/live"))}}{{with .Chip}}<span class="state state-{{.Class}}"{{if .Title}} title="{{.Title}}"{{end}}>{{glyph .}}{{.Label}}</span>{{end}}</p>
+{{if .Enabled}}{{$set := .Setting}}<p class="live-cleanup"><label><span class="bp-note">When a pull request merges</span> <span class="select"><select data-cleanup-for="{{$p}}" data-key="{{$k}}/cleanup">{{range $.CleanupModes}}<option value="{{.Value}}"{{if eq .Value $set.Mode}} selected{{end}}>{{.Text}}</option>{{end}}</select>{{icon "right"}}</span></label>
+{{if eq $set.Mode "auto"}}<label><span class="bp-note">after</span> <input type="number" min="1" max="720" value="{{$set.GraceHours}}" data-cleanup-grace data-key="{{$k}}/cleanup/grace" aria-label="Hours until the cleanup"> <span class="bp-note">hours</span></label>{{end}}
+{{if ne $set.Mode "off"}}<label><input type="checkbox" data-cleanup-delete data-key="{{$k}}/cleanup/delete"{{if $set.DeleteBranch}} checked{{end}}> <span class="bp-note">delete the branch too</span></label>{{end}}</p>{{end}}</div></section>{{end}}{{end}}
+<section class="rp-set" aria-labelledby="rp-secrets-h"><div><h2 id="rp-secrets-h">Secrets</h2><p>Names and status only. A value never reaches this page.</p></div><div class="rp-now rp-secrets">
+{{if .Secrets}}<table><caption class="sr-only">Secrets of {{$r.Name}}</caption><thead class="sr-only"><tr><th scope="col">Name</th><th scope="col">Reference</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody>
+{{range .Secrets}}{{$key := print $k "/secret/" .Name}}{{$c := .Chip}}<tr><th scope="row"><span class="mono">{{.Name}}</span>{{with .Hint}}<span class="bp-note">{{.}}</span>{{end}}</th>
+<td>{{if .Reference}}<code class="mono"{{if .Source}} title="{{.Source}}{{if .From}}: {{.From}}{{end}}"{{end}}>{{.Reference}}</code>{{else}}<span class="bp-note">not mapped on this machine</span>{{end}}</td>
+<td><span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span></td>
+<td><div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{.Name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
+{{if .CanSet}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/set" data-secret-set data-repo="{{.Repo}}" data-name="{{.Name}}" title="Opens a dialog of this Mac. The value does not pass through this page">{{icon "key"}}<span class="menu-label">Set value&hellip;</span></button>{{end}}
+{{if .SetCmd}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/setcmd" data-copy="{{.SetCmd}}" title="{{.SetCmd}}">{{icon "copy"}}<span class="menu-label">Copy the command that sets it</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/map" data-copy="{{.MapCmd}}" title="{{.MapCmd}}">{{icon "copy"}}<span class="menu-label">Copy the command that maps it</span></button>
+{{if .Unmap}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/unmap" data-copy="{{.Unmap}}" title="{{.Unmap}}">{{icon "copy"}}<span class="menu-label">Copy the command that unmaps it</span></button>{{end}}
+</div></div></td></tr>{{end}}</tbody></table>{{else}}<p class="muted">No secrets. Add one to map a name that this project needs to a keychain item or a 1Password reference.</p>{{end}}
+<p><button type="button" class="btn" data-secret-add data-repo="{{$p}}" data-name="{{$r.Name}}" data-key="{{$k}}/secret/add">{{icon "key"}}Add secret</button>{{if .Secrets}}<button type="button" class="btn btn-ghost" data-secrets-check data-repo="{{$p}}" data-key="{{$k}}/secret/check" title="Reads each reference once. 1Password may ask you to unlock it">Check</button>{{end}}</p></div></section>
+<section class="rp-set" aria-labelledby="rp-steps-h"><div><h2 id="rp-steps-h">Startup steps</h2><p>Saved in the repository, in <code>.stackfork</code>. Your agent records them. You read and trust them.</p></div><div class="rp-now">
+<span class="bp-note">{{with .Plan}}{{plural (len .Steps) "step"}}, {{end}}{{with .Plan}}{{or .From $.SetUp}}{{else}}{{.SetUp}}{{end}}</span><a class="btn btn-ghost" href="{{.Href "startup"}}" data-key="{{$k}}/steps/open">Open Startup</a>
+<button type="button" class="btn btn-ghost learn-btn" data-key="{{$k}}/steps/learn" data-repo="{{$p}}" data-name="{{$r.Name}}" data-prompt="{{prompt $r.Name $p $r.DefaultBranch}}">{{icon "wrench"}}{{if .Ready}}Verify{{else}}Set up{{end}} with your agent</button></div></section>
+{{end}}

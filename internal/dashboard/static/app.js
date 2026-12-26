@@ -182,11 +182,14 @@
     for (var i = 0; i < els.length; i++) if (els[i].dataset.key === key) return els[i];
     return null;
   }
-  // The list, the page of a branch and Processes have the same controls. Only one of them
-  // shows. The others have keys of their own.
+  // The views of branches: the list, the page of one, Processes and the page of a repository.
+  // They have the same controls, so what one does shows in all of them. Only one is on the
+  // page. The other views have controls and keys of their own.
+  var BRANCHES = ["environments", "environment", "processes", "project"];
+  var IN_BRANCHES = BRANCHES.map(function (v) { return "#view-" + v; }).join(", ");
   function keyed(key) {
-    var tab = reposState.tab === "environment" || reposState.tab === "processes" ? reposState.tab : "environments";
-    return keyedIn("#view-" + tab, key) || keyedIn(":is(#view-repos, #view-project, #engine-pop)", key);
+    var tab = BRANCHES.indexOf(reposState.tab) >= 0 ? reposState.tab : "environments";
+    return keyedIn("#view-" + tab, key) || keyedIn(":is(#view-repos, #engine-pop)", key);
   }
 
   // --- The tree, and the parts of the shell that follow it ----------------------
@@ -211,6 +214,7 @@
     if (id === "engine-body") paintPending();
     if (id.indexOf("branch-") === 0) { paintShared(el); window.sfBranch.written(id); }
     if (id.indexOf("proc-") === 0) { paintPending(); window.sfProcesses.written(); }
+    if (id.indexOf("rp-") === 0) { paintShared(el); paintSecrets(); }
     if (menuKey) {
       var trigger = keyedIn("#" + id, menuKey);
       if (seen(trigger)) openMenu(trigger, false); // its row can be in a closed group now
@@ -218,13 +222,17 @@
     if (focusKey) {
       // last, the filter that hides the row, the popover that the button was in, the name
       // of the branch, or the name of the view when its last row went
-      var home = id === "engine-body" ? document.getElementById("engine-pop") : document.querySelector(id.indexOf("branch-") === 0 ? "#view-environment .bp-name" : (id.indexOf("proc-") === 0 ? "#proc-pills" : "#tree-pills") + ' .pill[aria-pressed="true"]');
+      var home = id === "engine-body" ? document.getElementById("engine-pop") : document.querySelector(id.indexOf("branch-") === 0 ? "#view-environment .bp-name" : id.indexOf("rp-") === 0 ? "#view-project .bp-name" : (id.indexOf("proc-") === 0 ? "#proc-pills" : "#tree-pills") + ' .pill[aria-pressed="true"]');
       var again = [keyedIn("#" + id, focusKey), besideKey(id, focusKey), home, document.getElementById("view-title")].filter(seen)[0];
       if (again && again !== document.activeElement) again.focus({ preventScroll: true });
     }
     if (content && content.scrollTop !== top) content.scrollTop = top;
     return true;
   }
+
+  // forgetPart makes the next answer write a part again, also when it brings the same: a
+  // person changed a control there, and the server can have refused.
+  function forgetPart(id) { delete parts[id]; }
 
   // seen says that an element can take the focus: a filter can hide the row that
   // it is in.
@@ -272,8 +280,8 @@
     paintShared(list);
   }
 
-  // paintShared does the same for what the list and the page of a branch share: a
-  // run that a person dismissed, the open services and an action on its way.
+  // paintShared does the same for what the views of branches share: a run that a person
+  // dismissed, the open services and an action on its way.
   function paintShared(el) {
     hideDismissed(el);
     el.querySelectorAll("[data-toggle-service]").forEach(function (b) { setServiceOpen(b, !!openServices[b.dataset.key]); });
@@ -359,7 +367,7 @@
   function render() {
     var stale = state.misses > 1, inv = state.inventory;
     document.getElementById("stale-banner").hidden = !stale;
-    ["view-environments", "view-environment", "view-processes"].forEach(function (id) { document.getElementById(id).classList.toggle("stale", stale); });
+    BRANCHES.forEach(function (v) { document.getElementById("view-" + v).classList.toggle("stale", stale); });
     if (!inv) return;
     document.getElementById("docker-banner").hidden = inv.docker.reachable || !!inv.docker.deferred;
     document.getElementById("proxy-banner").hidden = !inv.proxy.hint || proxyHintDismissed === inv.proxy.hint;
@@ -389,7 +397,13 @@
       })
       .then(function () { if (mine >= painted) state.misses = 0; }, function () { if (mine > painted) state.misses++; }) // the last known data stays
       .then(render)
-      .then(function () { return reposState.tab === "environment" ? window.sfBranch.refresh() : null; });
+      .then(refreshPage);
+  }
+
+  // refreshPage reads again the page that shows, when it has a script of its own.
+  function refreshPage() {
+    var page = { environment: window.sfBranch, project: window.sfRepository }[reposState.tab];
+    return page ? page.refresh() : null;
   }
 
   // Dismiss hides the notice of a failed run for good in this browser. A newer
@@ -452,7 +466,7 @@
   function operation(d) { return [d.action, d.project || "", d.service || ""].join(" "); }
 
   function paintPending() {
-    document.querySelectorAll(":is(#view-environments, #view-environment, #view-processes, .banners, #engine-pop) [data-action]").forEach(function (b) {
+    document.querySelectorAll(":is(" + IN_BRANCHES + ", .banners, #engine-pop) [data-action]").forEach(function (b) {
       var busy = !!pending[operation(b.dataset)];
       if (busy !== (b.getAttribute("aria-busy") === "true")) setBusy(b, busy);
     });
@@ -720,9 +734,8 @@
     });
   }
 
-  // The list and the page of a branch share their controls.
   function wireActions() {
-    ["view-environments", "view-environment", "view-processes"].forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
+    BRANCHES.forEach(function (v) { document.getElementById("view-" + v).addEventListener("click", onAction); });
     function onAction(e) {
       function on(sel) { return e.target.closest(sel); }
       var el;
@@ -906,7 +919,7 @@
   var oldViews = { instances: "environments", cleanup: "disk" }; // links from before the views had these names
 
   // #project/NAME?... is the Project page and #environment/PROJECT... the page of a
-  // branch (project.js and branch.js read the rest of the hash).
+  // branch (repository.js and branch.js read the rest of the hash).
   function viewFromHash() {
     var h = location.hash.replace(/^#/, "");
     if (/^project\/./.test(h)) return "project";
@@ -933,7 +946,7 @@
     document.querySelectorAll(".page-tools").forEach(function (t) { t.hidden = t.dataset.for !== view; });
     document.getElementById("view-title").textContent = viewTitles[view];
     document.getElementById("topbar-title").textContent = viewTitles[view];
-    document.getElementById("page-head").hidden = view === "environment"; // it has a head of its own
+    document.getElementById("page-head").hidden = view === "environment" || view === "project"; // they have a head of their own
     var content = document.getElementById("content");
     content.dataset.view = view; // for the styles, see app.css
     content.scrollTop = 0;
@@ -944,7 +957,7 @@
     if (view === "repos") loadRepos();
     if (view === "disk") { loadCleanup(); loadDisk(); }
     if (view === "settings") loadSettings();
-    var pages = { project: window.sfProject, environment: window.sfBranch }, at = document.activeElement;
+    var pages = { project: window.sfRepository, environment: window.sfBranch }, at = document.activeElement;
     Object.keys(pages).forEach(function (p) { if (p !== view && pages[p]) pages[p].leave(); });
     if (pages[view]) pages[view].enter();
     else if (!first && (at === document.body || !seen(at))) document.getElementById("view-title").focus({ preventScroll: true }); // what had the focus went away with the last view
@@ -1123,7 +1136,7 @@
 
   function paintSecrets() {
     Object.keys(reposState.secrets).forEach(function (key) {
-      var b = keyedIn("#repos-list", key);
+      var b = keyedIn(":is(#repos-list, #rp-config)", key);
       if (!b) return;
       b.setAttribute("aria-disabled", "true"); // not disabled: a disabled button loses the focus a render would restore
       var want = reposState.secrets[key];
@@ -1131,12 +1144,18 @@
     });
   }
 
-  function finishSecretCall(key, label) {
-    delete reposState.secrets[key];
-    var b = keyedIn("#repos-list", key);
-    if (b) { b.removeAttribute("aria-disabled"); if (!b.classList.contains("menu-item")) b.textContent = label; }
+  // rereadRepos is for a change of a secret: the list and the page of a repository show it.
+  function rereadRepos() {
     lastRepos = null;
     loadRepos();
+    refreshPage();
+  }
+
+  function finishSecretCall(key, label) {
+    delete reposState.secrets[key];
+    var b = keyedIn(":is(#repos-list, #rp-config)", key);
+    if (b) { b.removeAttribute("aria-disabled"); if (!b.classList.contains("menu-item")) b.textContent = label; }
+    rereadRepos();
   }
 
   function checkSecrets(btn) {
@@ -1212,8 +1231,7 @@
   function sdRefresh(msg) {
     toast("ok", msg);
     log("secrets: " + msg, "ok");
-    lastRepos = null;
-    loadRepos();
+    rereadRepos();
     loadSettings(true);
   }
 
@@ -1791,18 +1809,20 @@
 
   function afterLive() {
     lastRepos = null; // a cancelled dialog leaves the control as the server has it
+    forgetPart("rp-config");
     poll();
     loadRepos();
   }
 
   function finishLive(res, repo, label) {
-    var msg = res.message || (res.ok ? "done" : "refused");
-    log("live: " + msg, res.ok || /^cancelled/.test(msg) ? "ok" : "failed");
-    if (res.ok || /^cancelled/.test(msg)) toast("ok", msg);
+    var msg = res.message || (res.ok ? "done" : "refused"), fine = res.ok || /^cancelled/.test(msg);
+    log("live: " + msg, fine ? "ok" : "failed", !fine && res.command); // the way without a dialog
+    if (fine) toast("ok", msg);
     else {
-      toast("failed", msg.split("\n")[0]);
+      msg = msg.split("\n")[0];
+      toast("failed", res.command ? msg.replace(/\.$/, "") + ". Activity has the command for a terminal." : msg);
       if (res.command && repo) {
-        reposState.errors[repo] = { title: label + " not done", label: "", message: msg, command: res.command };
+        reposState.errors[repo] = { title: label + " not done", label: "", message: res.message, command: res.command };
         renderRepoErrors();
       }
     }
@@ -1958,16 +1978,16 @@
     }, 60000);
   }
 
-  // The Project page (project.js) reuses these helpers instead of posting on its own.
-  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, fmtDur: fmtDur,
-    openLearn: openLearn, checkSecrets: checkSecrets, postCleanup: postCleanup };
+  // The pages with a script of their own use these helpers instead of posting themselves.
+  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
+    checkSecrets: checkSecrets, setSecretValue: setSecretValue, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
   // exercise; a browser never defines __sfExport.
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, reposState: reposState, paintRuns: paintRuns, onStreamObject: onStreamObject, fmtDur: fmtDur, renderRepoErrors: renderRepoErrors,
       paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, loadRepos: loadRepos, paintSecrets: paintSecrets,
-      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
+      isStreamAction: isStreamAction, retryCommand: retryCommand, runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

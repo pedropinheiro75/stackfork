@@ -175,7 +175,7 @@
     if (drawn !== now) {
       drawn = now;
       el.className = "bp-charts " + head.dataset.fork;
-      charts.render(el, measures || {}, { project: route.project, unknown: unknown, range: "1h", kindToggle: false });
+      charts.render(el, measures, { project: route.project, unknown: unknown, range: "1h" });
     }
     if (!measures) return;
     all("#branch-services .svc").forEach(function (row) {

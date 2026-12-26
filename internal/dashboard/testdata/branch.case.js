@@ -39,7 +39,7 @@ module.exports = function (ex, t) {
   ctx.window.sfDash = { writePart(id, html) { wrote.push(id + "=" + html); }, writeParts(html) { wrote.push(html); write(); }, fmtDur: (ms) => ms / 1000 + " s" };
   let held = [], logs = [];
   ctx.window.sfLogs = { open: (project, service) => logs.push("open " + project + " " + service), close: () => logs.push("close"), poll: (quiet) => logs.push("poll " + quiet), written: () => logs.push("written"), write: (pre, text) => { pre.textContent = pre.log = text; } };
-  const vars = [];
+  const vars = [], drawn = [];
   ctx.window.sfVars = { open: (project, service) => vars.push("open " + project + " " + service), close: () => vars.push("close"), poll: () => vars.push("poll"), written: (id) => vars.push("written " + id), drop: (project) => vars.push("drop " + project) };
   const said = () => ["tab-overview", "tab-logs", "tab-variables", "tab-runs", "tab-run", "wait", "gone"].filter((id) => !el("branch-" + id).hidden).join();
   ctx.fetch = (url) => new Promise((ok, no) => held.push({ url, fail: () => no(new Error("network")), answer: (status, text) => ok({ ok: status === 200, status, text: () => Promise.resolve(text), json: () => Promise.resolve({}) }) }));
@@ -248,5 +248,20 @@ module.exports = function (ex, t) {
     assert.equal(doc.title, "stackfork");
     held = [];
     return ex.refresh().then(() => assert.equal(held.length, 0));
-  });
+  }).then(() => {
+    // --- the measures: the cards are there before the first answer, and are drawn again only when
+    // there is something new
+    ctx.window.sfProjectResources = { render: (box, res, opts) => drawn.push([box.id, res, opts]), use: () => ({ cpu: "1 %", mem: "2 MB", spark: "" }) };
+    go("#environment/sf-a");
+    return answer(200, "page");
+  }).then(() => {
+    const opts = { project: "sf-a", unknown: false, range: "1h" };
+    assert.deepEqual(drawn, [["branch-charts", null, opts]]);
+    held.pop().answer(200, "{}");
+    return next().then(() => {
+      assert.deepEqual(drawn, [["branch-charts", null, opts], ["branch-charts", {}, opts]]);
+      ex.refresh();
+      return answer(200, "page");
+    });
+  }).then(() => assert.equal(drawn.length, 2));
 };

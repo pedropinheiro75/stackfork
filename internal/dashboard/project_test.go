@@ -72,68 +72,53 @@ func projectFixture(t *testing.T) (e *browserEnv, repo, wt string) {
 	return e, repo, wt
 }
 
+// How a repository starts in each mode, and the last run of each checkout. What the server
+// writes itself, or no page shows, is not in it.
 func TestProjectReadModel(t *testing.T) {
 	e, repo, wt := projectFixture(t)
+	if err := lifecycle.SetEnvOverrides(filepath.Join(e.newDir, "sf-acme-1"), "app", map[string]string{"API_PASSWORD": "canary-pw-123"}, nil, true); err != nil {
+		t.Fatal(err)
+	}
 	rec := e.get("/api/project?name=acme")
-	if rec.Code != 200 {
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "API_PASSWORD") || strings.Contains(rec.Body.String(), "canary-pw-123") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
-	t.Log(rec.Body.String())
+	var all map[string]json.RawMessage
 	var p struct {
-		Name, Path    string
-		DefaultBranch string `json:"default_branch"`
-		DefaultMode   string `json:"default_mode"`
-		Modes         []string
-		Knowledge     struct{ State, From string }
-		Live          struct{ State string }
-		Entry         struct{ State string }
-		Checkouts     []struct {
-			Key, Branch, Path, Mode, State, Project string
-			Main, Changes                           bool
-			LastRun                                 *struct {
+		Name, Path  string
+		DefaultMode string `json:"default_mode"`
+		Modes       []string
+		Checkouts   []struct {
+			Key, Branch, Project string
+			LastRun              *struct {
 				ID            int
 				Outcome, Mode string
 				FailedStep    string `json:"failed_step"`
 				Steps         map[string]struct{ State string }
 			} `json:"last_run"`
 		}
-		Branches []struct{ Branch, Upstream string } `json:"branches_not_checked_out"`
 		Workflow map[string]struct {
 			Nodes []struct {
 				ID     string
 				InMode bool `json:"in_mode"`
 			}
 		}
-		Config struct {
-			Secrets       []any
-			EnvOverrides  []any  `json:"env_overrides"`
-			BranchCleanup string `json:"branch_cleanup"`
-		}
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+	if err := errors.Join(json.Unmarshal(rec.Body.Bytes(), &p), json.Unmarshal(rec.Body.Bytes(), &all)); err != nil {
 		t.Fatal(err)
 	}
-	if p.Name != "acme" || p.Path != repo || p.DefaultBranch != "main" || p.DefaultMode != "container" || strings.Join(p.Modes, ",") != "container,hybrid" {
-		t.Errorf("header: %+v", p)
+	if len(all) != 7 || p.Name != "acme" || p.Path != repo || p.DefaultMode != "container" || strings.Join(p.Modes, ",") != "container,hybrid" {
+		t.Errorf("%d fields: %+v", len(all), p)
 	}
-	if p.Knowledge.State != "verified" || p.Entry.State == "" || p.Live.State != "off" || p.Config.BranchCleanup != "off" {
-		t.Errorf("state: %+v", p)
-	}
-	if len(p.Checkouts) != 2 || !p.Checkouts[0].Main || p.Checkouts[0].Key != "main" || p.Checkouts[1].Key != wt || p.Checkouts[1].Path != wt {
+	if len(p.Checkouts) != 2 || p.Checkouts[0].Key != "main" || p.Checkouts[0].Branch != "main" || p.Checkouts[0].Project != "sf-acme-1" || p.Checkouts[1].Key != wt || p.Checkouts[1].Branch != "feature/x" {
 		t.Fatalf("checkouts: %+v", p.Checkouts)
 	}
 	main, feat := p.Checkouts[0], p.Checkouts[1]
-	if feat.Changes != true || main.Changes || main.Project == "" || feat.State == "" || main.State == "no-stack" {
-		t.Errorf("checkouts: %+v", p.Checkouts)
-	}
-	if main.LastRun == nil || main.LastRun.Outcome != "succeeded" || main.LastRun.Mode != "container" || main.LastRun.Steps["migrate"].State != "succeeded" || main.Mode != "container" {
+	if main.LastRun == nil || main.LastRun.Outcome != "succeeded" || main.LastRun.Mode != "container" || main.LastRun.Steps["migrate"].State != "succeeded" {
 		t.Errorf("main run: %+v", main.LastRun)
 	}
-	if feat.LastRun == nil || feat.LastRun.Outcome != "failed" || feat.LastRun.FailedStep != "migrate" || feat.Mode != "hybrid" {
+	if feat.LastRun == nil || feat.LastRun.Outcome != "failed" || feat.LastRun.FailedStep != "migrate" || feat.LastRun.Mode != "hybrid" {
 		t.Errorf("feature run: %+v", feat.LastRun)
-	}
-	if len(p.Branches) != 1 || p.Branches[0].Branch != "backup/old" || p.Branches[0].Upstream != "none" {
-		t.Errorf("branches: %+v", p.Branches)
 	}
 	for _, mode := range []string{"container", "hybrid"} {
 		if len(p.Workflow[mode].Nodes) == 0 {
@@ -161,6 +146,7 @@ func TestProjectUnknownIs404(t *testing.T) {
 func TestProjectRecentRunsAndLogTail(t *testing.T) {
 	e, _, wt := projectFixture(t)
 	type resp struct {
+		Checkout  string
 		Checkouts []struct {
 			Key     string
 			LastRun *struct {
@@ -196,8 +182,14 @@ func TestProjectRecentRunsAndLogTail(t *testing.T) {
 		return ""
 	}
 	p := get("/api/project?name=acme")
-	if got := recent(p, "migrate"); got != "succeeded" {
-		t.Errorf("main recent run of migrate = %q", got)
+	if got := recent(p, "migrate"); got != "failed" || p.Checkout != wt {
+		t.Errorf("nobody chose a branch: the newest run is the one of feature/x, and so is the history: %q of %q", got, p.Checkout)
+	}
+	if main := get("/api/project?name=acme&checkout=main"); recent(main, "migrate") != "succeeded" || main.Checkout != "main" {
+		t.Errorf("main recent run of migrate = %q of %q", recent(main, "migrate"), main.Checkout)
+	}
+	if none := get("/api/project?name=acme&checkout="); recent(none, "migrate") != "" || none.Checkout != "" {
+		t.Errorf("no branch has no history: %q of %q", recent(none, "migrate"), none.Checkout)
 	}
 	if st := p.Checkouts[1].LastRun.Steps["migrate"]; st.State != "failed" || !strings.HasPrefix(st.LogTail, "boom") {
 		t.Errorf("failed step: %+v", st)
@@ -221,29 +213,12 @@ func projectBody(t *testing.T, e *browserEnv, url string, v any) {
 	}
 }
 
-// Knowledge verified in another worktree serves the repo and says so.
-func TestProjectBorrowedKnowledge(t *testing.T) {
-	e := newBrowserEnv(t)
-	repo := e.needsLearnRepo("lend")
-	wt := filepath.Join(repo, ".worktrees", "done")
-	gitIn(t, repo, "worktree", "add", "-q", "-b", "done", wt)
-	if err := verifiedFixture(&knowledge.Knowledge{Status: knowledge.StatusVerified, Verification: &knowledge.Verification{Date: "2026-10-01"}}).Save(filepath.Join(wt, ".stackfork", "knowledge.json")); err != nil {
-		t.Fatal(err)
-	}
-	var p struct{ Knowledge struct{ State, From string } }
-	projectBody(t, e, "/api/project?name=lend", &p)
-	if p.Knowledge.State != "borrowed" || p.Knowledge.From != "done" {
-		t.Errorf("knowledge: %+v", p.Knowledge)
-	}
-}
-
-// A repo nobody started has no stack, no last run and no run history.
+// A repo nobody started has no environment, no last run and no run history.
 func TestProjectWithoutInstances(t *testing.T) {
 	e := newBrowserEnv(t)
 	e.readyRepo("fresh")
 	var p struct {
 		Checkouts []struct {
-			State   string
 			Project string
 			LastRun *struct{} `json:"last_run"`
 		}
@@ -255,7 +230,7 @@ func TestProjectWithoutInstances(t *testing.T) {
 		}
 	}
 	projectBody(t, e, "/api/project?name=fresh", &p)
-	if len(p.Checkouts) != 1 || p.Checkouts[0].State != "no-stack" || p.Checkouts[0].Project != "" || p.Checkouts[0].LastRun != nil {
+	if len(p.Checkouts) != 1 || p.Checkouts[0].Project != "" || p.Checkouts[0].LastRun != nil {
 		t.Errorf("checkouts: %+v", p.Checkouts)
 	}
 	for _, g := range p.Workflow {
@@ -303,44 +278,6 @@ func TestProjectRecentRunsOrder(t *testing.T) {
 	}
 }
 
-// A masked env override reaches the page with value null and its secret never.
-func TestProjectMaskedEnvOverride(t *testing.T) {
-	e, _, _ := projectFixture(t)
-	idir := filepath.Join(e.newDir, "sf-acme-1")
-	if err := lifecycle.SetEnvOverrides(idir, "app", map[string]string{"API_PASSWORD": "canary-pw-123", "LOG_LEVEL": "debug"}, nil, true); err != nil {
-		t.Fatal(err)
-	}
-	rec := e.get("/api/project?name=acme")
-	if strings.Contains(rec.Body.String(), "canary-pw-123") {
-		t.Fatal("the masked value reached the page")
-	}
-	var p struct {
-		Config struct {
-			EnvOverrides []struct {
-				Name   string
-				Value  *string
-				Masked bool
-			} `json:"env_overrides"`
-		}
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]bool{}
-	for _, o := range p.Config.EnvOverrides {
-		got[o.Name] = o.Masked
-		if o.Masked && o.Value != nil {
-			t.Errorf("%s: masked value must be null, got %q", o.Name, *o.Value)
-		}
-		if !o.Masked && (o.Value == nil || *o.Value != "debug") {
-			t.Errorf("%s: value %v", o.Name, o.Value)
-		}
-	}
-	if !got["API_PASSWORD"] || got["LOG_LEVEL"] {
-		t.Errorf("overrides: %v", got)
-	}
-}
-
 // The log tail of a failed step is the redacted log: a secret canary never shows.
 func TestProjectLogTailIsRedacted(t *testing.T) {
 	e := newBrowserEnv(t)
@@ -374,7 +311,7 @@ func TestProjectCheckoutKeysAreUnique(t *testing.T) {
 		gitIn(t, repo, "worktree", "add", "-q", "--detach", filepath.Join(repo, ".worktrees", n))
 	}
 	var p struct {
-		Checkouts []struct{ Key, Branch, Path string }
+		Checkouts []struct{ Key, Branch string }
 	}
 	if err := json.Unmarshal(e.get("/api/project?name=acme").Body.Bytes(), &p); err != nil {
 		t.Fatal(err)
@@ -386,7 +323,7 @@ func TestProjectCheckoutKeysAreUnique(t *testing.T) {
 		}
 		seen[c.Key] = true
 	}
-	if len(p.Checkouts) != 3 || p.Checkouts[0].Key != "main" || p.Checkouts[1].Key != p.Checkouts[1].Path {
+	if len(p.Checkouts) != 3 || p.Checkouts[0].Key != "main" || !strings.HasPrefix(p.Checkouts[1].Branch, "detached @ ") {
 		t.Errorf("checkouts: %+v", p.Checkouts)
 	}
 }

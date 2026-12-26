@@ -1,11 +1,11 @@
-// Project page workflow canvas (owner D): window.sfProjectWorkflow.render(el, project, opts).
+// How a repository starts, as a drawing: window.sfProjectWorkflow.render(el, project, opts).
 //
-//   render(el, project, {mode, checkout, node, onSelect(id|null), onMode(mode), onRetry(id)})
+//   render(el, project, {mode, checkout, node, project, onSelect(id|null), onMode(mode)})
 //
-// Draws project.workflow[mode] (the Graph in docs/design/project-page/api.md)
-// as a node flow, overlays the last run of the selected checkout, and opens a
-// side panel for one step. Re-rendering is region by region and only when a
-// region's markup changed, so the 5 s poll keeps focus, scroll and the panel.
+// Draws project.workflow[mode] (the Graph in docs/design/project-page/api.md) from the first
+// step to the entry of the app. The last run of the chosen checkout is on it, with its path
+// in the colour of the branch, and a panel says all about one step. A part is written again
+// only when it changed, so a poll keeps the focus, the scroll and the panel.
 (function () {
   "use strict";
 
@@ -14,92 +14,74 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
-  function chip(cls, glyph, label, title) {
-    return '<span class="chip chip-' + cls + '"' + (title ? ' title="' + esc(title) + '"' : "") +
-      '><span class="chip-glyph" aria-hidden="true">' + glyph + "</span>" + esc(label) + "</span>";
+  // A state as everywhere else on the page: a shape and a word.
+  function state(c, label, title) {
+    return '<span class="state state-' + c[0] + '"' + (title ? ' title="' + esc(title) + '"' : "") + ">" + (c[1] ? '<svg class="g g-' + c[0] + '" aria-hidden="true" focusable="false"><use href="#g-' + c[1] + '"/></svg>' : "") + label + "</span>";
   }
+  function icon(name) { return '<svg class="i" aria-hidden="true" focusable="false"><use href="#i-' + name + '"/></svg>'; }
+  // What the plan says about a step: the class and the shape for the ones to look at, and
+  // the words for the panel.
   var PLAN = {
-    "at-start": ["off", "○", "at start", "stackfork resolves the secrets before anything else runs"],
-    verified: ["ok", "●", "verified", "Recorded and verified by learn"],
-    trusted: ["ok", "●", "trusted", "Runs on this machine; you trusted it"],
-    untrusted: ["attention", "▲", "untrusted", "Runs on this machine; trust it first"],
-    draft: ["attention", "▲", "draft", "Proposed by learn, not recorded; a Start skips it"],
-    derived: ["off", "○", "derived", "Derived from the repo files; not recorded yet"]
+    "at-start": ["", "", "", "stackfork does it before anything else runs"],
+    verified: ["", "", "", "recorded and verified"],
+    trusted: ["", "", "", "trusted on this machine"],
+    untrusted: ["attention", "half", "Not trusted", "not trusted on this machine yet"],
+    draft: ["attention", "half", "Draft", "a draft: a start skips it until your agent verifies it"],
+    unverified: ["attention", "half", "Not verified", "not verified in this mode, or changed since then"],
+    derived: ["", "", "", "read from the files, nobody recorded it"]
   };
   var RUN = {
-    succeeded: ["ok", "●", "Succeeded"], failed: ["failed", "⊘", "Failed"], skipped: ["off", "○", "Skipped"],
-    running: ["busy", "◔", "Running"], pending: ["off", "○", "Pending"]
+    succeeded: ["ok", "dot", "Succeeded"], failed: ["failed", "slash", "Failed"], skipped: ["off", "ring", "Skipped"],
+    running: ["busy", "arc", "Running"], pending: ["off", "", "Not reached"]
   };
-  var ICON = {
-    stackfork: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="2" y="2" width="12" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 6.2c-.4-.6-1.1-.9-2-.9-1.1 0-1.9.6-1.9 1.4 0 1.9 4 1 4 2.9 0 .9-.9 1.5-2.1 1.5-.9 0-1.7-.4-2.1-1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
-    docker: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5z M2.5 5 8 8.2 13.5 5 M8 8.2v6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
-    host: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="3" y="3" width="10" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M1.5 13h13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-    decision: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><path d="M6 1 11 6 6 11 1 6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>'
-  };
-  var PALETTE = [
-    ["stackfork", "secrets", "Preflight. Resolves secret names before anything runs."],
-    ["stackfork", "prepare", "Writes the environment: ports, variables, Compose overrides."],
-    ["docker", "compose-up", "Starts the services, or some of them in hybrid."],
-    ["docker", "exec", "Runs a command in a service, or on: host. once: schema or data."],
-    ["host", "host app", "A dev server on this machine, with its port in env."],
-    ["stackfork", "note", "Text the run prints. Runs nothing."]
-  ];
+  // Only a guessed seed or migration waits for the agent. The other steps of a plan that is not
+  // verified run.
+  function planOf(n) { return PLAN[n.plan_state === "draft" && !n.skip_reason ? "unverified" : n.plan_state] || PLAN.derived; }
+  var ICON = { stackfork: icon("stack"), docker: icon("box"), host: icon("laptop") };
 
   function whereOf(n) { return n.where === "host" ? "host" : n.where === "docker" ? "docker" : "stackfork"; }
   function whereText(n) {
     var w = whereOf(n);
-    return w === "stackfork" ? "stackfork" : w === "host" ? "this machine" : "Docker" + (n.service ? " · " + n.service : "");
+    return w === "stackfork" ? "stackfork" : w === "host" ? "this machine" : "Docker" + (n.on === "one-off" ? ", in a container of its own" : n.service ? ", service " + n.service : "");
   }
-  function dur(ms) {
-    if (ms == null || ms === "") return "";
-    ms = Number(ms);
-    if (!isFinite(ms)) return "";
-    if (ms < 1000) return Math.round(ms) + " ms";
-    var s = ms / 1000;
-    if (s < 60) return s.toFixed(1).replace(/\.0$/, "") + " s";
-    return Math.floor(s / 60) + " m " + Math.round(s % 60) + " s";
-  }
-  function ago(iso) {
-    var t = Date.parse(iso);
-    if (!isFinite(t)) return "";
-    var s = Math.max(0, (Date.now() - t) / 1000);
-    if (s < 60) return "just now";
-    if (s < 3600) return Math.round(s / 60) + " min ago";
-    if (s < 86400) return Math.round(s / 3600) + " h ago";
-    return Math.round(s / 86400) + " d ago";
+  // dur has a decimal under a minute: most steps take some seconds.
+  function dur(ms) { return ms < 1000 || ms >= 59950 ? window.sfDash.fmtDur(ms) : (ms / 1000).toFixed(1).replace(".0", "") + " s"; }
+  function whenText(n) {
+    var when = { data: "when the data volume is new", schema: "when the migrations changed", deps: "when a lock file changed" }[n.once] || "at every start";
+    return when + (n.once === "deps" && whereOf(n) === "host" ? ", or its packages are not there" : "");
   }
   function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
   // ---- graph helpers -------------------------------------------------------
   function index(graph) {
-    var g = { nodes: {}, out: {}, inn: {}, group: {} };
-    (graph.nodes || []).forEach(function (n) { g.nodes[n.id] = n; });
-    (graph.edges || []).forEach(function (e) {
-      (g.out[e.from] = g.out[e.from] || []).push(e);
-      g.inn[e.to] = (g.inn[e.to] || 0) + 1;
-    });
-    (graph.parallel || []).forEach(function (grp) { grp.forEach(function (id) { g.group[id] = grp; }); });
+    var g = { nodes: {}, out: {}, inn: {}, group: {} }, been = {};
+    graph.nodes.forEach(function (n) { g.nodes[n.id] = n; g.out[n.id] = []; });
+    graph.edges.forEach(function (e) { g.out[e.from].push(e); g.inn[e.to] = 1; });
+    graph.parallel.forEach(function (grp) { grp.forEach(function (id) { g.group[id] = grp; }); });
+    // A line back to a step of the same way goes: who follows it never comes to an end.
+    function ahead(id) {
+      been[id] = "on the way";
+      g.out[id] = g.out[id].filter(function (e) {
+        if (!been[e.to]) ahead(e.to);
+        return been[e.to] !== "on the way";
+      });
+      been[id] = "done";
+    }
+    graph.nodes.forEach(function (n) { if (!been[n.id]) ahead(n.id); });
     return g;
   }
-  // Ids along the first-edge path from id (parallel groups included), for join search.
-  function pathOf(g, id) {
-    var seen = {}, list = [];
-    while (id && !seen[id]) {
-      seen[id] = 1; list.push(id);
-      if (g.group[id]) g.group[id].forEach(function (m) { if (!seen[m]) { seen[m] = 1; list.push(m); } });
-      var o = g.out[id]; id = o && o[0] ? o[0].to : null;
+  // pathOf lists id and every step that can come after it.
+  function pathOf(g, id, list) {
+    if (list.indexOf(id) < 0) {
+      list.push(id);
+      g.out[id].forEach(function (e) { pathOf(g, e.to, list); });
     }
     return list;
   }
+  // findJoin is the first step where the branches of a decision meet again.
   function findJoin(g, edges) {
-    if (edges.length < 2) return null;
-    var paths = edges.map(function (e) { return pathOf(g, e.to); });
-    var rest = paths.slice(1).map(function (p) { var s = {}; p.forEach(function (id) { s[id] = 1; }); return s; });
-    for (var i = 0; i < paths[0].length; i++) {
-      var id = paths[0][i];
-      if (rest.every(function (s) { return s[id]; })) return id;
-    }
-    return null;
+    var ways = edges.map(function (e) { return pathOf(g, e.to, []); });
+    return ways[0].filter(function (id) { return ways.every(function (w) { return w.indexOf(id) >= 0; }); })[0] || null;
   }
 
   // ---- canvas --------------------------------------------------------------
@@ -107,383 +89,282 @@
     return '<span class="pw-edge' + (cls ? " " + cls : "") + '" data-reached="' + (reached ? 1 : 0) + '">' +
       (label ? '<span class="pw-edge-label">' + label + "</span>" : "") + "</span>";
   }
-  function runBadge(rs) {
-    if (!rs) return "";
-    var c = RUN[rs.state] || RUN.pending, t = dur(rs.ms);
-    return '<span class="pw-node-run">' + chip(c[0], c[1], c[2] + (t ? " " + t : ""), rs.reason) +
-      (rs.reason && rs.state !== "succeeded" ? '<span class="pw-node-reason">' + esc(rs.reason) + "</span>" : "") + "</span>";
-  }
-  function subOf(n) {
-    var parts = [n.subtitle, n.once ? "once " + n.once : "", whereText(n)].filter(Boolean);
-    return parts.join(" · ");
+  // badge is what a card says on its right: how the step went in the run that shows, or what
+  // to look at in the plan. A run can pass a step that it has no entry for: the plan got the
+  // step later, or there was nothing to do in it.
+  function badge(n, rs, run, passed) {
+    if (run && (rs || !passed)) {
+      var c = RUN[(rs || {}).state] || RUN.pending, t = rs && rs.state !== "skipped" ? dur(rs.ms) : "";
+      return state(c, t && c[1] ? '<span class="sr-only">' + c[2] + " </span>" + esc(t) : c[2], c[2] + (rs && rs.reason ? ": " + rs.reason : ""));
+    }
+    var p = planOf(n);
+    return p[2] && !run ? state(p, p[2], p[3]) : n.skip_reason ? state(["off", ""], esc(n.skip_reason)) : "";
   }
 
   // canvas builds the flow. ctx: {g, mode, modes, run, ids[]}; returns {html, ids}.
   function canvas(graph, mode, modes, run) {
-    var g = index(graph), seen = {}, ids = [];
-    var steps = run && run.steps ? run.steps : null;
-    function rstate(id) { return steps ? steps[id] || null : null; }
-    function reachedStep(id) {
-      if (!run) return true;
-      var r = rstate(id);
-      return !!r && r.state !== "pending";
+    var g = index(graph), ids = [];
+    function rstate(id) { return run && run.steps[id] || null; }
+    function ran(id) { return /^(succeeded|failed|running)$/.test((rstate(id) || {}).state); }
+    // The run came to a step when the step has a state, or when the run came to one after it.
+    function went(id) {
+      var r = rstate(id), after = g.out[id];
+      return !run || (r ? r.state !== "pending" : g.nodes[id].kind === "terminal" && !after.length ? run.outcome === "succeeded" : after.some(function (e) { return went(e.to); }));
     }
 
-    function card(n, active) {
-      var live = active && n.in_mode !== false;
-      var rs = live && run ? rstate(n.id) : null;
-      var p = PLAN[n.plan_state] || PLAN.derived;
-      var sub = subOf(n), word = rs ? (RUN[rs.state] || RUN.pending)[2] : p[2];
+    // card is one step. One of the other mode is no control: its branch has a button.
+    function card(n, live) {
+      var rs = live ? rstate(n.id) : null, passed = went(n.id), says = badge(n, rs, live ? run : null, passed);
       if (live) ids.push(n.id);
-      var cmd = n.command_expanded || n.command || "";
-      return '<button type="button" class="pw-node" data-node="' + esc(n.id) + '" data-where="' + whereOf(n) + '" data-state="' + (rs ? esc(rs.state) : "") + '"' +
-        (live ? ' data-fk="n:' + esc(n.id) + '"' : ' tabindex="-1" aria-hidden="true"') + ' aria-pressed="false"' +
-        ' aria-label="' + esc(n.id + ", " + sub + ", " + word + ". Open details") + '">' +
-        '<span class="pw-node-head"><span class="pw-node-icon">' + ICON[whereOf(n)] + '</span><span class="pw-node-id"><span class="pw-node-title">' + esc(n.title || n.id) +
-        '</span><span class="pw-node-sub">' + esc(sub) + "</span></span>" + chip(p[0], p[1], p[2], p[3]) + "</span>" +
-        '<code class="pw-node-cmd" title="' + esc(cmd) + '">' + esc(n.command || "") + "</code>" +
-        (rs ? runBadge(rs) : n.skip_reason ? '<span class="pw-node-reason">' + esc(n.skip_reason) + "</span>" : "") + "</button>";
+      return '<button type="button" class="pw-node" data-node="' + esc(n.id) + '" data-where="' + whereOf(n) + '" data-state="' + (rs ? esc(rs.state) : live && !passed ? "pending" : "") + '"' +
+        (live ? ' data-fk="n:' + esc(n.id) + '"' : ' tabindex="-1" aria-hidden="true"') + ' aria-pressed="false">' +
+        '<span class="pw-node-icon" title="' + esc(whereText(n)) + '">' + ICON[whereOf(n)] + '</span><span class="pw-node-id"><span class="pw-node-title">' + esc(n.title) + '</span><span class="sr-only">, ' + esc(whereText(n)) + ', </span>' +
+        '<span class="pw-node-cmd" title="' + esc(n.command_expanded || n.command) + '">' + esc(n.command) + "</span></span>" + says + "</button>";
     }
 
-    // walk emits the chain starting at id until a stop id; returns html and
-    // whether the path is still reached (overlay) after it.
-    function walk(id, stop, active, reached, first) {
+    // walk writes the chain from id to a stop id. A line is a taken one when the run came to
+    // the node at its end.
+    function walk(id, stop, active, first) {
       var html = "", cur = id, started = !first;
-      while (cur && !stop[cur] && !seen[cur]) {
-        var n = g.nodes[cur];
-        if (!n) break;
-        seen[cur] = 1;
+      function line(to, label) { html += started ? edge(active && went(to), label) : ""; started = true; }
+      while (cur && cur !== stop) {
+        var n = g.nodes[cur], next = (g.out[cur][0] || {}).to;
         if (n.kind === "terminal") {
-          var isStart = !g.inn[n.id];
-          if (isStart) {
-            html += '<span class="pw-terminal pw-start">' + (run ? esc("Start · run #" + run.id + (run.started_at ? " · " + ago(run.started_at) : "")) : "Start") + "</span>";
-          } else {
-            if (started) html += edge(active && reached && (!run || run.outcome !== "failed"));
-            var ok = active && reached && (!run || run.outcome === "succeeded");
-            html += '<span class="pw-terminal pw-ready" data-on="' + (ok ? 1 : 0) + '"' + (n.entry_url ? ' title="' + esc(n.entry_url) + '"' : "") + ">" +
-              (ok && run ? '<span class="chip-glyph pw-ok" aria-hidden="true">●</span>' : "") + "Ready" + (n.entry_url ? " · App → " + esc(n.entry_url) : "") + "</span>";
-            if (active && run && run.outcome === "failed") {
-              html += '<span class="pw-skip-note">not reached: run #' + esc(run.id) + " stopped at " + esc(run.failed_step || "a step") + "</span>";
-            }
+          if (!g.inn[n.id]) {
+            html += '<span class="pw-terminal pw-start">' + (run ? '<span class="pw-key" aria-hidden="true"></span>Start, run ' + esc(run.id) + " of " + esc(run.of) : "Start") + "</span>";
+            started = true; cur = next; continue;
           }
-          started = true;
-          var so = isStart ? g.out[n.id] : null;
-          cur = so && so[0] ? so[0].to : null;
-          continue;
+          line(n.id);
+          html += '<span class="pw-terminal pw-ready" data-on="' + (active && went(n.id) ? 1 : 0) + '"' + (n.entry_url ? ' title="' + esc(n.entry_url) + '"' : "") + ">Ready" + (n.label ? " at " + esc(n.label) : "") + "</span>";
+          break;
         }
         if (n.kind === "decision") {
-          if (started) html += edge(active && reached);
-          started = true;
-          var edges = g.out[n.id] || [], isMode = modes.length && edges.length > 0 && edges.every(function (e) { return modes.indexOf(e.label) >= 0; });
-          var join = isMode ? null : findJoin(g, edges);
-          var stopHere = {}; if (join) stopHere[join] = 1;
-          html += '<span class="pw-decision">' + ICON.decision + esc(n.label || n.id) + "</span>";
-          var afterJoin = join ? reachedStep(join) : false;
-          var branches = edges.map(function (e, bi) {
-            var on, label, skip = e.to === join, lbl = e.label || (n.branches && n.branches[bi]) || "";
-            var taken;
+          line(n.id);
+          html += '<span class="pw-decision">' + esc(n.label) + "</span>";
+          var edges = g.out[n.id], isMode = edges.every(function (e) { return modes.indexOf(e.label) >= 0; });
+          var join = findJoin(g, edges); // none for the modes: each has an end of its own
+          var aside = edges.filter(function (e) { return e.to !== join; }); // the branches with steps of their own
+          var split = edges.map(function (e) {
+            var lbl = e.label, on;
             if (isMode) {
               on = active && lbl === mode;
-              label = '<button type="button" class="pw-branch-btn" data-fk="m:' + esc(lbl) + '" data-mode-to="' + esc(lbl) + '" aria-pressed="' + (lbl === mode) + '">' + esc(lbl) + "</button>";
-              var sub = walk(e.to, stopHere, on, on && reached, true);
-              return '<div class="pw-branch pw-mode-branch" data-on="' + (on ? 1 : 0) + '" data-mode="' + esc(lbl) + '"' + (on ? "" : ' data-mode-to="' + esc(lbl) + '"') + ">" +
-                edge(on && reached, label, "pw-edge-tall") + '<span class="pw-branch-more">' + esc(lbl) + " mode</span>" + sub.html + "</div>";
+              return '<div class="pw-branch pw-mode-branch" data-on="' + (on ? 1 : 0) + '" data-in="' + (on && went(e.to) ? 1 : 0) + '" data-mode="' + esc(lbl) + '"' + (on ? "" : ' data-mode-to="' + esc(lbl) + '"') + ">" +
+                edge(on && went(e.to), '<button type="button" class="pw-branch-btn" data-fk="m:' + esc(lbl) + '" data-mode-to="' + esc(lbl) + '" aria-pressed="' + (lbl === mode) + '">' + esc(lbl) + "</button>", "pw-edge-tall") + walk(e.to, null, on, true) + "</div>";
             }
-            // plain decision: a branch is taken when the run went through it
-            var others = edges.filter(function (o) { return o !== e && o.to !== join; });
-            if (!run) taken = true;
-            else if (skip) taken = afterJoin && !others.some(function (o) { return reachedStarted(o.to); });
-            else taken = reachedStarted(e.to);
-            on = active && reached && taken;
-            var body;
-            if (skip) {
-              var other = edges.filter(function (o) { return o !== e && o.to !== join; })[0];
-              body = '<span class="pw-skip-note">skip' + (other ? " " + esc(other.to) : "") + (n.skip_reason ? '<span class="pw-dim"> · ' + esc(n.skip_reason) + "</span>" : "") + "</span>";
-              return '<div class="pw-branch pw-branch-skip" data-on="' + (on ? 1 : 0) + '">' + edge(on, esc(lbl), "pw-edge-tall") + body + edge(on, "", "pw-edge-grow") + "</div>";
+            if (e.to === join) { // nothing on it: the run took it when it came to the join without a step of the others
+              on = active && went(join) && !(run && aside.some(function (o) { return ran(o.to); }));
+              return '<div class="pw-branch pw-branch-skip" data-in="' + (on ? 1 : 0) + '" data-out="' + (on ? 1 : 0) + '">' + edge(on, esc(lbl), "pw-edge-tall") +
+                '<span class="pw-skip-note">skip ' + esc(g.nodes[aside[0].to].title) + (n.skip_reason ? '<span class="pw-dim">, ' + esc(n.skip_reason) + "</span>" : "") + "</span>" + edge(on, "", "pw-edge-grow") + "</div>";
             }
-            var w = walk(e.to, stopHere, active, on, true);
-            return '<div class="pw-branch" data-on="' + (on ? 1 : 0) + '">' + edge(on, esc(lbl), "pw-edge-tall") + w.html + edge(on, "", "pw-edge-grow") + "</div>";
+            on = active && (!run || ran(e.to));
+            var out = on && went(join);
+            return '<div class="pw-branch" data-in="' + (on ? 1 : 0) + '" data-out="' + (out ? 1 : 0) + '">' + edge(on, esc(lbl), "pw-edge-tall") + walk(e.to, join, active, true) + edge(out, "", "pw-edge-grow") + "</div>";
           });
-          // one real branch plus one skip: the real branch is the spine and the skip goes around it
-          var bypass = !isMode && join && edges.length === 2 && edges.some(function (e) { return e.to === join; }) && edges.some(function (e) { return e.to !== join; });
-          if (bypass) branches.sort(function (a, b) { return (a.indexOf("pw-branch-skip") > 0) - (b.indexOf("pw-branch-skip") > 0); });
-          html += '<div class="pw-split' + (isMode ? " pw-modes" : "") + (bypass ? " pw-bypass" : "") + '" role="group" aria-label="' + esc(n.label || n.id) + '">' + branches.join("") + "</div>";
-          if (join) {
-            reached = active && reached && (!run || afterJoin);
-            cur = join; continue;
-          }
-          cur = null; break;
+          // one branch with steps and one without: the first goes straight down, the other around it
+          var bypass = aside.length === 1;
+          if (bypass && edges[0].to === join) split.reverse();
+          html += '<div class="pw-split' + (isMode ? " pw-modes" : "") + (bypass ? " pw-bypass" : "") + '" role="group" aria-label="' + esc(n.label) + '">' + split.join("") + "</div>";
+          cur = join; continue;
         }
-        // step
         var grp = g.group[n.id];
         if (grp) {
-          html += (started ? edge(active && reached, "start together") : "") ;
-          started = true;
-          var rr = grp.map(function (m) { return active && reached && reachedStep(m); });
-          html += '<div class="pw-split pw-parallel" role="group" aria-label="Host apps that start together">' + grp.map(function (m, j) {
-            seen[m] = 1;
-            return '<div class="pw-branch" data-on="1">' + edge(rr[j], "", "pw-edge-short") + card(g.nodes[m], active) + edge(rr[j], "", "pw-edge-grow") + "</div>";
+          line(n.id, "start together");
+          grp.forEach(function (m) { g.out[m].forEach(function (e) { if (!g.group[e.to]) next = e.to; }); }); // the step after the group
+          html += '<div class="pw-split pw-parallel" role="group" aria-label="Host apps that start together">' + grp.map(function (m) {
+            var on = active && went(m), out = on && went(next);
+            return '<div class="pw-branch" data-in="' + (on ? 1 : 0) + '" data-out="' + (out ? 1 : 0) + '">' + edge(on, "", "pw-edge-short") + card(g.nodes[m], active) + edge(out, "", "pw-edge-grow") + "</div>";
           }).join("") + "</div>";
-          reached = rr.every(Boolean);
-          // continue after the group: the successor of a member that leaves it
-          cur = null;
-          grp.forEach(function (m) { (g.out[m] || []).forEach(function (e) { if (!cur && !g.group[e.to]) cur = e.to; }); });
-          continue;
+        } else {
+          line(n.id);
+          html += card(n, active);
         }
-        var r = active && reached && reachedStep(n.id);
-        if (started) html += edge(active && r);
-        html += card(n, active);
-        started = true; reached = r;
-        var o = g.out[n.id];
-        cur = o && o[0] ? o[0].to : null;
+        cur = next;
       }
-      return { html: html, reached: reached };
-    }
-    function reachedStarted(id) {
-      var r = rstate(id);
-      return !!r && (r.state === "succeeded" || r.state === "failed" || r.state === "running");
+      return html;
     }
 
-    var startId = (graph.nodes || []).filter(function (n) { return !g.inn[n.id]; })[0];
-    var out = walk(startId ? startId.id : null, {}, true, true, true);
-    return { html: '<div class="pw-flow">' + out.html + "</div>", ids: ids };
+    var out = walk(graph.nodes.filter(function (n) { return !g.inn[n.id]; })[0].id, null, true, true);
+    return { html: '<div class="pw-flow' + (run ? " pw-ran fork-" + (run.lane || 0) : "") + '">' + out + "</div>", ids: ids };
   }
 
   // ---- panel ---------------------------------------------------------------
   function recordCmd(n) {
-    var c = "stackfork learn record step --id " + n.id + " --kind " + (n.step_kind || "exec");
+    var c = "stackfork learn record step --id " + n.id + " --kind " + n.step_kind;
     if (n.once) c += " --once " + n.once;
     if (n.where === "host") c += " --on host";
     if (n.on === "one-off") c += " --on one-off";
-    if (n.where === "docker" && n.service) c += " --service " + n.service;
+    if (n.service) c += " --service " + n.service;
     return c + " --cmd " + shq(n.command_raw || n.command || "");
   }
-  function panel(n, rs, run, canRetry) {
-    var p = PLAN[n.plan_state] || PLAN.derived, w = whereOf(n);
-    var whereLong = w === "stackfork" ? "stackfork itself, before any project code" : w === "host" ? "This machine, in the checkout" : "Docker" + (n.service ? ", in the " + n.service + " service" : "");
-    var expanded = n.command_expanded || "";
-    var log = rs && (rs.log_tail || rs.log);
-    var fail = rs && rs.state === "failed" ?
-      '<div class="callout callout-failed"><span class="callout-glyph" aria-hidden="true">⊘</span><div class="callout-body"><p class="callout-title">Failed in run #' + esc(run.id) + (rs.reason ? ": " + esc(rs.reason) : "") + "</p>" +
-      (log ? '<pre class="mono-log" tabindex="0" aria-label="Log of ' + esc(n.id) + '">' + esc(log) + "</pre>" : "") + "</div>" +
-      (canRetry ? '<div class="callout-actions"><button type="button" class="btn" data-fk="retry" data-retry="' + esc(n.id) + '">Retry</button></div>' : "") + "</div>" : "";
-    var runs = n.runs || n.recent_runs || [];
-    var history = runs.length ? '<h4 class="pw-panel-h">' + (runs.length === 1 ? "Last run" : "Last " + Math.min(3, runs.length) + " runs") + ' of this step</h4><ol class="pw-panel-runs">' + runs.slice(0, 3).map(function (r) {
-      var c = RUN[r.state] || RUN.pending;
-      return '<li><span class="mono">#' + esc(r.id) + "</span>" + chip(c[0], c[1], c[2]) + '<span class="mono pw-dim">' + esc(dur(r.ms)) + '</span><span class="pw-dim">' + esc(r.started_at ? ago(r.started_at) : r.reason || "") + "</span></li>";
+  function panel(n, rs, run, project) {
+    var p = planOf(n), c = rs && (RUN[rs.state] || RUN.pending), log = rs && (rs.log_tail || rs.reason), runs = n.recent_runs || [];
+    function row(name, text) { return text ? "<div><dt>" + name + "</dt><dd>" + text + "</dd></div>" : ""; }
+    var history = runs.length ? '<h4 class="pw-panel-h">Runs of this step</h4><ol class="pw-panel-runs">' + runs.map(function (r) {
+      var rc = RUN[r.state] || RUN.pending;
+      return '<li><span class="mono">run ' + esc(r.id) + "</span>" + state(rc, rc[2], r.reason) + "<span>" + (r.ms ? esc(dur(r.ms)) : "") + '</span><span class="pw-dim">' + (r.started_at ? esc(window.sfDash.agoText(r.started_at)) : "") + "</span></li>"; // a run that did not reach it has no time
     }).join("") + "</ol>" : "";
     var rec = recordCmd(n);
-    return '<div class="pw-panel-head"><span class="pw-node-icon" data-where="' + w + '">' + ICON[w] + '</span><h3 class="pw-panel-title" tabindex="-1" data-fk="panel-title"><span class="mono">' + esc(n.title || n.id) +
-      '</span><span class="pw-node-sub">' + esc(subOf(n)) + "</span></h3>" +
-      '<button type="button" class="btn btn-ghost btn-icon" data-fk="close" data-close-panel aria-label="Close step details">&#10005;</button></div>' +
-      '<dl class="pw-panel-dl"><dt>Runs on</dt><dd>' + esc(whereLong) + "</dd><dt>Plan</dt><dd>" + chip(p[0], p[1], p[2]) + ' <span class="pw-dim">' + esc(p[3]) + "</span></dd>" +
-      (n.skip_reason ? "<dt>Skipped</dt><dd>" + esc(n.skip_reason) + "</dd>" : "") +
-      (rs && run ? "<dt>Run #" + esc(run.id) + "</dt><dd>" + chip((RUN[rs.state] || RUN.pending)[0], (RUN[rs.state] || RUN.pending)[1], (RUN[rs.state] || RUN.pending)[2] + (rs.ms ? " " + dur(rs.ms) : "")) +
-        (rs.reason ? ' <span class="pw-dim">' + esc(rs.reason) + "</span>" : "") + "</dd>" : "") + "</dl>" +
-      '<h4 class="pw-panel-h">Command</h4><pre class="pw-panel-cmd mono">' + esc(n.command || "") + "</pre>" +
-      (expanded ? '<h4 class="pw-panel-h">As stackfork runs it</h4><pre class="pw-panel-cmd mono">' + esc(expanded) + "</pre>" : "") +
-      fail + history +
-      '<h4 class="pw-panel-h">Change this step</h4><p class="pw-panel-note">Steps are recorded by your agent with <code class="mono">stackfork learn</code>. You review and trust them; this page does not edit them.</p>' +
-      '<p class="command-row pw-panel-record"><code class="mono">' + esc(rec) + '</code><button type="button" class="btn btn-ghost" data-fk="copy" data-copy="' + esc(rec) + '">Copy</button></p>';
+    return '<div class="pw-panel-head"><h3 class="pw-panel-title mono" tabindex="-1" data-fk="panel-title">' + esc(n.title) + "</h3>" + (c ? state(c, c[2]) : p[2] ? state(p, p[2]) : "") +
+      '<button type="button" class="icon-btn" data-fk="close" data-close-panel aria-label="Close" title="Close">' + icon("close") + "</button></div>" +
+      '<dl class="pw-panel-dl">' + row("Runs in", esc(whereText(n))) + row("Took", rs && rs.ms ? esc(dur(rs.ms)) : "") + row("Runs", whenText(n)) + row("Trust", esc(p[3])) +
+      row("Skipped", esc(rs && rs.state === "skipped" && rs.reason || n.skip_reason)) + "</dl>" +
+      (n.command ? '<h4 class="pw-panel-h">Command</h4><pre class="mono-log pw-panel-cmd">' + esc(n.command) + "</pre>" : "") +
+      (n.command_expanded && n.command_expanded !== n.command ? '<h4 class="pw-panel-h">As stackfork runs it</h4><pre class="mono-log pw-panel-cmd">' + esc(n.command_expanded) + "</pre>" : "") +
+      (rs && rs.state === "failed" && log ? '<h4 class="pw-panel-h">Log</h4><pre class="mono-log pw-panel-log" tabindex="0" data-fk="log" aria-label="Log of ' + esc(n.id) + '">' + esc(log) + "</pre>" : "") + history +
+      '<details class="pw-panel-change" data-fk="change"><summary>Change this step</summary><p>Your agent records the steps with <code>stackfork learn</code>. You read and trust them.</p><p class="command-row"><code class="mono">' + esc(rec) + '</code><button type="button" class="btn btn-ghost" data-fk="copy" data-copy="' + esc(rec) + '">Copy</button></p></details>' +
+      '<div class="pw-panel-foot">' + (run && project ? '<a class="btn" data-fk="run" href="#environment/' + encodeURIComponent(project) + "/runs/" + esc(run.id) + (rs && rs.state !== "pending" ? "/" + encodeURIComponent(n.id) : "") + '">Open run ' + esc(run.id) + "</a>" : "") +
+      (n.command ? '<button type="button" class="icon-btn icon-btn-line" data-fk="copy-cmd" data-copy="' + esc(n.command_expanded || n.command) + '" data-icon="1" aria-label="Copy the command" title="Copy the command">' + icon("copy") + "</button>" : "") + "</div>";
   }
 
-  function paletteHTML() {
-    return '<p class="pw-palette-note">Read only. Your agent records steps with <code class="mono">stackfork learn</code>; you trust them.</p><ul>' +
-      PALETTE.map(function (k) {
-        return '<li><span class="pw-node-icon" data-where="' + k[0] + '">' + ICON[k[0]] + '</span><span><b class="mono">' + esc(k[1]) + "</b><span>" + esc(k[2]) + "</span></span></li>";
-      }).join("") + "</ul>";
-  }
-
-  function listHTML(graph, ids, run) {
-    var by = {}; (graph.nodes || []).forEach(function (n) { by[n.id] = n; });
+  function listHTML(nodes, ids, run) {
     return ids.map(function (id) {
-      var n = by[id], rs = run && run.steps ? run.steps[id] : null;
-      return '<li><code class="mono">' + esc(id) + "</code> · " + esc(whereText(n)) + " · " + esc(n.command || "") + " · plan: " + esc((PLAN[n.plan_state] || PLAN.derived)[2]) +
-        (rs ? " · run: " + esc((RUN[rs.state] || RUN.pending)[2] + (rs.ms ? " " + dur(rs.ms) : "") + (rs.reason ? ", " + rs.reason : "")) : "") + "</li>";
+      var n = nodes[id], rs = run && run.steps[id];
+      return '<li><code class="mono">' + esc(id) + "</code>: " + esc([whereText(n), n.command, (planOf(n))[3]].filter(Boolean).join("; ")) +
+        (rs ? "; " + esc((RUN[rs.state] || RUN.pending)[2] + (rs.ms ? " in " + dur(rs.ms) : "") + (rs.reason ? ", " + rs.reason : "")) : "") + "</li>";
     }).join("");
   }
 
-  function summaryHTML(graph, ids) {
-    var by = {}, c = { stackfork: 0, docker: 0, host: 0 };
-    (graph.nodes || []).forEach(function (n) { by[n.id] = n; });
-    ids.forEach(function (id) { c[whereOf(by[id])]++; });
-    return c.stackfork + " by stackfork, " + c.docker + " in Docker, " + c.host + " on this machine.";
+  function draftsHTML(nodes, ids) {
+    var d = ids.filter(function (id) { return planOf(nodes[id]) === PLAN.draft; });
+    return !d.length ? "" : '<div class="notice notice-attention">' + icon("warning") + '<div class="notice-text"><span class="notice-title">' +
+      esc(d.join(", ")) + (d.length === 1 ? " is a draft" : " are drafts") + '</span><span class="notice-detail">A start skips a draft. Your agent verifies it once, and then it is recorded.</span></div></div>';
   }
 
-  function draftsHTML(graph, ids) {
-    var by = {}; (graph.nodes || []).forEach(function (n) { by[n.id] = n; });
-    var d = ids.filter(function (id) { return by[id].plan_state === "draft"; });
-    if (!d.length) return "";
-    return '<div class="callout callout-attention"><span class="callout-glyph" aria-hidden="true">▲</span><div class="callout-body"><p class="callout-title">' +
-      esc(d.join(", ")) + (d.length === 1 ? " is a draft" : " are drafts") + '</p><p class="callout-detail">A Start skips a draft step. Verify it once with your agent to record it.</p></div></div>';
-  }
-
-  // Arrow-key target among the focusable cards (pure, so the test can use it).
+  // navTarget is the card that an arrow key goes to, and undefined for another key.
   function navTarget(ids, cur, key) {
-    var i = ids.indexOf(cur);
-    if (i < 0) return ids[0] || null;
-    var k = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: ids.length - 1 }[key];
-    return k == null ? null : ids[Math.max(0, Math.min(ids.length - 1, k))];
+    var i = ids.indexOf(cur), k = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: ids.length }[key];
+    return ids[Math.max(0, Math.min(ids.length - 1, k))];
   }
 
   // ---- render --------------------------------------------------------------
-  var STATE = typeof WeakMap === "function" ? new WeakMap() : null;
+  var STATE = new WeakMap();
   var SKELETON =
-    '<div class="pw-bar"><p class="pw-summary" data-region="summary"></p>' +
-    '<button type="button" class="btn btn-ghost" data-fk="palette" data-toggle-palette aria-expanded="false" aria-controls="pw-palette">Step kinds</button></div>' +
-    '<div class="pw-body" data-palette="0" data-panel="0">' +
-    '<aside class="pw-palette" id="pw-palette" aria-label="Step kinds" data-region="palette" hidden></aside>' +
-    '<div class="pw-canvas" role="group" aria-label="Startup flow. Use the arrow keys to move between steps." data-region="canvas"></div>' +
-    '<aside class="pw-panel" aria-label="Step details" data-region="panel" hidden></aside></div>' +
-    '<details class="pw-disclosure"><summary>Steps as a list</summary><ol class="pw-steps-list" data-region="list"></ol></details>' +
-    '<div data-region="drafts"></div>';
+    '<div data-region="drafts"></div><div class="pw-body" data-panel="0">' +
+    '<div class="pw-canvas" role="group" aria-label="The steps of a start. The arrow keys move between them." data-region="canvas"></div>' +
+    '<aside class="pw-panel" aria-label="About this step" data-region="panel" hidden></aside></div>' +
+    '<details class="pw-disclosure"><summary>The steps as a list</summary><ol class="pw-steps-list" data-region="list"></ol></details>';
 
   function region(el, name) { return el.querySelector('[data-region="' + name + '"]'); }
   function setRegion(st, name, html) {
     if (st.r[name] === html) return false;
     st.r[name] = html;
-    var n = region(st.el, name);
-    if (n) n.innerHTML = html;
+    region(st.el, name).innerHTML = html;
     return true;
   }
   function focusKey(el) {
-    var a = typeof document !== "undefined" ? document.activeElement : null;
-    if (!a || !el.contains || !el.contains(a) || !a.closest) return null;
-    var n = a.closest("[data-fk]");
-    return n && n.dataset ? n.dataset.fk : null;
+    var at = el.contains(document.activeElement) && document.activeElement.closest("[data-fk]");
+    return at ? at.dataset.fk : null;
   }
-  function restoreFocus(el, key) {
-    if (!key) return;
-    var all = el.querySelectorAll("[data-fk]");
+  // focusOn gives the focus back to a control. A person who moves to a card opens its panel,
+  // and this is no person.
+  function focusOn(st, key) {
+    var all = st.el.querySelectorAll("[data-fk]");
     for (var i = 0; i < all.length; i++) {
-      if (all[i].dataset.fk === key) { if (document.activeElement !== all[i]) all[i].focus({ preventScroll: true }); return; }
+      if (all[i].dataset.fk !== key || document.activeElement === all[i]) continue;
+      st.quiet = true;
+      all[i].focus({ preventScroll: true });
+      st.quiet = false;
     }
   }
 
+  // currentRun is the last run of the checkout that is chosen, with its branch. One of the
+  // other mode did not follow this plan, so it is never on it.
   function currentRun(project, opts, mode) {
-    var key = opts.checkout && typeof opts.checkout === "object" ? opts.checkout.key : opts.checkout;
-    var co = opts.checkout && typeof opts.checkout === "object" && opts.checkout.last_run ? opts.checkout :
-      (project.checkouts || []).filter(function (c) { return c.key === key; })[0];
-    var run = co && co.last_run;
-    return run && run.mode === mode ? run : null; // never draw a run on a plan it did not follow
+    var co = project.checkouts.filter(function (c) { return c.key === opts.checkout; })[0], run = co && co.last_run;
+    if (!run || run.mode !== mode) return null;
+    var out = { of: co.branch, lane: co.lane };
+    Object.keys(run).forEach(function (k) { out[k] = run[k]; });
+    return out;
   }
 
+  // paint marks the card that is chosen and writes its panel, and says if that was another
+  // one. A log starts at its end, where the failure is. What a person scrolled or opened in
+  // the panel stays over a poll.
   function paint(st) {
-    var el = st.el, sel = st.sel, p = region(el, "panel"), body = el.querySelector(".pw-body");
-    var cards = el.querySelectorAll(".pw-node"), changed = false;
-    for (var i = 0; i < cards.length; i++) {
-      cards[i].setAttribute("aria-pressed", String(!!sel && cards[i].dataset.node === sel && cards[i].tabIndex !== -1));
+    var sel = st.sel, p = region(st.el, "panel"), cards = st.el.querySelectorAll(".pw-node");
+    for (var i = 0; i < cards.length; i++) cards[i].setAttribute("aria-pressed", String(cards[i].tabIndex !== -1 && cards[i].dataset.node === sel));
+    var same = st.shown === sel, log = p.querySelector(".pw-panel-log"), at = same && log ? log.scrollTop : -1, open = same && p.querySelector("details[open]");
+    var written = setRegion(st, "panel", sel ? panel(st.nodes[sel], st.run && st.run.steps[sel], st.run, st.opts.project) : "");
+    if (written) {
+      log = p.querySelector(".pw-panel-log");
+      if (log) log.scrollTop = at < 0 ? log.scrollHeight : at;
+      if (open) p.querySelector("details").open = true;
     }
-    var open = !!(sel && st.nodes[sel]);
-    if (p) {
-      var top = p.scrollTop;
-      changed = setRegion(st, "panel", open ? panel(st.nodes[sel], st.runs && st.runs[sel], st.run, typeof st.opts.onRetry === "function") : "");
-      p.hidden = !open;
-      if (!changed) p.scrollTop = top;
-    }
-    if (body) { body.dataset.panel = open ? "1" : "0"; body.dataset.palette = st.palette ? "1" : "0"; }
-    if (p && changed) { var lg = p.querySelector(".mono-log"); if (lg) lg.scrollTop = lg.scrollHeight; } // the failure is at the tail; after the grid settled
-    var pal = region(el, "palette");
-    if (pal) pal.hidden = !st.palette;
-    var tg = el.querySelector("[data-toggle-palette]");
-    if (tg) tg.setAttribute("aria-expanded", String(!!st.palette));
+    st.shown = sel;
+    p.hidden = !sel;
+    st.el.querySelector(".pw-body").dataset.panel = sel ? "1" : "0";
+    return written;
   }
 
-  function select(st, id, move) {
+  function select(st, id) {
     if (id === st.sel) return;
     st.sel = id;
     paint(st);
-    if (st.opts.onSelect) st.opts.onSelect(id);
-    if (move) { var t = region(st.el, "panel"); t = t && t.querySelector("[data-fk='panel-title']"); if (t) t.focus({ preventScroll: true }); }
+    st.opts.onSelect(id);
   }
 
+  // cardOf is the card that an event is about. One of the other mode is no control: its branch
+  // has a button.
+  function cardOf(e) {
+    var c = e.target.closest("[data-node]");
+    return c && c.tabIndex !== -1 ? c : null;
+  }
   function init(el) {
-    var st = { el: el, r: {}, sel: null, palette: false, opts: {}, nodes: {}, ids: [], mode: null };
+    var st = { el: el, r: {}, sel: null, ids: [] };
     el.innerHTML = SKELETON;
     el.addEventListener("click", function (e) {
-      var t = e.target, c;
-      if (!t || !t.closest) return;
-      if ((c = t.closest("[data-close-panel]"))) { close(st); return; }
-      if ((c = t.closest("[data-retry]"))) { if (st.opts.onRetry) st.opts.onRetry(c.getAttribute("data-retry")); return; }
-      if ((c = t.closest("[data-copy]"))) { copy(c); return; }
-      if ((c = t.closest("[data-toggle-palette]"))) { st.palette = !st.palette; paint(st); return; }
-      if ((c = t.closest("[data-mode-to]"))) { if (st.opts.onMode) st.opts.onMode(c.getAttribute("data-mode-to")); return; }
-      if ((c = t.closest("[data-node]"))) {
-        if (c.tabIndex === -1) return; // a dimmed card sits in a branch that has its own mode button
-        select(st, c.dataset.node, e.detail === 0); // keyboard Enter or Space moves into the panel
-        if (e.detail === 0 && st.sel === c.dataset.node) { var h = region(el, "panel"); h = h && h.querySelector("[data-fk='panel-title']"); if (h) h.focus({ preventScroll: true }); }
-      }
+      var c;
+      if (e.target.closest("[data-close-panel]")) { close(st); return; }
+      if ((c = e.target.closest("[data-mode-to]"))) { st.opts.onMode(c.getAttribute("data-mode-to")); return; }
+      if (!(c = cardOf(e))) return;
+      select(st, c.dataset.node);
+      if (e.detail === 0) region(el, "panel").querySelector("[data-fk='panel-title']").focus({ preventScroll: true }); // Enter or Space moves into the panel
     });
     el.addEventListener("focusin", function (e) {
-      var c = e.target && e.target.closest && e.target.closest("[data-node]");
-      if (c && c.tabIndex !== -1) select(st, c.dataset.node, false);
+      var c = cardOf(e);
+      if (c && !st.quiet) select(st, c.dataset.node);
     });
     el.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && st.sel) { e.preventDefault(); close(st); return; }
-      var c = e.target && e.target.closest && e.target.closest("[data-node]");
-      if (!c || c.tabIndex === -1) return;
-      var to = navTarget(st.ids, c.dataset.node, e.key);
-      if (to == null) return;
+      var c = cardOf(e), to = c && navTarget(st.ids, c.dataset.node, e.key);
+      if (!to) return;
       e.preventDefault();
-      var all = el.querySelectorAll("[data-fk]");
-      for (var i = 0; i < all.length; i++) {
-        if (all[i].dataset.fk === "n:" + to) { all[i].focus(); if (all[i].scrollIntoView) all[i].scrollIntoView({ block: "nearest", inline: "nearest" }); return; }
-      }
+      Array.prototype.forEach.call(el.querySelectorAll("[data-fk]"), function (n) {
+        if (n.dataset.fk !== "n:" + to) return;
+        n.focus();
+        n.scrollIntoView({ block: "nearest", inline: "nearest" });
+      });
     });
     return st;
   }
   function close(st) {
     var id = st.sel;
-    if (!id) return;
     st.sel = null;
     paint(st);
-    if (st.opts.onSelect) st.opts.onSelect(null);
-    var all = st.el.querySelectorAll("[data-fk]");
-    for (var i = 0; i < all.length; i++) if (all[i].dataset.fk === "n:" + id) { all[i].focus({ preventScroll: true }); return; }
-  }
-  function copy(btn) {
-    var text = btn.getAttribute("data-copy");
-    var done = function () { btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy"; }, 1500); };
-    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () {});
+    st.opts.onSelect(null);
+    focusOn(st, "n:" + id);
   }
 
   function render(el, project, opts) {
-    opts = opts || {};
-    var st = STATE.get(el);
+    var st = STATE.get(el), mode = opts.mode, graph = project.workflow[mode];
     if (!st) { st = init(el); STATE.set(el, st); }
+    var fk = focusKey(el);
+    var run = currentRun(project, opts, mode), c = canvas(graph, mode, project.modes, run);
     st.opts = opts;
-    var mode = opts.mode || project.default_mode || (project.modes || ["container"])[0];
-    var graph = project.workflow && project.workflow[mode];
-    var fk = focusKey(el), cv = region(el, "canvas"), sx = cv ? cv.scrollLeft : 0, sy = cv ? cv.scrollTop : 0;
-    if (!graph) {
-      st.nodes = {}; st.ids = []; st.sel = null;
-      setRegion(st, "canvas", '<p class="pw-empty">No startup workflow is recorded for ' + esc(mode) + " mode.</p>");
-      setRegion(st, "summary", ""); setRegion(st, "list", ""); setRegion(st, "drafts", "");
-      paint(st);
-      return;
-    }
-    var run = currentRun(project, opts, mode), modes = project.modes || ["container", "hybrid"];
-    var c = canvas(graph, mode, modes, run);
-    st.nodes = {}; (graph.nodes || []).forEach(function (n) { if (n.kind === "step") st.nodes[n.id] = n; });
-    st.ids = c.ids; st.run = run; st.runs = run && run.steps ? run.steps : null;
-    if ("node" in opts) st.sel = opts.node || null; // controlled selection, when the page keeps it in the URL
-    if (st.sel && c.ids.indexOf(st.sel) < 0) st.sel = null;
+    st.run = run;
+    st.ids = c.ids;
+    st.nodes = {};
+    graph.nodes.forEach(function (n) { st.nodes[n.id] = n; });
+    st.sel = c.ids.indexOf(opts.node) >= 0 ? opts.node : null; // the page keeps it in its address
     var changed = setRegion(st, "canvas", c.html);
-    setRegion(st, "summary", summaryHTML(graph, c.ids));
-    setRegion(st, "list", listHTML(graph, c.ids, run));
-    setRegion(st, "drafts", draftsHTML(graph, c.ids));
-    setRegion(st, "palette", paletteHTML());
-    paint(st);
-    if (changed) {
-      var cv2 = region(el, "canvas");
-      if (cv2) {
-        if (st.mode === mode || st.mode == null) { cv2.scrollLeft = sx; cv2.scrollTop = sy; }
-        else { var b = cv2.querySelector && cv2.querySelector('.pw-mode-branch[data-on="1"]'); if (b && b.scrollIntoView) b.scrollIntoView({ inline: "center", block: "nearest" }); }
-      }
-      restoreFocus(el, fk);
-    }
+    setRegion(st, "list", listHTML(st.nodes, c.ids, run));
+    setRegion(st, "drafts", draftsHTML(st.nodes, c.ids));
+    changed = paint(st) || changed;
+    var way = st.mode && st.mode !== mode && region(el, "canvas").querySelector('.pw-mode-branch[data-on="1"]');
+    if (way) way.scrollIntoView({ inline: "center", block: "nearest" }); // the other mode was chosen
+    if (changed) focusOn(st, fk);
     st.mode = mode;
   }
 
-  window.sfProjectWorkflow = { render: render, _canvas: canvas, _panel: panel, _nav: navTarget, _esc: esc };
+  window.sfProjectWorkflow = { render: render, _canvas: canvas };
 })();

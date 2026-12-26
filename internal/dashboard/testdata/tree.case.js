@@ -65,6 +65,8 @@ module.exports = function (ex, t) {
   assert.equal(ex.writePart("tree-pills", "p/down p/menu"), true);
   assert.equal(ex.writePart("tree-pills", "p/down p/menu"), false);
   assert.equal(part.writes, 1, "the same HTML writes nothing");
+  ex.forgetPart("tree-pills");
+  assert.equal(ex.writePart("tree-pills", "p/down p/menu"), true, "a choice that the server refused goes away");
   assert.deepEqual(focused, [], "a person who is elsewhere stays there");
   doc.activeElement = controls[0];
   ex.writePart("tree-pills", "p/open p/down");
@@ -134,13 +136,25 @@ module.exports = function (ex, t) {
   assert.deepEqual(notices.map((n) => n.gone), [true, false]);
   ex.writePart("branch-steps", "p/run/5/up");
   assert.equal(focused.pop(), "the name");
+  // the page of a repository does the same: a check of its secrets goes on, and its name
+  // takes the focus
+  const config = fill("rp-config"), check = Object.assign(control("rp//r/secrets/check"), { attrs: {}, classList: { contains: () => false }, setAttribute(k, v) { this.attrs[k] = v; } }), its = control("the repository");
+  config.querySelectorAll = (sel) => (sel === "[data-dismiss-run]" ? [notice("12")] : []);
+  doc.getElementById = (id) => ({ "rp-config": config, content })[id] || null;
+  doc.querySelector = (sel) => (sel === "#view-project .bp-name" ? its : null);
+  doc.querySelectorAll = (sel) => (/#rp-config\) \[data-key\]$/.test(sel) ? [check] : sel === "#rp-config [data-key]" ? controls : []);
+  ex.reposState.secrets["rp//r/secrets/check"] = "Checking\u2026";
+  controls = [doc.activeElement = control("rp//r/live")];
+  ex.writePart("rp-config", "rp//r/mode");
+  assert.deepEqual([focused.pop(), check.attrs["aria-disabled"], check.textContent, notices.pop().gone], ["the repository", "true", "Checking\u2026", true]);
+  delete ex.reposState.secrets["rp//r/secrets/check"];
   ctx.localStorage = undefined;
 
-  // --- the three pages that show services hear a click
+  // --- the pages with branches hear a click
   const hears = [];
   doc.getElementById = (id) => ({ addEventListener: () => hears.push(id) });
   ex.wireActions();
-  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes"]);
+  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes", "view-project"]);
 
   // --- an action: one request, busy buttons that keep the focus, and the new state at once
   const asked = [], said = [];
@@ -152,7 +166,7 @@ module.exports = function (ex, t) {
   };
   doc.getElementById = (id) => (id === "proc-list" ? procs : id === "status-text" ? { set textContent(v) { said.push(v); } } : id === "status-when" ? {} : id === "activity-log" ? { firstChild: null, children: [], insertBefore() {} } : null);
   doc.createElement = () => ({ set innerHTML(_v) {}, querySelector: () => ({}) });
-  doc.querySelectorAll = (sel) => (/#view-environments, .*#view-processes.*data-action/.test(sel) ? buttons : []);
+  doc.querySelectorAll = (sel) => (sel === ":is(#view-environments, #view-environment, #view-processes, #view-project, .banners, #engine-pop) [data-action]" ? buttons : []);
   ex.state.inventory = { docker: {}, proxy: {}, instances: [{ project: "sf-1", app: "acme-web", branch: "fix/login", root: "/r" }] };
   let answer = { ok: true, message: "down complete" };
   ctx.fetch = (url, opts) => {
@@ -210,7 +224,7 @@ module.exports = function (ex, t) {
     asked.length = 0;
     ctx.fetch = (url, opts) => {
       asked.push(url + (opts && opts.body ? " " + opts.body : ""));
-      const body = { "/api/run": { ok: true, message: "trusted" } }[url];
+      const body = { "/api/run": { ok: true, message: "trusted" }, "/api/secrets/check": { secrets: [{ status: "resolves" }] } }[url];
       return body ? Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body)) }) : new Promise(() => {});
     };
     ex.runCommand(trust);
@@ -220,7 +234,18 @@ module.exports = function (ex, t) {
     ex.writePart("branch-head", "written again");
     assert.deepEqual(asked, ['/api/run {"command":"stackfork plan --trust","project":""}']);
     assert.equal(looks().pop(), "Running\u2026,true,false");
-    return after().then(after).then(() => assert.deepEqual([looks(), said.pop()], [["Trust,,false", "<i></i>Trust them,,false", "Remove,,false", "Trust\u2026,,false"], "run: trusted"]));
+    return after().then(after).then(() => {
+      assert.deepEqual([looks(), said.pop()], [["Trust,,false", "<i></i>Trust them,,false", "Remove,,false", "Trust\u2026,,false"], "run: trusted"]);
+
+      // the secrets of a repository were checked: its page is read again
+      const read = [];
+      ex.reposState.tab = "project";
+      doc.getElementById = (id) => (id === "repos-list" ? {} : at(id));
+      ctx.window.sfRepository = { refresh: () => read.push("again") };
+      ctx.window.sfDash.checkSecrets(button({ key: "rp//r/secret/check", repo: "/r/acme" }));
+      asked.length = 0;
+      return after().then(after).then(() => assert.deepEqual([read, asked, said.pop()], [["again"], ["/fragments/repos"], "secrets: acme: the secret resolves"], "and so is the list"));
+    });
   }).then(() => polls(ex, t));
 };
 
@@ -228,7 +253,7 @@ module.exports = function (ex, t) {
 // replaced by another version.
 function polls(ex, t) {
   const { doc, assert, ctx } = t;
-  const page = { "stale-banner": { hidden: true }, "view-environments": { classList: { toggle(_c, on) { this.on = on; } } }, "view-environment": { classList: { toggle() {} } }, "view-processes": { classList: { toggle(_c, on) { this.on = on; } } }, "docker-banner": {}, "proxy-banner": {}, version: { textContent: "1.0" } };
+  const page = { "stale-banner": { hidden: true }, "view-environments": { classList: { toggle(_c, on) { this.on = on; } } }, "view-environment": { classList: { toggle(_c, on) { this.on = on; } } }, "view-processes": { classList: { toggle(_c, on) { this.on = on; } } }, "view-project": { classList: { toggle(_c, on) { this.on = on; } } }, "docker-banner": {}, "proxy-banner": {}, version: { textContent: "1.0" } };
   const status = page["status-engine"] = { contains: () => false, querySelector: () => null, set innerHTML(h) { this.html = h; } };
   doc.getElementById = (id) => page[id] || null;
   doc.querySelector = () => null;
@@ -275,7 +300,7 @@ function polls(ex, t) {
       return miss();
     }).then(() => {
       assert.equal(page["stale-banner"].hidden, false, "two in a row: the page says that it is old");
-      assert.deepEqual([page["view-environments"].classList.on, page["view-processes"].classList.on], [true, true], "and what it shows fades");
+      assert.deepEqual(["environments", "environment", "processes", "project"].map((v) => page["view-" + v].classList.on), [true, true, true, true], "and what it shows fades");
     });
   }).then(() => {
     held.length = 0;
@@ -284,6 +309,12 @@ function polls(ex, t) {
     return next().then(() => { held[1].ok("again"); return back; });
   }).then(() => {
     assert.equal(page["stale-banner"].hidden, true);
+    // the page that shows, when it has a script of its own, is read again too
+    const read = [], polled = (tab) => { ex.reposState.tab = tab; held.length = 0; const p = ex.poll(); held[0].ok(inv("1.0")); return next().then(() => { held[1].ok("again"); return p; }); };
+    ctx.window.sfBranch = { refresh: () => read.push("branch") };
+    ctx.window.sfRepository = { refresh: () => read.push("repository") };
+    return polled("environment").then(() => polled("project")).then(() => polled("environments")).then(() => assert.deepEqual(read, ["branch", "repository"]));
+  }).then(() => {
     held.length = 0;
     const p = ex.poll();
     held[0].ok(inv("1.1"));

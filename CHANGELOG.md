@@ -47,6 +47,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A start no longer goes on with another branch when somebody switches the checkout while it fetches the upstream or waits for a secret. It says so and starts nothing, and a reset deletes nothing. A start from the dashboard also refuses a checkout that was switched, emptied or replaced before.
 
+- The page of a repository now has four tabs. **Branches** has every branch with its state, its last run and where it is against its upstream. **Startup** draws the steps of a start, with the last run of the branch that you choose. **Resources** has the memory, the CPU and the disk in the colours of the branches, and the heaviest services. **Configuration** has the entry, the default mode, live mode and the secrets. Links to the page from before still work. `GET /api/project` now sends only what Startup reads: the secrets, the variables and the settings are not in it any more.
+
 - Two environments that are prepared at the same time no longer get the same address. Before, two names such as `feat.one` and `feat-one` could both get `app-feat-one.localhost`, and the proxy refused them.
 
 - Stackfork now finds the saved manifests and the hostname reservations in a state directory with `[`, `]`, `*` or `?` in its path. Before, these two scans read the path as a pattern: with `--state-dir 'state[1]'` they missed what was there and could use what was in `state1`. Two branches could then get the same address.

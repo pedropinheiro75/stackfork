@@ -58,13 +58,13 @@ func (s *Server) view(in inventory.Instance, docker inventory.DockerStatus, now 
 	return inventory.Decide(in, inventory.Facts{Docker: docker, Now: now, Seen: seen.at, SeenRunning: seen.up, IdleProblem: problem, Doing: doing})
 }
 
-// viewChip is the state of a branch. project.js builds it from the same View.
+// viewChip is the state of a branch.
 func viewChip(v inventory.View) chipView {
 	return chipView{Class: v.Tone, Glyph: v.Glyph, Label: v.Label, Title: v.Detail}
 }
 
 // rowChip is viewChip for a row with no space for the reason and the problem:
-// they are its title. project.js does the same.
+// they are its title.
 func rowChip(v inventory.View) chipView {
 	c := viewChip(v)
 	parts := []string{cmp.Or(v.Detail, v.Reason), v.Problem}

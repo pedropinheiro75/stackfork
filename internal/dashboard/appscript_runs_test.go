@@ -106,3 +106,9 @@ func TestProcessesScript(t *testing.T) {
 func TestVariablesScript(t *testing.T) {
 	runScript(t, "variables.js", "variables.case.js")
 }
+
+// The page of a repository: its addresses, what a visit asks for, a repository that is gone,
+// and what each tab does with a choice.
+func TestRepositoryScript(t *testing.T) {
+	runScript(t, "repository.js", "repository.case.js")
+}
