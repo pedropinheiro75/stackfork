@@ -122,12 +122,17 @@ default offline suite separately. Missing or skipped cases fail the check.
 - Run `.harness/check.sh --engine-checkout` with both sets of prerequisites.
   It prepares two temporary branches with the built CLI and checks guest
   recovery through each branch's loopback URL.
+- Run `.harness/check.sh --engine-standalone` with the same Mac and guest
+  inputs as `--engine-vm`. It needs no Docker client or daemon. It runs the
+  [two standalone CLI trials](internal/engine/apple/README.md#check-both-cli-trials-together)
+  and their isolation and cleanup tests. The trials use only fixed samples
+  from this source tree. `stackfork up` still uses Docker.
 
 The separate [live Docker handoff](internal/engine/apple/README.md#live-docker-handoff)
 requires an explicit local Docker socket on an Apple silicon Mac. It checks
 the same checkout and saved value across a Docker restart, a disposable
-guest trial and a return to the original Docker volume. None of the three
-engine checks above runs it.
+guest trial and a return to the original Docker volume. None of the engine
+checks above runs it.
 
 The live check needs a running local Docker daemon. It covers the dashboard
 proxy and idle wake through both Caddy and the host proxy. The host case

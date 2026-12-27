@@ -4,11 +4,11 @@ set -eu
 cd "$(dirname "$0")/.."
 unset STACKFORK_LIVE STACKFORK_UPDATE_GOLDEN GOFLAGS GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
 usage() {
-  echo "usage: .harness/check.sh [--preflight|--macos|--live|--engine-cli|--engine-vm|--engine-checkout]" >&2
+  echo "usage: .harness/check.sh [--preflight|--macos|--live|--engine-cli|--engine-vm|--engine-checkout|--engine-standalone]" >&2
   exit 2
 }
 case ${1:-} in
-  ''|--macos|--live|--preflight|--engine-cli|--engine-vm|--engine-checkout) ;;
+  ''|--macos|--live|--preflight|--engine-cli|--engine-vm|--engine-checkout|--engine-standalone) ;;
   *) usage ;;
 esac
 [ "$#" -le 1 ] || usage
@@ -71,7 +71,7 @@ case ${1:-} in
       ./internal/engine/dockerapi ./internal/inventory
     exit 0
     ;;
-  --engine-vm|--engine-checkout)
+  --engine-vm|--engine-checkout|--engine-standalone)
     [ "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = darwin/arm64 ] || {
       echo "The guest tests need an Apple silicon Mac." >&2
       exit 1
@@ -85,6 +85,12 @@ case ${1:-} in
       run_cases 'TestDormantView TestPairDiskAdmission TestReadSession TestReadRenewal TestPreparedCheckouts TestPreparedCheckouts/main TestPreparedCheckouts/stable TestPreparedCheckouts/stable/recovery TestPreparedCheckouts/probe TestPreparedCheckouts/cycle TestPreparedCheckouts/cycle/before-arm TestPreparedCheckouts/cycle/resume TestPreparedCheckouts/cycle/stop TestPreparedCheckouts/cycle/changed TestPreparedCheckouts/cycle/handoff TestPreparedCheckouts/cycle/handoff-recover TestPreparedCheckouts/cycle/read-admission TestPreparedCheckouts/cycle/handoff-reads TestPreparedCheckouts/cycle/handoff-reads-session TestPreparedCheckouts/cycle/handoff-reads-session-recover TestPreparedCheckouts/cycle/handoff-reads-renew TestPreparedCheckouts/cycle/handoff-reads-renew-stop TestPreparedCheckouts/cycle/handoff-reads-renew-changed TestPreparedCheckouts/cycle/handoff-reads-recover TestPreparedCheckouts/cycle/handoff-reads-stop TestPreparedCheckouts/cycle/loss TestPreparedCheckouts/cycle/loss-stop TestPreparedCheckouts/cycle/phases TestPreparedCheckouts/cycle/repeat TestPreparedCheckouts/cycle/repeat-warm-stop TestPreparedCheckouts/cycle/repeat-stop TestPreparedCheckouts/cycle/repeat-changed TestPreparedCheckouts/cycle/repeat-idle TestPreparedCheckouts/cycle/repeat-active TestPreparedCheckouts/cycle/repeat-idle-stop TestPreparedCheckouts/cycle/repeat-recover TestPreparedCheckouts/cycle/repeat-manual TestPreparedCheckouts/cycle/repeat-failed-stop TestPreparedCheckouts/cycle/receipt TestPreparedCheckouts/cycle/checkpoint TestPreparedCheckouts/cycle/handoff-reads-checkpoint TestPreparedCheckouts/cycle/handoff-reads-cancel TestPreparedCheckouts/cycle/warm-admission TestPreparedCheckouts/topic TestPreparedCheckouts/interrupted-write TestPreparedCheckouts/shared-wake TestPreparedCheckouts/interrupted-wake TestPreparedCheckouts/stopped-retry TestPreparedCheckouts/in-place-retry TestPreparedCheckouts/paired TestPreparedCheckouts/paired-volumes' \
         -race -timeout 15m -tags enginevm,enginecli \
         -run '^(TestDormantView|TestPairDiskAdmission|TestReadSession|TestReadRenewal|TestPreparedCheckouts)$' ./internal/engine/apple
+    elif [ "$1" = --engine-standalone ]; then
+      # These tags also build the live Docker handoff. Name each test in full,
+      # so that the pattern can never select a test that needs a daemon.
+      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI' \
+        -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
+        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.

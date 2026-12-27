@@ -53,8 +53,8 @@ touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
 #!/bin/sh
 case "$*" in
-  'env GOHOSTOS') echo darwin ;;
-  'env GOHOSTARCH') echo arm64 ;;
+  'env GOHOSTOS') [ "$CASE" = other-os ] && echo linux || echo darwin ;;
+  'env GOHOSTARCH') [ "$CASE" = other-arch ] && echo amd64 || echo arm64 ;;
   *' -tags enginecli '*)
     for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestEngineInventory; do
       echo "--- PASS: $name (0s)"
@@ -72,6 +72,17 @@ case "$*" in
     for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed cycle/handoff cycle/handoff-recover cycle/read-admission cycle/handoff-reads cycle/handoff-reads-session cycle/handoff-reads-session-recover cycle/handoff-reads-renew cycle/handoff-reads-renew-stop cycle/handoff-reads-renew-changed cycle/handoff-reads-recover cycle/handoff-reads-stop cycle/loss cycle/loss-stop cycle/phases cycle/repeat cycle/repeat-warm-stop cycle/repeat-stop cycle/repeat-changed cycle/repeat-idle cycle/repeat-active cycle/repeat-idle-stop cycle/repeat-recover cycle/repeat-manual cycle/repeat-failed-stop cycle/receipt cycle/checkpoint cycle/handoff-reads-checkpoint cycle/handoff-reads-cancel cycle/warm-admission topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
       [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
     done ;;
+  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI)$ ./internal/engine/apple')
+    echo run >>standalone
+    [ -z "${STACKFORK_LIVE+set}" ] || exit 1
+    for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      subtest-skip) echo '    --- SKIP: TestStandaloneIdleCleanup/unused (0s)' ;;
+      fail) echo 'FAIL fixture'; exit 1 ;;
+    esac ;;
   'build -o /dev/null ./internal/engine/buildstatus/testdata/stdio')
     [ "$GOOS/$GOARCH/$CGO_ENABLED" = linux/arm64/0 ] || exit 1
     [ "$CASE" != build-fail ] || exit 1 ;;
@@ -220,3 +231,42 @@ diff -u expected live
 rm bin/docker-compose
 if PATH="$scratch/bin" sh .harness/check.sh --engine-cli >out 2>&1; then exit 1; fi
 grep -q 'Install docker-compose' out
+
+# The standalone trials must pass with no Docker client on PATH. No mode
+# above may run them.
+rm bin/docker live
+ln -s "$(command -v grep)" bin/grep
+[ ! -e standalone ] || { echo "Another mode ran the standalone trials" >&2; exit 1; }
+# Later arguments override the settings here. The check must drop STACKFORK_LIVE.
+standalone() {
+  env PATH="$scratch/bin" STACKFORK_LIVE=1 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused "$@" \
+    sh .harness/check.sh --engine-standalone >out 2>&1
+}
+refuse_standalone() {
+  message=$1
+  shift
+  if standalone "$@"; then
+    echo "Accepted standalone trials with $*" >&2
+    exit 1
+  fi
+  grep -q "$message" out || { echo "Unexpected result for $*" >&2; cat out >&2; exit 1; }
+}
+refuse_standalone 'need an Apple silicon Mac' CASE=other-os
+refuse_standalone 'need an Apple silicon Mac' CASE=other-arch
+refuse_standalone STACKFORK_VM_INPUTS STACKFORK_VM_INPUTS=
+refuse_standalone STACKFORK_VM_MKE2FS STACKFORK_VM_MKE2FS=
+rm bin/actionlint
+refuse_standalone 'Install actionlint' CASE=preflight
+printf '#!/bin/sh\nexit 0\n' >bin/actionlint
+chmod +x bin/actionlint
+[ ! -e standalone ] || { echo "Ran the standalone trials before a refusal" >&2; exit 1; }
+standalone CASE=pass || { cat out >&2; exit 1; }
+echo run >expected
+diff -u expected standalone
+refuse_standalone 'An integration test was skipped' CASE=skip
+refuse_standalone 'An integration test was skipped' CASE=subtest-skip
+refuse_standalone 'FAIL fixture' CASE=fail
+for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI; do
+  refuse_standalone "Missing passing test $name" OMIT="$name"
+done
+[ ! -e live ] || { echo "The standalone check ran a live test" >&2; exit 1; }

@@ -816,9 +816,11 @@ the bundle from the revision of the CLI, or leave out `--wait-port`.
 ### Run the whole cycle without Docker
 
 `TestStandaloneStatusCLI` runs the CLI steps above once, from a compiled
-sample to a last read. It is opt-in. It needs no Docker client or daemon, and
-no `.harness/check.sh` mode runs it. The build tags are the ones of the live
-handoff, but the test does not need `STACKFORK_LIVE` or a socket.
+sample to a last read. It is opt-in and needs no Docker client or daemon. Run it
+alone with the command below, or use the
+[project check](#check-both-cli-trials-together) for both CLI trials. The build
+tags are the ones of the live handoff, but the test does not need
+`STACKFORK_LIVE` or a socket.
 
 You need:
 
@@ -905,6 +907,45 @@ cases:
 
 There is nothing else to roll back. The test installs nothing and changes no
 other checkout or Stackfork state.
+
+### Check both CLI trials together
+
+One opt-in project check runs these four tests and no others:
+
+- `TestStandaloneBuildIsolation` checks that the private builds ignore your
+  settings and shell startup files.
+- `TestStandaloneStatusCLI` is the [build status cycle](#run-the-whole-cycle-without-docker).
+- `TestStandaloneIdleCleanup` checks the cleanup rules on synthetic files.
+- `TestStandaloneIdleCLI` is the [idle trial](#check-both-idle-wakes-without-docker).
+
+You need the [prerequisites of the build status cycle](#run-the-whole-cycle-without-docker)
+and the preflight tools: Node.js, actionlint and Gitleaks. Docker and
+`docker-compose` can be absent. Export `STACKFORK_VM_INPUTS` and
+`STACKFORK_VM_MKE2FS` as absolute paths and run the check from the repository
+root.
+
+```sh
+.harness/check.sh --engine-standalone
+```
+
+Expect exit status zero and a `--- PASS` line for each of the four tests. A
+missing input, a failed test or a missing or skipped test fails the check. The
+test output appears only after all four tests end.
+
+Know the limits:
+
+- The four tests share one limit of 15 minutes.
+- The check does not run the [live Docker handoff](#live-docker-handoff), and it
+  ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the two CLI
+  trials.
+- The trials run only the fixed build status program and the pinned API from
+  this source tree. A pass does not cover your own project. In regular use,
+  `stackfork up` starts your Compose services with Docker, and the CLI never
+  selects the guest in its place.
+
+The check adds no cleanup of its own. If a trial fails or the check is killed,
+follow the cleanup steps of the [build status cycle](#run-the-whole-cycle-without-docker)
+and of the [idle trial](#check-both-idle-wakes-without-docker).
 
 ## Live Docker handoff
 
@@ -1347,9 +1388,11 @@ change how Docker environments sleep or wake.
 #### Check both idle wakes without Docker
 
 `TestStandaloneIdleCLI` runs the sequence above once with the ordinary CLI,
-from a new checkout to the final stop. It is opt-in. It needs no Docker client
-or daemon, and no `.harness/check.sh` mode runs it. The build tags are the ones
-of the live handoff, but the test does not need `STACKFORK_LIVE` or a socket.
+from a new checkout to the final stop. It is opt-in and needs no Docker client
+or daemon. Run it alone with the command below, or use the
+[project check](#check-both-cli-trials-together) for both CLI trials. The build
+tags are the ones of the live handoff, but the test does not need
+`STACKFORK_LIVE` or a socket.
 
 It has the same prerequisites as the
 [build status cycle](#run-the-whole-cycle-without-docker). Export
@@ -1430,7 +1473,8 @@ Two messages come from code that this test shares with the build status cycle:
   API bundle. No guest has started at that point.
 - `killed a CLI that did not stop` names `sf-status-*` and `sf-read-*`. This test
   creates neither. Look for the directories in step 2 below. Others with those
-  two names belong to other runs.
+  two names belong to other runs or, in the project check, to the build status
+  cycle.
 
 If the test keeps the state, finds none, is killed or reaches its 15 minutes:
 
