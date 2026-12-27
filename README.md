@@ -20,7 +20,12 @@ Run every app you build with AI, in as many versions as you like, all at once on
 
 </div>
 
-<img src="docs/dashboard.gif" alt="Dashboard demo: the Instances page with two container instances and one hybrid instance whose app runs on the host, the Project page with the startup workflow canvas and resource charts, the environment overrides dialog, and the Repos page">
+<a href="docs/screenshots/environments-dark.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/environments-dark.png">
+  <img src="docs/screenshots/environments-light.png" alt="Environments page of the dashboard: acme-web runs main and feature-invoices at the same time, each with its own address, and keeps fix-login stopped; acme-api runs its app on the host and its database in Docker">
+</picture>
+</a>
 
 **The problem.** You hand an AI agent a branch and keep working on another. Both run `docker compose up`. Same ports, same container names, same volumes, often the same database. One of you breaks the other, and the agent cannot tell.
 
@@ -28,59 +33,81 @@ Run every app you build with AI, in as many versions as you like, all at once on
 
 ## What it looks like
 
-<a href="docs/screenshots/instances-overview-dark.png">
+<a href="docs/screenshots/branch-page-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/instances-overview-dark.png">
-  <img src="docs/screenshots/instances-overview-light.png" alt="Instances page: acme-api, a hybrid instance whose app runs on the host with its PID, memory, CPU and a hot reload chip, and acme-web with two running checkouts, main and feature-invoices, each with its own URLs, database port and env overrides">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/branch-page-dark.png">
+  <img src="docs/screenshots/branch-page-light.png" alt="Page of the branch feature-invoices: its address, the memory, CPU and disk that it uses, its app and database with their ports, and the steps of its last start">
 </picture>
 </a>
 
-**Overview.** Two projects, three running copies. `acme-api` runs its app on the host with hot reload and its database in Docker. `acme-web` runs `main` and `feature-invoices` side by side, each with its own URL, database port and env overrides.
+**A page for each branch.** `feature-invoices` has its own address, ports and database. You see what it uses, the state of each service and the steps of its last start.
 
 <table>
 <tr>
 <td width="50%">
-<a href="docs/screenshots/instances-hybrid-host-app-dark.png">
+<a href="docs/screenshots/hybrid-app-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/instances-hybrid-host-app-dark.png">
-  <img src="docs/screenshots/instances-hybrid-host-app-light.png" alt="Instance card of acme-api: the db service in Docker with its database port, connection URL, psql and exec shortcuts, and the app service running on the host with its PID, memory, CPU and a hot reload chip">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hybrid-app-dark.png">
+  <img src="docs/screenshots/hybrid-app-light.png" alt="Page of acme-api in hybrid mode: the database runs in Docker and the app runs on this machine, with its PID, memory, CPU and a hot reload tag">
 </picture>
 </a>
 </td>
 <td width="50%">
-<a href="docs/screenshots/project-resources-dark.png">
+<a href="docs/screenshots/startup-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-resources-dark.png">
-  <img src="docs/screenshots/project-resources-light.png" alt="Resources section of acme-web: memory and CPU charts for the main and feature-invoices checkouts, a disk bar per checkout and a table of every service">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/startup-dark.png">
+  <img src="docs/screenshots/startup-light.png" alt="Startup tab of acme-api: the recorded steps, from the secrets to the app on this machine, each with the result of the last run">
 </picture>
 </a>
 </td>
 </tr>
 <tr>
-<td><b>Hybrid instance:</b> the database runs in Docker and the app runs on the host with hot reload, shown with its PID, memory and CPU.</td>
-<td><b>Resources:</b> memory, CPU and disk for each checkout, so you see what every copy costs.</td>
+<td><b>Hybrid mode:</b> the database runs in Docker and the app runs on the host with hot reload, shown with its PID, memory and CPU.</td>
+<td><b>Startup:</b> the recorded steps of a project, each with the result of its last run.</td>
 </tr>
 <tr>
 <td width="50%">
-<a href="docs/screenshots/project-workflow-dark.png">
+<a href="docs/screenshots/resources-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-workflow-dark.png">
-  <img src="docs/screenshots/project-workflow-light.png" alt="Project page: the startup workflow canvas of a hybrid project: secrets, prepare, compose up, the New data volume decision with the seed step, the Mode decision, and the host app that runs on this machine, each step with the state of the last run">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/resources-dark.png">
+  <img src="docs/screenshots/resources-light.png" alt="Resources tab of acme-web: the memory of main and feature-invoices over time, and what each one uses now">
 </picture>
 </a>
 </td>
 <td width="50%">
-<a href="docs/screenshots/environment-dialog-dark.png">
+<a href="docs/screenshots/variables-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/environment-dialog-dark.png">
-  <img src="docs/screenshots/environment-dialog-light.png" alt="Environment dialog for the app service on the feature-invoices worktree: three variable overrides with their project value and your value, a field to add another, and a Save and restart app button">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/variables-dark.png">
+  <img src="docs/screenshots/variables-light.png" alt="Variables tab of feature-invoices: three variables, each with the value of the project and the value of this branch">
 </picture>
 </a>
 </td>
 </tr>
 <tr>
-<td><b>Startup workflow:</b> the recorded steps of a project, each with the result of its last run.</td>
-<td><b>Environment:</b> change a variable for one worktree only, without touching the repository.</td>
+<td><b>Resources:</b> memory, CPU and disk for each branch, so you see what every copy costs.</td>
+<td><b>Variables:</b> change a variable for one branch only, without touching the repository.</td>
+</tr>
+<tr>
+<td width="50%">
+<a href="docs/screenshots/search-dark.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/search-dark.png">
+  <img src="docs/screenshots/search-light.png" alt="Search with the text inv: the branch feature-invoices and, under it, its actions, such as open the app, show the logs, restart and copy the database URL">
+</picture>
+</a>
+</td>
+<td width="50%">
+<a href="docs/screenshots/disk-dark.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/disk-dark.png">
+  <img src="docs/screenshots/disk-light.png" alt="Disk page: a bar with what can be freed now, what stays and what is free, and a list of what takes space in Docker">
+</picture>
+</a>
+</td>
+</tr>
+<tr>
+<td><b>Search:</b> press <code>⌘ K</code> or <code>Ctrl K</code> to find a branch, a port or an action.</td>
+<td><b>Disk:</b> see what takes space in Docker, and free what old builds left behind. A volume with a name, such as a database, stays.</td>
 </tr>
 </table>
 
@@ -152,37 +179,37 @@ The macOS menu bar app is the `.dmg` on the Releases page. See [docs/macos-app.m
 
 1. **Point stackfork at your code folder.** Run `stackfork dashboard --open` and add the folder that holds all your projects, for example `~/code`. You can change it later in **Settings**.
 
-<a href="docs/screenshots/settings-folders-dark.png">
+<a href="docs/screenshots/first-run-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-folders-dark.png">
-  <img src="docs/screenshots/settings-folders-light.png" alt="Settings page: the list of folders that stackfork scans for repositories, with a field to add another folder">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/first-run-dark.png">
+  <img src="docs/screenshots/first-run-light.png" width="560" alt="Dashboard on its first run: three steps, the first with a field for the folder of your code and an Add folder button">
 </picture>
 </a>
 
 2. **Click "Set up" and pick your agent.** Your agent reads the project and saves how it starts. This happens once, for you, your team and every agent. You can also ask your agent: "learn this project with stackfork". More in [learning.md](references/learning.md).
 
-<a href="docs/screenshots/learn-with-agent-dark.png">
+<a href="docs/screenshots/set-up-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/learn-with-agent-dark.png">
-  <img src="docs/screenshots/learn-with-agent-light.png" alt="Repos page: acme-docs is not set up yet; its Set up button opens a dialog where you pick Claude Code, Codex or Copilot CLI and see what the agent will check">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/set-up-dark.png">
+  <img src="docs/screenshots/set-up-light.png" width="560" alt="Dialog to set up acme-docs: you pick Claude Code, Codex or Copilot CLI and see what the agent checks with you">
 </picture>
 </a>
 
 3. **Ask your agent for an environment.** For example: "create a stackfork environment for the invoices feature". You get a full copy of the app for that branch. You can also press **Start a branch** in the dashboard.
 
-<a href="docs/screenshots/repos-dark.png">
+<a href="docs/screenshots/start-a-branch-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/repos-dark.png">
-  <img src="docs/screenshots/repos-light.png" alt="Repos page: the repositories found in the scanned folder, each with its status, worktrees and a Start button; acme-web is expanded and shows the Live switch, the learned startup steps (prepare, compose up, seed) and its two branches, main and feature-invoices, both running">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/start-a-branch-dark.png">
+  <img src="docs/screenshots/start-a-branch-light.png" width="560" alt="Dialog Start a branch: a repository, its branches with their state, and the address that the new environment will have">
 </picture>
 </a>
 
 4. **Open it.** Each environment has its own address. Open it in the browser and compare it side by side with `main`.
 
-<a href="docs/screenshots/instances-two-checkouts-dark.png">
+<a href="docs/screenshots/two-branches-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/instances-two-checkouts-dark.png">
-  <img src="docs/screenshots/instances-two-checkouts-light.png" alt="Instances page: acme-web with two running checkouts, main and feature-invoices, each with its own address and database port">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/two-branches-dark.png">
+  <img src="docs/screenshots/two-branches-light.png" width="560" alt="Environments page: acme-web with main and feature-invoices running, each with its own address">
 </picture>
 </a>
 
@@ -213,7 +240,7 @@ Every action also exists as a command. See the full walkthrough in [examples/nod
 - **Explains failures.** Every start is recorded step by step with its logs, so you and your agent can see what broke. [worktrees.md](references/worktrees.md)
 - **Says no when it is not safe.** If a project cannot be isolated safely, stackfork refuses and tells you which line to change. [adapting-compose.md](references/adapting-compose.md)
 
-More screenshots in [docs/screenshots](docs/screenshots). Every command and flag: [references/commands.md](references/commands.md) or `stackfork help`.
+Every command and flag: [references/commands.md](references/commands.md) or `stackfork help`.
 
 ## Work with coding agents
 
