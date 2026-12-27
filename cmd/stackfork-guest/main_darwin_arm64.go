@@ -165,7 +165,7 @@ func main() {
 					return err
 				}
 				if command == "recover" {
-					return apple.RecoverPrepared(ctx, root, base, bundle, kernel, out, entry)
+					return apple.RecoverPrepared(ctx, root, base, bundle, kernel, boundedOutput{ctx, os.Stdout}, entry)
 				}
 				if command == "verify-recovery" {
 					return apple.VerifyRecovery(ctx, root, base, bundle, kernel, entry)
@@ -180,7 +180,7 @@ func main() {
 					return apple.CancelCheckpoint(ctx, root, base, bundle, kernel, entry)
 				}
 				if command == "resume" {
-					return apple.ResumePrepared(ctx, root, base, bundle, kernel, out, entry)
+					return apple.ResumePrepared(ctx, root, base, bundle, kernel, boundedOutput{ctx, os.Stdout}, entry)
 				}
 				checkpoint, err = apple.HandoffPrepared(ctx, root, base, bundle, kernel, out, entry, apple.HandoffOptions{Recoverable: recoverable, ReadURL: readURL, CheckpointAfter: after})
 				return err
@@ -192,6 +192,12 @@ func main() {
 		}
 		cancel()
 		stop()
+		if errors.Is(err, errOutput) {
+			// Only recover and resume get here. Their code is spent, and the
+			// normal cleanup has already stopped the trial and closed the
+			// port. Print no reason, because stderr may be the same full pipe.
+			os.Exit(1)
+		}
 		if errors.Is(err, apple.ErrHandoff) {
 			fmt.Fprintln(os.Stderr, "guest handoff refused")
 			os.Exit(1)
@@ -208,13 +214,13 @@ func main() {
 			confirmed = "recovery receipt cancelled\n"
 		case "verify-checkpoint":
 			confirmed = "checkpoint verified\n"
-		case "cancel-checkpoint":
+		case "cancel-checkpoint", "recover", "resume":
 			confirmed = "stopped\n"
 		}
 		if confirmed != "" {
-			// The deadline above no longer applies. A cancellation is already
-			// saved, so a failure here only leaves it unconfirmed. Print no
-			// reason, because stderr may be the same full pipe.
+			// The deadline above no longer applies. Any stop is already saved,
+			// so a failure here only leaves it unconfirmed. Print no reason,
+			// because stderr may be the same full pipe.
 			if writeBounded(context.Background(), os.Stdout, confirmed) != nil {
 				os.Exit(1)
 			}
@@ -344,9 +350,12 @@ func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, 
 	return 0
 }
 
-// outputLimit applies to each line that a serve prints and to the final line
-// of a receipt check or cancellation.
+// outputLimit applies to each line that a serve, recover or resume prints and
+// to the final line of a receipt check or cancellation.
 const outputLimit = 3 * time.Second
+
+// errOutput marks a line that boundedOutput gave up on or could not write.
+var errOutput = errors.New("output not written")
 
 // writeBounded gives up at outputLimit or when ctx ends. An inherited pipe
 // may be shared, so its flags stay as they are and a blocked write keeps its
@@ -378,7 +387,7 @@ type boundedOutput struct {
 func (o boundedOutput) Write(p []byte) (int, error) {
 	// An abandoned write needs its own copy of p.
 	if err := writeBounded(o.ctx, o.file, string(p)); err != nil {
-		return 0, err
+		return 0, errors.Join(errOutput, err)
 	}
 	return len(p), nil
 }

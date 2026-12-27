@@ -1574,6 +1574,8 @@ Recovery consumes the local proof before printing one fresh URL.
 Only a GET on that URL within 12 seconds can boot the final VM. Expect
 the new token and the original saved value. The application write is
 never replayed. A second owner loss after consumption ends the trial.
+If the command cannot print the URL within three seconds, it
+[gives up the last read](#if-a-recovery-url-is-not-printed).
 The whole command has a 140-second limit. This cannot recover a running
 VM, an interrupted write or a host power failure.
 
@@ -1737,9 +1739,10 @@ This applies to `verify` and `cancel` for both kinds of receipt, through
 the CLI or the standalone helper. The helper ends its work and releases the
 journal lock before it prints the last line. If stdout is a full pipe, it
 gives up on that line after three seconds. This limit is separate from the
-140 seconds for the work. It covers only the confirmation, not a private code,
-a URL or anything on stderr. The helper does not change the flags of an
-inherited pipe.
+140 seconds for the work. It covers only the confirmation, not a private code
+or anything on stderr. A recovery URL has
+[its own limit](#if-a-recovery-url-is-not-printed). The helper does not change
+the flags of an inherited pipe.
 
 If the write times out or returns an error, the helper exits with status 1 and
 gives no reason. If the reader has closed the pipe, SIGPIPE can end the helper
@@ -1763,6 +1766,49 @@ helper exits. Require the exact line and exit status zero together.
   unused and you can cancel again. If it fails, do not assume either result.
   Keep the preparation unchanged until you know that no owner is running. If
   you still cannot confirm the result, discard the disposable trial.
+
+### If a recovery URL is not printed
+
+This applies to `--guest-recover` without an action and to
+`--guest-checkpoint resume`, through the CLI or the standalone `recover` and
+`resume`. Both spend the receipt before they print the URL. Start a reader for
+stdout before you run them, and read stderr separately.
+
+The helper gives the URL three seconds to reach stdout, and later gives
+`stopped` another three seconds. Each limit covers one write, not the whole
+command. The 140-second limit can end the wait for the URL earlier.
+
+If the URL times out or its write returns an error, the helper gives up the
+last read. It starts no VM and keeps the detached disk. It saves a stop,
+closes the port, releases the journal lock and exits with status 1. The
+receipt stays spent, and no command can make it work again.
+
+The standalone helper then prints no reason, because stderr can be the same
+full pipe. If it refuses an unspent receipt, it still prints
+`guest probe failed`. The CLI prints the same failure message in both cases.
+That message has no time limit, so with `2>&1` into a full pipe that nobody
+reads the CLI can still wait forever.
+
+The URL can still arrive late if something reads the pipe just before the
+helper exits. That URL no longer works. Do not retry it or look for another
+one.
+
+If you did not get a URL and the command failed:
+
+1. Make sure that no helper is running. Keep the preparation unchanged.
+2. Run `verify` with the same receipt. Use the one for
+   [recovery](#check-an-unused-recovery-receipt) or for a
+   [checkpoint](#check-an-unused-checkpoint).
+3. If it succeeds, the receipt is still unused. Fix the reader, then recover or
+   resume again, or cancel.
+4. If it fails, do not assume that the receipt is spent. If you cannot find
+   another cause, discard the disposable trial.
+
+If only `stopped` is missing, the helper has already ended the trial and
+released the port. It exits with status 1 after a timeout or a returned write
+error. If the reader has closed the pipe, SIGPIPE can end it instead. Do not
+send the GET again. Require `stopped` and exit status zero together before you
+count the trial as complete.
 
 ### Rehearse a lost launcher
 
@@ -2007,9 +2053,10 @@ printf '%s\n' "$checkpoint" |
 ```
 
 Resume can wait up to 90 seconds for the port. It consumes the
-checkpoint before printing the URL. A missed 12-second demand window
-or a failed read then ends the trial. Never replay the GET. A changed
-checkout or disk, an active owner or an old receipt prevents resume.
+checkpoint before printing the URL. A URL that
+[cannot be printed](#if-a-recovery-url-is-not-printed), a missed 12-second
+demand window or a failed read then ends the trial. Never replay the GET.
+A changed checkout or disk, an active owner or an old receipt prevents resume.
 Use this only with private, trusted state on the same Mac. This does
 not cover power loss or a remount. Returning to Docker is a separate
 manual operation on the original Docker volume.
@@ -2093,6 +2140,15 @@ its three-second limit. A check must then succeed again, and a cancelled
 receipt must stay refused. The cancellation cases first put back the saved
 record and proof of their own disposable trial. Never do this with a trial
 that you use.
+
+`repeat-cancel` then does the same for `recover`, and `handoff-reads-cancel`
+for `resume`. Each runs once with a full pipe and once with an output that
+refuses every write. The helper must spend the proof, exit with status 1 and
+print nothing. The full pipe must hold it for the three-second limit. The
+journal must be stopped and unlocked, the port free and the disk unchanged.
+Every replay must fail. These runs start no VM, but the first one can wait for
+old connections on the port. No case fills the pipe before the last `stopped`
+of a completed read.
 
 The `paired` case runs without a VM. It clones and learns two local
 copies in sequence, then runs both `prepare` commands concurrently

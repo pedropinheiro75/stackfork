@@ -98,7 +98,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	cancelReceipt := mode == "repeat-cancel" || mode == "foreground-cancel-recovery"
 	handoffRecovery := mode == "foreground-cancel-recovery" || mode == "handoff-reads-session-recover" || mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
 	limit := 3 * time.Minute
-	if handoffRecovery || readURL {
+	if handoffRecovery || readURL || cancelReceipt {
 		// Allow for refusal checks, the longer handoff and a possible second bind.
 		limit = 6 * time.Minute
 	}
@@ -730,18 +730,35 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				}
 				t.Log("checkpoint cancelled with port occupied and no connection, disk unchanged, stopped without proof after three refused replays")
 				if mode == "handoff-reads-cancel" {
-					// The stop is saved before the line, so it must stay final
-					// also when the helper cannot print the line.
+					// A cancellation saves its stop before the line. A resume
+					// spends the proof before the URL and must then stop the
+					// generation that it armed. Neither may be undone when the
+					// helper cannot print the line. The listener above is closed,
+					// so resume can take the port.
 					for _, tc := range []struct {
-						name  string
-						check func(*testing.T, serveHelper, string, string)
-					}{{"failed output", checkFailedReceipt}, {"blocked output", checkBlockedReceipt}} {
+						name    string
+						stopped uint64
+						check   func(*testing.T)
+					}{
+						{"failed output", generation - 1, func(t *testing.T) {
+							checkFailedReceipt(t, direct, "cancel-checkpoint", receipt)
+						}},
+						{"blocked output", generation - 1, func(t *testing.T) {
+							checkBlockedReceipt(t, direct, "cancel-checkpoint", receipt)
+						}},
+						{"failed resume output", generation, func(t *testing.T) {
+							checkFailedReopen(t, direct, "resume", receipt, checkpointProof)
+						}},
+						{"blocked resume output", generation, func(t *testing.T) {
+							checkBlockedReopen(t, direct, "resume", receipt, checkpointProof)
+						}},
+					} {
 						ran := false
 						t.Run(tc.name, func(t *testing.T) {
 							ran = true
 							putBack(t)
 							checkCycleRecord(t, journal, generation-1, recovery.Sleeping)
-							tc.check(t, direct, "cancel-checkpoint", receipt)
+							tc.check(t)
 						})
 						// Run also returns true for a case that -run leaves out.
 						// Its receipt was not put back, so there is no new stop.
@@ -749,11 +766,12 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 							continue
 						}
 						// The case has already waited for its helper to exit.
-						checkSpentCheckpoint(generation - 1)
+						checkReopenReleased(t, journal, port)
+						checkSpentCheckpoint(tc.stopped)
 						refuseCheckpoint(receipt)
-						checkSpentCheckpoint(generation - 1)
+						checkSpentCheckpoint(tc.stopped)
 						if inspect() != saved || p.current(f.root, base) != nil {
-							t.Fatal("unconfirmed cancellation changed checkpoint disk or preparation")
+							t.Fatal("unprinted line changed checkpoint disk or preparation")
 						}
 					}
 				}
@@ -1027,19 +1045,38 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					}
 					t.Log("cancelled the receipt beside another listener, kept the detached disk and refused every replay")
 					if mode == "repeat-cancel" {
-						// A missing line must not undo the saved stop.
-						ran := false
-						t.Run("blocked output", func(t *testing.T) {
-							ran = true
-							putBack(t)
-							checkCycleRecord(t, journal, 3, recovery.Sleeping)
-							checkBlockedReceipt(t, direct, "cancel-recovery", receipt)
-						})
-						// If -run leaves the case out, the proof written above is
-						// still there and no new stop needs a check.
-						if ran {
+						// A missing line must not undo the saved stop, and a missing
+						// URL must not leave a usable receipt or a sleeping guest.
+						for _, tc := range []struct {
+							name  string
+							check func(*testing.T)
+						}{
+							{"blocked output", func(t *testing.T) {
+								checkBlockedReceipt(t, direct, "cancel-recovery", receipt)
+							}},
+							{"failed recover output", func(t *testing.T) {
+								checkFailedReopen(t, direct, "recover", receipt, proofPath)
+							}},
+							{"blocked recover output", func(t *testing.T) {
+								checkBlockedReopen(t, direct, "recover", receipt, proofPath)
+							}},
+						} {
+							ran := false
+							t.Run(tc.name, func(t *testing.T) {
+								ran = true
+								putBack(t)
+								checkCycleRecord(t, journal, 3, recovery.Sleeping)
+								tc.check(t)
+							})
+							// If -run leaves the case out, its receipt was not put
+							// back and no new stop needs a check.
+							if !ran {
+								continue
+							}
+							checkReopenReleased(t, journal, port)
 							requireNoProof()
 							refuseSpent()
+							requireNoProof()
 						}
 					}
 					return
