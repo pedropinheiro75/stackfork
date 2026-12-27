@@ -100,6 +100,9 @@ case "$*" in
         TestStatusCreateHelper/passed/read TestStatusCreateHelper/passed/read_refusals \
         TestStatusCreateHelper/passed/read_interrupted TestStatusCreateHelper/failed/read \
         TestStatusCreateHelper/passed/serve_refusals TestStatusCreateHelper/passed/serve_closed_output TestStatusCreateHelper/passed/serve_blocked_output \
+        TestStatusCreateHelper/passed/serve_owner TestStatusCreateHelper/passed/serve_owner/no_pipe TestStatusCreateHelper/passed/serve_owner/input \
+        TestStatusCreateHelper/passed/serve_owner/waiting TestStatusCreateHelper/passed/serve_owner/data TestStatusCreateHelper/passed/serve_owner/standalone \
+        TestStatusCreateHelper/passed/serve_owned_completion TestStatusCreateHelper/passed/serve_owner_lost_in_a_visit \
         TestStatusCreateHelper/passed/serve_takeover TestStatusCreateHelper/passed/serve_blocked_completion \
         TestStatusReadRoute TestStatusRead TestStatusRead/changed_copy TestStatusRead/unchanged_copy \
         TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures \
@@ -164,6 +167,9 @@ for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate 
     TestStatusCreateHelper/passed/read TestStatusCreateHelper/passed/read_refusals \
     TestStatusCreateHelper/passed/read_interrupted TestStatusCreateHelper/failed/read \
     TestStatusCreateHelper/passed/serve_refusals TestStatusCreateHelper/passed/serve_closed_output TestStatusCreateHelper/passed/serve_blocked_output \
+    TestStatusCreateHelper/passed/serve_owner TestStatusCreateHelper/passed/serve_owner/no_pipe TestStatusCreateHelper/passed/serve_owner/input \
+    TestStatusCreateHelper/passed/serve_owner/waiting TestStatusCreateHelper/passed/serve_owner/data TestStatusCreateHelper/passed/serve_owner/standalone \
+    TestStatusCreateHelper/passed/serve_owned_completion TestStatusCreateHelper/passed/serve_owner_lost_in_a_visit \
     TestStatusCreateHelper/passed/serve_takeover TestStatusCreateHelper/passed/serve_blocked_completion \
     TestStatusReadRoute TestStatusRead TestStatusRead/changed_copy TestStatusRead/unchanged_copy \
     TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures \

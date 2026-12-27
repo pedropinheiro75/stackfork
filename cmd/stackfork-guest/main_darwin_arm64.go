@@ -38,22 +38,26 @@ func main() {
 	if len(os.Args) > 1 {
 		command = os.Args[1]
 	}
-	if workload == "status" && (command == "create-status" || command == "read-status" || command == "serve-status") {
+	var run func(root, base, kernel string) int
+	switch command {
+	case "create-status":
+		run = createStatus
+	case "read-status":
+		run = readStatus
+	case "serve-status":
+		run = serveStatus
+	case "serve-status-owned":
+		run = serveOwnedStatus
+	}
+	if workload == "status" && run != nil {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
 			usage := fmt.Sprintf("usage: stackfork-guest %s -boot-inputs DIR ROOT STATE_DIR\n", command)
-			if command == "serve-status" {
+			if command == "serve-status" || command == "serve-status-owned" {
 				_ = writeBounded(context.Background(), os.Stderr, usage)
 			} else {
 				fmt.Fprint(os.Stderr, usage)
 			}
 			os.Exit(2)
-		}
-		run := createStatus
-		switch command {
-		case "read-status":
-			run = readStatus
-		case "serve-status":
-			run = serveStatus
 		}
 		os.Exit(run(check.Arg(0), check.Arg(1), kernel))
 	}
@@ -203,7 +207,7 @@ func main() {
 // record. They separate a refusal, which leaves the preparation unused,
 // from an attempt with an unknown outcome.
 func createStatus(root, base, kernel string) int {
-	err := runStatus(apple.CreateStatus, root, base, kernel)
+	err := runStatus(context.Background(), apple.CreateStatus, root, base, kernel)
 	if errors.Is(err, apple.ErrStatusAttempt) {
 		fmt.Fprintln(os.Stderr, "guest status create failed, do not retry this preparation")
 		return 1
@@ -222,7 +226,7 @@ func createStatus(root, base, kernel string) int {
 // readStatus returns the exit code. A read changes nothing under the
 // preparation, so one message covers a refusal and a failed boot.
 func readStatus(root, base, kernel string) int {
-	if err := runStatus(apple.ReadStatus, root, base, kernel); err != nil {
+	if err := runStatus(context.Background(), apple.ReadStatus, root, base, kernel); err != nil {
 		fmt.Fprintln(os.Stderr, "status record not verified")
 		return 1
 	}
@@ -233,16 +237,46 @@ func readStatus(root, base, kernel string) int {
 	return 0
 }
 
-// serveStatus returns the exit code. The URL on stdout is private, so no
+// serveStatus serves until the visits, a signal or the time limit end it.
+func serveStatus(root, base, kernel string) int {
+	return serveStatusFor(context.Background(), root, base, kernel)
+}
+
+// ownerPipe is the inherited read end of a pipe. The process that started
+// serve-status-owned holds the only write end. No other command uses it.
+const ownerPipe = 3
+
+// serveOwnedStatus is serveStatus for a caller that may die. The system then
+// closes the write end, which cancels the work like a signal does.
+func serveOwnedStatus(root, base, kernel string) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Check this before any other file can get the number.
+	var info syscall.Stat_t
+	if err := syscall.Fstat(ownerPipe, &info); err != nil || info.Mode&syscall.S_IFMT != syscall.S_IFIFO {
+		cancel()
+	} else {
+		syscall.CloseOnExec(ownerPipe)
+		owner := os.NewFile(ownerPipe, "owner")
+		go func() {
+			// The owner never writes, so data ends the work too.
+			_, _ = owner.Read(make([]byte, 1))
+			cancel()
+		}()
+	}
+	return serveStatusFor(ctx, root, base, kernel)
+}
+
+// serveStatusFor returns the exit code. The URL on stdout is private, so no
 // message includes it. The last line comes only after both verified visits,
 // with the port and the journal released.
-func serveStatus(root, base, kernel string) int {
+func serveStatusFor(ctx context.Context, root, base, kernel string) int {
 	serve := func(ctx context.Context, root, base, bundle, kernel, entry string) error {
 		err := apple.ServeStatus(ctx, root, base, bundle, kernel, entry, boundedOutput{ctx, os.Stdout})
 		// The withdrawal ignores ctx, so it can succeed after a cancellation.
 		return errors.Join(err, ctx.Err())
 	}
-	if err := runStatus(serve, root, base, kernel); err != nil {
+	if err := runStatus(ctx, serve, root, base, kernel); err != nil {
 		_ = writeBounded(context.Background(), os.Stderr, "status record not served\n")
 		return 1
 	}
@@ -253,7 +287,7 @@ func serveStatus(root, base, kernel string) int {
 	return 0
 }
 
-// outputLimit applies to each line that serve-status prints.
+// outputLimit applies to each line that a serve prints.
 const outputLimit = 3 * time.Second
 
 // writeBounded gives up at outputLimit or when ctx ends. An inherited pipe
@@ -292,10 +326,10 @@ func (o boundedOutput) Write(p []byte) (int, error) {
 }
 
 // runStatus passes the record from stdin to one operation of this bundle.
-// The deadline covers only that work. The signals are back to normal on
+// The deadline and ctx cover only that work. The signals are back to normal on
 // return, so that they can end a write to a full or closed pipe.
-func runStatus(run func(ctx context.Context, root, base, bundle, kernel, entry string) error, root, base, kernel string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
+func runStatus(ctx context.Context, run func(ctx context.Context, root, base, bundle, kernel, entry string) error, root, base, kernel string) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
