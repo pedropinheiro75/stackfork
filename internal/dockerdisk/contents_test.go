@@ -57,7 +57,7 @@ func TestContents(t *testing.T) {
 			byHand:    {Project: "sf-acme-1", Size: 30 * mb, Known: true},
 			nameless1: {Project: "sf-acme-1", Size: 5 * mb, Known: true, Used: true, Nameless: true}, nameless2: {Size: 70 * mb, Known: true, Nameless: true},
 		},
-		ImageSize: map[string]int64{"acme:1": 900 * mb, "old:1": 500 * mb, "by-digest:<none>": 10 * mb},
+		ImageSize: map[string]int64{"acme:1": 600 * mb, "old:1": 200 * mb, "by-digest:<none>": 10 * mb},
 	}
 	got, err := parseContents(long, summary)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -107,7 +107,7 @@ func TestContentsWithoutASize(t *testing.T) {
 		t.Error("nobody counted")
 	}
 	images := func(own string) string {
-		return `{"Images":[{"Repository":"<none>","Tag":"<none>","Containers":"0","UniqueSize":"` + own + `"},{"Repository":"a","Tag":"1","Containers":"0","Size":"N/A","SharedSize":"N/A","UniqueSize":"N/A"}]}`
+		return `{"Images":[{"Repository":"<none>","Tag":"<none>","Containers":"0","UniqueSize":"` + own + `"},{"Repository":"a","Tag":"1","Containers":"0","Size":"7MB","SharedSize":"N/A","UniqueSize":"N/A"}]}`
 	}
 	c = count(images("N/A"), "")
 	if c.Loose != (Kind{Count: 1, Idle: 1, Least: true}) || c.Images != (Kind{Count: 1, Least: true}) || c.ImageSize["a:1"] != -1 || !c.Least() || !c.Idle() {

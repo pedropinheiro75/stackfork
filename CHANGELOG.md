@@ -73,6 +73,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `stackfork prune --stopped` and **Disk** no longer count an environment as stopped while a local app of it runs. When an environment is removed, its local app stops first, and one that does not stop keeps the environment in the list. Before, the app could go on, and stackfork did not know it any more.
 
+- **Disk** and `stackfork prune` now count for an image only the layers that no other image has, because the others stay when it goes. Before, the images of twenty branches counted each shared layer twenty times.
+
 - To remove an environment now also removes the images that stackfork built for it, in the dashboard and with `down --volumes --forget`. Before, only `prune` did, and they took space for ever.
 
 - `down --volumes`, a removal and a reset now also delete the volumes that only an older snapshot of the environment had. The question named them already, but they stayed.

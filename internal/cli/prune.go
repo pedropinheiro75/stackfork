@@ -262,7 +262,7 @@ func (r pruneRun) printPlan(stdout io.Writer, plan prune.Plan, sel []prune.Candi
 				est = "at least " + est
 			}
 		}
-		fmt.Fprintf(w, "\nestimated disk to reclaim: %s (best effort, shared image layers may free less)\n", est)
+		fmt.Fprintf(w, "\nestimated disk to reclaim: %s (best effort)\n", est)
 	}
 	o, s, a := plan.Groups(r.now)
 	switch {

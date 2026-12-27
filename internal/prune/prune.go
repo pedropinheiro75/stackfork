@@ -357,9 +357,10 @@ func jsonLines(data []byte, fn func(m map[string]interface{})) {
 func str(m map[string]interface{}, k string) string { s, _ := m[k].(string); return s }
 
 // List reads every listing the planner needs. Containers are required;
-// the rest (and sizes/activity) degrade to empty on failure. Image sizes come
-// from `image ls`; volume sizes need the slow `docker system df -v`, so they
-// are read only when withVolumeSizes is set (a dry run), with a timeout.
+// the rest (and sizes/activity) degrade to empty on failure. The size of a
+// volume, and what an image has alone, need the slow `docker system df -v`, so
+// they are read only when withVolumeSizes is set (a dry run), with a timeout.
+// Without an answer an image has the size of `image ls`, with all its layers.
 func List(withVolumeSizes bool) (Listings, error) {
 	l := Listings{VolumeSize: map[string]int64{}, ImageSize: map[string]int64{}}
 	out, err := Run("ps", "--all", "--no-trunc", "--format", "json")
@@ -395,12 +396,18 @@ func List(withVolumeSizes bool) (Listings, error) {
 	if withVolumeSizes {
 		if out, err := run(45*time.Second, "system", "df", "-v", "--format", "json"); err == nil {
 			var df struct {
-				Volumes []map[string]interface{} `json:"Volumes"`
+				Volumes []struct{ Name, Size string }
+				Images  []struct{ Repository, Tag, UniqueSize string }
 			}
 			if json.Unmarshal(out, &df) == nil {
-				for _, m := range df.Volumes {
-					if n, ok := dockerdisk.ParseSize(str(m, "Size")); ok {
-						l.VolumeSize[str(m, "Name")] = n
+				for _, v := range df.Volumes {
+					if n, ok := dockerdisk.ParseSize(v.Size); ok {
+						l.VolumeSize[v.Name] = n
+					}
+				}
+				for _, i := range df.Images { // the rest of its layers is in other images too, and stays
+					if n, ok := dockerdisk.ParseSize(i.UniqueSize); ok {
+						l.ImageSize[i.Repository+":"+i.Tag] = n
 					}
 				}
 			}

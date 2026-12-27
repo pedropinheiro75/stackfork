@@ -331,6 +331,21 @@ func TestPruneCountsVolumesWithoutAName(t *testing.T) {
 	}
 }
 
+// Two images can share most of their layers. Only what an image has alone goes with it.
+func TestPruneEstimatesWhatAnImageHasAlone(t *testing.T) {
+	m := newMachine(t)
+	m.f.set(t, "df", fmt.Sprintf(`{"Images":[{"Repository":%q,"Tag":"dev","Size":"3GB","SharedSize":"2.9GB","UniqueSize":"100MB"},{"Repository":%q,"Tag":"dev","Size":"3GB","SharedSize":"2.9GB","UniqueSize":"200MB"}],
+"Volumes":[{"Name":%q,"Size":"1.5GB"},{"Name":%q,"Size":"300MB"},{"Name":%q,"Size":"400MB"}]}`,
+		m.stopped+"-web", m.orphan+"-web", m.stopped+"_pgdata", namelessVolume, m.orphan+"_pgdata"))
+	if out, _, err := runPrune(t, m.base, m.legacy, "--stopped"); err != nil || !strings.Contains(out, "\nestimated disk to reclaim: 2.5 GB (best effort)\n") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	m.f.set(t, "df")
+	if out, _, err := runPrune(t, m.base, m.legacy, "--stopped"); err != nil || !strings.Contains(out, "\nestimated disk to reclaim: at least 20.0 MB (best effort)\n") {
+		t.Errorf("without an answer: %v\n%s", err, out)
+	}
+}
+
 func TestPruneOrphanedSkipsRunningOrphan(t *testing.T) {
 	m := newMachine(t)
 	m.f.set(t, "ps", psRow("c-orphan", "o", "running", m.orphan))

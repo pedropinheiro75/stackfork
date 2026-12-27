@@ -22,8 +22,10 @@ type Contents struct {
 	Volumes    Kind // the other ones
 	Containers Kind // what they wrote outside of their volumes
 
-	Volume    map[string]Volume // each of them, by its name
-	ImageSize map[string]int64  // by repository:tag, less than 0 where Docker does not know it
+	Volume map[string]Volume // each of them, by its name
+	// ImageSize is what only that image has, by repository:tag. A layer that another image has
+	// too stays when this one goes. It is less than 0 where Docker does not know it.
+	ImageSize map[string]int64
 }
 
 // Kind is one of them. Used is how many a container has, Idle is how many Free takes away and
@@ -130,7 +132,7 @@ func Count(ctx context.Context) (Contents, error) {
 
 func parseContents(long, summary string) (Contents, error) {
 	var all struct {
-		Images     []struct{ Repository, Tag, Containers, Size, SharedSize, UniqueSize string }
+		Images     []struct{ Repository, Tag, Containers, SharedSize, UniqueSize string }
 		Containers []struct{ Size, Labels, Mounts string }
 		Volumes    []struct{ Name, Labels, Links, Size string }
 		BuildCache []struct{ CacheType, InUse, Shared, Size string }
@@ -157,11 +159,10 @@ func parseContents(long, summary string) (Contents, error) {
 			continue
 		}
 		c.Images.add(own, known, i.Containers != "0", false)
-		size, ok := ParseSize(i.Size)
-		if !ok {
-			size = -1
+		if !known {
+			own = -1
 		}
-		c.ImageSize[i.Repository+":"+i.Tag] = size
+		c.ImageSize[i.Repository+":"+i.Tag] = own
 	}
 	c.Images.Size += shared
 	for line := range strings.Lines(summary) {
