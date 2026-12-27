@@ -92,7 +92,7 @@ func (f *cleanupCLIFx) job(t *testing.T, cl config.Cleanup, auto bool) live.Clea
 	if j.Instance == nil {
 		t.Fatalf("no instance for %s in %+v", cs[0].Path, ts)
 	}
-	j.Down = cleanupDown(f.State, f.Legacy)(*j.Instance)
+	j.Down = cleanupDown(f.State, f.Legacy, nil)(*j.Instance)
 	return j
 }
 

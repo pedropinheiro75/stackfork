@@ -85,7 +85,7 @@ func withVolumes(t *testing.T, fail bool, names ...string) {
 		return len(n) == 64
 	})
 	testsupport.FakeExe(t, filepath.Join(dir, "docker"), `#!/bin/sh
-case "$*" in *label=com.docker.compose.project=sf-a*) ;; *) exit 9 ;; esac
+case "$*" in *label=com.docker.compose.project=sf-a*) ;; "volume ls --filter name=sf-a_ "*) ;; *) exit 9 ;; esac
 case "$1" in volume) printf '%s\n' '`+strings.Join(names, "' '")+`' ;; ps) printf '`+mounts+`' ;; *) exit 9 ;; esac
 `+end+"\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -110,6 +110,9 @@ func TestAskRemove(t *testing.T) {
 		}
 		return words(v)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(`{"services": {"web": {"image": "sf-a-web:dev"}, "app": {"image": "sf-a-app:dev"}, "db": {"image": "postgres:17"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	want := `Remove fix/login and its data?
 The environment of acme-web leaves the list. A later start prepares it again, with an empty database.
 Goes away:
@@ -117,6 +120,7 @@ Database sf-a_pg-data : its data is lost!
 Volume sf-a_node_modules : its data is lost!
 Containers app, db : removed
 Local apps web, tunnel : stop
+Images app, web : removed
 Variables 3 overrides : removed
 Runs 2 runs with the logs : removed
 Stays:
@@ -135,8 +139,9 @@ macOS |  | To keep the data, use Stop. | Remove`
 		t.Errorf("a stopped branch on Linux:\n%s", got)
 	}
 	in.Services, in.EnvOverrides, info.Secrets = nil, 0, nil
+	os.Remove(filepath.Join(dir, "compose.json"))
 	withVolumes(t, false)
-	if got := ask(); !strings.Contains(got, "leaves the list. A later start prepares it again.\n") || strings.Contains(got, "Secrets") || strings.Contains(got, "Variables") || strings.Contains(got, "Containers") {
+	if got := ask(); !strings.Contains(got, "leaves the list. A later start prepares it again.\n") || strings.Contains(got, "Images") || strings.Contains(got, "Secrets") || strings.Contains(got, "Variables") || strings.Contains(got, "Containers") {
 		t.Errorf("nothing is there:\n%s", got)
 	}
 	withVolumes(t, false, "sf-a_files")
@@ -348,7 +353,7 @@ func TestAskOnTheServer(t *testing.T) {
 	}
 	for query, want := range map[string]string{
 		"what=reset": "200 Reset main?", "what=reset-main": "200 Reset main from main?", "what=remove": "200 Remove main and its data?",
-		"what=stop&service=db": "200 Stop db and what needs it?", "what=stop&service=web": "204 ", "what=stop": "204 ", "what=files": "400 what must be reset, reset-main, remove, stop, proxy or free",
+		"what=stop&service=db": "200 Stop db and what needs it?", "what=stop&service=web": "204 ", "what=stop": "204 ", "what=files": "400 what must be reset, reset-main, remove, prune, stop, proxy or free",
 	} {
 		if got := get(query); got != want {
 			t.Errorf("%s: %q, want %q", query, got, want)
@@ -467,6 +472,16 @@ func TestAskMarkup(t *testing.T) {
 		`id="ask-cancel" class="btn btn-ghost" data-ask-cancel`, `id="ask-do" class="btn btn-danger" data-system="macOS">Remove</button>`)
 	if got := html(v); strings.Contains(got, "Empty") {
 		t.Errorf("a list without a row:\n%s", got)
+	}
+	if strings.Count(html(v), "ask-warning") != 1 || strings.Index(html(v), "ask-warning") < strings.Index(html(v), "Goes away") {
+		t.Errorf("the warning is after the list:\n%s", html(v))
+	}
+	group := html(askView{Warnings: []string{"It runs."}, Lists: []askList{{"Goes away", []askRow{{Icon: "branch", Name: "acme-web", What: "fix/login"}}}, {"Stays", []askRow{{Icon: "folder"}, {Icon: "branch"}}}}})
+	if strings.Count(group, `<section class="ask-part ask-group"><h3>Goes away</h3>`) != 1 || !strings.Contains(group, `<section class="ask-part"><h3>Stays</h3>`) {
+		t.Errorf("a group has long names:\n%s", group)
+	}
+	if strings.Count(group, "ask-warning") != 1 || strings.Index(group, "ask-warning") > strings.Index(group, "Goes away") {
+		t.Errorf("a group can be long, and its warning is before it:\n%s", group)
 	}
 	v.System, v.Command = "", "stackfork x"
 	if got := html(v); strings.Contains(got, "ask-do") || !strings.Contains(got, `data-copy="stackfork x"`) || strings.Contains(got, "asks you once more. If") {

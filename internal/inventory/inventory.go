@@ -241,7 +241,8 @@ type Instance struct {
 	SeedCommand string `json:"seed_command,omitempty"`
 	// Runs says that a container of it runs, also one that is in no service: of `compose
 	// run`, or of a checkout that is gone.
-	Runs bool `json:"-"`
+	// AppRuns says the same of a local app.
+	Runs, AppRuns bool `json:"-"`
 	// OneOffRunning counts `compose run` containers still running;
 	// OneOffLeftover those created or exited and never removed, with the
 	// `docker rm` that clears them.
@@ -546,6 +547,10 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, docker
 		}
 		inst.EnvBlock = buildEnvBlock(services)
 	}
+
+	inst.AppRuns = slices.ContainsFunc(slices.Concat(inst.Services, inst.Stray), func(s Service) bool {
+		return s.Host != nil && (s.State == StateRunning || s.State == "starting")
+	})
 
 	if !docker.Silent() { // else a port of its own container looks like someone else's
 		inst.Warnings = append(inst.Warnings, busyPortWarnings(info, statusRows)...)

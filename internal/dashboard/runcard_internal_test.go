@@ -3,12 +3,14 @@ package dashboard
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/runs"
 )
 
 func runInst(lr *inventory.LastRun, mutate func(*inventory.Instance)) inventory.Instance {
@@ -275,6 +277,58 @@ func asksFirst(t *testing.T, what, got string) {
 		}
 		if !strings.Contains(b, ask+" ") || !strings.Contains(b, `data-project="P"`) {
 			t.Errorf("%s: no question before %s", what, b)
+		}
+	}
+}
+
+// While a branch is removed or reset, no button changes it, in the list and on its page.
+// Without Docker a local app can still stop, and a person can still choose auto sleep.
+func TestNothingElseWhileABranchGoes(t *testing.T) {
+	button := regexp.MustCompile(`<button [^>]*data-(?:action|run|ask|repo-action|live-op)="[^>]*>`)
+	key := regexp.MustCompile(`data-key="([^"]*)"`)
+	works := func(f inventory.Facts, idle int, pinned bool) []string {
+		in := viewInst(f, func(i *inventory.Instance) {
+			i.State, i.IdleMinutes, i.Pinned, i.FromMain, i.RecipeGap = "running", idle, pinned, true, true
+			i.SeedCommand, i.SeedError, i.SeedRun = "stackfork seed", "boom", 1
+			i.OneOffLeftover, i.OneOffCleanup = 1, "docker rm c1"
+			i.Warnings = []string{"db exited - try `stackfork restart db`"}
+			i.Cleanup = &inventory.CleanupNote{Title: "Merged", Branch: "x", Path: "/src/x", Ask: "ask"}
+			i.Services = []inventory.Service{{Name: "db", Kind: "db", State: "running"}, {Name: "web", Kind: "web", State: "exited"},
+				{Name: "host:app", Label: "app", Kind: "host", State: "running", Host: &inventory.HostInfo{PID: 4242, Listening: true}},
+				{Name: "host:gen", Label: "gen", Kind: "host", State: "exited", Host: &inventory.HostInfo{ID: "x"}}}
+		})
+		run := madeRun(1, "cli", "seed", runs.Failed, "seed failed 1")
+		var on []string
+		for _, html := range []string{rowHTML(t, in), branchHTML(t, "overview", in, run), branchHTML(t, "run 0", in, run)} {
+			for _, b := range button.FindAllString(html, -1) {
+				if !strings.Contains(b, " disabled ") {
+					on = append(on, strings.TrimPrefix(key.FindStringSubmatch(b)[1], "P/"))
+				} else if !strings.Contains(b, `title="`+in.View.Blocked+`"`) || strings.Count(b, " title=") != 1 {
+					t.Errorf("it does not say why: %s", b)
+				}
+			}
+		}
+		return on
+	}
+	docker := inventory.DockerStatus{Reachable: true}
+	for _, c := range []struct {
+		sleep  string
+		idle   int
+		pinned bool
+	}{{"idle-on", 0, false}, {"idle-pin", 30, false}, {"idle-unpin", 30, true}} {
+		if got := works(inventory.Facts{Docker: docker, Doing: "Removing…"}, c.idle, c.pinned); len(got) > 0 {
+			t.Errorf("%q", got)
+		}
+		away, all := works(inventory.Facts{}, c.idle, c.pinned), works(inventory.Facts{Docker: docker}, c.idle, c.pinned)
+		for _, k := range []string{"menu/reset", "menu/resetmain", "menu/remove", "menu/seeddone", "menu/seedforce", "menu/" + c.sleep, "facts/idle", "run/seeddone", "warnings/resetmain", "/src/x/cleanup/clean", "service/host:app/stop", "service/host:gen/menu/remove"} {
+			if !slices.Contains(away, k) || !slices.Contains(all, k) {
+				t.Errorf("%s: without Docker %q, with it %q", k, away, all)
+			}
+		}
+		for _, k := range []string{"service/db/stop", "oneoff/clean", "run/seed"} {
+			if slices.Contains(away, k) || !slices.Contains(all, k) {
+				t.Errorf("%s needs Docker: without it %q, with it %q", k, away, all)
+			}
 		}
 	}
 }

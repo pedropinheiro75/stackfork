@@ -447,27 +447,27 @@ func (v diskView) Kinds() []diskKind {
 // Silent says that Docker had no answer to the last count.
 func (v diskView) Silent() bool { return v.contents == nil && v.silent && !v.Looking }
 
-// diskScope is one group of environments that `stackfork prune` removes.
+// diskScope is one group of environments that `stackfork prune` removes (pruneScopes).
 type diskScope struct {
-	Name, Note, Command string
-	Count               int
-	Size                string // "" when nobody counted yet
+	ID, Name, Note, Command string
+	Count                   int
+	Size                    string // "" when nobody counted yet
 }
 
 func (s *Server) diskScopes(inv inventory.Inventory, c *dockerdisk.Contents) []diskScope {
 	all := prune.Known(inv, s.NewStateBase, s.LegacyStateBase)
-	scope := func(name, note, flag string, of prune.Scopes) diskScope {
-		sel := prune.Select(all, of, 0, time.Time{})
-		d := diskScope{Name: name, Note: note, Command: "stackfork prune " + flag, Count: len(sel)}
+	scope := func(id, name, note string) diskScope {
+		sel := prune.Select(all, pruneScopes[id], 0, time.Time{})
+		d := diskScope{ID: id, Name: name, Note: note, Command: "stackfork prune --" + id, Count: len(sel)}
 		if c != nil && len(sel) > 0 {
 			d.Size = amount(heldBy(sel, c))
 		}
 		return d
 	}
 	return []diskScope{
-		scope("Stopped", "Nothing runs in them", "--stopped", prune.Scopes{Stopped: true}),
-		scope("Branch or checkout is gone", "Left behind by a removed worktree", "--orphaned", prune.Scopes{Orphaned: true}),
-		scope("Everything", "Running environments included", "--all", prune.Scopes{All: true}),
+		scope("stopped", "Stopped", "Nothing runs in them"),
+		scope("orphaned", "Branch or checkout is gone", "Left behind by a removed worktree"),
+		scope("all", "Everything", "Running environments included"),
 	}
 }
 
@@ -475,9 +475,12 @@ func (s *Server) diskScopes(inv inventory.Inventory, c *dockerdisk.Contents) []d
 // and the images that stackfork built for them. least says that Docker does not know the size
 // of one of them.
 func heldBy(sel []prune.Candidate, c *dockerdisk.Contents) (sum int64, least bool) {
-	projects := map[string]bool{}
+	projects, declared := map[string]bool{}, map[string]bool{}
 	for _, p := range sel {
 		projects[p.Project] = true
+		for _, name := range p.Volumes {
+			declared[name] = true
+		}
 		for _, ref := range p.Images {
 			if n := c.ImageSize[ref]; n < 0 {
 				least = true
@@ -486,8 +489,8 @@ func heldBy(sel []prune.Candidate, c *dockerdisk.Contents) (sum int64, least boo
 			}
 		}
 	}
-	for _, v := range c.Volume {
-		if projects[v.Project] {
+	for name, v := range c.Volume {
+		if projects[v.Project] || declared[name] {
 			sum, least = sum+v.Size, least || !v.Known
 		}
 	}

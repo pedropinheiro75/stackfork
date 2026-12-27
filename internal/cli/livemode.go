@@ -63,7 +63,7 @@ var liveLoopSetup func(*live.Loop)
 func startLiveLoop(newBase, legacyBase string, profiles []string, srv *dashboard.Server) (loop *live.Loop, stop context.CancelFunc, done chan struct{}) {
 	loop = &live.Loop{NewBase: newBase, LegacyBase: legacyBase, Version: Version,
 		Exec: LiveExec(newBase, legacyBase, profiles, nil), ActionLocked: srv.ActionLocked,
-		CleanupDown: cleanupDown(newBase, legacyBase)}
+		CleanupDown: cleanupDown(newBase, legacyBase, nil)}
 	if liveLoopSetup != nil {
 		liveLoopSetup(loop)
 	}

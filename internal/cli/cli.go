@@ -1239,7 +1239,7 @@ func cmdUpDownRunExec(stdout, stderr io.Writer, action string, subArgs []string,
 			return 2, err
 		}
 		if forget {
-			return lifecycle.Remove(stdout, stderr, root, branch, project, instanceDir, newStateBase, legacyStateBase, nil)
+			return lifecycle.Remove(stdout, stderr, root, branch, project, instanceDir, newStateBase, legacyStateBase, nil, nil)
 		}
 	case "restart", "start", "stop":
 		if isHelpRequest(subArgs) {

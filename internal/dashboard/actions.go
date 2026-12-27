@@ -37,8 +37,8 @@ type actionRequest struct {
 	Branch string `json:"branch,omitempty"`
 	// FromMain: reset rebuilds the worktree from the main checkout's recipe.
 	FromMain bool `json:"from_main,omitempty"`
-	// Also: what the page said would stop together with a service, or restart
-	// with a stop of the proxy, nil when it did not look.
+	// Also: what the page said would stop together with a service, restart with a stop of
+	// the proxy or go with a group (shown), nil when it did not look.
 	Also *[]string `json:"also,omitempty"`
 	// Mode is container or hybrid, for this start only, and "" is the one of the
 	// repository. Sleep turns auto sleep on or off when the branch runs, nil when the
@@ -140,8 +140,12 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
 		s.handleRepoAction(w, req)
 		return
 	}
-	if req.Action == "remove" { // not one of validActions: those never delete a volume
+	switch req.Action { // not in validActions: those never delete a volume with a name
+	case "remove":
 		s.handleRemove(w, req.Project)
+		return
+	case "prune":
+		s.handlePrune(w, req)
 		return
 	}
 	if !validActions[req.Action] {

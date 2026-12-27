@@ -23,7 +23,7 @@ const (
 {"Repository":"by-digest","Tag":"<none>","Containers":"0","Size":"10MB","SharedSize":"0B","UniqueSize":"10MB"},
 {"Repository":"<none>","Tag":"<none>","Containers":"0","Size":"450MB","SharedSize":"300MB","UniqueSize":"150MB"},
 {"Repository":"<none>","Tag":"<none>","Containers":"1","Size":"50MB","SharedSize":"0B","UniqueSize":"50MB"}],
-"Containers":[{"Size":"12MB (virtual 1.2GB)"},{"Size":"3MB"}],
+"Containers":[{"Size":"12MB (virtual 1.2GB)","Labels":"a=b,com.docker.compose.project=sf-acme-1","Mounts":"sf-acme-1_data,` + nameless1 + `"},{"Size":"3MB","Labels":"","Mounts":"` + nameless2 + `"}],
 "Volumes":[
 {"Name":"sf-acme-1_data","Links":"1","Size":"400MB","Labels":"com.docker.compose.volume=data,com.docker.compose.project=sf-acme-1"},
 {"Name":"by-hand","Links":"0","Size":"N/A","Labels":""},
@@ -55,9 +55,9 @@ func TestContents(t *testing.T) {
 		Volume: map[string]Volume{
 			"sf-acme-1_data": {Project: "sf-acme-1", Size: 400 * mb, Known: true, Used: true}, "by-hand": {}, "shared": {Known: true, Used: true},
 			byHand:    {Project: "sf-acme-1", Size: 30 * mb, Known: true},
-			nameless1: {Size: 5 * mb, Known: true, Used: true, Nameless: true}, nameless2: {Size: 70 * mb, Known: true, Nameless: true},
+			nameless1: {Project: "sf-acme-1", Size: 5 * mb, Known: true, Used: true, Nameless: true}, nameless2: {Size: 70 * mb, Known: true, Nameless: true},
 		},
-		ImageSize: map[string]int64{"acme:1": 900 * mb, "old:1": 500 * mb, "by-digest:<none>": 10 * mb},
+		ImageSize: map[string]int64{"acme:1": 600 * mb, "old:1": 200 * mb, "by-digest:<none>": 10 * mb},
 	}
 	got, err := parseContents(long, summary)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -107,7 +107,7 @@ func TestContentsWithoutASize(t *testing.T) {
 		t.Error("nobody counted")
 	}
 	images := func(own string) string {
-		return `{"Images":[{"Repository":"<none>","Tag":"<none>","Containers":"0","UniqueSize":"` + own + `"},{"Repository":"a","Tag":"1","Containers":"0","Size":"N/A","SharedSize":"N/A","UniqueSize":"N/A"}]}`
+		return `{"Images":[{"Repository":"<none>","Tag":"<none>","Containers":"0","UniqueSize":"` + own + `"},{"Repository":"a","Tag":"1","Containers":"0","Size":"7MB","SharedSize":"N/A","UniqueSize":"N/A"}]}`
 	}
 	c = count(images("N/A"), "")
 	if c.Loose != (Kind{Count: 1, Idle: 1, Least: true}) || c.Images != (Kind{Count: 1, Least: true}) || c.ImageSize["a:1"] != -1 || !c.Least() || !c.Idle() {

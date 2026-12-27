@@ -587,7 +587,8 @@ code.setting-value { display: inline-block; }
 .ask-head p { margin: 4px 0 0; color: var(--fg-muted); font-size: 12px; line-height: 16px; }
 .ask-body { flex: 0 1 auto; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-5) var(--space-4); }
 .ask-body:focus-visible { outline-offset: -2px; }
-.ask-part + .ask-part, .ask-warning, .ask-next { margin-top: var(--space-4); }
+.ask-part + .ask-part, .ask-warning, .ask-warning + .ask-part, .ask-next { margin-top: var(--space-4); }
+.ask-warning:first-child { margin-top: 0; }
 .ask-part h3 { margin: 0 0 6px; color: var(--fg-subtle); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .ask-part ul { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); }
 .ask-part li { display: flex; align-items: center; gap: var(--space-3); min-height: 40px; padding: var(--space-2) var(--space-3); font-size: 12px; line-height: 16px; }
@@ -596,6 +597,7 @@ code.setting-value { display: inline-block; }
 .ask-part li:has(.ask-lost) > .i, .ask-lost { color: var(--attention); }
 .ask-name { flex: none; font-weight: 500; }
 .ask-name:has(+ .ask-what) { width: 86px; }
+.ask-body:has(.ask-group) .ask-name:has(+ .ask-what) { width: 140px; overflow-wrap: anywhere; } /* both lists, so that they line up */
 .ask-part li:has(> .ask-where) > .i { margin-inline: 3.5px; } /* as wide as the tile of a service */
 .ask-what, .ask-where { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); overflow-wrap: anywhere; }
 .ask-what.mono { font-size: 11px; }

@@ -50,7 +50,7 @@ type trustJob struct {
 // (config, learn record, hooks, ...) stays copy-only.
 var runStackfork = map[string]bool{
 	"up": true, "down": true, "restart": true, "start": true, "stop": true,
-	"seed": true, "gc": true, "prune": true, "prepare": true, "learn": true, "proxy": true, "plan": true,
+	"seed": true, "gc": true, "prepare": true, "learn": true, "proxy": true, "plan": true,
 }
 
 // Confirm asks the person at this Mac to approve a destructive command with
@@ -182,7 +182,7 @@ func (s *Server) planStackfork(args []string, root string) (*runPlan, error) {
 			return nil, errors.New("only `proxy up` and `proxy reload` run from the page")
 		}
 	}
-	machineWide := action == "gc" || action == "prune" || action == "proxy"
+	machineWide := action == "gc" || action == "proxy"
 	if len(global) == 0 && !machineWide && !has("--instance") {
 		if root == "" { // it would run in the folder that the dashboard started in
 			return nil, fmt.Errorf("the page did not say which environment `stackfork %s` is for", action)
@@ -191,13 +191,7 @@ func (s *Server) planStackfork(args []string, root string) (*runPlan, error) {
 	}
 	p := &runPlan{Name: "stackfork"}
 	argv := append(append(append([]string{}, global...), action), rest...)
-	// prune and gc show a dry run by default; the button means "do it",
-	// and the dialog shows that dry run.
-	switch {
-	case action == "prune" && !has("--yes", "-y"):
-		p.DryRun = argv
-		argv = append(argv, "--yes")
-	case action == "gc" && !has("--apply"):
+	if action == "gc" && !has("--apply") { // the button means "do it", and the dialog shows the dry run
 		p.DryRun = argv
 		argv = append(argv, "--apply")
 	}

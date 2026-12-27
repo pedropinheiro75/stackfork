@@ -42,7 +42,7 @@ func stdinIsTTY() bool {
 func cmdPrune(stdout, stderr io.Writer, subArgs []string, newBase, legacyBase string) (int, error) {
 	fs := newFlagSet(stdout, "prune")
 	orphaned := fs.Bool("orphaned", false, "instances whose checkout or branch is gone (never a running one)")
-	stopped := fs.Bool("stopped", false, "instances with no running container")
+	stopped := fs.Bool("stopped", false, "instances with no running container and no running local app")
 	all := fs.Bool("all", false, "every instance, running ones too (stopped first), and the shared proxy container")
 	older := fs.String("older-than", "", "only instances idle for longer than this (48h, 7d, 2w)")
 	keep := fs.Bool("keep-volumes", false, "keep the instances' volumes (their data)")
@@ -167,7 +167,7 @@ func (r pruneRun) run(stdout, stderr io.Writer) (int, error) {
 
 func anyRunning(sel []prune.Candidate) bool {
 	for _, c := range sel {
-		if c.Running {
+		if c.Runs() {
 			return true
 		}
 	}
@@ -236,13 +236,13 @@ func (r pruneRun) printPlan(stdout io.Writer, plan prune.Plan, sel []prune.Candi
 		fmt.Fprintln(w, "PROJECT\tSTATE\tCHECKOUT\tBRANCH\tLEGACY\tVOLUMES\tIMAGES\tLAST ACTIVITY\tGROUPS")
 		for _, c := range sel {
 			state, legacy := c.State, "-"
-			if c.Running && c.State != "running" {
+			if c.Runs() && c.State != "running" {
 				state += " (running)"
 			}
 			if c.Legacy {
 				legacy = "legacy"
 			}
-			vols := fmt.Sprint(len(c.Volumes))
+			vols := fmt.Sprint(len(c.Volumes) + len(c.Nameless))
 			if r.keepVolumes {
 				vols = "kept"
 			}
@@ -262,7 +262,7 @@ func (r pruneRun) printPlan(stdout io.Writer, plan prune.Plan, sel []prune.Candi
 				est = "at least " + est
 			}
 		}
-		fmt.Fprintf(w, "\nestimated disk to reclaim: %s (best effort, shared image layers may free less)\n", est)
+		fmt.Fprintf(w, "\nestimated disk to reclaim: %s (best effort)\n", est)
 	}
 	o, s, a := plan.Groups(r.now)
 	switch {
@@ -280,10 +280,10 @@ func (r pruneRun) printPlan(stdout io.Writer, plan prune.Plan, sel []prune.Candi
 
 func groupsOf(c prune.Candidate) string {
 	var g []string
-	if c.Orphaned && !c.Running {
+	if c.Orphaned && !c.Runs() {
 		g = append(g, "orphaned")
 	}
-	if !c.Running && !c.Sleeping && !c.IdlePending {
+	if c.Stopped() {
 		g = append(g, "stopped")
 	}
 	g = append(g, "all")

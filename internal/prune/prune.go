@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +43,8 @@ type Candidate struct {
 	Root        string `json:"root"`
 	Branch      string `json:"branch"`
 	Legacy      bool   `json:"legacy"`
-	Running     bool   `json:"running"`
+	Running     bool   `json:"running"`               // a container
+	AppRunning  bool   `json:"app_running,omitempty"` // a local app
 	IdlePending bool   `json:"idle_pending,omitempty"`
 	Sleeping    bool   `json:"sleeping,omitempty"`
 	Orphaned    bool   `json:"orphaned"`
@@ -53,7 +53,8 @@ type Candidate struct {
 	Containers []string `json:"containers,omitempty"` // ids
 	Networks   []string `json:"networks,omitempty"`
 	Volumes    []string `json:"volumes,omitempty"`
-	Images     []string `json:"images,omitempty"` // repository:tag
+	Nameless   []string `json:"nameless_volumes,omitempty"` // only its containers have these
+	Images     []string `json:"images,omitempty"`           // repository:tag
 
 	// LastActivity is the zero time when unknown.
 	LastActivity time.Time `json:"last_activity"`
@@ -62,6 +63,12 @@ type Candidate struct {
 	ImageBytes  int64 `json:"image_bytes"`
 	SizePartial bool  `json:"size_partial,omitempty"`
 }
+
+// Runs says that something of it runs: a container, or a local app.
+func (c Candidate) Runs() bool { return c.Running || c.AppRunning }
+
+// Stopped says that nothing of it runs, and that it does not sleep to wake again.
+func (c Candidate) Stopped() bool { return !c.Runs() && !c.Sleeping && !c.IdlePending }
 
 // Plan is every prunable instance on the machine plus the shared proxy
 // container (by id, empty when absent).
@@ -83,12 +90,12 @@ func (p Plan) Groups(now time.Time) (orphaned, stopped, all int) {
 func Select(all []Candidate, s Scopes, olderThan time.Duration, now time.Time) []Candidate {
 	var out []Candidate
 	for _, c := range all {
-		ok := s.All || (s.Stopped && !c.Running && !c.Sleeping && !c.IdlePending) || (s.Orphaned && c.Orphaned && !c.Running)
+		ok := s.All || (s.Stopped && c.Stopped()) || (s.Orphaned && c.Orphaned && !c.Runs())
 		if !ok {
 			continue
 		}
 		if olderThan > 0 {
-			if c.Running || c.LastActivity.IsZero() || now.Sub(c.LastActivity) <= olderThan {
+			if c.Runs() || c.LastActivity.IsZero() || now.Sub(c.LastActivity) <= olderThan {
 				continue
 			}
 		}
@@ -140,6 +147,7 @@ func Totals(sel []Candidate, keepVolumes bool) (bytes int64, partial bool) {
 type Container struct {
 	ID, Name, State string
 	Labels          map[string]string
+	Nameless        []string // the volumes of it that only Docker gave a name
 }
 type Network struct {
 	ID, Name string
@@ -182,35 +190,9 @@ func ownedContainers(cs []Container, project string) []Container {
 	return out
 }
 
-// snapshotImages returns the exact image refs stackfork built for this
-// instance: services in its snapshot whose image is `<project>-<service>:dev`.
-func snapshotImages(instanceDir, project string) []string {
-	data, err := os.ReadFile(filepath.Join(instanceDir, "compose.json"))
-	if err != nil {
-		return nil
-	}
-	var snap struct {
-		Services map[string]struct {
-			Image string `json:"image"`
-		} `json:"services"`
-	}
-	if json.Unmarshal(data, &snap) != nil {
-		return nil
-	}
-	var out []string
-	for name, svc := range snap.Services {
-		want := fmt.Sprintf("%s-%s:dev", project, name)
-		if svc.Image == want {
-			out = append(out, want)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // Known has what stackfork itself knows of every instance, without a question to Docker. That
-// is enough for Select, and a page counts with it. Images are the ones that a build makes:
-// some of them can be missing.
+// is enough for Select, and a page counts with it. Images and Volumes are the ones of the
+// snapshot: some of them can be missing.
 func Known(inv inventory.Inventory, newBase, legacyBase string) []Candidate {
 	var out []Candidate
 	for _, inst := range inv.Instances {
@@ -224,9 +206,9 @@ func Known(inv inventory.Inventory, newBase, legacyBase string) []Candidate {
 		dir := filepath.Join(base, inst.Project)
 		out = append(out, Candidate{
 			Project: inst.Project, State: inst.State, Root: inst.Root, Branch: inst.Branch,
-			Legacy: inst.Legacy, Running: inst.Runs, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
+			Legacy: inst.Legacy, Running: inst.Runs, AppRunning: inst.AppRuns, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
 			Orphaned: inst.State == inventory.StateMissingCheckout || inst.State == inventory.StateMissingBranch,
-			StateDir: dir, Images: snapshotImages(dir, inst.Project),
+			StateDir: dir, Images: lifecycle.BuiltImages(dir, inst.Project), Volumes: lifecycle.DeclaredVolumes(dir, inst.Project),
 		})
 	}
 	return out
@@ -250,13 +232,14 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 		for _, ct := range ownedContainers(l.Containers, c.Project) {
 			if ct.ID != "" {
 				c.Containers = append(c.Containers, ct.ID)
+				c.Nameless = append(c.Nameless, ct.Nameless...)
 			}
 			if strings.EqualFold(ct.State, "running") {
 				c.Running = true
 			}
 			last = newest(last, l.Activity[ct.ID])
 		}
-		if c.Running {
+		if c.Runs() {
 			last = now
 		}
 		c.LastActivity = last
@@ -265,13 +248,15 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 				c.Networks = append(c.Networks, n.Name)
 			}
 		}
+		declared := c.Volumes
+		c.Volumes = nil
 		for _, v := range l.Volumes {
-			if v.Name != "" && v.Labels[composeProjectLabel] == c.Project {
+			if v.Name != "" && (v.Labels[composeProjectLabel] == c.Project || slices.Contains(declared, v.Name)) {
 				c.Volumes = append(c.Volumes, v.Name)
 			}
 		}
 		c.Images = slices.DeleteFunc(c.Images, func(ref string) bool { return !imageListed[ref] })
-		for _, v := range c.Volumes {
+		for _, v := range slices.Concat(c.Volumes, c.Nameless) {
 			if n, ok := l.VolumeSize[v]; ok {
 				c.VolumeBytes += n
 			} else {
@@ -375,9 +360,10 @@ func jsonLines(data []byte, fn func(m map[string]interface{})) {
 func str(m map[string]interface{}, k string) string { s, _ := m[k].(string); return s }
 
 // List reads every listing the planner needs. Containers are required;
-// the rest (and sizes/activity) degrade to empty on failure. Image sizes come
-// from `image ls`; volume sizes need the slow `docker system df -v`, so they
-// are read only when withVolumeSizes is set (a dry run), with a timeout.
+// the rest (and sizes/activity) degrade to empty on failure. The size of a
+// volume, and what an image has alone, need the slow `docker system df -v`, so
+// they are read only when withVolumeSizes is set (a dry run), with a timeout.
+// Without an answer they are unknown: `image ls` counts layers that stay.
 func List(withVolumeSizes bool) (Listings, error) {
 	l := Listings{VolumeSize: map[string]int64{}, ImageSize: map[string]int64{}}
 	out, err := Run("ps", "--all", "--no-trunc", "--format", "json")
@@ -387,6 +373,7 @@ func List(withVolumeSizes bool) (Listings, error) {
 	jsonLines(out, func(m map[string]interface{}) {
 		l.Containers = append(l.Containers, Container{
 			ID: str(m, "ID"), Name: str(m, "Names"), State: str(m, "State"), Labels: parseLabels(str(m, "Labels")),
+			Nameless: dockerdisk.AnonymousVolumes(strings.Split(str(m, "Mounts"), ",")),
 		})
 	})
 	if out, err := Run("network", "ls", "--no-trunc", "--format", "json"); err == nil {
@@ -403,21 +390,24 @@ func List(withVolumeSizes bool) (Listings, error) {
 		jsonLines(out, func(m map[string]interface{}) {
 			if repo, tag := str(m, "Repository"), str(m, "Tag"); repo != "" && tag != "" {
 				l.Images = append(l.Images, Image{Ref: repo + ":" + tag})
-				if n, ok := dockerdisk.ParseSize(str(m, "Size")); ok {
-					l.ImageSize[repo+":"+tag] = n
-				}
 			}
 		})
 	}
 	if withVolumeSizes {
 		if out, err := run(45*time.Second, "system", "df", "-v", "--format", "json"); err == nil {
 			var df struct {
-				Volumes []map[string]interface{} `json:"Volumes"`
+				Volumes []struct{ Name, Size string }
+				Images  []struct{ Repository, Tag, UniqueSize string }
 			}
 			if json.Unmarshal(out, &df) == nil {
-				for _, m := range df.Volumes {
-					if n, ok := dockerdisk.ParseSize(str(m, "Size")); ok {
-						l.VolumeSize[str(m, "Name")] = n
+				for _, v := range df.Volumes {
+					if n, ok := dockerdisk.ParseSize(v.Size); ok {
+						l.VolumeSize[v.Name] = n
+					}
+				}
+				for _, i := range df.Images { // the rest of its layers is in other images too, and stays
+					if n, ok := dockerdisk.ParseSize(i.UniqueSize); ok {
+						l.ImageSize[i.Repository+":"+i.Tag] = n
 					}
 				}
 			}
@@ -485,12 +475,18 @@ func Execute(sel []Candidate, plan Plan, opts Options, stderr io.Writer) []Resul
 				r.Errors = append(r.Errors, err.Error())
 			}
 		}
+		// Without its record nobody finds the process of a local app again.
+		fail(lifecycle.StopAllHosts(stderr, c.StateDir, lifecycle.HostStopTimeout()))
 		if c.Running {
 			_, err := Run(append([]string{"stop"}, c.Containers...)...)
 			fail(err)
 		}
 		if len(c.Containers) > 0 {
-			_, err := Run(append([]string{"rm", "-f"}, c.Containers...)...)
+			rm := []string{"rm", "-f"}
+			if !opts.KeepVolumes { // without this the ones without a name stay, and nobody can find them again
+				rm = append(rm, "-v")
+			}
+			_, err := Run(append(rm, c.Containers...)...)
 			fail(err)
 		}
 		for _, n := range c.Networks {
