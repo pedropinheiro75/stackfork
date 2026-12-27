@@ -878,7 +878,8 @@ Know the limits:
   earlier.
 - A pass covers only this fixed status sample. The record does not show that a
   build ran. The test does not cover automatic sleep, wake on demand or your own
-  project. `stackfork up` still uses Docker.
+  project. [Another test](#check-both-idle-wakes-without-docker) covers sleep and
+  wake for the pinned API. `stackfork up` still uses Docker.
 
 The test removes its temporary files. It removes the state directory only if it
 is still the one that it created and matches the checkout. Otherwise the test
@@ -1342,6 +1343,117 @@ command exits after the second wake. It leaves the disk and journal
 in `guest-cycle` under this disposable preparation. A new run needs a
 fresh preparation. This command has no recovery option and cannot
 change how Docker environments sleep or wake.
+
+#### Check both idle wakes without Docker
+
+`TestStandaloneIdleCLI` runs the sequence above once with the ordinary CLI,
+from a new checkout to the final stop. It is opt-in. It needs no Docker client
+or daemon, and no `.harness/check.sh` mode runs it. The build tags are the ones
+of the live handoff, but the test does not need `STACKFORK_LIVE` or a socket.
+
+It has the same prerequisites as the
+[build status cycle](#run-the-whole-cycle-without-docker). Export
+`STACKFORK_VM_INPUTS` and `STACKFORK_VM_MKE2FS` as absolute paths and run this
+command from the repository root.
+
+```sh
+go test -race -count=1 -timeout 15m -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandaloneIdleCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass.
+
+The test creates a temporary checkout, the ordinary CLI and a matching API
+bundle from this source tree. The builds and Git have the same isolation as in
+the build status cycle. The test then does each step once:
+
+1. Commit the pinned [Compose file](../composeplan/testdata/compose.yaml) on
+   `main`.
+2. Run `--guest-prepare` and `--guest-check`. Require one new private state
+   directory for this project and the exact port in the check.
+3. Start `--guest-idle` and read the first two URLs. The journal must be ready
+   at generation 2. A GET on the write URL must get a 404. Then send the only
+   valid PUT and read the second URL.
+4. Send nothing and wait for the wake URL, which must take at least a second.
+   The journal must be asleep at generation 2, and no boot may have a link to
+   the disk. A PUT on the wake URL and a GET on each earlier URL must get a 404
+   and leave the disk and the journal unchanged.
+5. Send one GET to the wake URL. The reply must end with the value from step 3.
+6. Do not visit the warm URL. Repeat the checks of step 4 on the last URL, now
+   at generation 3 and with the same disk file. The expired warm URL must also
+   get a 404.
+7. Send one GET to the last URL. The reply must end with the same value.
+8. Require `stopped` as the last output, exit status zero and no listener on
+   the port. The journal must be unlocked and stopped at generation 4.
+
+The checkout and the prepared files must stay the same from step 2 to the end.
+
+Expect `--- PASS: TestStandaloneIdleCLI`. The `-v` output has a fixed line for
+each finished part. It never shows a URL, the value or the state directory.
+
+Know the limits:
+
+- The helper has 70 seconds for the whole idle trial. The test interrupts a CLI
+  that still runs after 90 seconds and kills it 15 seconds later.
+- The test never repeats a CLI command, a write or an accepted read. If it
+  fails, find the cause before you run it again. Each run uses a new checkout
+  and state directory.
+- A pass covers only the pinned API and a CLI that stays in the foreground. It
+  does not cover recovery, a Docker handoff or your own project. `stackfork up`
+  still uses Docker.
+
+The test removes its temporary files. It removes the state directory only if it
+is still the one that it created and matches the checkout. The directory must
+also hold exactly the expected files:
+
+- If the idle trial did not start, only the prepared manifest and snapshot.
+  A `guest-cycle` directory is unexpected here. This rule also applies if
+  `--guest-prepare` failed before it printed the directory.
+- If the test confirmed the stop in step 8, the same two files and `guest-cycle`
+  with only the journal record and the disk.
+
+In all other cases, such as a trial without a confirmed stop, the test fails
+with a message that starts with `kept`. A guest could still use the disk, or the
+files could be evidence. The test removes the expected files one by one, so an
+unexpected file that appears during the removal also stays. The message
+`found no guest state` means that the test could not find the directory. This is
+normal if `--guest-prepare` failed and removed it, but an unreadable directory
+gives the same message.
+
+No message shows the path. The temporary checkout is gone, so the CLI cannot use
+a kept directory again.
+
+Two messages come from code that this test shares with the build status cycle:
+
+- `status trial build failed` after `cannot build the API bundle` is about the
+  API bundle. No guest has started at that point.
+- `killed a CLI that did not stop` names `sf-status-*` and `sf-read-*`. This test
+  creates neither. Look for the directories in step 2 below. Others with those
+  two names belong to other runs.
+
+If the test keeps the state, finds none, is killed or reaches its 15 minutes:
+
+1. Check that the CLI, the helper and the launcher have exited.
+2. Look in `/private/tmp` for `sf-guest-state-*`, `sf-guest-*` and `sf-probe-*`
+   directories. After a killed test, the temporary checkout and builds are in a
+   `TestStandaloneIdleCLI*` directory. Look in `$GOTMPDIR` if the test had that
+   variable, otherwise in `$TMPDIR`, or in `/tmp` without either.
+3. Remove only the directories that you know are from this run, when you no
+   longer need them as evidence. A matching name alone does not show that.
+
+To check only these cleanup rules, run this command on Apple silicon. It uses
+synthetic files in temporary directories. It needs no guest inputs, builds no CLI
+and starts no VM or Docker client. It does not stop a real guest or search
+`/private/tmp`.
+
+```sh
+go test -race -count=1 -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandaloneIdleCleanup$' ./internal/engine/apple
+```
+
+There is nothing else to roll back. The tests install nothing and change no
+other checkout or Stackfork state.
 
 ### Recover after losing the sleeping owner
 
