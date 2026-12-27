@@ -185,6 +185,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, add `--checkpoint-after N` to `doctor --guest-handoff --read-url` to keep the sample disk after N sessions. Use `doctor --guest-checkpoint` to check the receipt, resume for one read or cancel before returning to Docker.
 
+- On Apple silicon, the guest helper gives up after three seconds if a full pipe blocks the final line of a receipt check or cancellation. A timeout or write error now fails the command, including checkpoint cancellation. A closed pipe can end the writer with SIGPIPE. Read stderr separately because error messages have no time limit. The cancellation may already be saved.
+
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.
