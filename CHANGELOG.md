@@ -119,6 +119,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-status-serve` now says when the saved port is busy. Wait for the port or use `--guest-status-read`, which does not need it.
 
+- `stackfork doctor --guest-status-record` prepares the record for those commands from a short revision, a build number and a result on standard input. It works offline on every platform and does not check that the build ran.
+
 - On Apple silicon, preparing either guest sample now skips recently closed ports that the guest cannot reserve. Existing preparations keep their saved ports.
 
 - On Apple silicon, `stackfork doctor --guest-idle` can save a sample value on a disposable disk and read it back after two automatic VM shutdowns and wakes. This requires a trusted local build of the experimental API trial. Docker remains the default.

@@ -167,8 +167,9 @@ build and the kernel files. Keep the bundle outside the checkout and the
 state directory. Keep other writers out of all three.
 
 1. Set `record` to the 32 lowercase hex characters that
-   `buildstatus.Record.Encode` returns. For a synthetic failed build, use
-   `01020f1e2d3c4b5a0001117100000000`.
+   `buildstatus.Record.Encode` returns. The normal CLI can
+   [prepare them](#prepare-a-record-from-its-fields). For a synthetic
+   failed build, use `01020f1e2d3c4b5a0001117100000000`.
 2. Run the following in Bash. Send exactly 32 bytes and EOF within five
    seconds. The command refuses a trailing newline.
 
@@ -330,6 +331,45 @@ go test -race -tags enginevm -count=1 -run '^TestStatusRead' ./internal/engine/a
 This trial does not cover restoring the disk, wake on demand or traffic.
 Docker stays the default.
 
+### Prepare a record from its fields
+
+`stackfork doctor --guest-status-record` encodes the revision, number and
+result of one build. It works offline on every platform. It needs no
+checkout, Docker or Git and starts no VM.
+
+1. Run the following in Bash with the fields of your build. These values
+   are synthetic.
+
+   ```sh
+   revision=0f1e2d3c4b5a build=70001 result=failed
+   record=$(printf '%s %s %s\n' "$revision" "$build" "$result" |
+     stackfork doctor --guest-status-record) || exit 1
+   ```
+
+2. Continue only if the command exits with status zero. `record` then has
+   the 32 characters for the store, read and serve commands.
+
+The input is one line that ends in a line feed, followed by EOF. It has
+three fields in this order, with exactly one space between them.
+
+- The short revision has 12 lowercase hex digits that are not all zero.
+- The build number is from 1 to 4294967295 without a leading zero.
+- The result is `passed` or `failed`.
+
+Send the fields only on standard input. The command accepts no other
+arguments. When it is called correctly, it waits up to five seconds for the
+whole input and EOF, and up to five seconds for each write.
+
+Success prints exactly 32 bytes with no newline. Keep them private. They
+repeat your fields and do not show that a build ran or that the result is
+true. On failure the exit status is 1. No message includes a field.
+
+- `guest status record not prepared`: the input was malformed, late or could
+  not be read. Nothing was printed on standard output.
+- `guest status record not printed`: the write to standard output failed or
+  took too long, for example because the reader of a pipe had closed it.
+  Discard anything that came out.
+
 ### Store a record with the normal CLI
 
 An ordinary Stackfork build on Apple silicon can run the same trial. It
@@ -346,16 +386,17 @@ Follow the requirements and record format of the
    pin=${pin%% *}
    ```
 
-2. Send exactly 32 bytes and EOF within five seconds. Use absolute
+2. [Prepare the record](#prepare-a-record-from-its-fields) in `record` and
+   check that the command succeeded. Each preparation takes only one record.
+3. Send exactly 32 bytes and EOF within five seconds. Use absolute
    physical paths, in this order and with no other flags.
 
    ```sh
-   record=01020f1e2d3c4b5a0001117100000000 # synthetic failed build
    printf '%s' "$record" |
      stackfork doctor --guest-status-create "$root" "$state" "$status" "$pin" "$inputs"
    ```
 
-3. Expect exit status zero and only `status record stored and read back`.
+4. Expect exit status zero and only `status record stored and read back`.
 
 The CLI checks the record and the preparation, then copies the helper,
 init, launcher, status program and blank disk to a new private directory.

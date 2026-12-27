@@ -1,9 +1,12 @@
 # One recorded build result
 
 This package defines the record and reply for an experimental guest
-application. Only the VM test launches it. The caller supplies the
-revision, build number and result. The service does not run a build or
-verify the revision.
+application. The VM tests launch it on Apple silicon. So do the local
+[status helper](../apple/README.md#store-one-build-status-record) and the
+normal CLI, which runs that helper for `stackfork doctor` with
+`--guest-status-create`, `--guest-status-read` or `--guest-status-serve`.
+The caller supplies the revision, build number and result. The service
+does not run a build or verify the revision.
 
 ## Record
 
@@ -20,6 +23,9 @@ characters with no newline. Offsets below refer to the decoded bytes.
 
 For example, `01011a2b3c4d5e6f0000008000000000` records a pass for
 revision `1a2b3c4d5e6f`, build 128.
+
+To get this encoding from the three fields, use
+[`stackfork doctor --guest-status-record`](../apple/README.md#prepare-a-record-from-its-fields).
 
 ## Reply
 
