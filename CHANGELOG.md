@@ -43,6 +43,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Start a branch** is now a dialog, in place of a way into Repositories. It finds a branch, and says what the start creates and the address that the app will have. You can choose the mode of this start, and let the branch sleep when it is idle. A hybrid start turns auto sleep off. A start that fails before the branch has a row says why there. The macOS menu opens the same dialog.
 
+- A service that your project builds now has the logo of what its Dockerfile starts from, and says `node:22-alpine` in place of the long name that stackfork gives to its image. The question before a removal now also calls the volume of a database that you build, such as Postgres with an extension, a database.
+
 - Two branches of one repository can now start at the same time from the dashboard.
 
 - The dashboard now starts a branch whose worktree somebody made in the meantime. When the folder of a worktree is gone, the error names the command that helps.

@@ -246,7 +246,7 @@ func volumeRows(in inventory.Instance, volumes []string) []askRow {
 	var data, other []askRow
 	for _, name := range volumes {
 		ofDatabase := slices.ContainsFunc(in.Services, func(s inventory.Service) bool {
-			return slices.Contains(databaseKinds, s.Kind) && (strings.HasPrefix(name, s.Name+lifecycle.Nameless) ||
+			return slices.Contains(databaseKinds, s.Logo()) && (strings.HasPrefix(name, s.Name+lifecycle.Nameless) ||
 				slices.ContainsFunc(s.Volumes, func(m inventory.VolumeMount) bool { return in.Project+"_"+m.Name == name }))
 		})
 		if ofDatabase {
@@ -587,7 +587,7 @@ func askStop(in inventory.Instance, dir, service string) *askView {
 	}
 	var rows []askRow
 	for _, s := range in.Services {
-		row := askRow{Tile: cmp.Or(s.Kind, "unknown"), Name: envName(s), Where: "in Docker"}
+		row := askRow{Tile: cmp.Or(s.Logo(), "unknown"), Name: envName(s), Where: "in Docker"}
 		if strings.HasPrefix(s.Name, "host:") {
 			row.Where = "on this machine"
 		}

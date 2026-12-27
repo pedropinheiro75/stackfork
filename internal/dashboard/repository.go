@@ -341,7 +341,7 @@ func repoSetUp(repo repos.Repo, envs []inventory.Instance) (reload []repoReload,
 	kinds := map[string]string{}
 	for _, e := range envs {
 		for _, svc := range e.Services {
-			kinds[envName(svc)] = svc.Kind
+			kinds[envName(svc)] = svc.Logo()
 		}
 	}
 	for _, r := range k.Reload {

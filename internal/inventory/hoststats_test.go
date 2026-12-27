@@ -96,6 +96,10 @@ func TestHostServiceShowsPidResourcesAndOneJobPerPoll(t *testing.T) {
 	if app.State != "running" || !strings.Contains(app.Meta, "312 MB") || !strings.Contains(app.Meta, "3% CPU") || !strings.Contains(app.Meta, "up 12m") || !strings.Contains(app.Meta, "pid ") {
 		t.Errorf("app meta %q state %s", app.Meta, app.State)
 	}
+	// a row that has the memory and the CPU in columns does not say them again
+	if life := "pid " + strconv.Itoa(os.Getpid()) + " · up 12m"; app.Life() != life || !app.Host.Measured || api.Life() != api.Meta || (Service{Meta: "x"}).Life() != "x" {
+		t.Errorf("%q, want %q; %q", app.Life(), life, api.Life())
+	}
 	if api.State != "exited" || api.Host == nil || api.Host.Listening {
 		t.Errorf("api: %+v", api)
 	}

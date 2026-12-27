@@ -175,6 +175,17 @@ func hostInspect(instanceDir, name string, proc state.HostProc, snap *psSnapshot
 	return "exited", info, meta
 }
 
+// Life is the Meta of a row that has the memory and the CPU in columns of their own, where
+// another look at the process can say another number: "pid 4242 · up 12m".
+func (s Service) Life() string {
+	if s.Host == nil || !s.Host.Measured {
+		return s.Meta
+	}
+	h := *s.Host
+	h.Measured = false
+	return hostMeta(&h, time.Now())
+}
+
 // hostMeta is "pid 4242 · 312 MB · 3% CPU · up 12m".
 func hostMeta(h *HostInfo, now time.Time) string {
 	parts := []string{fmt.Sprintf("pid %d", h.PID)}
