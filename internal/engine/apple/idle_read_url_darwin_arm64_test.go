@@ -30,7 +30,7 @@ func TestStandaloneIdleReadURLCLI(t *testing.T) {
 	for _, args := range [][]string{
 		{"repeat", "-read-url"},
 		{"repeat", "-read-url", "-recoverable"},
-		{"repeat", "-auto-idle", "-read-url", "-recoverable"},
+		{"repeat", "-auto-idle", "-read-url", "-recoverable", "-checkpoint-after", "2"},
 		{"cycle", "-read-url"},
 	} {
 		h.refuseFlags(t, args...)

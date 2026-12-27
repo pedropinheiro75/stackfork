@@ -25,6 +25,13 @@ func RecoverablePrepared(ctx context.Context, root, base, bundle, kernel string,
 	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{repeat: true, autoIdle: autoIdle, recoverable: true})
 }
 
+// RecoverableReadURLPrepared is RepeatReadURLPrepared with a receipt at the
+// last sleep. The receipt never covers the shared URL: a recovery prints its
+// own single-use one. With a receipt the owner renews no read session.
+func RecoverableReadURLPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{repeat: true, autoIdle: true, recoverable: true, readURL: true})
+}
+
 func (r *probeReads) matches(body []byte, want string) bool {
 	if r.previousHash == "" {
 		return string(body) == want

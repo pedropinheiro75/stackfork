@@ -67,9 +67,19 @@ func TestStandaloneRecoveryCLI(t *testing.T) {
 	if err != nil || string(proof) != digest([]byte(value)) {
 		t.Fatal("the saved proof does not match the original value")
 	}
-	files := savedFiles(t, h.base)
 	t.Log("the second idle shutdown detached the disk and issued a receipt")
+	h.recoverOnce(t, owner, out, code, value, saved)
+	if h.prepared.current(h.root, h.base) != nil || treeDigest(t, h.root) != before {
+		t.Fatal("the checkout or its preparation changed")
+	}
+}
 
+// recoverOnce loses a guest that sleeps with this unused receipt. It then
+// verifies the receipt, recovers once on a new URL and requires that both
+// commands refuse the used code. Every earlier URL must stay refused.
+func (h *idleTrial) recoverOnce(t *testing.T, owner *serveProcess, out *os.File, code, value string, saved recovery.Disk) {
+	t.Helper()
+	files := savedFiles(t, h.base)
 	h.lose(t, owner)
 	checkRest(t, out, "")
 	h.settled(t, 3, recovery.Sleeping, files)
@@ -90,7 +100,7 @@ func TestStandaloneRecoveryCLI(t *testing.T) {
 	h.settled(t, 3, recovery.Sleeping, files)
 	t.Log("the CLI verified the receipt and changed nothing")
 
-	stale = h.tokens
+	stale := h.tokens
 	p, r = h.launch(t, recoveryLimit, h.entry, h.cli,
 		"doctor", "--guest-recover", h.root, h.base, h.bundle, h.pin, h.kernel)
 	fresh := h.nextWithin(t, r, recoveryURLLimit)
@@ -101,35 +111,45 @@ func TestStandaloneRecoveryCLI(t *testing.T) {
 	h.request(t, "GET", fresh, idleReply("200 OK", "api:"+fresh+":"+value))
 	t.Log("the CLI recovered on the saved port and returned the original value on a new URL")
 	h.stopped(t, p, r)
-	h.spent(t)
-	t.Log("the CLI stopped the guest, released the journal and closed its port")
-
 	// An accepted replay could start another guest. Until both commands have
 	// refused, the cleanup must not rely on the stop above.
 	h.use = idleStarted
+	h.spent(t)
+	t.Log("the CLI stopped the guest, released the journal and closed its port")
+
 	files = savedFiles(t, h.base)
 	h.refuse(t, code)
 	h.settled(t, 4, recovery.Stopped, files)
 	h.use = idleStopped
 	t.Log("the CLI refused the used receipt and changed nothing")
-	if h.prepared.current(h.root, h.base) != nil || treeDigest(t, h.root) != before {
-		t.Fatal("the checkout or its preparation changed")
-	}
 }
 
-// launch starts one process with an empty environment and returns the only
-// reader of its stdout. At the limit, or if the test ends early, the process
-// gets SIGTERM through its own handle and time to stop its guest. Never force
-// it, because a guest could still use the disk. The helper and the CLI both
-// have a time limit of their own.
+// launch starts one process like launchTo and returns the only reader of its
+// stdout.
 func (h *idleTrial) launch(t *testing.T, limit time.Duration, stdin, name string, args ...string) (*serveProcess, *os.File) {
 	t.Helper()
 	r, w := servePipe(t)
-	ctx, cancel := context.WithTimeout(t.Context(), limit)
+	p := h.launchTo(t, w, nil, limit, stdin, name, args...)
+	if w.Close() != nil {
+		t.Fatal("cannot close the output of the process")
+	}
+	return p, r
+}
+
+// launchTo starts one process with an empty environment. At the limit, or if the
+// test ends early, the process gets SIGTERM through its own handle and time to
+// stop its guest. Never force it, because a guest could still use the disk. The
+// helper and the CLI both have a time limit of their own. If the process can
+// block on a full stdout, the cleanup calls drain before it sends the signal.
+func (h *idleTrial) launchTo(t *testing.T, stdout *os.File, drain func(), limit time.Duration, stdin, name string, args ...string) *serveProcess {
+	t.Helper()
+	// The context of the test ends before its cleanup, so a signal from it could
+	// come before the drain. Do not use that context.
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	p := &serveProcess{done: make(chan struct{})}
 	p.cmd = exec.CommandContext(ctx, name, args...)
 	p.cmd.Dir, p.cmd.Env = h.work, []string{}
-	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = strings.NewReader(stdin), w, &p.stderr
+	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = strings.NewReader(stdin), stdout, &p.stderr
 	// Without a WaitDelay, Wait never sends SIGKILL.
 	p.cmd.Cancel = func() error { return p.cmd.Process.Signal(syscall.SIGTERM) }
 	if p.cmd.Start() != nil {
@@ -141,6 +161,9 @@ func (h *idleTrial) launch(t *testing.T, limit time.Duration, stdin, name string
 		p.err = p.cmd.Wait()
 	}()
 	t.Cleanup(func() {
+		if drain != nil {
+			drain()
+		}
 		cancel()
 		select {
 		case <-p.done:
@@ -149,10 +172,7 @@ func (h *idleTrial) launch(t *testing.T, limit time.Duration, stdin, name string
 			t.Error("left a process that did not stop, " + idleLeftovers)
 		}
 	})
-	if w.Close() != nil {
-		t.Fatal("cannot close the output of the process")
-	}
-	return p, r
+	return p
 }
 
 // readReceipt reads one receipt line and returns its code. It takes only the
