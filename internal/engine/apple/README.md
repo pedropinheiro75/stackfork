@@ -111,7 +111,7 @@ scripts/build-guest-trial.sh --status "$status" "$STACKFORK_VM_MKE2FS" || exit 1
 ```
 
 The script builds the status program, Linux init, Swift launcher and a
-helper with only the four status commands. It also formats a blank 32 MiB
+helper with only the five status commands. It also formats a blank 32 MiB
 disk. On success the helper prints `verified local status files`. It
 checks the program against the source pin and the other three files
 against digests recorded at build time. Discard partial output on error.
@@ -705,6 +705,8 @@ prepares the pinned guest API on the same checkout. It allows up to 90 seconds
 for an exclusive bind on the same service port. Each attempt checks the
 branch, manifest, Compose source and prepared snapshot. The owner checks them
 again after binding. A changed input aborts the launch. No write is retried.
+Only `foreground-status` differs. It runs the build status guest instead of
+the guest API and never takes the Docker service port.
 
 - `recover` uses the test harness and a host proxy. One listener stays
   reserved through four boots and proxy withdrawal. After a forced shutdown
@@ -739,6 +741,9 @@ again after binding. A changed input aborts the launch. No write is retried.
 - `foreground-manual` starts the CLI handoff with `--recoverable` and
   interrupts it at the second sleep. The CLI must refuse recovery
   before Docker returns.
+- `foreground-status` stores and verifies a
+  [build status record](#store-a-record-with-the-normal-cli) between the two
+  Docker runs. See [the steps below](#build-status-reads-around-a-docker-return).
 - `foreground-refusal` sends the wrong project to `doctor --guest-handoff`.
   It must refuse the transfer before creating a journal or starting a VM.
 - `foreground-changed` waits for the guest started by `doctor --guest-handoff`
@@ -752,6 +757,46 @@ container must serve the original value on the original URL from the
 retained Docker volume. The test removes its own containers, volume,
 network and image. The test controls the return to Docker. The guest
 never mounts the Docker volume or copies changes back.
+
+### Build status reads around a Docker return
+
+Run only this case with the same prerequisites and variables. It builds its
+own `--status` bundle with the formatter in `STACKFORK_VM_MKE2FS`.
+
+```sh
+STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
+  go test -race -tags enginevm,enginecli,enginehandoff -count=1 -timeout 15m \
+  -v -run '^TestTrustedHandoff$/^foreground-status$' ./internal/engine/apple
+```
+
+Before Docker starts, the test puts the pinned
+[status Compose file](../composeplan/testdata/status/compose.yaml) in the
+checkout as `compose.yaml`. The Docker service uses only `docker.yaml`.
+Neither file changes after that.
+
+1. Docker stores a value, restarts and returns it. `down` keeps the volume.
+2. The built CLI runs `doctor --guest-status-prepare` on the same checkout.
+   The new state directory must have a different port from the Docker service.
+3. `--guest-status-create` stores one synthetic record. `--guest-status-serve`
+   verifies it on two GET requests and must confirm both before it exits.
+4. The project must still have no container or network, and the Docker volume
+   must be unattached and the same as before.
+5. The test starts Docker again. A new container must return the original
+   value on the original address from the original volume.
+6. `--guest-status-read` verifies the record once more with the same
+   preparation while the Docker service runs. The service must not restart.
+
+The saved disk, journal and receipt must stay the same from step 3 to the end.
+The guest record and the Docker value are separate. Nothing copies one to the
+other. The CLI runs these guest commands with an empty environment, so they get
+no Docker socket. Only the test starts Docker. Stackfork does not fall back to
+it or migrate data.
+
+The `-v` output has one line for each guest verification. It never shows the
+record, the private URL or the state directory. The test removes only the state
+directory of its own project. If it reports a killed CLI, look for
+`/private/tmp/sf-status-*` and `/private/tmp/sf-read-PID-*`. Check that the
+helper and the launcher have exited before you remove them.
 
 ## Check a prepared API without booting a VM
 
