@@ -386,11 +386,20 @@ func TestFailedStatsKeepsTheLastValues(t *testing.T) {
 
 func TestFailedDFBacksOff(t *testing.T) {
 	s, now, _ := fixture(t)
+	works := s.Docker
 	calls := 0
 	s.Docker = func(args ...string) (string, error) {
 		calls++
 		return "", errors.New("daemon busy")
 	}
+	// what the page can say about the sizes
+	says := func(pending, failed bool) {
+		t.Helper()
+		if r := s.Snapshot(s.Targets(), time.Hour); r.DiskPending != pending || r.DiskFailed != failed {
+			t.Errorf("pending %t, failed %t, want %t, %t", r.DiskPending, r.DiskFailed, pending, failed)
+		}
+	}
+	says(true, false) // nobody counted yet, and 0 is a size
 	wait := func() {
 		for i := 0; i < 200; i++ {
 			s.mu.Lock()
@@ -409,12 +418,31 @@ func TestFailedDFBacksOff(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("df called %d times, want 1 (back off after a failure)", calls)
 	}
+	says(false, true)
 	*now = now.Add(61 * time.Second)
 	s.Touch(true)
 	wait()
 	if calls != 2 {
 		t.Errorf("df called %d times after 61 s, want 2", calls)
 	}
+	began, answer := make(chan struct{}), make(chan struct{})
+	s.Docker = func(args ...string) (string, error) {
+		close(began)
+		<-answer
+		return works(args...)
+	}
+	*now = now.Add(61 * time.Second)
+	s.Touch(true)
+	<-began
+	says(true, false) // the next try
+	close(answer)
+	wait()
+	says(false, false)
+	s.Docker = func(args ...string) (string, error) { return "", errors.New("daemon busy") }
+	*now = now.Add(6 * time.Minute)
+	s.Touch(true)
+	wait()
+	says(false, false) // it has the sizes from before
 }
 
 func TestTouchWakesRun(t *testing.T) {

@@ -98,7 +98,7 @@ func TestPaletteOf(t *testing.T) {
 		"feat api": "",
 		// a port, and the service that has it
 		"27452": "Environments: feature/invoices <web, db on :27452>\n" + on,
-		"26607":    "", // the port of the proxy is the one of every branch
+		"26607": "", // the port of the proxy is the one of every branch
 		"27499": "Environments: feature/invoices <web, db on :27499>\n" + on,
 		"gone":  "Branches without an environment: chore/gone <web> [Start]",
 		":2745": "Environments: feature/invoices <web, app on :27451, db on :27452, cache on :27453>\n" + on,

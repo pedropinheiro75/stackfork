@@ -155,6 +155,12 @@ off.images = [];
 html = draw(off);
 assert.strictEqual(sentence(html), "Nothing runs.");
 assert.ok(plain(html).includes("Disk|No sizes while Docker is idle.") && !/\b0 MB/.test(plain(html)), "nobody knows is not zero");
+off.disk_deferred = false; off.disk_pending = true; // and with Docker it waits for the first count
+html = draw(off);
+assert.ok(sentence(html) === "Nothing runs." && plain(html).includes("Disk|Measuring\u2026") && !/\b0 MB/.test(plain(html)));
+off.disk_pending = false; off.disk_failed = true;
+html = draw(off);
+assert.ok(sentence(html) === "Nothing runs." && plain(html).includes("Disk|Docker gave no sizes. The next try is in a minute.") && !/\b0 MB/.test(plain(html)));
 const bare = clone(); bare.disk = [];
 assert.ok(plain(draw(bare)).includes("No branch has a volume here.") && !sentence(draw(bare)).includes("hold"));
 
@@ -372,6 +378,10 @@ assert.deepStrictEqual(before(), ["Memory; \u2014", "CPU; of one core; \u2014", 
 assert.ok(!/No sizes|Nothing|Collecting/.test(draw(null, { project: "p1" })) && draw(null, { project: "p1", unknown: true }).includes("No measures while its state is unknown."));
 held.disk_deferred = true;
 assert.ok(draw(Object.assign({}, held, { totals: { disk_bytes: 0 } }), { project: "p1" }).includes("No sizes while Docker is idle."));
+held.disk_deferred = false; held.disk_pending = true;
+html = draw(held, { project: "p1" });
+assert.ok(figures(html)[2].endsWith("; \u2014") && html.includes('<p class="rs-empty">Measuring\u2026</p>') && !html.includes("rs-split"), "0 MB is a size");
+held.disk_pending = false;
 // how the memory of a branch went, from its first sample to now
 const went = (list, now) => { const res = tiny(); res.series[0].points = points(list); res.services[0].mem_bytes = now * MB; return figures(draw(res, { project: "p1", range: "1h" }))[0].split("; ")[1]; };
 assert.deepStrictEqual([went([[900, 1, 100], [0, 1, 400]], 400), went([[900, 1, 400], [0, 1, 100]], 100), went([[900, 1, 100], [0, 1, 107]], 107), went([[900, 1, 1000], [0, 1, 1020]], 1020), went([[900, 1, 1000], [0, 1, 1040]], 1040)],

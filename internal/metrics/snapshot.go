@@ -24,6 +24,8 @@ type Resources struct {
 	Series       []Series  `json:"series"`
 	Services     []Svc     `json:"services"`
 	DiskDeferred bool      `json:"disk_deferred,omitempty"`
+	DiskPending  bool      `json:"disk_pending,omitempty"` // the first count of the sizes is on its way
+	DiskFailed   bool      `json:"disk_failed,omitempty"`  // it failed, and nobody has a size
 	Disk         []Disk    `json:"disk"`
 	Images       []Image   `json:"images"`
 }
@@ -90,6 +92,8 @@ func (s *Sampler) Snapshot(targets []Target, rng time.Duration) Resources {
 		Machine:    machine(),
 		Series:     []Series{}, Services: []Svc{}, Disk: []Disk{}, Images: []Image{},
 	}
+	res.DiskPending = s.df.at.IsZero() && (s.dfBusy || s.dfTry.IsZero())
+	res.DiskFailed = s.df.at.IsZero() && !res.DiskPending
 	res.IntervalS = int(fastEvery.Seconds())
 	if now.Sub(s.touched) >= activeFor {
 		res.IntervalS = int(slowEvery.Seconds())

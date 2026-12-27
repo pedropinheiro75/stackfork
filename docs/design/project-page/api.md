@@ -133,6 +133,11 @@ When `disk_deferred` is true, the dashboard skips the Docker disk query.
 Sizes come from the last available reading. A zero total in this state can
 mean there is no reading yet. The field is absent during normal polling.
 
+When `disk_pending` is true, the first count of the sizes is on its way, which
+can take many seconds after the dashboard starts. When `disk_failed` is true,
+it failed, and the next try comes a minute later. In both cases the sizes are
+zero and say nothing. Sizes from an earlier count stay when a later one fails.
+
 ## Where it is
 
 - `internal/metrics/` and `internal/dashboard/project_resources.go`: the samples and the sizes.
