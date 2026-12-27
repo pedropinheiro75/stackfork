@@ -59,7 +59,8 @@ module.exports = function (ex, t) {
   ctx.Date = class extends Date { static now() { return Date.now() + ahead; } };
   const said = [], copied = [];
   let checked = null;
-  ctx.window.sfDash = { log: (m) => said.push(m), copyText: (text) => copied.push(text), postSecretCheck: (repo) => { said.push("check " + repo); return new Promise((r) => { checked = r; }); } };
+  ctx.window.sfDash = { log: (m) => said.push(m), copyText: (text) => copied.push(text) };
+  ctx.window.sfSecrets = { check: (repo) => { said.push("check " + repo); return new Promise((r) => { checked = r; }); } };
 
   const streams = [];
   ctx.fetch = (url, opts) => new Promise((ok, no) => {

@@ -1,6 +1,7 @@
 package dashboard_test
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,7 +18,7 @@ const hostileHint = `paste it <script>alert(1)</script> "quoted" & 'single' {{.}
 func secretsOf(t *testing.T, e *browserEnv, repo string) (page, section string) {
 	t.Helper()
 	page = e.page(repo, "configuration")
-	return page, regexp.MustCompile(`(?s)<section class="rp-set" aria-labelledby="rp-secrets-h">.*?</section>`).FindString(page)
+	return page, regexp.MustCompile(`(?s)<section class="set" aria-labelledby="rp-secrets-h">.*?</section>`).FindString(page)
 }
 
 func TestSecretsSectionRendersRowsWithoutValuesOrInputs(t *testing.T) {
@@ -52,8 +53,14 @@ func TestSecretsSectionRendersRowsWithoutValuesOrInputs(t *testing.T) {
 		}
 	}
 	// Set value is offered for keychain: rows only; never for op://.
-	if n := strings.Count(section, "data-secret-set"); n != 2 { // NPM_TOKEN, NEW_TOKEN
-		t.Errorf("data-secret-set appears %d times, want 2", n)
+	if n := strings.Count(section, "data-secret-set"); n != 3 { // NPM_TOKEN, and NEW_TOKEN with a button of its own: it has no value
+		t.Errorf("data-secret-set appears %d times, want 3", n)
+	}
+	if !strings.Contains(section, `data-secret-unmap data-path="`+repo+`" data-name="NPM_TOKEN"`) {
+		t.Errorf("no way to unmap: %s", section)
+	}
+	if !strings.Contains(section, `data-secret-add data-secret="UNMAPPED_KEY" data-repo="`+repo+`"`) {
+		t.Errorf("no way to map the name that the repository needs: %s", section)
 	}
 	if n := countLines(t, opCalls); n != 0 {
 		t.Fatalf("rendering the page ran op %d times", n)
@@ -106,8 +113,28 @@ func TestStartupBeginsWithTheSecrets(t *testing.T) {
 	has(t, "nothing to resolve", e.page(repo, "configuration"), []string{"1 step, "}, nil)
 }
 
-// R4: a folder row names its source and folder, and the unmap command it
-// copies targets the folder, not the repository.
+// A name that only the Compose file has is one that the repository needs too: its page has the
+// way to map it, and the drawing of a start has the step that resolves it.
+func TestASecretThatOnlyComposeNames(t *testing.T) {
+	realHome := os.Getenv("HOME") // compose plugins live under it
+	e := newBrowserEnv(t)
+	t.Setenv("HOME", realHome)
+	fakeKeychain(t, nil)
+	repo := e.readyRepo("acme-web")
+	hybridPlan(t, repo, "app")
+	if err := os.WriteFile(filepath.Join(repo, ".stackfork", "app.compose.yaml"), []byte("services:\n  app:\n    image: x\n    secrets: [DB_KEY]\nsecrets:\n  DB_KEY:\n    environment: ACME_DB_KEY\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	page, section := secretsOf(t, e, repo)
+	has(t, "the secrets", section, []string{"DB_KEY", "used by app.compose.yaml", `data-secret-add data-secret="DB_KEY" data-repo="` + repo + `"`}, []string{"No secrets"})
+	has(t, "a step more", page, []string{"2 steps, "}, nil)
+	if n := e.steps(repo)["secrets"]; n.Command != "resolve secrets" || n.SkipReason != "" {
+		t.Errorf("%+v", n)
+	}
+}
+
+// R4: a folder row names its source and folder, and Unmap is for the folder,
+// not for the repository.
 func TestSecretsSectionShowsFolderSource(t *testing.T) {
 	e, repo, _ := secretsEnv(t)
 	k := &knowledge.Knowledge{Status: knowledge.StatusVerified, Secrets: []knowledge.SecretDecl{{Name: "FOLDER_TOK"}}}
@@ -123,7 +150,7 @@ func TestSecretsSectionShowsFolderSource(t *testing.T) {
 	if !strings.Contains(section, `title="folder: `+folder+`"`) {
 		t.Errorf("no folder source: %s", section)
 	}
-	if !regexp.MustCompile(`data-copy="stackfork secret unmap (&#39;)?` + regexp.QuoteMeta(folder) + `(&#39;)? FOLDER_TOK"`).MatchString(section) {
+	if !strings.Contains(section, `data-secret-unmap data-path="`+folder+`" data-name="FOLDER_TOK" data-ref="keychain:acme-tok" data-where="Every repository in `+folder+`"`) {
 		t.Errorf("unmap does not target the folder: %s", section)
 	}
 }

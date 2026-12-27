@@ -419,9 +419,9 @@ func TestRepositoryConfiguration(t *testing.T) {
 			p.CleanupModes, p.Live = modes, liveView{Show: true, Enabled: true, Setting: config.Cleanup{Mode: "off"}}
 		}, "rp-live-h", []string{`<option value="off" selected>`}, []string{"data-cleanup-grace", "data-cleanup-delete"}},
 		"secrets": {func(p *repositoryPage) {
-			p.Secrets = []secretView{{secretJSON: secretJSON{SecretRow: lifecycle.SecretRow{Name: "NPM_<TOKEN>", Hint: "for npm", Reference: "op://a/b", Source: "folder", From: "~/x"}, CanSet: true}, Repo: p.Path, Chip: chipView{Class: "ok", Glyph: glyphOK, Label: "Set"}, SetCmd: "set it", MapCmd: "map it", Unmap: "unmap it"},
-				{secretJSON: secretJSON{SecretRow: lifecycle.SecretRow{Name: "B"}}, MapCmd: "map B", Chip: chipView{Class: "off", Glyph: glyphOff, Label: "Missing"}}}
-		}, "rp-secrets-h", []string{`<span class="mono">NPM_&lt;TOKEN&gt;</span><span class="bp-note">for npm</span>`, `title="folder: ~/x">op://a/b</code>`, `<span class="state state-ok">Set</span>`, `data-secret-set data-repo="R" data-name="NPM_&lt;TOKEN&gt;"`, `data-copy="set it"`, `data-copy="map it"`, `data-copy="unmap it"`, "not mapped on this machine", `data-secrets-check data-repo="R" data-key="rp/R/secret/check"`, `data-secret-add data-repo="R" data-name="acme web" data-key="rp/R/secret/add"`}, []string{"No secrets."}},
+			p.Secrets = []secretView{{Key: "rp/" + p.Path + "/secret/B", secretJSON: secretJSON{SecretRow: lifecycle.SecretRow{Name: "B"}}, Repo: p.Path, App: p.Name, Folder: "/src", Chip: chipView{Class: "failed", Glyph: glyphFailed, Label: "Missing"}}}
+		}, "rp-secrets-h", []string{`<table><caption class="sr-only">Secrets</caption>`, "not mapped on this machine", `data-secrets-check data-repo="R" data-key="rp/R/secret/check"`, `data-secret-add data-repo="R" data-name="acme web" data-folder="/src" data-key="rp/R/secret/add"`,
+			`data-key="rp/R/secret/B/map" data-secret-add data-secret="B" data-repo="R" data-name="acme web" data-folder="/src"`}, []string{"No secrets."}},
 		"no secrets": {nil, "rp-secrets-h", []string{"No secrets. Add one", "data-secret-add"}, []string{"data-secrets-check", "<table"}},
 		"steps": {func(p *repositoryPage) {
 			p.SetUp, p.Plan = "verified 3 d ago", &planView{Mode: "container", Steps: 3}

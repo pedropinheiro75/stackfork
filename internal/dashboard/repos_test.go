@@ -370,7 +370,7 @@ func TestRepositoriesWithoutAny(t *testing.T) {
 	t.Cleanup(srv.Wait)
 	e := &browserEnv{srv: srv, t: t}
 	has(t, "no folder", e.list(), []string{`<div class="empty" id="repos-first">`, `data-goto="settings" data-key="repos/choose"`, `data-copy="stackfork config add-root PATH" data-key="repos/copy"`, `<div data-part="repos-pills"></div>`, `<div data-part="count-repos"></div>`}, []string{"repo-rows"})
-	has(t, "settings", e.get("/fragments/settings").Body.String(), []string{"Add folder", "stackfork config add-root PATH", "None yet."}, nil)
+	has(t, "settings", e.get("/fragments/settings").Body.String(), []string{"No folder yet."}, nil)
 	has(t, "an empty folder", newBrowserEnv(t).list(), []string{`<div class="empty">`, "No repository in your folders", `data-goto="settings" data-key="repos/change"`}, []string{"repos-first", "repo-rows"})
 }
 
@@ -384,22 +384,22 @@ func TestAChangeOfTheFoldersShowsAtOnce(t *testing.T) {
 	scratchRepoAt(t, filepath.Join(other, "stays"))
 	settings := func() string {
 		rec := e.get("/fragments/settings")
-		if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+		if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Error(rec.Header())
 		}
 		return rec.Body.String()
 	}
-	count := func(dir, more, text string) string {
-		return `<span class="muted folder-count" data-key="settings/folder/` + dir + `"` + more + `>` + text + `</span>`
+	count := func(dir, text string) string {
+		return ` title="` + dir + `">` + dir + `</span><span class="bp-note">` + text + `</span>`
 	}
-	mine := count(e.root, "", "1 repo")
+	mine := count(e.root, "1 repository")
 	has(t, "before", settings()+e.list(), []string{"svc", mine}, []string{other, "late"})
 	for _, c := range []struct {
 		op, value string
 		want, not []string
 	}{
-		{"add-root", other, []string{mine, count(other, "", "2 repos"), `data-name="late"`}, nil},
-		{"add-exclude", "late", []string{count(other, "", "1 repo")}, []string{`data-name="late"`}},
+		{"add-root", other, []string{mine, count(other, "2 repositories"), `data-name="late"`}, nil},
+		{"add-exclude", "late", []string{count(other, "1 repository")}, []string{`data-name="late"`}},
 		{"remove-exclude", "late", []string{`data-name="late"`}, nil},
 		{"remove-root", other, []string{`data-name="svc"`}, []string{other, `data-name="late"`}},
 	} {
@@ -421,11 +421,11 @@ func TestAChangeOfTheFoldersShowsAtOnce(t *testing.T) {
 	if err := os.WriteFile(path, bytes.Replace(b, []byte(jsonEsc(e.root)), []byte(jsonEsc(other)), 1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	has(t, "not there yet", settings(), []string{count(other, " data-scanning", "scanning&hellip;")}, []string{e.root})
+	has(t, "not there yet", settings(), []string{count(other, "Scanning&hellip;")}, []string{e.root})
 	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	has(t, "a broken file", settings(), []string{"None yet."}, []string{other})
+	has(t, "a broken file", settings(), []string{"No folder yet."}, []string{other})
 }
 
 // The list is what is there now: a browser keeps no copy of it.

@@ -109,6 +109,20 @@ module.exports = function (ex, t) {
   controls = [doc.activeElement = control("/r/a/live")];
   ex.writePart("repos-list", "/r/a/live- /r/b/live");
   assert.deepEqual(focused, ["written", "/r/a/live", "written", "procs/filter/all"]);
+  // Settings: what is on its way stays on the buttons of the secrets, and a folder or a name
+  // that went gives the focus to the field that adds another one
+  const settings = {};
+  ctx.window.sfSecrets = { paint() { focused.push("words"); } };
+  focused.length = 0;
+  for (const [id, home] of [["settings-folders", "#set-folder"], ["settings-skip", "#set-skip"], ["settings-secrets", "#settings-secrets [data-secret-add]"], ["settings-depth", "#view-title"]]) {
+    settings[id] = fill(id);
+    doc.getElementById = (is) => ({ [id]: settings[id], content })[is] || null;
+    doc.querySelector = (sel) => (sel === home ? control("to " + home) : null);
+    doc.querySelectorAll = (sel) => (sel === "#" + id + " [data-key]" ? controls : []);
+    controls = [doc.activeElement = control("settings/gone")];
+    ex.writePart(id, "settings/another");
+  }
+  assert.deepEqual(focused, ["to #set-folder", "to #set-skip", "words", "to #settings-secrets [data-secret-add]", "to #view-title"]);
   doc.querySelectorAll = (sel) => (/^#proc-list \[data-key\]$/.test(sel) ? controls : []);
   // its last row went, and the filters with it: the name of the view has the focus
   const title = control("the name of the view");
@@ -159,23 +173,22 @@ module.exports = function (ex, t) {
   assert.equal(focused.pop(), "the name");
   // the page of a repository does the same: a check of its secrets goes on, and its name
   // takes the focus
-  const config = fill("rp-config"), check = Object.assign(control("rp//r/secrets/check"), { attrs: {}, classList: { contains: () => false }, setAttribute(k, v) { this.attrs[k] = v; } }), its = control("the repository");
+  const config = fill("rp-config"), its = control("the repository");
   config.querySelectorAll = (sel) => (sel === "[data-dismiss-run]" ? [notice("12")] : []);
   doc.getElementById = (id) => ({ "rp-config": config, content })[id] || null;
   doc.querySelector = (sel) => (sel === "#view-project .bp-name" ? its : null);
-  doc.querySelectorAll = (sel) => (sel === "#rp-config [data-key]" ? controls.concat(check) : []);
-  ex.state.secrets["rp//r/secrets/check"] = "Checking\u2026";
+  doc.querySelectorAll = (sel) => (sel === "#rp-config [data-key]" ? controls : []);
+  focused.length = 0;
   controls = [doc.activeElement = control("rp//r/live")];
   ex.writePart("rp-config", "rp//r/mode");
-  assert.deepEqual([focused.pop(), check.attrs["aria-disabled"], check.textContent, notices.pop().gone], ["the repository", "true", "Checking\u2026", true]);
-  delete ex.state.secrets["rp//r/secrets/check"];
+  assert.deepEqual([focused, notices.pop().gone], [["words", "the repository"], true]);
   ctx.localStorage = undefined;
 
   // --- the pages with branches and repositories hear a click
   const hears = [];
   doc.getElementById = (id) => ({ addEventListener: () => hears.push(id) });
   ex.wireActions();
-  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes", "view-repos", "view-project"]);
+  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-settings", "settings-file"]);
 
   // --- an action: one request, busy buttons that keep the focus, and the new state at once
   const asked = [], said = [];
@@ -257,14 +270,6 @@ module.exports = function (ex, t) {
     assert.equal(looks().pop(), "Running\u2026,true,false");
     return after().then(after).then(() => {
       assert.deepEqual([looks(), said.pop()], [["Trust,,false", "<i></i>Trust them,,false", "Remove,,false", "Trust\u2026,,false"], "run: trusted"]);
-
-      // the secrets of a repository were checked: its page is read again
-      const read = [];
-      ex.state.view = "project";
-      ctx.window.sfRepository = { refresh: () => read.push("again") };
-      ctx.window.sfDash.checkSecrets(button({ key: "rp//r/secret/check", repo: "/r/acme" }));
-      asked.length = 0;
-      return after().then(after).then(() => assert.deepEqual([read, asked, said.pop()], [["again"], [], "secrets: acme: the secret resolves"]));
     });
   }).then(() => polls(ex, t));
 };

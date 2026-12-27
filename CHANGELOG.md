@@ -57,6 +57,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A folder that you add, remove or skip in **Settings** now shows in the list at once. Before, you had to come back to the page.
 
+- **Settings** has the new layout. A change is saved at once, without a Save button, and a refusal shows in its row. A folder that is not on the disk any more says so. The theme is there too.
+
+- **Check all** in **Settings** checks every secret that this machine maps, and reads each reference one time.
+
+- **Add secret** now makes a new item in the keychain and names it for you, or takes a reference, such as one of 1Password. On the page of a repository, a secret that it needs and nobody mapped has **Map…**, and one without a value has **Set value…**. **Unmap** is there too. It first shows what the secret points to and who uses it, and removes nothing when that changed meanwhile.
+
+- When Docker Compose does not answer, a page that shows secrets now waits ten seconds at most. Before, it waited without an end, and so did a check. The names that Compose has show when its answer comes.
+
 - A branch whose name begins with `detached-` now shows its whole name. Before, the dashboard took it for a checkout that is on no branch.
 
 - Two environments that are prepared at the same time no longer get the same address. Before, two names such as `feat.one` and `feat-one` could both get `app-feat-one.localhost`, and the proxy refused them.

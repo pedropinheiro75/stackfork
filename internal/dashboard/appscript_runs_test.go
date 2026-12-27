@@ -61,9 +61,10 @@ func TestStartsKeepOwnProgressAndDisabledRetry(t *testing.T) {
 	runAppJS(t, "starts.case.js")
 }
 
-// A Check or Set value in flight keeps its busy state across a render (design D14).
-func TestSecretsButtonsStayBusyAcrossARender(t *testing.T) {
-	runAppJS(t, "secrets.case.js")
+// The secrets: a check or a dialog on its way over a poll (design D14), the dialog that adds
+// one with its two steps, and the question before Unmap.
+func TestSecretsScript(t *testing.T) {
+	runScript(t, "secrets.js", "secrets.case.js")
 }
 
 // A reset streams, shows its progress and fails like a Start, but is not one.
@@ -94,9 +95,9 @@ func TestProcessesScript(t *testing.T) {
 	runScript(t, "processes.js", "processes.case.js")
 }
 
-// Settings: a new folder gets its number after the scan, and what a person types stays.
+// Settings: a change is saved at once, a refusal is in its row, and what a person types stays.
 func TestSettingsScript(t *testing.T) {
-	runAppJS(t, "settings.case.js")
+	runScript(t, "settings.js", "settings.case.js")
 }
 
 // The variables of a branch: drafts against what the server sends, what Save sends, and

@@ -14,6 +14,7 @@ module.exports = function (ex, t) {
   ctx.window.sfRepository = mine("project");
   ctx.window.sfBranch = mine("environment");
   ctx.window.sfRepositories = { refresh: () => calls.push("read the list") };
+  ctx.window.sfSettings = { refresh: () => calls.push("read the settings") };
   ctx.window.sfStart = { open: () => calls.push("which branch, over " + (el("view-environments").hidden ? "?" : "environments")) };
   // go follows an address and says what shows, what is marked and who was told
   const go = (hash, first) => {
@@ -32,11 +33,21 @@ module.exports = function (ex, t) {
   assert.equal(go("#instances"), "environments | environments | leave project, leave environment | ", "a link from before the views had these names");
   assert.equal(go("#nothing-like-it"), "environments | environments | leave project, leave environment | ");
   assert.equal(go("#start-a-branch"), "environments | environments | leave project, leave environment, which branch, over environments | replace #environments", "Back does not ask again");
-  assert.equal(go("#settings"), "settings | settings | leave project, leave environment | ");
+  assert.equal(go("#settings"), "settings | settings | read the settings, leave project, leave environment | ");
   assert.equal(go("#processes"), "processes | processes | leave project, leave environment | ");
   assert.equal(el("view-title").textContent, "Processes");
   assert.equal(go("#repos"), "repos | repos | read the list, leave project, leave environment | ");
   assert.equal(el("page-head").hidden, false);
+
+  // the theme: Settings shows the one that the button in the title bar chose, and the other
+  // way round
+  const themes = ["system", "light", "dark"].map((value) => ({ value, checked: false })), kept = {};
+  ctx.localStorage = { setItem: (k, v) => { kept[k] = v; }, removeItem: (k) => { delete kept[k]; } };
+  Object.assign(el("theme-toggle"), { setAttribute() {} });
+  doc.documentElement.removeAttribute = () => { delete doc.documentElement.dataset.theme; };
+  doc.querySelectorAll = (sel) => (sel === 'input[name="theme"]' ? themes : sel === ".side-item" ? items : []);
+  const looks = (theme) => { ctx.window.setTheme(theme); return [themes.filter((r) => r.checked).map((r) => r.value).join(), doc.documentElement.dataset.theme, kept["stackfork-theme"], el("theme-toggle").dataset.themeMode, el("theme-toggle").title]; };
+  assert.deepEqual([looks("light"), looks("dark"), looks("something else")], [["light", "light", "light", "light", "Theme: light. Switch to dark"], ["dark", "dark", "dark", "dark", "Theme: dark. Switch to system"], ["system", undefined, undefined, "system", "Theme: system. Switch to light"]]);
 
   // the focus: a link that is still there keeps it, and the name of the view takes it when
   // its place went away with the last view. The pages with a script do that themselves.
@@ -70,6 +81,7 @@ module.exports = function (ex, t) {
   go("#project/acme-web");
   assert.equal(back("#view-project", "rp//r/x/menu/reset", [control("rp//r/x/menu"), control("rp//r/x/menu/reset", { offsetParent: null })]), "rp//r/x/menu");
   assert.equal(back("#view-environments", "sf-a/menu/reset", [control("sf-a/menu")]), "lost", "the list has the same menu, and nobody sees it");
+  assert.equal(back("#view-project", "rp//r/secret/KEY/map", [control("rp//r/secret/ANOTHER/set"), control("rp//r/secret/KEY/set")]), "rp//r/secret/KEY/set", "it has a reference now, and waits for a value");
   go("#environment/sf-a");
   assert.equal(back("#view-environment", "sf-a/menu/reset", [control("sf-a/menu")]), "sf-a/menu");
   go("#repos");
@@ -83,9 +95,14 @@ module.exports = function (ex, t) {
 
   // a button that works takes no second click
   const clicks = {};
-  ["view-environments", "view-environment", "view-processes", "view-repos", "view-project"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
+  ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-settings", "settings-file"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
   doc.querySelectorAll = () => [];
   ex.wireActions();
+  // what copies does so in every view, and the page head of Settings has one too
+  const copied = [];
+  ctx.navigator.clipboard = { writeText: (text) => { copied.push(text); return new Promise(() => {}); } };
+  ["view-repos", "view-settings", "settings-file"].forEach((id) => clicks[id]({ target: { closest: (sel) => (sel === "[data-copy]" ? { dataset: { copy: "of " + id }, getAttribute: () => "Copy it" } : null) } }));
+  assert.deepEqual(copied, ["of view-repos", "of view-settings", "of settings-file"]);
   const posts = [], start = (busy) => ({ dataset: { repoAction: "start", repo: "/r", key: "k" }, textContent: "Start", classList: { contains: () => false }, getAttribute: (k) => (k === "aria-busy" ? busy : null), setAttribute() {}, removeAttribute() {}, insertAdjacentElement() {} });
   const wasMade = doc.createElement;
   Object.assign(el("activity-log"), { insertBefore() {}, children: [] });

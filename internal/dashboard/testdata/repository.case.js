@@ -36,7 +36,7 @@ module.exports = function (ex, t) {
   ctx.window.sfDash = {
     writePart(id, html) { wrote.push([id, html]); if (id === "rp-head") there = !!html; }, writeParts(html) { wrote.push(["all", html]); there = true; }, forgetPart: (id) => said.push("forget " + id), fmtDur: (ms) => ms / 1000 + " s", agoText: (at) => at.slice(11, 16) + " ago", log: (m, tone) => said.push((tone || "log") + " " + m), toast: (tone, m) => said.push("toast " + m),
     post(url, body) { posts.push(url + " " + JSON.stringify(body)); return Promise.resolve({ ok: refused !== "status 500", json: () => Promise.resolve(refused ? { ok: refused === "status 500" ? undefined : false, message: refused } : { ok: true }) }); },
-    checkSecrets: (b) => said.push("check " + b), setSecretValue: (b) => said.push("set " + b), postCleanup: (b) => said.push("cleanup " + b.name),
+    postCleanup: (b) => said.push("cleanup " + b.name),
   };
   const drawn = [];
   ctx.window.sfProjectWorkflow = { render: (_el, p, o) => drawn.push(["steps", p, o]) };
@@ -278,12 +278,10 @@ module.exports = function (ex, t) {
     said.length = posts.length = timers.length = 0;
     change({ name: "grace", matches: (sel) => sel.includes("input[data-cleanup-grace]") });
     change({ name: "something else" });
-    click("[data-secrets-check]");
-    click("[data-secret-set]");
     click("the text");
     return next();
   }).then(() => {
-    assert.deepEqual([said, posts, timers.length], [["cleanup grace", "check [data-secrets-check]", "set [data-secret-set]"], [], 0]);
+    assert.deepEqual([said, posts, timers.length], [["cleanup grace"], [], 0]);
 
     // who left hears nothing any more
     ctx.setInterval = () => 7;
@@ -292,9 +290,8 @@ module.exports = function (ex, t) {
     ex.leave();
     held = [];
     ex.refresh();
-    click("[data-secrets-check]");
     change({ dataset: { modeFor: "/r/api" }, value: "hybrid" });
-    assert.deepEqual([urls(), posts.length, said.length, doc.title, stopped !== 0], [[], 0, 3, "stackfork", true]);
+    assert.deepEqual([urls(), posts.length, said.length, doc.title, stopped !== 0], [[], 0, 1, "stackfork", true]);
     let began = 0;
     ctx.setInterval = () => ++began;
     go("#project/api");
