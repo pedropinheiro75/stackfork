@@ -943,7 +943,7 @@ Know the limits:
 
 - The eight tests share one limit of 15 minutes. The limits of their builds,
   boots, blocked lines and port waits add up to more than that. Each of the two
-  recoveries and the resume alone can wait up to 90 seconds for its port. So a
+  recoveries and the two resumes can wait up to 90 seconds for its port. So a
   slow run can reach the shared limit without a fault in one step. No cleanup runs then. Never count
   such a run as a pass.
 - The check does not run the [live Docker handoff](#live-docker-handoff), and it
@@ -1976,8 +1976,9 @@ The test does each step once:
    and the confirmation GET.
 3. Renew the first session on the shared URL and let the guest sleep. Only one
    optional `warm` may come before `sleeping`. The journal must be asleep at
-   generation 3. HEAD must offer `next-4`. Earlier turns and a GET without a choice
-   must get a 409 and leave the disk unchanged.
+   generation 3. HEAD must offer `next-4`. Earlier turns must get a 409 and leave
+   the disk unchanged. A GET for `next-4` without a choice must then get a 409 and
+   leave that turn on offer.
 4. Renew the second session on the same URL. Each reply must have a new challenge
    and the value of the PUT.
 5. Require exit status zero and one `checkpoint` line at the end of the output.
@@ -2019,18 +2020,45 @@ verify their checkpoint with the CLI, cancel it and require that all three actio
 then refuse the receipt. In the full pipe case the test works out the code from
 the saved value. This is only for the test. No command does it.
 
+A fourth trial, `three sessions with warm reads`, also runs before step 1 on its own
+preparation. It starts with `--checkpoint-after 3` and checks that extra reads do
+not count as sessions:
+
+1. Renew `first`, `next-4` and `next-5` on the shared URL. HEAD must offer each
+   turn first, and each reply must confirm the renewal.
+2. Take two extra reads in each session, such as `warm-3-1` and `warm-3-2`. HEAD
+   must offer each one. Before each extra read, a GET for the turn before it must
+   get a 409 and leave the offer available. All nine replies must have different
+   challenges and the value of the PUT.
+3. Require `warm` and `sleeping` after each of the first two sessions. The journal
+   must be asleep at generations 3 and 4, with the same disk file detached and new
+   content each time. Used turns must get a 409 and leave the disk unchanged. A GET
+   for the next turn without a choice must then get a 409 and leave that turn on
+   offer.
+4. Require the receipt only after the third session, with the journal asleep at
+   generation 5 and new disk content.
+5. Verify the receipt without a change. Resume and read once as in steps 7 to 9.
+   The journal must end stopped at generation 6, and all three actions must refuse
+   the used code.
+
 Expect `--- PASS: TestStandaloneCheckpointCLI` and a pass for `output_sequences`
-and each of the three trials. The `-v` output never shows a URL, the value, the
-receipt or the state directory.
+and each of the four trials. The trial with three sessions ends with the log line
+`three renewed sessions with two warm reads each kept one checkpoint, and it resumed once`.
+The `-v` output never shows a URL, the value, the receipt or the state directory.
 
 Know the limits:
 
-- Old connections can hold the port, so the URL in step 7 can take up to two
-  minutes. The test interrupts a resume that still runs after 170 seconds.
-- A real VM usually prints `warm`. The trials accept an output without it, but
-  only `output_sequences` always checks one.
-- The test does not cover extra reads in a session, more than two sessions, a
-  closed pipe at the receipt or a failure to save the checkpoint.
+- Old connections can hold the port, so the URL of each of the two resumes can take
+  up to two minutes. The test interrupts a resume that still runs after 170 seconds.
+- A real VM usually prints `warm`. The trials with two sessions accept an output
+  without it. The trial with three sessions requires the line after each of the
+  first two. Before the receipt it accepts one `warm` or none.
+  `output_sequences` always checks both forms.
+- The line does not prove an extra read. In the trial with three sessions, all six
+  extra reads must be on offer and succeed, with or without the last `warm`. Each
+  offer lasts at most one second.
+- The test does not cover more than two extra reads in a session, more than three
+  sessions, a closed pipe at the receipt or a failure to save the checkpoint.
 - The test never repeats a write, a resume or an accepted read. Find the cause of
   a failure before you run it again.
 
