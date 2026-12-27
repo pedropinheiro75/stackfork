@@ -286,7 +286,7 @@ module.exports = function (ex, t) {
     return answer({ repo: "/new" });
   }).then(() => {
     assert.equal(doc.activeElement.id, "start-repo");
-    press(".learn-btn");
+    press("[data-setup]");
     assert.deepEqual([box.open, take()], [false, ["focus button"]]);
     open("button");
     timers[timers.length - 1].f();

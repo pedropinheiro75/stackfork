@@ -166,7 +166,7 @@ func TestStartMarkup(t *testing.T) {
 	lacks(t, "the only one runs", html(v), "The one that it has runs already.")
 	v.Ready, v.Repo.ReadinessReason = false, "nobody <looked>"
 	got = html(v)
-	lacks(t, "not set up", got, "stackfork does not know how &lt;a&gt; starts", "nobody &lt;looked&gt;", `learn-btn" data-repo="/a" data-name="&lt;a&gt;" data-prompt="Using stackfork`)
+	lacks(t, "not set up", got, "stackfork does not know how &lt;a&gt; starts", "nobody &lt;looked&gt;", `btn-primary" data-setup="/a">Set up with your agent`)
 	if strings.Contains(got, "start-do") {
 		t.Errorf("it cannot start:\n%s", got)
 	}

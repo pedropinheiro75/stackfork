@@ -36,12 +36,12 @@ func TestAgentChoicesHonourRulesAndInstalls(t *testing.T) {
 	for _, c := range agentChoices(cfg, app) {
 		got[c.ID] = c
 	}
-	if got["claude"].Available || got["claude"].Reason != "client policy" || !got["codex"].Available || got["copilot"].Available || got["copilot"].Reason != "not installed" {
+	if got["claude"].Reason != "client policy" || got["codex"].Reason != "" || got["copilot"].Reason != "not installed on this machine" {
 		t.Fatalf("%+v", got)
 	}
 	mine, _ := filepath.EvalSymlinks(filepath.Join(dir, "Mine"))
 	for _, c := range agentChoices(cfg, mine) {
-		if c.ID == "claude" && !c.Available {
+		if c.ID == "claude" && c.Reason != "" {
 			t.Fatal("rule leaked outside its folder")
 		}
 	}

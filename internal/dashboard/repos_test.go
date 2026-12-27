@@ -348,7 +348,7 @@ func TestRepositoryActions(t *testing.T) {
 	one, two := e.needsLearnRepo("adapted-a"), e.needsLearnRepo("adapted-b")
 	e.rescan()
 	list, page := e.list(), e.page(ready, "branches")
-	has(t, "the list", list, []string{`data-start-branch="` + ready + `"`, `learn-btn" data-key="` + one + `/setup"`, `learn-btn" data-key="` + two + `/setup"`, "Not set up", "Ready</span>"},
+	has(t, "the list", list, []string{`data-start-branch="` + ready + `"`, `data-key="` + one + `/setup" data-setup="` + one + `"`, `data-key="` + two + `/setup" data-setup="` + two + `"`, "Not set up", "Ready</span>"},
 		[]string{`data-start-branch="` + one + `"`, `data-key="` + ready + `/setup"`, "worktree remove"})
 	has(t, "the page", page, []string{`menu-item menu-item-danger" tabindex="-1" data-key="rp/` + ready + `/` + ready + `/.worktrees/wt/menu/remove-tree" data-run="git -C `, "no upstream"}, []string{`data-repo-action="remove`})
 	menus := regexp.MustCompile(`(?s)<div class="menu" role="menu"[^>]*>.*?</div>`)

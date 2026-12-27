@@ -221,22 +221,6 @@
 
 <div id="toasts" class="toasts"><div id="toast-status" role="status" aria-live="polite"></div><div id="toast-alert" role="alert"></div></div>
 
-<dialog id="learn-modal" aria-labelledby="learn-title">
-  <div class="modal-head"><h2 id="learn-title">Set up with your agent</h2><button type="button" id="learn-close" class="btn btn-ghost btn-icon" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
-  <p class="muted modal-lede">Opens a new terminal window in the repo with your agent already running this prompt. It learns how the project starts, checks migrations, seed and login with you, and records it as verified.</p>
-  <p class="micro modal-label" id="learn-agent-label">Agent</p>
-  <div id="learn-agents" role="radiogroup" aria-labelledby="learn-agent-label"></div>
-  <p class="micro modal-label">What the agent will check</p>
-  <ul class="setup-steps"><li>Starts the stack</li><li>Runs migrations</li><li>Seeds data once</li><li>Signs in to the app</li></ul>
-  <details class="learn-prompt-box">
-    <summary class="micro">Prompt</summary>
-    <pre id="learn-prompt" class="mono-log" tabindex="0"></pre>
-    <button type="button" id="learn-copy" class="btn">Copy prompt</button>
-  </details>
-  <p id="learn-status" class="muted" role="status"></p>
-  <div class="modal-foot"><button type="button" id="learn-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="learn-start" class="btn btn-primary" disabled>Start setup</button></div>
-</dialog>
-
 <dialog id="secret-dialog" class="modal ask" aria-labelledby="sd-title" aria-describedby="sd-text sd-value">
 <form id="sd-form" autocomplete="off">
 <div class="ask-head"><div><h2 id="sd-title"></h2><p id="sd-text"></p></div><button type="button" class="icon-btn" data-sd-cancel aria-label="Close" title="Close">{{icon "close"}}</button></div>
@@ -262,11 +246,13 @@
 </dialog>
 
 <dialog id="start" class="modal ask start" aria-labelledby="start-title" aria-describedby="start-text" tabindex="-1"></dialog>
+<dialog id="setup" class="modal ask setup" aria-labelledby="setup-title" aria-describedby="setup-text" tabindex="-1"></dialog>
 <dialog id="ask" class="modal ask" aria-labelledby="ask-title" aria-describedby="ask-text" tabindex="-1"></dialog>
 
 <script src="/static/app.js"></script>
 <script src="/static/ask.js"></script>
 <script src="/static/start.js"></script>
+<script src="/static/setup.js"></script>
 <script src="/static/processes.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>

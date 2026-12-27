@@ -329,7 +329,7 @@ type AgentRule struct {
 }
 
 // AgentDenied reports whether a rule in "agentRules" forbids agent in dir,
-// and the rule's reason.
+// which is the folder of the rule or one in it, and the rule's reason.
 func (c *Config) AgentDenied(agent, dir string) (bool, string) {
 	var rules []AgentRule
 	if raw, ok := c.extra["agentRules"]; ok {
@@ -337,7 +337,7 @@ func (c *Config) AgentDenied(agent, dir string) (bool, string) {
 	}
 	for _, r := range rules {
 		p, err := resolve(r.Path)
-		if err != nil || !Inside(p, dir) {
+		if err != nil || p != dir && !Inside(p, dir) {
 			continue
 		}
 		for _, d := range r.Deny {

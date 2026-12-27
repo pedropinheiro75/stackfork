@@ -75,12 +75,6 @@
   var state = { view: "environments", inventory: null, find: "", filter: "all", sort: "rank", misses: 0, starts: {} };
   var openServices = {}; // services whose details are open, by data-key
 
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-    });
-  }
-
   // --- Activity: what happened since the page opened --------------------------
   // The status bar shows the newest line, the panel all of them. It lives in the
   // page: the dashboard keeps no record of it.
@@ -816,7 +810,7 @@
     var done = function (ok) {
       log(ok ? label.replace(/^Copy /, "Copied ") : "copy failed: " + label, ok ? "ok" : "failed");
       if (!el) return;
-      var word = el.classList.contains("menu-item") && el.querySelector(".menu-label");
+      var word = el.querySelector(".copy-word") || el.classList.contains("menu-item") && el.querySelector(".menu-label");
       if (word) {
         if (!el.dataset.label) el.dataset.label = word.textContent;
         word.textContent = ok ? "Copied \u2713" : "Copy failed";
@@ -824,7 +818,7 @@
         el._copyTimer = setTimeout(function () { word.textContent = el.dataset.label; }, 1500);
       } else if (el.tagName === "BUTTON" && !el.querySelector(".i")) {
         if (!el.dataset.label) el.dataset.label = el.textContent;
-        el.textContent = ok ? (el.id === "learn-copy" ? "Copied \u2713 paste it into your agent" : "Copied \u2713") : "Copy failed";
+        el.textContent = ok ? "Copied \u2713" : "Copy failed";
         clearTimeout(el._copyTimer);
         el._copyTimer = setTimeout(function () { el.textContent = el.dataset.label; }, 2500);
       } else {
@@ -1225,76 +1219,7 @@
     });
   }
 
-  // Learn modal: pick an installed agent the folder allows (config
-  // agentRules), then Start setup: stackfork opens it in a terminal with
-  // the prompt. A disabled agent keeps its reason on screen.
-  var learn = { repo: "", opener: null };
-
-  function openLearn(btn) {
-    var modal = document.getElementById("learn-modal");
-    var agents = document.getElementById("learn-agents");
-    var status = document.getElementById("learn-status");
-    var start = document.getElementById("learn-start");
-    learn.repo = btn.dataset.repo;
-    learn.opener = openerOf(btn);
-    document.getElementById("learn-title").textContent = "Set up " + btn.dataset.name + " with your agent";
-    document.getElementById("learn-prompt").textContent = btn.dataset.prompt || btn.dataset.copy;
-    agents.textContent = "Looking for agents\u2026";
-    status.textContent = "";
-    start.disabled = true;
-    modal.showModal();
-    fetch("/api/agents?repo=" + encodeURIComponent(btn.dataset.repo), { credentials: "same-origin" })
-      .then(function (r) { if (!r.ok) throw new Error("status " + r.status); return r.json(); })
-      .then(function (d) {
-        agents.innerHTML = d.agents.map(function (a) {
-          var usable = a.available && d.canOpen;
-          var sub = a.available ? (d.canOpen ? "Opens in " + ({ warp: "Warp", iterm: "iTerm", terminal: "Terminal" }[d.terminal] || d.terminal) : "Copy the prompt instead") : a.reason;
-          return '<label class="agent-opt"><input type="radio" name="learn-agent" value="' + escapeHtml(a.id) + '"' + (usable ? "" : " disabled") + ">" +
-            '<span class="agent-text"><span class="agent-name">' + escapeHtml(a.name) + '</span><span class="agent-sub">' + escapeHtml(sub) + "</span></span></label>";
-        }).join("");
-        var first = agents.querySelector("input:not(:disabled)");
-        if (first) {
-          first.checked = true;
-          start.disabled = false;
-          if (document.activeElement === document.getElementById("learn-close")) first.focus();
-        }
-      })
-      .catch(function (e) { agents.textContent = "Could not list agents: " + e.message; });
-  }
-
-  function wireLearn() {
-    var modal = document.getElementById("learn-modal");
-    var status = document.getElementById("learn-status");
-    var start = document.getElementById("learn-start");
-    document.getElementById("learn-close").addEventListener("click", function () { modal.close(); });
-    document.getElementById("learn-cancel").addEventListener("click", function () { modal.close(); });
-    modal.addEventListener("close", function () { focusBack(learn.opener); learn.opener = null; });
-    start.addEventListener("click", function () {
-      var pick = document.querySelector('#learn-agents input[name="learn-agent"]:checked');
-      if (!pick) return;
-      status.textContent = "Opening\u2026";
-      start.disabled = true;
-      post("/api/learn", { repo: learn.repo, agent: pick.value })
-        .then(function (r) { return r.json(); })
-        .then(function (res) {
-          status.textContent = res.message;
-          log("learn: " + res.message, res.ok ? "ok" : "failed");
-          if (res.ok) setTimeout(function () { if (modal.open) modal.close(); }, 1200);
-          else start.disabled = false;
-        })
-        .catch(function (e) { status.textContent = e.message; start.disabled = false; });
-    });
-  }
-
   function wireRun() {
-    document.addEventListener("click", function (e) {
-      var lb = e.target.closest(".learn-btn");
-      if (lb) openLearn(lb);
-    });
-    wireLearn();
-    document.getElementById("learn-copy").addEventListener("click", function (e) {
-      copyText(document.getElementById("learn-prompt").textContent, "learn prompt", e.target);
-    });
     document.addEventListener("click", function (e) {
       var btn = e.target.closest("[data-run]");
       if (btn) runCommand(btn);

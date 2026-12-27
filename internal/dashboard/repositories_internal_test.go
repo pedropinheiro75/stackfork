@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"bytes"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +73,7 @@ func TestRepositoryList(t *testing.T) {
 		`<span class="state state-ok">1 of 2 running</span>`, `aria-checked="true" data-live-op="off" data-repo="/src/acme/web" data-key="/src/acme/web/live" aria-label="Live mode of web">`, `<span class="tag tag-attention wide-only" title="it &lt;failed&gt;">Paused</span>`,
 		`class="repo-n">2<span class="sr-only"> worktrees</span>`, `class="repo-n">1<span class="sr-only"> other branch</span>`, `class="repo-n">1<span class="sr-only"> worktree</span>`, `class="repo-n">0<span class="sr-only"> other branches</span>`, `<span class="sr-only">Last commit </span>1 h ago</div>`,
 		`<button type="button" class="btn btn-small" data-key="/src/acme/web/start" data-start-branch="/src/acme/web" aria-label="Start a branch of web">Start&hellip;</button>`,
-		`<button type="button" class="btn btn-small btn-primary learn-btn" data-key="/src/new/setup" data-repo="/src/new" data-name="new" data-prompt="Using stackfork`, `<button type="button" class="btn btn-small learn-btn" data-key="/src/half/setup"`,
+		`<button type="button" class="btn btn-small btn-primary" data-key="/src/new/setup" data-setup="/src/new" aria-label="Set up new">`, `<button type="button" class="btn btn-small" data-key="/src/half/setup"`,
 		`data-key="/src/idle/menu/fetch" data-repo-action="fetch" data-repo="/src/idle"`, `data-key="/src/idle/menu/path" data-copy="/src/idle"`, `<span class="menu-label">Verify with your agent&hellip;</span>`, `<div data-part="repos-list">`, `<p id="repos-none" class="none" hidden>No repository matches. <button type="button" class="btn btn-small" data-repos-all data-key="repos/all">Show all</button></p>`)
 	// a row from its first to its last letter: each cell has its place, and each control a name
 	_, row, _ := strings.Cut(html, `<article class="repo" data-in="all setup" data-at="2"`)
@@ -84,12 +83,12 @@ func TestRepositoryList(t *testing.T) {
 		`<div data-col="state"><span class="state state-off" title="nobody &lt;looked&gt;">Not set up</span></div><div data-col="live" class="repo-live"></div>` +
 		`<div data-col="trees" class="repo-n">0<span class="sr-only"> worktrees</span></div><div data-col="other" class="repo-n">0<span class="sr-only"> other branches</span></div>` +
 		`<div data-col="last" class="repo-last" title="` + stamp(all[2].LastCommit) + `"><span class="sr-only">Last commit </span>2 h ago</div>` +
-		`<div class="repo-actions"><button type="button" class="btn btn-small btn-primary learn-btn" data-key="/src/new/setup" data-repo="/src/new" data-name="new" data-prompt="P" aria-label="Set up new">Set up</button>` +
+		`<div class="repo-actions"><button type="button" class="btn btn-small btn-primary" data-key="/src/new/setup" data-setup="/src/new" aria-label="Set up new">Set up</button>` +
 		`<div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="/src/new/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for new" title="More actions"></button><div class="menu" role="menu" hidden>` +
 		`<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="/src/new/menu/fetch" data-repo-action="fetch" data-repo="/src/new" title="git fetch --prune, in this repository only"><span class="menu-label">Fetch</span></button>` +
 		`<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="/src/new/menu/path" data-copy="/src/new" title="/src/new"><span class="menu-label">Copy path</span></button>` +
-		`<button type="button" role="menuitem" class="menu-item learn-btn" tabindex="-1" data-key="/src/new/menu/learn" data-repo="/src/new" data-name="new" data-prompt="P"><span class="menu-label">Set up with your agent&hellip;</span></button>` +
-		`</div></div><span class="repo-in" aria-hidden="true"></span></div>`; regexp.MustCompile(`data-prompt="Using stackfork[^"]*"`).ReplaceAllString(row, `data-prompt="P"`) != want {
+		`<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="/src/new/menu/learn" data-setup="/src/new"><span class="menu-label">Set up with your agent&hellip;</span></button>` +
+		`</div></div><span class="repo-in" aria-hidden="true"></span></div>`; row != want {
 		t.Errorf("%s\nwant %s", row, want)
 	}
 	keys := map[string]bool{}

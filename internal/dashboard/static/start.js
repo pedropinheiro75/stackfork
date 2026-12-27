@@ -209,7 +209,7 @@
     box.addEventListener("submit", function (e) { e.preventDefault(); if (now) go(now); });
     box.addEventListener("click", function (e) {
       if (!now || now.waits) return;
-      if (e.target.closest("[data-start-cancel]") || e.target.closest(".learn-btn")) { end(now); return; } // the set up has a dialog of its own
+      if (e.target.closest("[data-start-cancel]") || e.target.closest("[data-setup]")) { end(now); return; } // the set up has a dialog of its own
       if (!e.target.closest("#start-sleep")) return;
       now.sleep = $("start-sleep").getAttribute("aria-checked") !== "true";
       dash().remember("stackfork:start-sleep", now.sleep ? "1" : null);

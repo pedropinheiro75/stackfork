@@ -1,0 +1,20 @@
+{{/* The dialog that hands a repository to a coding agent (setup.go). setup.js puts it on the
+page, and knows the ids. It looks like the question before an action (ask.html.tmpl). */}}
+{{define "setup"}}
+<form id="setup-form">
+<div class="ask-head"><div><h2 id="setup-title">{{if .Ready}}Verify{{else}}Set up{{end}} {{.Name}} with your agent</h2><p id="setup-text">Your agent reads the project {{if .Ready}}again and saves what changed in how it starts{{else}}once and saves how it starts{{end}}, for you, your team and every other agent.</p></div><button type="button" class="icon-btn" data-setup-cancel aria-label="Close" title="Close">{{icon "close"}}</button></div>
+<div class="ask-body">
+<div class="agents" role="radiogroup" aria-label="Agent">
+{{range .Agents}}<label class="agent"><input type="radio" name="agent" value="{{.ID}}" data-name="{{.Name}}"{{if .Chosen}} checked{{end}}{{if .Off}} disabled data-off{{end}} aria-describedby="agent-{{.ID}}"><span class="agent-name">{{.Name}}</span><span id="agent-{{.ID}}" class="agent-note">{{.Note}}</span></label>
+{{end}}</div>
+<section aria-labelledby="setup-checks"><h3 id="setup-checks" class="setup-h">What it checks with you</h3>
+<ol class="setup-checks"><li>Starts it</li><li>Migrates</li><li>Seeds once</li><li>Signs in</li></ol></section>
+<div class="setup-prompt"><details><summary>{{icon "right"}}Prompt it will run</summary><pre id="setup-prompt" class="mono-log" tabindex="0">{{.Prompt}}</pre></details>
+{{if .Opens}}<button type="button" id="setup-copy" class="btn btn-small btn-ghost" data-copy="{{.Prompt}}">{{icon "copy"}}<span class="copy-word">Copy prompt</span></button>{{end}}</div>
+</div>
+<div class="ask-foot"><p id="setup-status" role="status">{{if .Opens}}Saved in <code>.stackfork</code>, inside the repository{{else}}Paste the prompt in your agent{{end}}</p><p id="setup-error" class="form-error" role="alert"></p>
+<button type="button" id="setup-cancel" class="btn btn-ghost" data-setup-cancel>Cancel</button>
+{{if .Opens}}<button type="submit" id="setup-do" class="btn btn-primary">{{icon "bot"}}Start setup</button>
+{{else}}<button type="button" id="setup-copy" class="btn btn-primary" data-copy="{{.Prompt}}">{{icon "copy"}}<span class="copy-word">Copy prompt</span></button>{{end}}</div>
+</form>
+{{end}}
