@@ -277,6 +277,17 @@ func (s *Server) currentRepos() (res repos.Result, scanning bool) {
 	return s.withDoing(res), scanning
 }
 
+// knownRepos is the last scan, and nil before the first one. It never waits: it asks for a new
+// one when the last one is old.
+func (s *Server) knownRepos() *repos.Result {
+	s.repos.mu.Lock()
+	defer s.repos.mu.Unlock()
+	if !s.repos.scanning && time.Since(s.repos.at) > s.rescanAfter() {
+		s.goScan()
+	}
+	return s.repos.res
+}
+
 // withDoing says in the last scan what the dashboard does to a branch since then. The run
 // of a reset says more, once a scan has it.
 func (s *Server) withDoing(res repos.Result) repos.Result {

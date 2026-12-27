@@ -96,6 +96,12 @@ func TestSetupScript(t *testing.T) {
 	runScript(t, "setup.js", "setup.case.js")
 }
 
+// Search or run a command (palette.go): the keys, the last word for the last text, and what a
+// choice does.
+func TestPaletteScript(t *testing.T) {
+	runScript(t, "palette.js", "palette.case.js")
+}
+
 // Processes: what a person chose stays while the server writes the rows again.
 func TestProcessesScript(t *testing.T) {
 	runScript(t, "processes.js", "processes.case.js")

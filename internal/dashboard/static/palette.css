@@ -1,0 +1,42 @@
+/* Search or run a command: the field in the title bar, and its dialog */
+kbd { flex: none; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--well); color: var(--fg-muted); font: 400 11px/16px var(--font-sans); white-space: nowrap; }
+.palette-open { flex: 0 1 320px; min-width: 0; display: flex; align-items: center; gap: var(--space-2); height: 30px; margin-right: var(--space-2); padding: 0 6px 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--canvas); color: var(--fg-subtle); font: 400 12px/16px var(--font-sans); text-align: left; cursor: pointer; }
+.palette-open .i { width: 14px; height: 14px; }
+.palette-open-word { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .palette-open:hover { border-color: var(--line-strong); color: var(--fg-muted); } }
+
+.palette { width: 640px; max-width: calc(100vw - 2 * var(--space-4)); margin-top: min(132px, 14vh); padding: 0; overflow: hidden; }
+.palette[open] { animation-duration: var(--duration-fast); display: flex; flex-direction: column; max-height: calc(100vh - min(132px, 14vh) - var(--space-6)); }
+.palette-field { flex: none; display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 var(--space-4); }
+.palette-field .i { width: 16px; height: 16px; color: var(--fg-muted); }
+.palette-field input[type="text"] { flex: 1 1 0; min-width: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--fg); font: 400 15px/20px var(--font-sans); outline: none; }
+.palette-list { flex: 1 1 auto; min-height: 0; padding: 0 6px 6px; overflow: auto; overscroll-behavior: contain; scroll-padding: 6px 0; }
+.palette-label { display: flex; gap: var(--space-2); margin: 0; padding: 7px var(--space-3); color: var(--fg-muted); font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.palette-label > span { font-weight: 400; letter-spacing: 0; text-transform: none; }
+.palette-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px var(--space-3); border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); font: 500 13px/18px var(--font-sans); text-align: left; text-decoration: none; cursor: pointer; }
+.palette-row[aria-selected="true"] { background: var(--accent-soft); }
+.palette-row:disabled { color: var(--fg-subtle); cursor: not-allowed; }
+.palette-row > .i { width: 16px; height: 16px; color: var(--fg-muted); }
+.palette-node { flex: none; width: 9px; height: 9px; margin: 0 3.5px; border: 1.8px solid var(--line-control); border-radius: 50%; }
+.palette-node.node-on { border: 0; background: var(--fork, var(--fg-muted)); }
+.palette-node.node-sleep { border-color: var(--fork, var(--line-control)); }
+.palette-node.node-none { border-style: dotted; }
+.palette-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-name:not(.mono) { flex-shrink: 0; max-width: 80%; } /* what an action is stays, and its note gives way */
+.palette-name.mono { font: 500 13px/18px var(--font-mono); }
+.palette-note { flex: 0 20 auto; min-width: 0; color: var(--fg-muted); font-size: 12px; line-height: 16px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-gap { flex: 1 1 0; }
+.palette-row .state { flex: none; font-weight: 400; }
+.palette-word { flex: none; padding: 3px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--raised); font-size: 12px; line-height: 16px; }
+.palette-row:not([aria-selected="true"]) .palette-enter { display: none; }
+.palette-none { margin: 0; padding: var(--space-3) var(--space-3) var(--space-5); color: var(--fg-muted); }
+.palette-keys { flex: none; display: flex; align-items: center; gap: var(--space-4); height: 36px; padding: 0 var(--space-4); background: var(--card); color: var(--fg-muted); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.palette-about { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 1100px) { .palette-open { flex-basis: 240px; } }
+@media (max-width: 719px) {
+  .palette-open { flex: none; width: 34px; margin: 0; padding: 0; justify-content: center; border-color: transparent; background: none; }
+  .palette-open > :not(.i), .palette kbd, .palette-keys { display: none; } /* the keys of a keyboard */
+  .palette { width: 100%; max-width: calc(100vw - 2 * var(--space-2)); margin-top: var(--space-2); }
+  .palette[open] { max-height: calc(100vh - 2 * var(--space-2)); }
+}

@@ -79,6 +79,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On a narrow page, a screen reader now says the names of the columns of the secrets in **Settings**. Before, they were gone there.
 
+- **Search or run a command** is new: a field in the title bar, and `⌘ K` (`Ctrl K` on Windows and Linux) in every view. It finds a branch, a repository or a port by a part of its name, and does what you choose: open the app, show the logs, start, restart or stop, or copy the URL of a database. It also goes to a view, starts another branch and changes the theme. What deletes data is not there.
+
 - `Escape` in a dialog that waits for the dashboard now closes it for good. Before, an answer at that moment could open it again without its text, or begin an action that has no question.
 
 - **Preview** in **Disk** now asks in the page. It names each environment of the group, with the data that is lost. Then a window of the system names them once more, and only those go, one after the other. One that changed since the question stays. Before, that window had the text of `stackfork prune`, cut after 1500 characters, and the environments of that moment went.

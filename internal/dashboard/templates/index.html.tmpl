@@ -9,6 +9,7 @@
 <script src="/static/theme-init.js"></script>
 <link rel="stylesheet" href="/static/tokens.css">
 <link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/palette.css">
 <link rel="stylesheet" href="/static/branch.css">
 <link rel="stylesheet" href="/static/processes.css">
 <link rel="stylesheet" href="/static/repositories.css">
@@ -28,6 +29,7 @@
   <button type="button" id="nav-forward" class="icon-btn" aria-label="Forward" title="Forward">{{icon "right"}}</button>
   <svg class="topbar-mark" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg><span class="topbar-title" id="topbar-title" aria-hidden="true">Environments</span>
   <span class="topbar-gap"></span>
+  <button type="button" id="palette-open" class="palette-open" data-key="palette/open" aria-haspopup="dialog" aria-keyshortcuts="{{if onMac}}Meta+K{{else}}Control+K{{end}}" title="Search or run a command">{{icon "search"}}<span class="palette-open-word">Search or run a command</span><kbd aria-hidden="true">{{if onMac}}&#8984; K{{else}}Ctrl K{{end}}</kbd></button>
   <button type="button" id="activity-toggle" class="icon-btn" aria-controls="activity" aria-expanded="false" aria-label="Activity" title="Activity">{{icon "activity"}}</button>
   <button type="button" id="theme-toggle" class="icon-btn" data-theme-mode="system" aria-label="Theme: system. Switch to light" title="Theme: system. Switch to light">{{icon "sun"}}</button>
 </header>
@@ -245,6 +247,12 @@
 <div class="ask-foot"><p id="ud-error" class="form-error" role="alert"></p><button type="button" id="ud-cancel" class="btn btn-ghost" data-ud-cancel>Cancel</button><button type="button" id="ud-do" class="btn btn-danger">Unmap</button></div>
 </dialog>
 
+<dialog id="palette" class="modal palette" aria-label="Search or run a command">
+<div class="palette-field">{{icon "search"}}<input id="palette-text" type="text" role="combobox" aria-label="Search or run a command" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" placeholder="Search or run a command" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><kbd aria-hidden="true">esc</kbd></div>
+<div id="palette-list" class="palette-list" role="listbox" aria-label="Found"></div>
+<p id="palette-count" class="sr-only" role="status"></p>
+<div class="palette-keys" aria-hidden="true"><span><kbd>&uarr;&darr;</kbd> move</span><span><kbd>enter</kbd> open</span><span><kbd>{{if onMac}}&#8984;{{else}}ctrl{{end}} enter</kbd> open the app</span><span class="palette-about">Finds branches, repositories, ports and actions</span></div>
+</dialog>
 <dialog id="start" class="modal ask start" aria-labelledby="start-title" aria-describedby="start-text" tabindex="-1"></dialog>
 <dialog id="setup" class="modal ask setup" aria-labelledby="setup-title" aria-describedby="setup-text" tabindex="-1"></dialog>
 <dialog id="ask" class="modal ask" aria-labelledby="ask-title" aria-describedby="ask-text" tabindex="-1"></dialog>
@@ -253,6 +261,7 @@
 <script src="/static/ask.js"></script>
 <script src="/static/start.js"></script>
 <script src="/static/setup.js"></script>
+<script src="/static/palette.js"></script>
 <script src="/static/processes.js"></script>
 <script src="/static/project-workflow.js"></script>
 <script src="/static/project-resources.js"></script>

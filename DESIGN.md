@@ -261,7 +261,7 @@ Numbers are tabular. Text is never below 11 px, and a sentence never below 12 px
 
 ```
 +-----------------------------------------------------------------+
-| [sidebar] [back] [forward]                  [activity] [theme]  |  48 px
+| [sidebar] [back] [forward]   [search or run] [activity] [theme] |  48 px
 +--------------+--------------------------------------------------+
 | stackfork    | Environments  (All 7)(Running 4)...  [find][+]   |  68 px, sticky
 | WORKSPACE    | notices of the page                              |
@@ -280,6 +280,7 @@ Numbers are tabular. Text is never below 11 px, and a sentence never below 12 px
 
 - **Sidebar** (232 px): the five views with their counts, in the groups Workspace, This machine and Engine. Arrow keys move, Enter selects. Up to 1240 px it shows icons only (64 px). The first button of the top bar changes the form, and the browser remembers it (`stackfork-side`).
 - **Engine card**, at the foot of the sidebar: Docker, how many environments run, and the port of the proxy. It opens a popover with a switch for the proxy (off asks first when it matters to somebody), a switch for `resume_on_start`, `Try again` when Docker is silent, and links to Disk and Settings.
+- **Search or run a command**: a field in the top bar (320 px, an icon on a phone) that opens the dialog of that name. So do `⌘ K` on a Mac and `Ctrl K` elsewhere.
 - **Page head**: the name of the view and its tools. It stays in place while the content scrolls.
 - **Notices of the page**: the dashboard does not answer (the page then fades its last state), Docker does not answer (red, no dismiss), the proxy is stopped, the Docker disk is from 85 % full (red from 95 %).
 - **Status bar**: the last thing that happened, how Docker and the proxy are, the version. A click on the left side opens **Activity**.
@@ -522,6 +523,36 @@ One dialog for every button that sets up a repository, or verifies one that has 
 - **The window says the rest.** The dialog waits until the window is there, then it closes, and a toast says which one opened. Nothing takes a window back that is on its way, so `Cancel` is `Close` until then. What went wrong shows in the dialog, and a person can try again.
 
 The server writes the dialog (`GET /fragments/setup`) from the agents that it finds at that moment.
+
+### Search or run a command
+
+```
++------------------------------------------------------------------+
+| (?) inv                                                    [esc] |
+|  ENVIRONMENTS                                                    |
+|  (o) feature/invoices  acme-web               o Running  [enter] |
+|  ON FEATURE/INVOICES                                             |
+|   ^  Open the app  acme-web-feature-invoices.localhost           |
+|   =  Show logs                                                   |
+|   @  Restart  3 services                                         |
+|   #  Copy the database URL  db on :27452                         |
+|  BRANCHES WITHOUT AN ENVIRONMENT                                 |
+|  (.) chore/invoice-pdf  acme-web, 3 d ago                [Start] |
++------------------------------------------------------------------+
+| [up/down] move  [enter] open  [cmd enter] open the app    Finds… |
++------------------------------------------------------------------+
+```
+
+One field for what a person knows by name: a branch, a repository, a port, a place or an action.
+
+- **Each word has to fit**, in any place: `acme inv` finds `feature/invoices` of `acme-web`, and `27452` the branch whose service has that port. The row says what was found when the name does not: `db on :27452`. A name that begins with the text comes first, then one with a part that does (`feature/INVoices`), then the rest. In a tie what runs comes first, then the newest.
+- **Nothing typed**: what runs or needs a look, then the views and two commands.
+- **On BRANCH** has the actions of the row, the logs, the variables and the addresses of the databases. It shows when the text means one branch: the only one that it finds, or the one whose name fits better than the others. What the branch waits for comes first, and `Stop` comes last.
+- **What takes data away is not there.** Reset, remove and free stay behind their menus.
+- **A choice is a click on the button of that action**, so it asks the same question first, and the same toast says how it went. A branch without an environment opens `Start a branch` with that one chosen, because a start has a mode and a sleep. A repository that nobody set up offers `Set up`.
+- **The keys**: the arrows go round, `Enter` does what the row says, and `⌘ Enter` opens the app of a branch. An `Enter` that comes before the answer waits for it. The keys open the dialog from every view, but not over another dialog.
+
+The server finds and writes the rows (`GET /fragments/palette`). It takes the last look at Docker when that is ten seconds old at most, and the last scan, so that typing waits for neither. There is one request at a time, and the last text has the last word.
 
 ### Processes
 

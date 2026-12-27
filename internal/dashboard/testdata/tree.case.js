@@ -223,7 +223,7 @@ module.exports = function (ex, t) {
   const hears = [];
   doc.getElementById = (id) => ({ addEventListener: () => hears.push(id) });
   ex.wireActions();
-  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-disk", "disk-do", "view-settings", "settings-file"]);
+  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-disk", "disk-do", "view-settings", "settings-file", "palette"]);
 
   // --- an action: one request, busy buttons that keep the focus, and the new state at once
   const asked = [], said = [];

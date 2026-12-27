@@ -30,7 +30,7 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/firstrun.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/setup.html.tmpl templates/repository.html.tmpl templates/repositories.html.tmpl templates/settings.html.tmpl templates/disk.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/firstrun.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/setup.html.tmpl templates/palette.html.tmpl templates/repository.html.tmpl templates/repositories.html.tmpl templates/settings.html.tmpl templates/disk.html.tmpl
 var indexTemplateSrc embed.FS
 
 // indexFuncs are the view helpers that the page needs beyond plain fields.
@@ -40,6 +40,7 @@ var indexFuncs = template.FuncMap{
 	"viewChip":        viewChip,
 	"serviceChip":     serviceChip,
 	"plural":          plural,
+	"onMac":           func() bool { return askSystem() == "macOS" },            // the page is on the same machine
 	"lines":           func(l []string) string { return strings.Join(l, "\n") }, // a break in the source of a page is dropped
 	"runnable":        runnable,
 	"warningCommands": warningCommands,
@@ -74,7 +75,7 @@ var indexTemplate = parseIndexTemplate()
 // and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
 	t := template.New("dashboard").Funcs(indexFuncs)
-	for _, name := range []string{"index", "icons", "environments", "firstrun", "branch", "ask", "processes", "start", "setup", "repository", "repositories", "settings", "disk"} {
+	for _, name := range []string{"index", "icons", "environments", "firstrun", "branch", "ask", "processes", "start", "setup", "palette", "repository", "repositories", "settings", "disk"} {
 		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
 		if err != nil {
 			panic(err)
@@ -220,6 +221,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /fragments/ask", s.handleAsk)
 	mux.HandleFunc("GET /fragments/start", s.handleStart)
 	mux.HandleFunc("GET /fragments/setup", s.handleSetup)
+	mux.HandleFunc("GET /fragments/palette", s.handlePalette)
 	mux.HandleFunc("GET /fragments/repository", s.handleRepository)
 	mux.HandleFunc("GET /fragments/repos", s.handleReposFragment)
 	mux.HandleFunc("GET /fragments/settings", s.handleSettingsFragment)
@@ -261,7 +263,10 @@ func (s *Server) inventoryOptions() inventory.Options {
 // collect returns the cached inventory (2 s TTL, one collection in flight
 // at a time - design.md D2), scoped to this server's state directories.
 func (s *Server) collect() (inventory.Inventory, error) {
-	inv, err := s.cache.get(s.inventoryOptions())
+	return s.decided(s.cache.get(s.inventoryOptions()))
+}
+
+func (s *Server) decided(inv inventory.Inventory, err error) (inventory.Inventory, error) {
 	inv.Instances = s.decorateCleanup(s.decide(inv, time.Now()))
 	return inv, err
 }
@@ -381,6 +386,7 @@ type inventoryCache struct {
 	last    inventory.Inventory
 	lastErr error
 	lastAt  time.Time
+	readAt  time.Time // when last was read. An action does not clear it (stale)
 	pending chan struct{}
 	old     bool                // the pending one began before an action ended
 	seen    map[string]sighting // by project
@@ -397,6 +403,22 @@ func (c *inventoryCache) sighting(project string) sighting {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.seen[project]
+}
+
+// knownFor is how old the last look can be for a list that follows what a person types. A
+// page that shows asks for a new one every three seconds.
+const knownFor = 10 * time.Second
+
+// known is the last look, also while the next one is on its way. Without a recent one it
+// waits, as get does.
+func (c *inventoryCache) known(opts inventory.Options) (inventory.Inventory, error) {
+	c.mu.Lock()
+	inv, err, at := c.last, c.lastErr, c.readAt
+	c.mu.Unlock()
+	if err == nil && time.Since(at) < knownFor {
+		return inv, nil
+	}
+	return c.get(opts)
 }
 
 func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error) {
@@ -425,6 +447,7 @@ func (c *inventoryCache) get(opts inventory.Options) (inventory.Inventory, error
 
 	c.mu.Lock()
 	c.last, c.lastErr, c.lastAt = inv, err, time.Now()
+	c.readAt = c.lastAt
 	c.seen = sightings(c.seen, inv, c.lastAt)
 	if c.old {
 		c.lastAt = time.Time{}
