@@ -38,16 +38,13 @@ func gb(kb int64) string { return fmt.Sprintf("%.1f GB", float64(kb)*1024/1e9) }
 // reports the filesystem under /var/lib/docker.
 // ponytail: one short container per call; callers cache the result.
 func Measure(ctx context.Context) (Usage, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--network", "none",
-		"alpine:3.20", "df", "-Pk", "/").CombinedOutput()
+	out, err := RunOnce(ctx, 30*time.Second, "--network", "none", "alpine:3.20", "df", "-Pk", "/")
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if strings.Contains(msg, "no space left") {
 			return Usage{Percent: 100}, nil
 		}
-		return Usage{}, fmt.Errorf("docker run df: %s", msg)
+		return Usage{}, fmt.Errorf("docker run df: %s", cmp.Or(msg, err.Error()))
 	}
 	return parseDF(string(out))
 }

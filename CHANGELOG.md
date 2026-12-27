@@ -105,6 +105,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - An environment whose snapshot is damaged or gone can be removed now. Before, it stayed in the list, and only `prune` could remove it.
 
+- A dashboard that closes while it measures the disk no longer leaves a stopped container behind. `Ctrl-C` in `stackfork doctor` did the same. `docker ps -a --no-trunc --filter ancestor=alpine:3.20 --filter status=created` lists containers that may be from before. The ones of stackfork have the command `df -Pk /` or `ping -c 1 -W 2 host.docker.internal`, and they hold no data. The list can also have containers of other programs, so remove only the ones that you recognize.
+
 - `stackfork doctor` and **Disk** count a GB as Docker does, as 1000 MB. Before, the size of the disk was 2 % too small.
 
 - When Docker Compose does not answer, a page that shows secrets now waits ten seconds at most. Before, it waited without an end, and so did a check. The names that Compose has show when its answer comes.

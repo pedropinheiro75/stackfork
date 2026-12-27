@@ -217,11 +217,12 @@ func (s *Server) StartWatch() {
 	}()
 }
 
-// WaitWatch waits for the watcher (and the resume or cascade it is in) to end,
-// or for stop to close. Close the server first so it ends.
+// WaitWatch waits for the watcher (and the resume or cascade it is in) and a
+// measure of the disk to end, or for stop to close. Close the server first so
+// they end.
 func (s *Server) WaitWatch(stop <-chan struct{}) {
 	done := make(chan struct{})
-	go func() { s.watch.Wait(); close(done) }()
+	go func() { s.watch.Wait(); s.disk.measured(); close(done) }()
 	select {
 	case <-done:
 	case <-stop:
