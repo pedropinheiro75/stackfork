@@ -38,14 +38,22 @@ func main() {
 	if len(os.Args) > 1 {
 		command = os.Args[1]
 	}
-	if workload == "status" && (command == "create-status" || command == "read-status") {
+	if workload == "status" && (command == "create-status" || command == "read-status" || command == "serve-status") {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
-			fmt.Fprintf(os.Stderr, "usage: stackfork-guest %s -boot-inputs DIR ROOT STATE_DIR\n", command)
+			usage := fmt.Sprintf("usage: stackfork-guest %s -boot-inputs DIR ROOT STATE_DIR\n", command)
+			if command == "serve-status" {
+				_ = writeBounded(context.Background(), os.Stderr, usage)
+			} else {
+				fmt.Fprint(os.Stderr, usage)
+			}
 			os.Exit(2)
 		}
 		run := createStatus
-		if command == "read-status" {
+		switch command {
+		case "read-status":
 			run = readStatus
+		case "serve-status":
+			run = serveStatus
 		}
 		os.Exit(run(check.Arg(0), check.Arg(1), kernel))
 	}
@@ -223,6 +231,64 @@ func readStatus(root, base, kernel string) int {
 		return 1
 	}
 	return 0
+}
+
+// serveStatus returns the exit code. The URL on stdout is private, so no
+// message includes it. The last line comes only after both verified visits,
+// with the port and the journal released.
+func serveStatus(root, base, kernel string) int {
+	serve := func(ctx context.Context, root, base, bundle, kernel, entry string) error {
+		err := apple.ServeStatus(ctx, root, base, bundle, kernel, entry, boundedOutput{ctx, os.Stdout})
+		// The withdrawal ignores ctx, so it can succeed after a cancellation.
+		return errors.Join(err, ctx.Err())
+	}
+	if err := runStatus(serve, root, base, kernel); err != nil {
+		_ = writeBounded(context.Background(), os.Stderr, "status record not served\n")
+		return 1
+	}
+	if err := writeBounded(context.Background(), os.Stdout, "status record verified on two visits\n"); err != nil {
+		_ = writeBounded(context.Background(), os.Stderr, "status record verified on two visits, but the result was not printed\n")
+		return 1
+	}
+	return 0
+}
+
+// outputLimit applies to each line that serve-status prints.
+const outputLimit = 3 * time.Second
+
+// writeBounded gives up at outputLimit or when ctx ends. An inherited pipe
+// may be shared, so its flags stay as they are and a blocked write keeps its
+// goroutine. The caller must then exit without another write to file. The
+// line can still come out if somebody reads the pipe before that exit.
+func writeBounded(ctx context.Context, file *os.File, line string) error {
+	ctx, cancel := context.WithTimeout(ctx, outputLimit)
+	defer cancel()
+	written := make(chan error, 1)
+	go func() {
+		_, err := file.WriteString(line)
+		written <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-written:
+		return err
+	}
+}
+
+// boundedOutput publishes the URL without holding its owner for longer than
+// writeBounded allows.
+type boundedOutput struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (o boundedOutput) Write(p []byte) (int, error) {
+	// An abandoned write needs its own copy of p.
+	if err := writeBounded(o.ctx, o.file, string(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // runStatus passes the record from stdin to one operation of this bundle.
