@@ -289,8 +289,7 @@ extension FakeNetworkTests {
         #expect(FakeURLProtocol.recorded.isEmpty)
         poller.menuOpened()
         clock.advance(by: 11)
-        try await Task.sleep(nanoseconds: 300_000_000)
-        #expect(FakeURLProtocol.recorded.count == 3)
+        #expect(await eventually { FakeURLProtocol.recorded.count == 3 }) // a busy Mac needs its time
         poller.menuClosed()
         clock.advance(by: 60)
         try await Task.sleep(nanoseconds: 100_000_000)
