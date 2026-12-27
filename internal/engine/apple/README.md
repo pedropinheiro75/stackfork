@@ -40,9 +40,10 @@ The loader checks both and discards the staged files. A separate supervisor
 boots this program in the VM test and in the local
 [create-status trial](#store-one-build-status-record). The normal CLI can
 [prepare and check a checkout](#prepare-a-build-status-checkout) for it.
-Two explicit options run the helper. One can
-[store a record](#store-a-record-with-the-normal-cli) and the other can
-[read it again](#read-a-record-with-the-normal-cli).
+Three explicit options run the helper. They can
+[store a record](#store-a-record-with-the-normal-cli),
+[read it again](#read-a-record-with-the-normal-cli) and
+[serve two reads of it](#serve-a-record-with-the-normal-cli).
 
 On Apple silicon with Go 1.26.10, run these checks from the repository
 root. They need no kernel, disk image or Docker daemon.
@@ -396,11 +397,11 @@ command. `stackfork up` still uses Docker. To check the record later, use
 the [read option](#read-a-record-with-the-normal-cli).
 
 These tests use stand-ins for the helper and start no VM. They also cover
-the read option.
+the read and serve options.
 
 ```sh
 go test -race -count=1 -run '^TestStatusCommand' ./internal/engine/apple
-go test -race -count=1 -run '^TestGuestStatus(Create|Read)' ./internal/cli
+go test -race -count=1 -run '^TestGuestStatus(Create|Read|Serve)' ./internal/cli
 ```
 
 ### Read a record with the normal CLI
@@ -461,8 +462,8 @@ No other command starts this read, and Stackfork never does it on its own.
 
 `ServeStatus` in `status_demand_darwin_arm64.go` is an internal experiment
 behind the `enginevm` tag. Only the
-[serve-status trial](#serve-a-stored-record-with-the-helper) calls it, never
-the normal CLI. It repeats the
+[serve-status trial](#serve-a-stored-record-with-the-helper) calls it. The
+normal CLI can run that helper, but does not contain this code. It repeats the
 [read trial](#read-a-stored-build-status-record) for two GET requests to
 one private URL, with a new VM and a new copy of the disk each time.
 
@@ -527,7 +528,8 @@ go test -race -tags enginevm -count=1 -run '^TestStatusDemand' ./internal/engine
 ### Serve a stored record with the helper
 
 This internal trial runs the [operation above](#verify-a-stored-record-on-request)
-in the helper from the `--status` build. The normal CLI cannot start it. The
+in the helper from the `--status` build. The normal CLI can
+[run that helper for you](#serve-a-record-with-the-normal-cli). The
 requirements of the [read trial](#read-a-stored-build-status-record) apply.
 The saved port must also be free.
 
@@ -574,6 +576,91 @@ then not zero.
 
 The serve cases of `TestStatusCreateHelper` run the real helper and VM. They
 need the VM inputs.
+
+### Serve a record with the normal CLI
+
+An ordinary Stackfork build on Apple silicon can also run the
+[serve trial](#serve-a-stored-record-with-the-helper). This is an experiment
+for disposable preparations. Use it after the writer has exited. You need the
+same status build, boot inputs and unchanged checkout, and the helper digest
+from [the store steps](#store-a-record-with-the-normal-cli). Record the
+digest when you build the bundle, never at the time of the serve. The saved
+port must be free.
+
+1. Set `record` to the 32 characters that you stored.
+2. Send exactly 32 bytes and EOF within five seconds. Use absolute
+   physical paths, in this order and with no other flags.
+
+   ```sh
+   printf '%s' "$record" |
+     stackfork doctor --guest-status-serve "$root" "$state" "$status" "$pin" "$inputs"
+   ```
+
+3. Expect one line, `http://127.0.0.1:PORT/PATH`, while the command keeps
+   running. `PORT` is the saved port. Any local process with this URL can use
+   up a visit. Do not log standard output or share it.
+4. Send two GET requests to that URL from the same Mac, one after the other.
+   Each boots a new VM and gets `status record verified`.
+5. Expect the last line `status record verified on two visits` and exit
+   status zero.
+
+Require the URL, the exact last line and exit status zero together. The URL
+alone proves no visit. After an error, treat the URL as withdrawn, even if it
+arrives late. A verified record does not show that a build ran.
+
+The CLI checks the input and the preparation, and stages and starts the
+helper, in the same way as for a new record. It passes the URL on as soon as
+the line is complete and has the exact address of this preparation. It prints
+the last line only after the helper reported both visits, wrote nothing to
+standard error and exited with status zero, and its private copy is gone. Any
+other output from the helper makes the session fail. The CLI never repeats it.
+
+To withdraw the URL, interrupt the CLI and wait for it to exit. The helper
+then closes the port and releases the lock. Closing the reader of standard
+output is not enough. The CLI notices a closed reader only when it writes
+there again, which is after both visits. Until then the URL can still work.
+
+The CLI waits up to three seconds for each write of its two lines. If the
+write of the URL line fails or does not finish, it interrupts the helper. A
+pipe can accept the whole line although nobody reads it. The URL then stays
+active.
+
+The limit does not cover the error message. If standard error is full, the
+CLI can wait there without a limit. By then the helper has exited and the CLI
+has tried to remove its copy. Read standard error, or send another signal to
+end the CLI.
+
+On failure the exit status is 1. No message includes the URL, the record or
+a path.
+
+- `guest status record not served`: the CLI has no confirmation of both
+  visits. A client may already have a verified reply. The cause can be the
+  input, a changed checkout or bundle, a busy port, a failed visit, the time
+  limit, an interrupt or a URL that was not printed. Correct the cause and
+  run it again. You get a new path.
+- `guest status record not served, and the private helper copy was not removed`:
+  the same, and a `/private/tmp/sf-status-*` directory is still there. Check
+  that the helper and the launcher have exited, then remove it yourself.
+- `guest status record verified on two visits, but the result was not printed`:
+  standard output was closed or full, or a signal arrived before the last
+  line.
+- `guest status record verified on two visits, but the private helper copy was not removed`:
+  remove the copy yourself. The last line is not printed in this case.
+
+A wrong command line also gives exit status 1. The message is the usage line
+or `invalid guest trial SHA-256`.
+
+The helper has one minute for the input, the checks, both waits and both
+boots. The CLI interrupts it after 70 seconds or on a signal, and kills it
+eight seconds later. If you kill the CLI itself, the helper can keep the port
+and the URL until its own minute ends. After a forced kill of the CLI or the
+helper, look for `/private/tmp/sf-status-*` and `/private/tmp/sf-read-PID-*`.
+Check that the helper and the launcher have exited before you remove them.
+
+The serve never writes to the preparation. You can repeat it or use the
+[read option](#read-a-record-with-the-normal-cli) afterward. macOS can refuse
+the port for a short time after a session. No other command starts this
+serve, and `stackfork up` still uses Docker.
 
 ## Live Docker handoff
 

@@ -109,6 +109,27 @@ func readGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte, 
 	return 0, nil
 }
 
+// serveGuestStatus prints the private URL while the helper runs and a fixed
+// line after both visits. No message includes the URL. The signals stay
+// caught until the end, because every write to stdout has its own limit.
+// After a failure stdout may still hold a blocked write, so leave it alone.
+func serveGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string) (int, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
+	defer stop()
+	err := apple.RunStatusServe(ctx, root, base, bundle, pin, inputs, os.Stdin, stdout)
+	switch {
+	case errors.Is(err, apple.ErrStatusCleanup):
+		return 1, errors.New("guest status record verified on two visits, but the private helper copy was not removed")
+	case errors.Is(err, apple.ErrStatusUnprinted):
+		return 1, errors.New("guest status record verified on two visits, but the result was not printed")
+	case errors.Is(err, apple.ErrStatusLeftover):
+		return 1, errors.New("guest status record not served, and the private helper copy was not removed")
+	case err != nil:
+		return 1, errors.New("guest status record not served")
+	}
+	return 0, nil
+}
+
 func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string, opts guestTrial) (int, error) {
 	var trial apple.GuestTrial
 	var failure string

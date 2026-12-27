@@ -9,10 +9,12 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -32,6 +34,7 @@ const (
 	guestStatusCheck   = "--guest-status-check"
 	guestStatusCreate  = "--guest-status-create"
 	guestStatusRead    = "--guest-status-read"
+	guestStatusServe   = "--guest-status-serve"
 
 	guestStatusCannotPrepare = "stackfork: cannot prepare the guest status trial\n"
 	guestStatusMismatch      = "stackfork: checkout does not match the prepared guest status trial\n"
@@ -43,6 +46,12 @@ const (
 	guestStatusUnknown    = "stackfork: guest status create has an unknown outcome, do not retry this preparation\n"
 	guestStatusVerified   = "status record verified\n"
 	guestStatusUnverified = "stackfork: guest status record not verified\n"
+	guestStatusServed     = "status record verified on two visits\n"
+	guestStatusUnserved   = "stackfork: guest status record not served\n"
+	guestStatusUnprinted  = "stackfork: guest status record verified on two visits, but the result was not printed\n"
+
+	// The stand-in uses this path when nothing listens behind its URL.
+	guestStatusPath = "/0123456789abcdef0123456789abcdef"
 
 	guestStatusProcess = "STACKFORK_TEST_GUEST_STATUS"
 )
@@ -638,6 +647,25 @@ func TestGuestStatusReadArguments(t *testing.T) {
 	}
 }
 
+func TestGuestStatusServeArguments(t *testing.T) {
+	checkGuestStatusArguments(t, guestStatusServe, guestStatusUnserved)
+
+	// The other two options keep their own usage error beside a serve.
+	dir := t.TempDir()
+	for _, other := range []string{guestStatusCreate, guestStatusRead} {
+		usage := "stackfork: usage: stackfork doctor " + other + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+		for _, args := range [][]string{
+			{"doctor", other, dir, dir, dir, strings.Repeat("a", 64), dir, guestStatusServe},
+			{"doctor", guestStatusServe, dir, dir, dir, strings.Repeat("a", 64), dir, other},
+			{"doctor", guestStatusServe, other + "=" + dir},
+		} {
+			if out, stderr, code := runCLI(t, args...); code != 1 || out != "" || stderr != usage {
+				t.Errorf("combined options %v: %d %q %q", args, code, out, stderr)
+			}
+		}
+	}
+}
+
 // A malformed call must not read the record or reach the ordinary doctor.
 // A valid call without a preparation must end with the given refusal.
 func checkGuestStatusArguments(t *testing.T, option, refusal string) {
@@ -727,13 +755,71 @@ const guestStatusHelperSource = `//go:build enginevm
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"time"
 )
+
+const servedLine = "status record verified on two visits\n"
+
+// address returns the saved port, moved by offset.
+func address(offset int) string {
+	var saved struct{ Ports []struct{ Host int } }
+	files, _ := filepath.Glob(filepath.Join(os.Args[5], "*", "manifest.json"))
+	data, _ := os.ReadFile(files[0])
+	json.Unmarshal(data, &saved)
+	return fmt.Sprintf("127.0.0.1:%d", saved.Ports[0].Host+offset)
+}
+
+func printURL(offset int) {
+	os.Stdout.WriteString("http://" + address(offset) + "/0123456789abcdef0123456789abcdef\n")
+}
+
+// serve prints its result only after two real visits to a new URL.
+func serve(stop <-chan os.Signal) bool {
+	ln, err := net.Listen("tcp4", address(0))
+	if err != nil {
+		return false
+	}
+	token := make([]byte, 16)
+	rand.Read(token)
+	path := "/" + hex.EncodeToString(token)
+	visits := make(chan struct{}, 2)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, "status record verified\n")
+		visits <- struct{}{}
+	})}
+	go server.Serve(ln)
+	os.Stdout.WriteString("http://" + ln.Addr().String() + path + "\n")
+	limit := time.After(30 * time.Second)
+	for range 2 {
+		select {
+		case <-visits:
+		case <-stop:
+			return false
+		case <-limit:
+			return false
+		}
+	}
+	if server.Shutdown(context.Background()) != nil {
+		return false
+	}
+	os.Stdout.WriteString(servedLine)
+	return true
+}
 
 func main() {
 	stop := make(chan os.Signal, 1)
@@ -766,6 +852,47 @@ func main() {
 		os.Chmod(dir, 0500)
 		os.Stdout.WriteString("status record verified\n")
 		return
+	case "served":
+		if serve(stop) {
+			return
+		}
+		os.Stderr.WriteString("status record not served\n")
+	case "unvisited":
+		printURL(0)
+		os.Stdout.WriteString(servedLine)
+		return
+	case "only URL":
+		printURL(0)
+		return
+	case "padded serve":
+		printURL(0)
+		os.Stdout.WriteString(servedLine + string(input))
+		return
+	case "noisy serve":
+		printURL(0)
+		os.Stdout.WriteString(servedLine)
+		os.Stderr.WriteString(string(input))
+		return
+	case "failed serve":
+		printURL(0)
+		os.Stdout.WriteString(servedLine)
+	case "kept serve":
+		os.Chmod(dir, 0500)
+		printURL(0)
+		os.Stdout.WriteString(servedLine)
+		return
+	case "kept failed serve":
+		os.Chmod(dir, 0500)
+		printURL(0)
+		os.Stderr.WriteString("status record not served\n")
+	case "wrong port":
+		printURL(1)
+		select {
+		case <-stop:
+		case <-time.After(30 * time.Second):
+		}
+	case "unserved":
+		os.Stderr.WriteString("status record not served\n")
 	case "unverified":
 		os.Stderr.WriteString("status record not verified\n")
 	case "older":
@@ -1166,6 +1293,296 @@ func TestGuestStatusRead(t *testing.T) {
 	})
 
 	s.refuseAPIBundle(t, guestStatusUnverified)
+}
+
+// guestSession is one CLI process that serves. Its stdout is private, so no
+// failure prints what came out of it.
+type guestSession struct {
+	cmd    *exec.Cmd
+	out    *os.File // the only reader of stdout
+	stderr *bytes.Buffer
+}
+
+// open starts the CLI with w as its stdout and closes this copy of w.
+func (s *guestStatusTrial) open(t *testing.T, r, w *os.File) *guestSession {
+	t.Helper()
+	cmd, _, stderr := s.command(s.pin, guestStatusRecord)
+	cmd.Stdout = w
+	if err := errors.Join(cmd.Start(), w.Close()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	})
+	return &guestSession{cmd: cmd, out: r, stderr: stderr}
+}
+
+// published reads the URL line while the CLI runs.
+func (p *guestSession) published(t *testing.T, port int) string {
+	t.Helper()
+	if err := p.out.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	line := make([]byte, 0, 128)
+	for len(line) < cap(line) && !bytes.HasSuffix(line, []byte("\n")) {
+		n, err := p.out.Read(line[len(line):cap(line)])
+		line = line[:len(line)+n]
+		if err != nil {
+			t.Fatal("no publication", len(line), err)
+		}
+	}
+	if !regexp.MustCompile(fmt.Sprintf(`^http://127\.0\.0\.1:%d/[0-9a-f]{32}\n$`, port)).Match(line) {
+		t.Fatal("unexpected publication", len(line))
+	}
+	return strings.TrimSuffix(string(line), "\n")
+}
+
+// visitGuest hides the error of a failed request, which has the URL.
+func visitGuest(t *testing.T, url string) {
+	t.Helper()
+	client := http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Get(url)
+	if err != nil {
+		t.Fatal("the visit failed")
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil || resp.StatusCode != http.StatusOK || string(body) != guestStatusVerified {
+		t.Fatal("unexpected reply", resp.StatusCode, len(body), err)
+	}
+}
+
+// finish waits for the CLI and requires its error text. An empty one means
+// success. It returns how long the CLI still ran.
+func (p *guestSession) finish(t *testing.T, want string) time.Duration {
+	t.Helper()
+	start := time.Now()
+	p.cmd.Wait()
+	code := 1
+	if want == "" {
+		code = 0
+	}
+	if p.cmd.ProcessState.ExitCode() != code || p.stderr.String() != want {
+		t.Errorf("unexpected result: %v, %d bytes of diagnostics", p.cmd.ProcessState, p.stderr.Len())
+	}
+	return time.Since(start)
+}
+
+// rest requires exactly this output up to the end of the pipe.
+func (p *guestSession) rest(t *testing.T, want string) {
+	t.Helper()
+	if err := p.out.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := io.ReadAll(p.out); err != nil || string(data) != want {
+		t.Errorf("unexpected output: %d bytes, want %d, %v", len(data), len(want), err)
+	}
+}
+
+func guestPipe(t *testing.T) (r, w *os.File) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		r.Close()
+		w.Close()
+	})
+	return r, w
+}
+
+// fullGuestPipe has room for exactly gap more bytes. It returns the number
+// of zeros in the pipe.
+func fullGuestPipe(t *testing.T, gap int) (r, w *os.File, zeros int) {
+	t.Helper()
+	r, w = guestPipe(t)
+	if err := w.SetWriteDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	zeros, err := w.Write(make([]byte, 1<<20))
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("the pipe did not fill", zeros, err)
+	}
+	if err := w.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(r, make([]byte, gap)); err != nil {
+		t.Fatal(err)
+	}
+	return r, w, zeros - gap
+}
+
+func TestGuestStatusServe(t *testing.T) {
+	s := newGuestStatusTrial(t, guestStatusServe, "serve-status")
+	port := readGuestPort(t, s.root, s.base)
+	url := fmt.Sprintf("http://127.0.0.1:%d%s\n", port, guestStatusPath)
+
+	// The helper reports success only after two replies, so this passes only
+	// if the URL leaves the CLI while the helper runs.
+	served := func(t *testing.T) {
+		t.Helper()
+		s.answer(t, "served")
+		r, w := guestPipe(t)
+		p := s.open(t, r, w)
+		target := p.published(t, port)
+		visitGuest(t, target)
+		visitGuest(t, target)
+		p.rest(t, guestStatusServed)
+		p.finish(t, "")
+		s.checkCall(t, true)
+	}
+	t.Run("served", served)
+
+	for _, tc := range []struct {
+		name, outcome, pin, input string
+		out, stderr               string
+		started                   bool
+	}{
+		{"complete", "unvisited", s.pin, guestStatusRecord, url + guestStatusServed, "", true},
+		{"only the URL", "only URL", s.pin, guestStatusRecord, url, guestStatusUnserved, true},
+		{"padded", "padded serve", s.pin, guestStatusRecord, url, guestStatusUnserved, true},
+		{"diagnostics", "noisy serve", s.pin, guestStatusRecord, url, guestStatusUnserved, true},
+		{"failed exit", "failed serve", s.pin, guestStatusRecord, url, guestStatusUnserved, true},
+		{"not served", "unserved", s.pin, guestStatusRecord, "", guestStatusUnserved, true},
+		{"other error", "other", s.pin, guestStatusRecord, "", guestStatusUnserved, true},
+		{"older helper", "older", s.pin, guestStatusRecord, "", guestStatusUnserved, true},
+		{"read answer", "verified", s.pin, guestStatusRecord, "", guestStatusUnserved, true},
+		{"empty input", "unvisited", s.pin, "", "", guestStatusUnserved, false},
+		{"extra newline", "unvisited", s.pin, guestStatusRecord + "\n", "", guestStatusUnserved, false},
+		{"wrong digest", "unvisited", strings.Repeat("0", 64), guestStatusRecord, "", guestStatusUnserved, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.answer(t, tc.outcome)
+			s.serveOnce(t, tc.pin, tc.input, tc.out, tc.stderr)
+			s.checkCall(t, tc.started)
+		})
+	}
+
+	// This helper would wait for 30 seconds.
+	t.Run("wrong port", func(t *testing.T) {
+		s.answer(t, "wrong port")
+		start := time.Now()
+		s.serveOnce(t, s.pin, guestStatusRecord, "", guestStatusUnserved)
+		if elapsed := time.Since(start); elapsed > 20*time.Second {
+			t.Error("the wrong URL did not end the helper", elapsed)
+		}
+		s.checkCall(t, true)
+	})
+
+	// Both helpers print the URL. Only the first one confirms the visits.
+	for _, tc := range []struct{ name, outcome, stderr string }{
+		{"kept copy", "kept serve", "stackfork: guest status record verified on two visits, but the private helper copy was not removed\n"},
+		{"kept copy after a failure", "kept failed serve", "stackfork: guest status record not served, and the private helper copy was not removed\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores directory permissions")
+			}
+			s.answer(t, tc.outcome)
+			s.serveOnce(t, s.pin, guestStatusRecord, url, tc.stderr)
+			dir := s.checkStarted(t)
+			if dir == "" {
+				return
+			}
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal("the message needs a copy that is still there", err)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	t.Run("terminated before the URL", func(t *testing.T) { s.terminated(t, guestStatusUnserved) })
+
+	// In the next three cases the helper waits for visits until the CLI stops
+	// it. A helper that stays would keep the port from the next session.
+	t.Run("terminated between visits", func(t *testing.T) {
+		s.answer(t, "served")
+		r, w := guestPipe(t)
+		p := s.open(t, r, w)
+		visitGuest(t, p.published(t, port))
+		if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := p.finish(t, guestStatusUnserved); elapsed > 5*time.Second {
+			t.Error("the helper never got the interrupt", elapsed)
+		}
+		p.rest(t, "")
+		s.checkCall(t, true)
+	})
+
+	t.Run("closed output", func(t *testing.T) {
+		s.answer(t, "served")
+		r, w := guestPipe(t)
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := s.open(t, r, w).finish(t, guestStatusUnserved); elapsed > 20*time.Second {
+			t.Error("the failed write did not end the helper", elapsed)
+		}
+		s.checkCall(t, true)
+	})
+
+	t.Run("blocked output", func(t *testing.T) {
+		s.answer(t, "served")
+		r, w, zeros := fullGuestPipe(t, 0)
+		p := s.open(t, r, w)
+		if elapsed := p.finish(t, guestStatusUnserved); elapsed > 20*time.Second {
+			t.Error("the blocked write kept the helper", elapsed)
+		}
+		s.checkCall(t, true)
+		p.rest(t, strings.Repeat("\x00", zeros))
+	})
+
+	t.Run("reader closed after the URL", func(t *testing.T) {
+		s.answer(t, "served")
+		r, w := guestPipe(t)
+		p := s.open(t, r, w)
+		target := p.published(t, port)
+		if err := p.out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		visitGuest(t, target)
+		visitGuest(t, target)
+		p.finish(t, guestStatusUnprinted)
+		s.checkCall(t, true)
+	})
+
+	t.Run("blocked result", func(t *testing.T) {
+		s.answer(t, "unvisited")
+		r, w, zeros := fullGuestPipe(t, len(url))
+		p := s.open(t, r, w)
+		if elapsed := p.finish(t, guestStatusUnprinted); elapsed > 20*time.Second {
+			t.Error("the blocked write kept the CLI", elapsed)
+		}
+		s.checkCall(t, true)
+		p.rest(t, strings.Repeat("\x00", zeros)+url)
+	})
+
+	t.Run("served again", served)
+
+	s.answer(t, "unvisited")
+	s.refuseAPIBundle(t, guestStatusUnserved)
+}
+
+// serveOnce runs a call whose helper needs no visit. Unlike run, it reports
+// only sizes.
+func (s *guestStatusTrial) serveOnce(t *testing.T, pin, input, wantOut, wantErr string) {
+	t.Helper()
+	cmd, stdout, stderr := s.command(pin, input)
+	cmd.Run()
+	code := 1
+	if wantErr == "" {
+		code = 0
+	}
+	if cmd.ProcessState.ExitCode() != code || stdout.String() != wantOut || stderr.String() != wantErr {
+		t.Errorf("unexpected result: %v, %d bytes of output, %d of diagnostics", cmd.ProcessState, stdout.Len(), stderr.Len())
+	}
 }
 
 func readGuestPort(t *testing.T, root, base string) int {

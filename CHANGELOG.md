@@ -107,6 +107,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-status-read` can verify that stored build record in a new VM after the writer exits. It uses the same trusted build and digest, works on a private copy of the disk and leaves the original as it was. You can repeat it.
 
+- On Apple silicon, the experimental `stackfork doctor --guest-status-serve` prints one private loopback URL on the saved port and verifies that stored build record in a new VM for each of two visits. It uses the same trusted build and digest. It confirms the result only after both visits. To withdraw the URL, interrupt the command and wait for it to exit. Closing the reader of its output is not enough. Docker remains the default.
+
 - On Apple silicon, preparing either guest sample now skips recently closed ports that the guest cannot reserve. Existing preparations keep their saved ports.
 
 - On Apple silicon, `stackfork doctor --guest-idle` can save a sample value on a disposable disk and read it back after two automatic VM shutdowns and wakes. This requires a trusted local build of the experimental API trial. Docker remains the default.

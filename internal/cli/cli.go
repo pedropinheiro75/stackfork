@@ -150,6 +150,8 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 		return createGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4])
 	case "--guest-status-read":
 		return readGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4])
+	case "--guest-status-serve":
+		return serveGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4])
 	}
 	return probeGuestAPI(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial)
 }
@@ -215,7 +217,7 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 	// A glued value is a usage error too, not an ordinary doctor flag.
 	if action == "doctor" {
-		for _, mode := range []string{"--guest-status-create", "--guest-status-read"} {
+		for _, mode := range []string{"--guest-status-create", "--guest-status-read", "--guest-status-serve"} {
 			if slices.ContainsFunc(args, func(arg string) bool {
 				name, _, _ := strings.Cut(arg, "=")
 				return name == mode
