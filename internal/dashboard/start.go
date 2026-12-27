@@ -80,8 +80,9 @@ func startPlanOf(checkout, main string, cfg *config.Config) startPlan {
 }
 
 // handleStart serves GET /fragments/start?repo=PATH, or ?last=PATH for a guess: with that
-// one gone, or nothing said, it is the first repository that can start. 204 says that
-// there is no repository at all.
+// one gone, or nothing said, it is the first repository that is set up. A guess whose
+// branches all run gives way to one that has a branch to start. 204 says that there is no
+// repository at all.
 func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	res, _ := s.currentRepos()
 	list := sortRepos(res.Repos)
@@ -97,19 +98,31 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This repository is not in the folders that stackfork scans. Add its folder in Settings.", http.StatusNotFound)
 		return
 	}
-	if pick < 0 {
-		pick = at(r.URL.Query().Get("last"))
-	}
-	if pick < 0 {
-		pick = max(0, slices.IndexFunc(list, func(r repos.Repo) bool { return r.Readiness == repos.Ready }))
-	}
 	inv, err := s.collect()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	cfg, _ := config.Load()
+	guess := pick < 0
+	if guess {
+		pick = at(r.URL.Query().Get("last"))
+	}
+	if pick < 0 {
+		pick = max(0, slices.IndexFunc(list, func(r repos.Repo) bool { return r.Readiness == repos.Ready }))
+	}
 	v := startOf(list[pick], inv, cfg)
+	if guess && v.Ready && len(v.Choices) == 0 {
+		for i, r := range list {
+			if r.Readiness != repos.Ready {
+				continue
+			}
+			if other := startOf(r, inv, cfg); len(other.Choices) > 0 {
+				pick, v = i, other
+				break
+			}
+		}
+	}
 	for i, r := range list {
 		v.Repos = append(v.Repos, startRepo{Path: r.Path, Name: r.Name, Folder: r.Group, Ready: r.Readiness == repos.Ready, Chosen: i == pick})
 	}

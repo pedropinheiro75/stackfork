@@ -485,7 +485,7 @@ The server writes the dialog (`GET /fragments/ask`) from what is there at that m
 +----------------------------------------------------------------+
 ```
 
-One dialog for every place that starts a branch: the button of Environments, `+` and the menu of a repository, and the menu of the Mac (`#start-a-branch`). With no repository named, it has the one of last time.
+One dialog for every place that starts a branch: the button of Environments, `+` and the menu of a repository, and the menu of the Mac (`#start-a-branch`). With no repository named, it has the one of last time. When every branch of that one runs, it has the first repository with a branch to start.
 
 - **Only what can start.** The branches that run are not there. First the ones without a worktree, the newest commit first, then the worktrees that never started, the stopped ones and the sleeping ones. A repository that nobody set up has the way to set it up in place of its branches.
 - **The keyboard is enough.** The focus is in `Find a branch`, the first match is chosen, and `Enter` starts it. A branch that the search hides never starts. After a start that failed, `Enter` tries the same branch again. When that one is not in the list any more, nothing is chosen.
