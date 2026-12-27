@@ -110,7 +110,7 @@ scripts/build-guest-trial.sh --status "$status" "$STACKFORK_VM_MKE2FS" || exit 1
 ```
 
 The script builds the status program, Linux init, Swift launcher and a
-helper with only the three status commands. It also formats a blank 32 MiB
+helper with only the four status commands. It also formats a blank 32 MiB
 disk. On success the helper prints `verified local status files`. It
 checks the program against the source pin and the other three files
 against digests recorded at build time. Discard partial output on error.
@@ -460,8 +460,10 @@ No other command starts this read, and Stackfork never does it on its own.
 ### Verify a stored record on request
 
 `ServeStatus` in `status_demand_darwin_arm64.go` is an internal experiment
-behind the `enginevm` tag. No helper or CLI command calls it yet. It repeats
-the [read trial](#read-a-stored-build-status-record) for two GET requests to
+behind the `enginevm` tag. Only the
+[serve-status trial](#serve-a-stored-record-with-the-helper) calls it, never
+the normal CLI. It repeats the
+[read trial](#read-a-stored-build-status-record) for two GET requests to
 one private URL, with a new VM and a new copy of the disk each time.
 
 The caller supplies the record, the same paths as `ReadStatus` and a writer
@@ -521,6 +523,57 @@ visit. It needs the VM inputs. The other cases use the stand-in launcher.
 ```sh
 go test -race -tags enginevm -count=1 -run '^TestStatusDemand' ./internal/engine/apple
 ```
+
+### Serve a stored record with the helper
+
+This internal trial runs the [operation above](#verify-a-stored-record-on-request)
+in the helper from the `--status` build. The normal CLI cannot start it. The
+requirements of the [read trial](#read-a-stored-build-status-record) apply.
+The saved port must also be free.
+
+1. Set `record` to the 32 characters that you stored.
+2. Run the following in Bash. The input rules match `create-status`: exactly
+   32 bytes and EOF within five seconds.
+
+   ```sh
+   printf '%s' "$record" |
+     "$status/stackfork-guest" serve-status -boot-inputs "$inputs" "$root" "$state"
+   ```
+
+3. Expect one line, `http://127.0.0.1:PORT/PATH`. The helper keeps running.
+   Any local process with this URL can use up a visit. Do not log standard
+   output or share it.
+4. Send two GET requests to that URL from the same Mac, one after the other.
+   Each boots a new VM and gets `status record verified`.
+5. Expect the last line `status record verified on two visits` and exit
+   status zero. The helper has closed the port and released the lock by then.
+
+Require the URL, the exact last line and exit status zero together. The URL
+alone, or any other exit status, is not a success. After an error, treat the
+URL as withdrawn, even if it arrives late.
+
+The input, the checks, both waits and both boots share one minute. The helper
+stops waiting for each line that it prints after three seconds. This also
+covers usage and error lines, so a full pipe cannot keep the port or the lock.
+It does not change the flags of an inherited pipe. Stopping a VM and removing
+its copy can add a short time.
+
+- `status record not served` with exit status 1 covers a refused input, a
+  busy port, a failed visit, the time limit, a signal and a URL that was not
+  printed. The helper has withdrawn any URL. Correct the cause and run it
+  again. You get a new path.
+- `status record verified on two visits, but the result was not printed` with
+  exit status 1 means that both visits succeeded.
+- A wrong command line prints a usage line with exit status 2. The helper
+  read no input and no files.
+
+No message includes the record, the URL or a file name. A message can be
+missing when its output is closed or full. While the helper prints its last
+line or an error, a signal or a closed pipe can end it. The exit status is
+then not zero.
+
+The serve cases of `TestStatusCreateHelper` run the real helper and VM. They
+need the VM inputs.
 
 ## Live Docker handoff
 

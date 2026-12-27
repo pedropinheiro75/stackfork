@@ -106,6 +106,8 @@ case ${1:-} in
         TestStatusCreateHelper/passed TestStatusCreateHelper/failed
         TestStatusCreateHelper/passed/read TestStatusCreateHelper/passed/read_refusals
         TestStatusCreateHelper/passed/read_interrupted TestStatusCreateHelper/failed/read
+        TestStatusCreateHelper/passed/serve_refusals TestStatusCreateHelper/passed/serve_closed_output TestStatusCreateHelper/passed/serve_blocked_output
+        TestStatusCreateHelper/passed/serve_takeover TestStatusCreateHelper/passed/serve_blocked_completion
         TestStatusReadRoute TestStatusRead TestStatusRead/changed_copy TestStatusRead/unchanged_copy
         TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures
         TestStatusReadFailures/cancel TestStatusReadFailures/suspend TestStatusReadFailures/changed_checkout

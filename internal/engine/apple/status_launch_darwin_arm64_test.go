@@ -626,6 +626,9 @@ func TestStatusCreateHelper(t *testing.T) {
 				run(t, strings.NewReader(claim.encoded), 0, verified, "", read(s)...)
 				unchanged(t)
 			})
+
+			testStatusServe(t, serveHelper{statusTrial: s, ctx: ctx, work: work, bundle: bundle, kernel: kernel, entry: claim.encoded})
+			unchanged(t)
 		})
 	}
 }
