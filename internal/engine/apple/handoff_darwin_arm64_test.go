@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +37,7 @@ func TestTrustedHandoff(t *testing.T) {
 	// Verify the pinned guest program before creating any Docker resources.
 	packApplication(t, t.TempDir())
 	program := dockerProgram(t)
-	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel"} {
+	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel", "foreground-status"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCheckout(t)
 			project, err := identity.ProjectName(f.root, "main")
@@ -72,6 +73,12 @@ volumes:
 
 func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	refuse := mode == "wrong-owner" || mode == "foreground-refusal"
+	var status *statusHandoff
+	if mode == "foreground-status" {
+		// Docker reads only docker.yaml. The guest source must be in place
+		// before the first launch and stay the same until the end.
+		status = c.newStatusHandoff(t)
+	}
 	owner := rand.Text()
 	path := "/" + rand.Text()
 	image := "local.invalid/" + c.project + ":handoff"
@@ -152,8 +159,8 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	}
 	first := up()
 	original := volumeID()
-	startedAt := func() string { return c.docker(t, "inspect", "-f", "{{.State.StartedAt}}", first) }
-	before := startedAt()
+	startedAt := func(id string) string { return c.docker(t, "inspect", "-f", "{{.State.StartedAt}}", id) }
+	before := startedAt(first)
 	url := "http://" + addr + path
 	var token [16]byte
 	rand.Read(token[:])
@@ -163,7 +170,7 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	valueRequest(t, url, "PUT", value, http.StatusOK, value)
 	valueRequest(t, url, "PUT", strings.Repeat("f", 32), http.StatusConflict, "")
 	c.sf(t, "restart", "api")
-	if containers() != first || before == "" || startedAt() == before {
+	if containers() != first || before == "" || startedAt(first) == before {
 		t.Fatal("expected the original service to restart")
 	}
 	acknowledged := valueRequest(t, url, "GET", "", http.StatusOK, value)
@@ -182,6 +189,10 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 		case "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel":
 			runForegroundCycle(t, c.checkoutFixture, buildCycleBundle(t), mode, &transfer)
 			return
+		case "foreground-status":
+			// This guest gets nothing from Docker, not even the value.
+			status.trial(t, port.Host)
+			return
 		case "recover", "wrong-owner":
 			// These two cases use the test harness and host proxy.
 		default:
@@ -197,14 +208,32 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 			t.Fatal(err)
 		}
 	})
+	if status != nil {
+		// The guest must not have started, attached or created anything here.
+		if c.docker(t, "ps", "-aq", "--filter", project) != "" || c.docker(t, "ps", "-aq", "--filter", "volume="+volume) != "" ||
+			c.docker(t, "network", "ls", "-q", "--filter", project) != "" || volumeID() != original {
+			t.Fatal("Docker resources changed during the guest trial")
+		}
+		t.Log("Docker stayed down and its volume detached during the guest trial")
+	}
 	if prepare() != port || volumeID() != original {
 		t.Fatal("rollback changed volume or allocation")
 	}
-	if up() == first || volumeID() != original {
+	second := up()
+	if second == first || volumeID() != original {
 		t.Fatal("expected fresh service on original Docker volume")
 	}
 	valueRequest(t, url, "GET", "", http.StatusOK, value)
 	t.Log("fresh Docker service returned the original value on", addr)
+	if status != nil {
+		before := startedAt(second)
+		t.Run("guest-again", status.again)
+		if containers() != second || startedAt(second) != before || volumeID() != original {
+			t.Fatal("the last guest verification changed the Docker service")
+		}
+		valueRequest(t, url, "GET", "", http.StatusOK, value)
+		t.Log("Docker service kept running with the original value")
+	}
 	c.sf(t, "down", "--volumes")
 	if containers() != "" || c.docker(t, "volume", "ls", "-q", "--filter", label) != "" || c.docker(t, "network", "ls", "-q", "--filter", label) != "" {
 		t.Fatal("Docker resources still present")
@@ -233,20 +262,25 @@ func (c liveCheckout) prepareDocker(t *testing.T, base, source string) state.Por
 	return p
 }
 
-func valueRequest(t *testing.T, url, method, body string, status int, want string) string {
+func valueRequest(t *testing.T, target, method, body string, status int, want string) string {
 	t.Helper()
 	client := http.Client{
 		Transport:     &http.Transport{DisableKeepAlives: true},
 		Timeout:       5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	req, err := http.NewRequest(method, url, strings.NewReader(body))
+	req, err := http.NewRequest(method, target, strings.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("invalid value request")
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		// The client's error spells out the URL with its private path.
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			err = failed.Err
+		}
+		t.Fatal("value request failed", err)
 	}
 	defer response.Body.Close()
 	got, err := io.ReadAll(io.LimitReader(response.Body, 33))
