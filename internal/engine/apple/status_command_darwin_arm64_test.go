@@ -31,6 +31,11 @@ const (
 	commandFailed     = `printf 'guest status create failed, do not retry this preparation\n' >&2`
 	commandVerified   = `printf 'status record verified\n'`
 	commandUnverified = `printf 'status record not verified\n' >&2`
+	commandURL        = `printf '%s\n' "$url"`
+	commandServed     = `printf 'status record verified on two visits\n'`
+	commandUnserved   = `printf 'status record not served\n' >&2`
+
+	commandPath = "0123456789abcdef0123456789abcdef"
 )
 
 // commandTrial is one prepared checkout with a shell script in place of
@@ -40,6 +45,24 @@ type commandTrial struct {
 	ctx                        context.Context
 	root, base, bundle, inputs string
 	project, seen, staged      string
+
+	port int
+	sink *commandSink // the public output, only for a serve
+}
+
+// commandSink keeps every write. The first line is private in real use, so
+// no test prints what it holds.
+type commandSink struct {
+	lines chan string
+	after func(n int) (int, error) // the result of a write, if set
+}
+
+func (o *commandSink) Write(p []byte) (int, error) {
+	o.lines <- string(p)
+	if o.after != nil {
+		return o.after(len(p))
+	}
+	return len(p), nil
 }
 
 func newCommandTrial(t *testing.T, op statusOperation, script string) *commandTrial {
@@ -67,13 +90,36 @@ func newCommandTrial(t *testing.T, op statusOperation, script string) *commandTr
 	if s.project, err = identity.ProjectName(s.root, "main"); err != nil {
 		t.Fatal(err)
 	}
-	s.statusCommand = statusCommand{op: op, limit: time.Minute, stop: 5 * time.Second, stage: func(_, dir string, _ [32]byte) error {
+	if s.port, err = CheckPreparedStatus(s.root, s.base); err != nil {
+		t.Fatal(err)
+	}
+	s.statusCommand = statusCommand{op: op, limit: time.Minute, stop: 5 * time.Second, print: time.Minute, stage: func(_, dir string, _ [32]byte) error {
 		s.staged = dir
 		// Append, so that a second call would show.
-		record := fmt.Sprintf("#!/bin/sh\nseen='%s'\nprintf '%%s\\n' \"$@\" >>\"$seen/args\"\n/bin/cat >>\"$seen/input\"\n", s.seen)
+		record := fmt.Sprintf("#!/bin/sh\nseen='%s'\nurl='%s'\nprintf '%%s\\n' \"$@\" >>\"$seen/args\"\n/bin/cat >>\"$seen/input\"\n", s.seen, s.url())
 		return os.WriteFile(filepath.Join(dir, probeCommand), []byte(record+script+"\n"), 0500)
 	}}
+	if op == statusServe {
+		s.sink = &commandSink{lines: make(chan string, 4)}
+		s.out = s.sink
+	}
 	return s
+}
+
+func (s *commandTrial) url() string {
+	return fmt.Sprintf("http://127.0.0.1:%d/%s", s.port, commandPath)
+}
+
+// checkPublished requires one write with exactly the URL line, or none.
+func (s *commandTrial) checkPublished(t *testing.T, want bool) {
+	t.Helper()
+	count := len(s.sink.lines)
+	if !want && count != 0 {
+		t.Errorf("published %d lines", count)
+	}
+	if want && (count != 1 || <-s.sink.lines != s.url()+"\n") {
+		t.Errorf("want only the URL line, got %d lines", count)
+	}
 }
 
 func (s *commandTrial) write(t *testing.T, path string, data []byte) {
@@ -126,6 +172,22 @@ func (s *commandTrial) checkRemoved(t *testing.T) {
 	}
 	if _, err := os.Lstat(s.staged); !os.IsNotExist(err) {
 		t.Error("kept the private copy", err)
+	}
+}
+
+// checkExited requires that the helper that wrote ready is gone.
+func (s *commandTrial) checkExited(t *testing.T) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(s.seen, "ready"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
+		t.Fatal("helper still running", err)
 	}
 }
 
@@ -359,6 +421,197 @@ func TestStatusCommandReadTranscript(t *testing.T) {
 	}
 }
 
+// Split the only valid output at every byte, end it there and put a wrong
+// byte there. The URL must come out once, and only as a whole line.
+func TestStatusCommandServeBytes(t *testing.T) {
+	const origin = "http://127.0.0.1:20000/"
+	url := origin + commandPath + "\n"
+	whole := url + statusServedLine
+	check := func(name string, published, complete bool, stops int, parts ...string) {
+		t.Helper()
+		var lines []string
+		stopped := 0
+		o := &statusServeOutput{
+			statusOutput: new(statusOutput), origin: origin, done: statusServedLine,
+			publish: func(line string) error { lines = append(lines, line); return nil },
+			stop:    func() { stopped++ },
+		}
+		for _, part := range parts {
+			if n, err := o.Write([]byte(part)); n != len(part) || err != nil {
+				t.Fatalf("%s: stopped reading the helper: %d %v", name, n, err)
+			}
+		}
+		var want []string
+		if published {
+			want = []string{url}
+		}
+		if !slices.Equal(lines, want) || o.complete() != complete || stopped != stops {
+			t.Errorf("%s: %d lines, complete %v, %d stops", name, len(lines), o.complete(), stopped)
+		}
+	}
+	for i := range len(whole) + 1 {
+		at := strconv.Itoa(i)
+		check("split at "+at, true, true, 0, whole[:i], whole[i:])
+		check("end at "+at, i >= len(url), i == len(whole), 0, whole[:i])
+		check("wrong byte at "+at, i >= len(url), false, 1, whole[:i], "\x00"+whole[i:])
+	}
+	check("single bytes", true, true, 0, strings.Split(whole, "")...)
+	check("flood", true, false, 1, whole, strings.Repeat(whole, 1000))
+}
+
+func TestStatusCommandServeTranscript(t *testing.T) {
+	const flood = "/usr/bin/head -c 4194304 /dev/zero"
+	check := func(name, script string, want error, published bool) {
+		t.Run(name, func(t *testing.T) {
+			s := newCommandTrial(t, statusServe, script)
+			if err := s.call(); err != want {
+				t.Errorf("got %v, want %v", err, want)
+			}
+			s.checkCall(t)
+			s.checkPublished(t, published)
+		})
+	}
+	for _, tc := range []struct {
+		name, script string
+		want         error
+		published    bool
+	}{
+		{"served", commandURL + "; " + commandServed, nil, true},
+		{"not served", commandUnserved + "; exit 1", errStatusRefused, false},
+		{"not served after the URL", commandURL + "; " + commandUnserved + "; exit 1", ErrStatusUnknown, true},
+		{"older helper", `printf 'usage: stackfork-guest check-status-inputs [-boot-inputs DIR]\n' >&2; exit 2`, ErrStatusUnknown, false},
+		{"silent", "exit 0", ErrStatusUnknown, false},
+		{"only the URL", commandURL, ErrStatusUnknown, true},
+		{"only the result", commandServed, ErrStatusUnknown, false},
+		{"result first", commandServed + "; " + commandURL, ErrStatusUnknown, false},
+		{"one line", `printf '%s' "$url"; ` + commandServed, ErrStatusUnknown, false},
+		{"unfinished URL", `printf '%s' "$url"`, ErrStatusUnknown, false},
+		{"unfinished result", commandURL + "; printf 'status record verified on two visits'", ErrStatusUnknown, true},
+		{"repeated URL", commandURL + "; " + commandURL + "; " + commandServed, ErrStatusUnknown, true},
+		{"repeated result", commandURL + "; " + commandServed + "; " + commandServed, ErrStatusUnknown, true},
+		{"extra byte", commandURL + "; " + commandServed + "; printf x", ErrStatusUnknown, true},
+		{"diagnostic", commandURL + "; " + commandServed + "; printf x >&2", ErrStatusUnknown, true},
+		{"wrong stream", commandURL + " >&2; " + commandServed, ErrStatusUnknown, false},
+		{"read answer", commandURL + "; " + commandVerified, ErrStatusUnknown, true},
+		{"served with failure", commandURL + "; " + commandServed + "; exit 1", ErrStatusUnknown, true},
+		{"served then killed", commandURL + "; " + commandServed + "; kill -KILL $$", ErrStatusUnknown, true},
+		{"flood", flood + "; " + commandURL + "; " + commandServed, ErrStatusUnknown, false},
+		{"flood after the URL", commandURL + "; " + flood + "; " + commandServed, ErrStatusUnknown, true},
+		{"long diagnostics", flood + " >&2; " + commandURL + "; " + commandServed, ErrStatusUnknown, true},
+	} {
+		check(tc.name, tc.script, tc.want, tc.published)
+	}
+
+	// Only the exact address of this preparation counts, whatever follows.
+	for name, line := range map[string]string{
+		"other port":    `http://127.0.0.1:$((port + 1))/$path`,
+		"no port":       `http://127.0.0.1/$path`,
+		"padded port":   `http://127.0.0.1:0$port/$path`,
+		"localhost":     `http://localhost:$port/$path`,
+		"other host":    `http://127.0.0.2:$port/$path`,
+		"user":          `http://user@127.0.0.1:$port/$path`,
+		"HTTPS":         `https://127.0.0.1:$port/$path`,
+		"upper scheme":  `HTTP://127.0.0.1:$port/$path`,
+		"leading space": ` $url`,
+		"no path":       `http://127.0.0.1:$port/`,
+		"short path":    `${url%?}`,
+		"long path":     `${url}0`,
+		"upper path":    `http://127.0.0.1:$port/0123456789ABCDEF0123456789abcdef`,
+		"other path":    `${url%?}g`,
+		"nested path":   `$url/`,
+		"query":         `$url?`,
+		"escape":        `${url%???}%30`,
+		"CRLF":          `$url` + "\r",
+	} {
+		script := `port=${url##*:}; port=${port%%/*}; path=${url##*/}; printf '%s\n' "` + line + `"; ` + commandServed
+		check(name, script, ErrStatusUnknown, false)
+	}
+}
+
+// The helper finishes only after its first line has left the command.
+func TestStatusCommandServeLive(t *testing.T) {
+	s := newCommandTrial(t, statusServe, commandURL+`
+i=0
+while [ ! -e "$seen/visited" ]; do
+	i=$((i + 1))
+	[ $i -lt 1000 ] || exit 1
+	/bin/sleep 0.01
+done
+`+commandServed)
+	s.sink.after = func(n int) (int, error) {
+		return n, os.WriteFile(filepath.Join(s.seen, "visited"), nil, 0600)
+	}
+	if err := s.call(); err != nil {
+		t.Fatal("the URL did not leave before the helper finished", err)
+	}
+	s.checkCall(t)
+	s.checkPublished(t, true)
+}
+
+// Each helper here would wait forever. The command must interrupt it, wait
+// for it and only then remove its copy. An after function replaces the
+// result of the public write. It can cancel the call or block on release.
+func TestStatusCommandServeStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		published    bool
+		after        func(n int, cancel func(), release <-chan struct{}) (int, error)
+	}{
+		{"wrong URL", `printf 'http://localhost/\n'`, false, nil},
+		{"text after the URL", commandURL + "; printf x", true, nil},
+		{"failed write", commandURL, true, func(int, func(), <-chan struct{}) (int, error) {
+			return 0, io.ErrClosedPipe
+		}},
+		{"short write", commandURL, true, func(n int, _ func(), _ <-chan struct{}) (int, error) {
+			return n - 1, nil
+		}},
+		{"blocked write", commandURL, true, func(n int, _ func(), release <-chan struct{}) (int, error) {
+			<-release
+			return n, nil
+		}},
+		{"canceled write", commandURL, true, func(n int, cancel func(), release <-chan struct{}) (int, error) {
+			cancel()
+			<-release
+			return n, nil
+		}},
+		{"canceled visit", commandURL, true, func(n int, cancel func(), _ <-chan struct{}) (int, error) {
+			cancel()
+			return n, nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCommandTrial(t, statusServe, "finish() {\n"+commandUnserved+
+				"\n[ -x \"$0\" ] && : >\"$seen/stopped\"\nexit 1\n}\ntrap finish INT\necho $$ >\"$seen/ready\"\n"+
+				tc.output+"\nwhile :; do /bin/sleep 0.05; done")
+			// See TestStatusCommandInterrupted for the signal.
+			ctx, cancel := signal.NotifyContext(t.Context(), os.Interrupt)
+			defer cancel()
+			s.ctx = ctx
+			release := make(chan struct{})
+			defer close(release)
+			if tc.after != nil {
+				s.sink.after = func(n int) (int, error) { return tc.after(n, cancel, release) }
+			}
+			if tc.name == "blocked write" {
+				s.print = 200 * time.Millisecond
+			}
+			start := time.Now()
+			if err := s.call(); err != ErrStatusUnknown {
+				t.Errorf("got %v, want %v", err, ErrStatusUnknown)
+			}
+			if elapsed := time.Since(start); elapsed > 30*time.Second {
+				t.Error("the helper outlived its session", elapsed)
+			}
+			s.checkCall(t)
+			s.checkPublished(t, tc.published)
+			s.checkExited(t)
+			if _, err := os.Lstat(filepath.Join(s.seen, "stopped")); err != nil {
+				t.Error("wrong order of stop and cleanup", err)
+			}
+		})
+	}
+}
+
 func TestStatusCommandInterrupted(t *testing.T) {
 	// The private copy must still exist while the helper stops.
 	const stopped = `; [ -x "$0" ] && : >"$seen/stopped"; `
@@ -375,6 +628,8 @@ func TestStatusCommandInterrupted(t *testing.T) {
 		{"deadline", statusCreate, commandFailed + stopped + "exit 1", ErrStatusUnknown},
 		{"read", statusRead, commandUnverified + stopped + "exit 1", errStatusRefused},
 		{"late read", statusRead, commandVerified + stopped + "exit 0", ErrStatusUnknown},
+		{"serve", statusServe, commandUnserved + stopped + "exit 1", errStatusRefused},
+		{"late serve", statusServe, commandURL + "; " + commandServed + stopped + "exit 0", ErrStatusUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The trap contains single quotes, so keep it in a function.
@@ -418,16 +673,9 @@ func TestStatusCommandInterrupted(t *testing.T) {
 				return // a slow start can end before the trap is set
 			}
 			s.checkCall(t)
-			data, err := os.ReadFile(ready)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := syscall.Kill(pid, 0); err != syscall.ESRCH {
-				t.Fatal("helper still running", err)
+			s.checkExited(t)
+			if s.sink != nil {
+				s.checkPublished(t, false)
 			}
 			if _, err := os.Lstat(filepath.Join(s.seen, "stopped")); (err == nil) != (tc.trap != "") {
 				t.Fatal("wrong order of stop and cleanup", err)
@@ -452,6 +700,9 @@ func TestStatusCommandCleanup(t *testing.T) {
 		{statusRead, commandVerified, ErrStatusCleanup},
 		{statusRead, commandUnverified + "; exit 1", errStatusRefused},
 		{statusRead, "exit 1", ErrStatusUnknown},
+		{statusServe, commandURL + "; " + commandServed, ErrStatusCleanup},
+		{statusServe, commandUnserved + "; exit 1", errStatusRefused},
+		{statusServe, commandURL + "; exit 1", ErrStatusUnknown},
 	} {
 		s := newCommandTrial(t, tc.op, "/bin/chmod 0500 .\n"+tc.script)
 		err := s.call()
@@ -465,6 +716,10 @@ func TestStatusCommandCleanup(t *testing.T) {
 			if errors.Is(err, outcome) != (outcome == tc.want) {
 				t.Errorf("%s: got %v, want %v", tc.op.command, err, tc.want)
 			}
+		}
+		// Only a failed serve reports the copy beside its own outcome.
+		if want := tc.op == statusServe && tc.want != ErrStatusCleanup; errors.Is(err, ErrStatusLeftover) != want {
+			t.Errorf("%s: got %v, want a leftover copy %v", tc.op.command, err, want)
 		}
 	}
 }

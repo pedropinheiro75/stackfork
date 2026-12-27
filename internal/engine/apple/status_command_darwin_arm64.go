@@ -3,6 +3,7 @@ package apple
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -18,12 +19,20 @@ import (
 var (
 	// ErrStatusUnknown reports that the helper started and gave no exact
 	// answer. After a create the preparation may hold an attempt, so never
-	// retry it. A read changes nothing there and can run again.
+	// retry it. A read or a serve changes nothing there and can run again.
 	ErrStatusUnknown = errors.New("unknown build status outcome")
 
 	// ErrStatusCleanup reports a stored or verified record whose private
 	// helper copy is still on disk.
 	ErrStatusCleanup = errors.New("build status helper copy not removed")
+
+	// ErrStatusLeftover joins the error of a failed serve whose private
+	// helper copy is still on disk. It never confirms a visit.
+	ErrStatusLeftover = errors.New("build status helper copy left after a failed serve")
+
+	// ErrStatusUnprinted reports a serve with two verified visits and no
+	// private copy left, but without a confirmed write of its last line.
+	ErrStatusUnprinted = errors.New("build status result not printed")
 
 	errStatusRefused = errors.New("build status helper refused")
 )
@@ -34,18 +43,26 @@ const (
 	statusRefusedLine    = "guest status create refused\n"
 	statusVerifiedLine   = "status record verified\n"
 	statusUnverifiedLine = "status record not verified\n"
+	statusServedLine     = "status record verified on two visits\n"
+	statusUnservedLine   = "status record not served\n"
 )
 
 // statusOperation is one fixed command of the helper with the only two
-// answers that count for it.
+// answers that count for it. A serve prints its URL line before done.
 type statusOperation struct{ command, done, refused string }
 
 var (
 	statusCreate = statusOperation{"create-status", statusStoredLine, statusRefusedLine}
 	statusRead   = statusOperation{"read-status", statusVerifiedLine, statusUnverifiedLine}
+	statusServe  = statusOperation{"serve-status", statusServedLine, statusUnservedLine}
 )
 
-const statusInputLimit = 5 * time.Second
+const (
+	statusInputLimit = 5 * time.Second
+
+	// statusPrintLimit applies to each public line of a serve.
+	statusPrintLimit = 3 * time.Second
+)
 
 // RunStatusCreate reads one record from in and asks a private copy of the
 // pinned helper to store it. The caller supplies the digest from a trusted
@@ -56,7 +73,7 @@ const statusInputLimit = 5 * time.Second
 // other than ErrStatusUnknown and ErrStatusCleanup means that this call
 // did not start an attempt.
 func RunStatusCreate(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, in io.Reader) error {
-	return runStatusHelper(ctx, statusCreate, root, base, bundle, pin, inputs, in)
+	return runStatusHelper(ctx, statusCreate, root, base, bundle, pin, inputs, in, nil)
 }
 
 // RunStatusRead reads one record from in and asks a private copy of the
@@ -68,17 +85,48 @@ func RunStatusCreate(ctx context.Context, root, base, bundle string, pin [32]byt
 // means the same, with a private copy left behind. After any other error the
 // record is not verified, and the caller can correct the cause and repeat.
 func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, in io.Reader) error {
-	return runStatusHelper(ctx, statusRead, root, base, bundle, pin, inputs, in)
+	return runStatusHelper(ctx, statusRead, root, base, bundle, pin, inputs, in, nil)
 }
 
-func runStatusHelper(ctx context.Context, op statusOperation, root, base, bundle string, pin [32]byte, inputs string, in io.Reader) error {
+// RunStatusServe reads one record from in and asks a private copy of the
+// pinned helper to verify it once for each of two visits to one private URL
+// on the saved port. The rules of RunStatusRead apply, but the port must be
+// free.
+//
+// It writes the URL line to out while the helper waits for the visits. It
+// writes the last line only after the helper reported both visits, exited
+// and its copy was removed. The URL is the only credential, so the caller
+// must trust out. A write can block. The call gives up on it after three
+// seconds or when ctx ends, and the line can still come out later. Never
+// write to out again after an error. A closed reader shows up only on the
+// next write. To withdraw a published URL, end ctx and wait for the return.
+//
+// A nil error means that out got both lines. ErrStatusCleanup and
+// ErrStatusUnprinted mean that both visits were verified. Any other error
+// leaves the visits unconfirmed. If out got the URL, a client may already
+// have a verified reply. ErrStatusLeftover adds to such an error that a
+// private copy was left behind. The helper has exited in every case.
+func RunStatusServe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, in io.Reader, out io.Writer) error {
+	if err := runStatusHelper(ctx, statusServe, root, base, bundle, pin, inputs, in, out); err != nil {
+		return err
+	}
+	if err := printStatus(ctx, out, statusServedLine, statusPrintLimit); err != nil {
+		return ErrStatusUnprinted
+	}
+	return nil
+}
+
+func runStatusHelper(ctx context.Context, op statusOperation, root, base, bundle string, pin [32]byte, inputs string, in io.Reader, out io.Writer) error {
 	entry, err := readStatusEntry(ctx, in, statusInputLimit)
 	if err != nil {
 		return err
 	}
 	// Leave ten seconds beyond the helper's own deadline. Once interrupted,
 	// it has to stop the launcher, detach the disk and close its journal.
-	command := statusCommand{op: op, stage: stageStatus, limit: 70 * time.Second, stop: 8 * time.Second}
+	command := statusCommand{
+		op: op, stage: stageStatus, limit: 70 * time.Second, stop: 8 * time.Second,
+		out: out, print: statusPrintLimit,
+	}
 	return command.run(ctx, root, base, bundle, pin, inputs, entry)
 }
 
@@ -110,6 +158,10 @@ type statusCommand struct {
 	op          statusOperation
 	stage       func(bundle, dir string, pin [32]byte) error
 	limit, stop time.Duration
+
+	// Only a serve has these. The URL goes to out within the print limit.
+	out   io.Writer
+	print time.Duration
 }
 
 // run starts the helper at most once and never touches a claim.
@@ -127,6 +179,8 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 		if err := os.RemoveAll(dir); err != nil {
 			if result == nil {
 				result = ErrStatusCleanup
+			} else if c.op == statusServe {
+				result = errors.Join(result, ErrStatusLeftover)
 			}
 			result = errors.Join(result, err)
 		}
@@ -146,6 +200,17 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), c.op.command, "-boot-inputs", inputs, root, base)
 	cmd.Dir, cmd.Env = dir, []string{}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(entry), &stdout, &stderr
+	done := func() bool { return stdout.is(c.op.done) }
+	if c.out != nil {
+		serve := &statusServeOutput{
+			statusOutput: &stdout,
+			origin:       fmt.Sprintf("http://127.0.0.1:%d/", p.manifest.Ports[0].Host),
+			done:         c.op.done,
+			publish:      func(line string) error { return printStatus(ctx, c.out, line, c.print) },
+			stop:         cancel,
+		}
+		cmd.Stdout, done = serve, serve.complete
+	}
 	// A terminal interrupt must reach the helper once, through Cancel. A
 	// second signal could end it before it prints the outcome.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -158,7 +223,7 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 	// A create may claim the preparation from here on. Trust only an exact
 	// transcript of this operation with its own exit code.
 	err = cmd.Wait()
-	if err == nil && stdout.is(c.op.done) && stderr.is("") {
+	if err == nil && done() && stderr.is("") {
 		return nil
 	}
 	if cmd.ProcessState.ExitCode() == 1 && stdout.is("") && stderr.is(c.op.refused) {
@@ -189,3 +254,80 @@ func (o *statusOutput) Write(p []byte) (int, error) {
 }
 
 func (o *statusOutput) is(want string) bool { return string(o.data) == want }
+
+// statusPathDigits is the length of the private path of a serve.
+const statusPathDigits = 32
+
+// statusServeOutput checks the stdout of a serve byte by byte and publishes
+// the URL line as soon as it is complete. The first wrong byte or a failed
+// publication stops the helper, because the call can no longer succeed.
+// Like statusOutput, it keeps reading until the helper exits.
+type statusServeOutput struct {
+	*statusOutput
+	origin, done string // the fixed text before and after the private path
+	publish      func(line string) error
+	stop         func()
+
+	checked int // bytes of data that match so far
+	failed  bool
+}
+
+func (o *statusServeOutput) Write(p []byte) (int, error) {
+	o.statusOutput.Write(p) // it never fails
+	for !o.failed && o.checked < len(o.data) {
+		o.failed = !o.expects(o.checked, o.data[o.checked])
+		o.checked++
+		if line := len(o.origin) + statusPathDigits + 1; !o.failed && o.checked == line {
+			o.failed = o.publish(string(o.data[:line])) != nil
+		}
+		if o.failed {
+			o.stop()
+		}
+	}
+	return len(p), nil
+}
+
+// expects reports whether b can be byte i of the only valid output.
+func (o *statusServeOutput) expects(i int, b byte) bool {
+	if i < len(o.origin) {
+		return b == o.origin[i]
+	}
+	if i -= len(o.origin); i < statusPathDigits {
+		return '0' <= b && b <= '9' || 'a' <= b && b <= 'f'
+	}
+	rest := "\n" + o.done
+	i -= statusPathDigits
+	return i < len(rest) && b == rest[i]
+}
+
+// complete is safe to call once the helper's output has ended. The helper
+// can exit with success before stop reaches it, so check failed too.
+func (o *statusServeOutput) complete() bool {
+	return !o.failed && o.checked == len(o.origin)+statusPathDigits+1+len(o.done)
+}
+
+// printStatus writes one line. It gives up at the limit or when ctx ends. A
+// blocked write then keeps its goroutine, because an inherited pipe may have
+// no deadline. The line can still come out if somebody reads the pipe before
+// this process exits.
+func printStatus(ctx context.Context, out io.Writer, line string, limit time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	written := make(chan error, 1)
+	go func() {
+		n, err := io.WriteString(out, line)
+		if err == nil && n != len(line) {
+			err = io.ErrShortWrite
+		}
+		written <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-written:
+		return err
+	}
+}
