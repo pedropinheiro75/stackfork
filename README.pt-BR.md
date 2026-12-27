@@ -22,7 +22,12 @@ Rode cada app que você cria com IA, em quantas versões quiser, todas ao mesmo 
 
 > Esta página é uma tradução do [README em inglês](README.md). Se houver diferença, o texto em inglês é o correto.
 
-<img src="docs/dashboard.gif" alt="Demo do dashboard: a página Instances com duas instâncias em contêineres e uma instância híbrida cujo app roda no host, a página Project com o canvas do fluxo de inicialização e os gráficos de recursos, o diálogo de overrides de ambiente e a página Repos">
+<a href="docs/screenshots/environments-dark.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/environments-dark.png">
+  <img src="docs/screenshots/environments-light.png" alt="Página Environments do dashboard: o acme-web roda main e feature-invoices ao mesmo tempo, cada uma com seu endereço, e mantém fix-login parada; o acme-api roda o app no host e o banco no Docker">
+</picture>
+</a>
 
 **O problema.** Você entrega uma branch para um agente de IA e continua trabalhando em outra. Os dois rodam `docker compose up`. As mesmas portas, os mesmos nomes de contêiner, os mesmos volumes, muitas vezes o mesmo banco de dados. Um de vocês quebra o outro, e o agente não percebe.
 
@@ -30,59 +35,81 @@ Rode cada app que você cria com IA, em quantas versões quiser, todas ao mesmo 
 
 ## Como fica
 
-<a href="docs/screenshots/instances-overview-dark.png">
+<a href="docs/screenshots/branch-page-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/instances-overview-dark.png">
-  <img src="docs/screenshots/instances-overview-light.png" alt="Página Instances: acme-api, uma instância híbrida cujo app roda no host, com PID, memória, CPU e um chip de hot reload, e acme-web com dois checkouts rodando, main e feature-invoices, cada um com suas URLs, porta de banco e overrides de env">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/branch-page-dark.png">
+  <img src="docs/screenshots/branch-page-light.png" alt="Página da branch feature-invoices: o endereço, a memória, a CPU e o disco que ela usa, o app e o banco com suas portas e os passos da última inicialização">
 </picture>
 </a>
 
-**Visão geral.** Dois projetos, três cópias rodando. O `acme-api` roda o app no host com hot reload e o banco no Docker. O `acme-web` roda `main` e `feature-invoices` lado a lado, cada um com sua URL, porta de banco e overrides de env.
+**Uma página para cada branch.** A `feature-invoices` tem endereço, portas e banco próprios. Você vê o que ela usa, o estado de cada serviço e os passos da última inicialização.
 
 <table>
 <tr>
 <td width="50%">
-<a href="docs/screenshots/instances-hybrid-host-app-dark.png">
+<a href="docs/screenshots/hybrid-app-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/instances-hybrid-host-app-dark.png">
-  <img src="docs/screenshots/instances-hybrid-host-app-light.png" alt="Card de instância do acme-api: o serviço db no Docker com sua porta de banco, URL de conexão e atalhos de psql e exec, e o serviço app rodando no host com PID, memória, CPU e um chip de hot reload">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hybrid-app-dark.png">
+  <img src="docs/screenshots/hybrid-app-light.png" alt="Página do acme-api no modo híbrido: o banco roda no Docker e o app roda nesta máquina, com PID, memória, CPU e uma etiqueta de hot reload">
 </picture>
 </a>
 </td>
 <td width="50%">
-<a href="docs/screenshots/project-resources-dark.png">
+<a href="docs/screenshots/startup-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-resources-dark.png">
-  <img src="docs/screenshots/project-resources-light.png" alt="Seção de recursos do acme-web: gráficos de memória e CPU dos checkouts main e feature-invoices, uma barra de disco por checkout e uma tabela com todos os serviços">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/startup-dark.png">
+  <img src="docs/screenshots/startup-light.png" alt="Aba Startup do acme-api: os passos gravados, dos secrets ao app nesta máquina, cada um com o resultado da última execução">
 </picture>
 </a>
 </td>
 </tr>
 <tr>
-<td><b>Instância híbrida:</b> o banco roda no Docker e o app roda no host com hot reload, com PID, memória e CPU à vista.</td>
-<td><b>Recursos:</b> memória, CPU e disco de cada checkout, para você ver quanto cada cópia custa.</td>
+<td><b>Modo híbrido:</b> o banco roda no Docker e o app roda no host com hot reload, com PID, memória e CPU à vista.</td>
+<td><b>Inicialização:</b> os passos gravados de um projeto, cada um com o resultado da última execução.</td>
 </tr>
 <tr>
 <td width="50%">
-<a href="docs/screenshots/project-workflow-dark.png">
+<a href="docs/screenshots/resources-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/project-workflow-dark.png">
-  <img src="docs/screenshots/project-workflow-light.png" alt="Página Project: o canvas do fluxo de inicialização de um projeto híbrido: secrets, prepare, compose up, a decisão New data volume com o passo de seed, a decisão Mode e o app no host que roda nesta máquina, cada passo com o estado da última execução">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/resources-dark.png">
+  <img src="docs/screenshots/resources-light.png" alt="Aba Resources do acme-web: a memória de main e feature-invoices ao longo do tempo, e quanto cada uma usa agora">
 </picture>
 </a>
 </td>
 <td width="50%">
-<a href="docs/screenshots/environment-dialog-dark.png">
+<a href="docs/screenshots/variables-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/environment-dialog-dark.png">
-  <img src="docs/screenshots/environment-dialog-light.png" alt="Diálogo de ambiente do serviço app no worktree feature-invoices: três overrides de variável com o valor do projeto e o seu valor, um campo para adicionar outro e um botão Save and restart app">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/variables-dark.png">
+  <img src="docs/screenshots/variables-light.png" alt="Aba Variables da feature-invoices: três variáveis, cada uma com o valor do projeto e o valor desta branch">
 </picture>
 </a>
 </td>
 </tr>
 <tr>
-<td><b>Fluxo de inicialização:</b> os passos gravados de um projeto, cada um com o resultado da última execução.</td>
-<td><b>Ambiente:</b> mude uma variável só para um worktree, sem tocar no repositório.</td>
+<td><b>Recursos:</b> memória, CPU e disco de cada branch, para você ver quanto cada cópia custa.</td>
+<td><b>Variáveis:</b> mude uma variável só para uma branch, sem tocar no repositório.</td>
+</tr>
+<tr>
+<td width="50%">
+<a href="docs/screenshots/search-dark.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/search-dark.png">
+  <img src="docs/screenshots/search-light.png" alt="Busca com o texto inv: a branch feature-invoices e, embaixo, suas ações, como abrir o app, ver os logs, reiniciar e copiar a URL do banco">
+</picture>
+</a>
+</td>
+<td width="50%">
+<a href="docs/screenshots/disk-dark.png">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/disk-dark.png">
+  <img src="docs/screenshots/disk-light.png" alt="Página Disk: uma barra com o que dá para liberar agora, o que fica e o que está livre, e uma lista do que ocupa espaço no Docker">
+</picture>
+</a>
+</td>
+</tr>
+<tr>
+<td><b>Busca:</b> aperte <code>⌘ K</code> ou <code>Ctrl K</code> para achar uma branch, uma porta ou uma ação.</td>
+<td><b>Disco:</b> veja o que ocupa espaço no Docker e libere o que builds antigos deixaram para trás. Um volume com nome, como o de um banco, fica.</td>
 </tr>
 </table>
 
@@ -154,37 +181,37 @@ O app de barra de menus do macOS é o `.dmg` da página de Releases. Veja [docs/
 
 1. **Aponte o stackfork para a pasta do seu código.** Rode `stackfork dashboard --open` e adicione a pasta que guarda todos os seus projetos, por exemplo `~/code`. Depois você pode mudar isso em **Settings**.
 
-<a href="docs/screenshots/settings-folders-dark.png">
+<a href="docs/screenshots/first-run-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-folders-dark.png">
-  <img src="docs/screenshots/settings-folders-light.png" alt="Página Settings: a lista de pastas que o stackfork varre atrás de repositórios, com um campo para adicionar outra pasta">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/first-run-dark.png">
+  <img src="docs/screenshots/first-run-light.png" width="560" alt="Dashboard na primeira vez: três passos, o primeiro com um campo para a pasta do seu código e um botão Add folder">
 </picture>
 </a>
 
 2. **Clique em "Set up" e escolha seu agente.** Seu agente lê o projeto e salva como ele sobe. Isso acontece uma vez, para você, seu time e todos os agentes. Você também pode pedir ao seu agente: "aprenda este projeto com o stackfork". Mais em [learning.md](references/learning.md).
 
-<a href="docs/screenshots/learn-with-agent-dark.png">
+<a href="docs/screenshots/set-up-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/learn-with-agent-dark.png">
-  <img src="docs/screenshots/learn-with-agent-light.png" alt="Página Repos: o acme-docs ainda não foi configurado; o botão Set up abre um diálogo onde você escolhe Claude Code, Codex ou Copilot CLI e vê o que o agente vai verificar">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/set-up-dark.png">
+  <img src="docs/screenshots/set-up-light.png" width="560" alt="Diálogo para configurar o acme-docs: você escolhe Claude Code, Codex ou Copilot CLI e vê o que o agente verifica com você">
 </picture>
 </a>
 
 3. **Peça um ambiente ao seu agente.** Por exemplo: "crie um ambiente do stackfork para a feature de faturas". Você recebe uma cópia completa do app para aquela branch. Você também pode apertar **Start a branch** no dashboard.
 
-<a href="docs/screenshots/repos-dark.png">
+<a href="docs/screenshots/start-a-branch-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/repos-dark.png">
-  <img src="docs/screenshots/repos-light.png" alt="Página Repos: os repositórios encontrados na pasta varrida, cada um com seu status, worktrees e um botão Start; o acme-web está expandido e mostra o switch Live, os passos de inicialização aprendidos (prepare, compose up, seed) e suas duas branches, main e feature-invoices, ambas rodando">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/start-a-branch-dark.png">
+  <img src="docs/screenshots/start-a-branch-light.png" width="560" alt="Diálogo Start a branch: um repositório, suas branches com o estado de cada uma e o endereço que o novo ambiente vai ter">
 </picture>
 </a>
 
 4. **Abra.** Cada ambiente tem seu próprio endereço. Abra no navegador e compare lado a lado com a `main`.
 
-<a href="docs/screenshots/instances-two-checkouts-dark.png">
+<a href="docs/screenshots/two-branches-dark.png">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/instances-two-checkouts-dark.png">
-  <img src="docs/screenshots/instances-two-checkouts-light.png" alt="Página Instances: acme-web com dois checkouts rodando, main e feature-invoices, cada um com seu endereço e porta de banco">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/two-branches-dark.png">
+  <img src="docs/screenshots/two-branches-light.png" width="560" alt="Página Environments: acme-web com main e feature-invoices rodando, cada uma com seu endereço">
 </picture>
 </a>
 
@@ -215,7 +242,7 @@ Toda ação também existe como comando. Veja o passo a passo completo em [examp
 - **Explica as falhas.** Cada inicialização é registrada passo a passo com seus logs, para você e seu agente verem o que quebrou. [worktrees.md](references/worktrees.md)
 - **Diz não quando não é seguro.** Se um projeto não pode ser isolado com segurança, o stackfork se recusa e diz qual linha mudar. [adapting-compose.md](references/adapting-compose.md)
 
-Mais screenshots em [docs/screenshots](docs/screenshots). Todos os comandos e flags: [references/commands.md](references/commands.md) ou `stackfork help`.
+Todos os comandos e flags: [references/commands.md](references/commands.md) ou `stackfork help`.
 
 ## Use com agentes de código
 
