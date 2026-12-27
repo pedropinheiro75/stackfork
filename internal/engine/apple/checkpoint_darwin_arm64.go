@@ -20,6 +20,27 @@ type trialCheckpoint struct {
 	code       string
 }
 
+// RepeatCheckpointPrepared is RepeatReadURLPrepared with a planned exit after
+// this many renewed sessions. It returns the receipt only once the port and the
+// journal are released. A trial that ends earlier returns no receipt.
+func RepeatCheckpointPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer, after uint32) (string, error) {
+	if after < 2 {
+		return "", recovery.ErrInvalid
+	}
+	// The first wake is generation 3.
+	checkpoint := trialCheckpoint{generation: uint64(after) + 2}
+	err := runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{
+		checkpoint: &checkpoint,
+		repeat:     true,
+		autoIdle:   true,
+		readURL:    true,
+	})
+	if err != nil {
+		return "", err
+	}
+	return checkpoint.code, nil
+}
+
 func checkpointSleep(r recovery.Record) bool {
 	return r.Key == finalSleep().Key && r.Phase == recovery.Sleeping &&
 		r.Generation >= 4 && r.Generation <= uint64(^uint32(0))+2

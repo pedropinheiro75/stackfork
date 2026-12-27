@@ -95,11 +95,22 @@ type guestTrial struct {
 	waitPort             bool   // a status serve waits for a busy port
 }
 
+// checkpointCount reads the value of --checkpoint-after, the first of args.
+func checkpointCount(args []string) (uint32, bool) {
+	if len(args) < 2 {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(args[1], 10, 32)
+	return uint32(n), err == nil && n >= 2
+}
+
 // Parse only the fixed CLI forms. Never pass caller-supplied flags to the helper.
 func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	trial := guestTrial{mode: mode}
 	usage := mode
-	if mode == "--guest-idle" || mode == "--guest-recoverable" {
+	if mode == "--guest-idle" {
+		usage += " [--read-url [--checkpoint-after N]]"
+	} else if mode == "--guest-recoverable" {
 		usage += " [--read-url]"
 	} else if mode == "--guest-handoff" {
 		usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
@@ -122,6 +133,14 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 		if len(args) > 0 && args[0] == "--read-url" {
 			trial.readURL = true
 			args = args[1:]
+		}
+		if mode == "--guest-idle" && trial.readURL && len(args) > 0 && args[0] == "--checkpoint-after" {
+			n, ok := checkpointCount(args)
+			if !ok {
+				return invalid()
+			}
+			trial.checkpointAfter = n
+			args = args[2:]
 		}
 	case "--guest-recover":
 		// ROOT must be absolute, so it can never be one of these words.
@@ -148,12 +167,12 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 		if len(args) > 0 && args[0] == "--recoverable" {
 			trial.recoverable = true
 			args = args[1:]
-		} else if trial.readURL && len(args) >= 2 && args[0] == "--checkpoint-after" {
-			n, err := strconv.ParseUint(args[1], 10, 32)
-			if err != nil || n < 2 {
+		} else if trial.readURL && len(args) > 0 && args[0] == "--checkpoint-after" {
+			n, ok := checkpointCount(args)
+			if !ok {
 				return invalid()
 			}
-			trial.checkpointAfter = uint32(n)
+			trial.checkpointAfter = n
 			args = args[2:]
 		}
 	case "--guest-status-serve":

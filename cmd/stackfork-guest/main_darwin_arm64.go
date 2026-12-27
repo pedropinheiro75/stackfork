@@ -112,7 +112,7 @@ func main() {
 		if command == "repeat" || command == "handoff" {
 			check.BoolVar(&recoverable, "recoverable", false, "print a recovery receipt at the second sleep")
 		}
-		if command == "handoff" {
+		if command == "repeat" || command == "handoff" {
 			check.Func("checkpoint-after", "detach after this many renewed sessions", func(value string) error {
 				n, err := strconv.ParseUint(value, 10, 32)
 				if err != nil || n < 2 || after != 0 {
@@ -131,7 +131,7 @@ func main() {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 || (after != 0 && (!readURL || recoverable)) ||
 			(command == "repeat" && readURL && !autoIdle) {
 			if command == "repeat" {
-				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle -read-url [-recoverable] | [-auto-idle] [-recoverable]] -boot-inputs DIR ROOT STATE_DIR")
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle -read-url [-recoverable | -checkpoint-after N] | [-auto-idle] [-recoverable]] -boot-inputs DIR ROOT STATE_DIR")
 			} else if command == "handoff" {
 				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] [-read-url [-checkpoint-after N]] -boot-inputs DIR ROOT STATE_DIR")
 			} else {
@@ -152,6 +152,12 @@ func main() {
 			} else if recoverable {
 				run = func(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
 					return apple.RecoverablePrepared(ctx, root, base, bundle, kernel, out, autoIdle)
+				}
+			} else if after != 0 {
+				run = func(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+					var err error
+					checkpoint, err = apple.RepeatCheckpointPrepared(ctx, root, base, bundle, kernel, out, after)
+					return err
 				}
 			} else if readURL {
 				run = apple.RepeatReadURLPrepared
@@ -205,7 +211,14 @@ func main() {
 			err = run(ctx, check.Arg(0), check.Arg(1), filepath.Dir(exe), kernel, out)
 		}
 		cancel()
-		stop()
+		// Only the line below can still give the caller the receipt of a saved
+		// idle checkpoint. Keep the signals caught until this process exits, so
+		// that a late or repeated one cannot end it first. The line has its own
+		// limit.
+		idleCheckpoint := command == "repeat" && checkpoint != ""
+		if !idleCheckpoint {
+			stop()
+		}
 		if errors.Is(err, errOutput) {
 			// Only recover, resume and a boundedIdle trial get here. Any code
 			// is spent or revoked, and the owner has already tried its normal
@@ -232,14 +245,17 @@ func main() {
 		case "cancel-checkpoint", "recover", "resume":
 			confirmed = "stopped\n"
 		case "repeat":
-			if boundedIdle {
+			if idleCheckpoint {
+				confirmed = "checkpoint " + checkpoint + "\n"
+			} else if boundedIdle {
 				confirmed = "stopped\n"
 			}
 		}
 		if confirmed != "" {
-			// The deadline above no longer applies. Any stop is already saved,
-			// so a failure here only leaves it unconfirmed. Print no reason,
-			// because stderr may be the same full pipe.
+			// The deadline above no longer applies. Any stop or checkpoint is
+			// already saved, so a failure here only leaves it unconfirmed. A
+			// checkpoint then stays on disk without its receipt. Print no
+			// reason, because stderr may be the same full pipe.
 			if writeBounded(context.Background(), os.Stdout, confirmed) != nil {
 				os.Exit(1)
 			}
