@@ -651,8 +651,27 @@ func TestGuestStatusReadArguments(t *testing.T) {
 func TestGuestStatusServeArguments(t *testing.T) {
 	checkGuestStatusArguments(t, guestStatusServe, guestStatusUnserved)
 
-	// The other two options keep their own usage error beside a serve.
+	// No other command takes the number of a serve.
 	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"doctor", "--visits", "3"},
+		{"doctor", "--visits", "3", "--free-space"},
+		{"doctor", guestStatusPrepare, "--visits", "3", dir},
+		{"doctor", guestStatusCheck, "--visits", "3", dir, dir},
+		{"doctor", "--guest-handoff", "--visits", "3", dir, dir, dir, strings.Repeat("a", 64), dir},
+		{"list", "--visits", "3"},
+		{"--visits", "3", "doctor", guestStatusServe, dir, dir, dir, strings.Repeat("a", 64), dir},
+	} {
+		_, stderr, code := runCLI(t, args...)
+		refused := slices.ContainsFunc([]string{"usage: ", "not defined: -visits", "unknown action"}, func(reason string) bool {
+			return strings.Contains(stderr, reason)
+		})
+		if code != 1 || !refused {
+			t.Errorf("accepted %v: %d %q", args, code, stderr)
+		}
+	}
+
+	// The other two options keep their own usage error beside a serve.
 	for _, other := range []string{guestStatusCreate, guestStatusRead} {
 		usage := "stackfork: usage: stackfork doctor " + other + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 		for _, args := range [][]string{
@@ -703,7 +722,37 @@ func checkGuestStatusArguments(t *testing.T, option, refusal string) {
 			t.Errorf("unexpected result for %v: %d %q %q", args, code, out, stderr)
 		}
 	}
-	usage := "stackfork: usage: stackfork doctor " + option + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	form := option
+	if option == guestStatusServe {
+		form += " [--visits 1-8]"
+	}
+	usage := "stackfork: usage: stackfork doctor " + form + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	// visits puts words at the only place where a serve takes its number.
+	visits := func(words ...string) []string { return slices.Insert(slices.Clone(valid), 2, words...) }
+	for _, args := range [][]string{
+		visits("--visits"), visits("--visits", ""), visits("--visits", "0"), visits("--visits", "9"),
+		visits("--visits", "10"), visits("--visits", "03"), visits("--visits", "-1"), visits("--visits", "+3"),
+		visits("--visits", " 3"), visits("--visits", "3\n"), visits("--visits", "3.0"), visits("--visits", "two"),
+		visits("--visits", "³"), visits("--visits", "３"), visits("--visits", "\xb3"), visits("--visits", "--visits"),
+		visits("--visits=3"), visits("-visits", "3"), visits("--visit", "3"), visits("--Visits", "3"), visits("3"),
+		visits("--visits", "3", "--visits", "3"), visits("--visits", "3", "4"), visits("--visits", "3", "--visits=3"),
+		visits("--visits", "3", "--verbose"), visits("--visits", "3", "--secret", guestStatusRecord),
+		visits("--visits", "--root", dir), visits("--visits", "--root="+dir, "3"),
+		extra("--visits", "3"), extra("--visits=3"),
+		slices.Insert(slices.Clone(valid), 1, "--visits", "3"),
+		slices.Insert(slices.Clone(valid), 3, "--visits", "3"),
+		slices.Insert(slices.Clone(valid), 6, "--visits", "3"),
+		append([]string{"--root", dir}, visits("--visits", "3")...),
+		append(visits("--visits", "3"), "--state-dir", dir),
+		append(visits("--visits", "3"), dir),
+		visits("--visits", "3")[:8],
+	} {
+		refuse(usage, args...)
+	}
+	if option != guestStatusServe {
+		refuse(usage, visits("--visits", "2")...)
+		refuse(usage, visits("--visits", "3")...)
+	}
 	for _, args := range [][]string{
 		valid[:2], valid[:6],
 		extra(dir), extra("--free-space"), extra("--verbose"), extra(option),
@@ -737,12 +786,22 @@ func checkGuestStatusArguments(t *testing.T, option, refusal string) {
 	supported := runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"
 	if !supported {
 		refuse("stackfork: the guest status trial requires an Apple silicon Mac\n", valid...)
+		if option == guestStatusServe {
+			for n := '1'; n <= '8'; n++ {
+				refuse("stackfork: the guest status trial requires an Apple silicon Mac\n", visits("--visits", string(n))...)
+			}
+		}
 	}
 	if left, err := io.ReadAll(r); err != nil || string(left) != guestStatusRecord {
 		t.Errorf("a refusal read the record: %q %v", left, err)
 	}
 	if supported {
 		refuse(refusal, valid...)
+		if option == guestStatusServe {
+			for n := '1'; n <= '8'; n++ {
+				refuse(refusal, visits("--visits", string(n))...)
+			}
+		}
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("refusal wrote files: %v %v", entries, err)
@@ -767,15 +826,29 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
-const servedLine = "status record verified on two visits\n"
+// asked is the number of visits, and operands starts at -boot-inputs.
+var asked, operands = 2, os.Args[2:]
+
+// servedLine is the result for a number of visits.
+func servedLine(visits int) string {
+	words := fmt.Sprintf("%d visits", visits)
+	switch visits {
+	case 1:
+		words = "one visit"
+	case 2:
+		words = "two visits"
+	}
+	return "status record verified on " + words + "\n"
+}
 
 // address returns the saved port, moved by offset.
 func address(offset int) string {
 	var saved struct{ Ports []struct{ Host int } }
-	files, _ := filepath.Glob(filepath.Join(os.Args[5], "*", "manifest.json"))
+	files, _ := filepath.Glob(filepath.Join(operands[3], "*", "manifest.json"))
 	data, _ := os.ReadFile(files[0])
 	json.Unmarshal(data, &saved)
 	return fmt.Sprintf("127.0.0.1:%d", saved.Ports[0].Host+offset)
@@ -785,7 +858,7 @@ func printURL(offset int) {
 	os.Stdout.WriteString("http://" + address(offset) + "/0123456789abcdef0123456789abcdef\n")
 }
 
-// serve prints its result only after two real visits to a new URL.
+// serve prints its result only after all real visits to a new URL.
 func serve(stop <-chan os.Signal) bool {
 	ln, err := net.Listen("tcp4", address(0))
 	if err != nil {
@@ -794,7 +867,7 @@ func serve(stop <-chan os.Signal) bool {
 	token := make([]byte, 16)
 	rand.Read(token)
 	path := "/" + hex.EncodeToString(token)
-	visits := make(chan struct{}, 2)
+	visits := make(chan struct{}, asked)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != path {
 			http.NotFound(w, r)
@@ -806,7 +879,7 @@ func serve(stop <-chan os.Signal) bool {
 	go server.Serve(ln)
 	os.Stdout.WriteString("http://" + ln.Addr().String() + path + "\n")
 	limit := time.After(30 * time.Second)
-	for range 2 {
+	for range asked {
 		select {
 		case <-visits:
 		case <-stop:
@@ -818,11 +891,15 @@ func serve(stop <-chan os.Signal) bool {
 	if server.Shutdown(context.Background()) != nil {
 		return false
 	}
-	os.Stdout.WriteString(servedLine)
+	os.Stdout.WriteString(servedLine(asked))
 	return true
 }
 
 func main() {
+	if operands[0] == "-visits" {
+		asked, _ = strconv.Atoi(operands[1])
+		operands = operands[2:]
+	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
 	if os.Args[1] == "serve-status-owned" {
@@ -839,7 +916,7 @@ func main() {
 	call, _ := json.Marshal(map[string]any{
 		"Args": os.Args[1:], "Env": os.Environ(), "Input": string(input), "Dir": dir, "Mode": info.Mode().String(), "Pid": os.Getpid(),
 	})
-	seen := filepath.Join(os.Args[3], "seen")
+	seen := filepath.Join(operands[1], "seen")
 	os.WriteFile(seen+".new", call, 0600)
 	os.Rename(seen+".new", seen)
 	switch string(outcome) {
@@ -868,27 +945,39 @@ func main() {
 		os.Stderr.WriteString("status record not served\n")
 	case "unvisited":
 		printURL(0)
-		os.Stdout.WriteString(servedLine)
+		os.Stdout.WriteString(servedLine(asked))
+		return
+	case "one more":
+		printURL(0)
+		os.Stdout.WriteString(servedLine(asked + 1))
+		return
+	case "one less":
+		printURL(0)
+		os.Stdout.WriteString(servedLine(asked - 1))
+		return
+	case "always two":
+		printURL(0)
+		os.Stdout.WriteString(servedLine(2))
 		return
 	case "only URL":
 		printURL(0)
 		return
 	case "padded serve":
 		printURL(0)
-		os.Stdout.WriteString(servedLine + string(input))
+		os.Stdout.WriteString(servedLine(asked) + string(input))
 		return
 	case "noisy serve":
 		printURL(0)
-		os.Stdout.WriteString(servedLine)
+		os.Stdout.WriteString(servedLine(asked))
 		os.Stderr.WriteString(string(input))
 		return
 	case "failed serve":
 		printURL(0)
-		os.Stdout.WriteString(servedLine)
+		os.Stdout.WriteString(servedLine(asked))
 	case "kept serve":
 		os.Chmod(dir, 0500)
 		printURL(0)
-		os.Stdout.WriteString(servedLine)
+		os.Stdout.WriteString(servedLine(asked))
 		return
 	case "kept failed serve":
 		os.Chmod(dir, 0500)
@@ -912,6 +1001,14 @@ func main() {
 		os.Stderr.WriteString("status record not served\n")
 	case "unverified":
 		os.Stderr.WriteString("status record not verified\n")
+	case "older owned":
+		if asked != 2 {
+			os.Stderr.WriteString("usage: stackfork-guest serve-status-owned -boot-inputs DIR ROOT STATE_DIR\n")
+			os.Exit(2)
+		}
+		printURL(0)
+		os.Stdout.WriteString(servedLine(2))
+		return
 	case "older":
 		os.Stderr.WriteString("usage: stackfork-guest check-status-inputs [-boot-inputs DIR]\n")
 		os.Exit(2)
@@ -983,6 +1080,8 @@ type guestStatusTrial struct {
 	bundle, pin        string
 	inputs, seen, tree string
 	pid                int // of the last helper that checkStarted saw
+
+	visits string // the value of --visits, if set
 }
 
 func newGuestStatusTrial(t *testing.T, option, helper string) *guestStatusTrial {
@@ -1010,7 +1109,11 @@ func (s *guestStatusTrial) answer(t *testing.T, outcome string) {
 
 func (s *guestStatusTrial) command(pin, input string) (cmd *exec.Cmd, stdout, stderr *bytes.Buffer) {
 	stdout, stderr = new(bytes.Buffer), new(bytes.Buffer)
-	cmd = exec.Command(os.Args[0], "doctor", s.option, s.root, s.base, s.bundle, pin, s.inputs)
+	args := []string{"doctor", s.option}
+	if s.visits != "" {
+		args = append(args, "--visits", s.visits)
+	}
+	cmd = exec.Command(os.Args[0], append(args, s.root, s.base, s.bundle, pin, s.inputs)...)
 	cmd.Env = append(os.Environ(), guestStatusProcess+"=1", "STACKFORK_TEST_CANARY=private")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), stdout, stderr
 	return cmd, stdout, stderr
@@ -1072,7 +1175,12 @@ func (s *guestStatusTrial) checkStarted(t *testing.T) string {
 		t.Fatal(err)
 	}
 	s.pid = call.Pid
-	if want := []string{s.helper, "-boot-inputs", s.inputs, s.root, s.base}; !slices.Equal(call.Args, want) || call.Input != guestStatusRecord {
+	want := []string{s.helper, "-boot-inputs", s.inputs, s.root, s.base}
+	// Two is the default, so an older helper still gets a call that it knows.
+	if s.visits != "" && s.visits != "2" {
+		want = slices.Insert(want, 1, "-visits", s.visits)
+	}
+	if !slices.Equal(call.Args, want) || call.Input != guestStatusRecord {
 		t.Errorf("helper input: %q %q", call.Args, call.Input)
 	}
 	if len(call.Env) != 0 {
@@ -1632,6 +1740,109 @@ func TestGuestStatusServe(t *testing.T) {
 
 	s.answer(t, "unvisited")
 	s.refuseAPIBundle(t, guestStatusUnserved)
+}
+
+// The CLI asks its helper for the chosen number of visits and accepts no
+// other result.
+func TestGuestStatusServeVisits(t *testing.T) {
+	s := newGuestStatusTrial(t, guestStatusServe, "serve-status-owned")
+	port := readGuestPort(t, s.root, s.base)
+	url := fmt.Sprintf("http://127.0.0.1:%d%s\n", port, guestStatusPath)
+
+	for _, tc := range []struct{ visits, words string }{
+		{"1", "one visit"}, {"2", "two visits"}, {"3", "3 visits"}, {"8", "8 visits"},
+	} {
+		served := "status record verified on " + tc.words + "\n"
+		t.Run("served "+tc.visits, func(t *testing.T) {
+			s.visits = tc.visits
+			s.answer(t, "served")
+			r, w := guestPipe(t)
+			p := s.open(t, r, w)
+			target := p.published(t, port)
+			for range tc.visits[0] - '0' {
+				visitGuest(t, target)
+			}
+			p.rest(t, served)
+			p.finish(t, "")
+			s.checkCall(t, true)
+		})
+		// An older helper knows only the default.
+		older := [2]string{"", guestStatusUnserved}
+		if tc.visits == "2" {
+			older = [2]string{url + served, ""}
+		}
+		for _, call := range []struct{ outcome, out, stderr string }{
+			{"unvisited", url + served, ""},
+			{"one more", url, guestStatusUnserved},
+			{"one less", url, guestStatusUnserved},
+			{"failed serve", url, guestStatusUnserved},
+			{"busy port", "", guestStatusPortBusy},
+			{"older owned", older[0], older[1]},
+		} {
+			t.Run(call.outcome+" "+tc.visits, func(t *testing.T) {
+				s.visits = tc.visits
+				s.answer(t, call.outcome)
+				s.serveOnce(t, s.pin, guestStatusRecord, call.out, call.stderr)
+				s.checkCall(t, true)
+			})
+		}
+
+		t.Run("blocked result "+tc.visits, func(t *testing.T) {
+			s.visits = tc.visits
+			s.answer(t, "unvisited")
+			r, w, zeros := fullGuestPipe(t, len(url))
+			p := s.open(t, r, w)
+			p.finish(t, "stackfork: guest status record verified on "+tc.words+", but the result was not printed\n")
+			s.checkCall(t, true)
+			p.rest(t, strings.Repeat("\x00", zeros)+url)
+		})
+
+		t.Run("kept copy "+tc.visits, func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores directory permissions")
+			}
+			s.visits = tc.visits
+			s.answer(t, "kept serve")
+			s.serveOnce(t, s.pin, guestStatusRecord, url, "stackfork: guest status record verified on "+tc.words+", but the private helper copy was not removed\n")
+			dir := s.checkStarted(t)
+			if dir == "" {
+				return
+			}
+			if err := os.Chmod(dir, 0700); err != nil {
+				t.Fatal("the message needs a copy that is still there", err)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	// A helper that ignores the number confirms only its own two visits.
+	t.Run("always two", func(t *testing.T) {
+		s.visits = "3"
+		s.answer(t, "always two")
+		s.serveOnce(t, s.pin, guestStatusRecord, url, guestStatusUnserved)
+		s.checkCall(t, true)
+	})
+
+	// Two good visits of three confirm nothing.
+	t.Run("terminated before the last visit", func(t *testing.T) {
+		s.visits = "3"
+		s.answer(t, "served")
+		r, w := guestPipe(t)
+		p := s.open(t, r, w)
+		target := p.published(t, port)
+		visitGuest(t, target)
+		visitGuest(t, target)
+		if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := p.finish(t, guestStatusUnserved); elapsed > 5*time.Second {
+			t.Error("the helper never got the interrupt", elapsed)
+		}
+		p.rest(t, "")
+		s.checkCall(t, true)
+	})
 }
 
 // serveOnce runs a call whose helper needs no visit. Unlike run, it reports

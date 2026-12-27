@@ -109,14 +109,14 @@ case ${1:-} in
         TestStatusCreateHelper/passed/serve_refusals TestStatusCreateHelper/passed/serve_closed_output TestStatusCreateHelper/passed/serve_blocked_output
         TestStatusCreateHelper/passed/serve_owner TestStatusCreateHelper/passed/serve_owner/no_pipe TestStatusCreateHelper/passed/serve_owner/input
         TestStatusCreateHelper/passed/serve_owner/waiting TestStatusCreateHelper/passed/serve_owner/data TestStatusCreateHelper/passed/serve_owner/standalone
-        TestStatusCreateHelper/passed/serve_owned_completion TestStatusCreateHelper/passed/serve_owner_lost_in_a_visit
+        TestStatusCreateHelper/passed/serve_owned_completion TestStatusCreateHelper/passed/serve_owned_visits TestStatusCreateHelper/passed/serve_owner_lost_in_a_visit
         TestStatusCreateHelper/passed/serve_takeover TestStatusCreateHelper/passed/serve_blocked_completion
         TestStatusReadRoute TestStatusRead TestStatusRead/changed_copy TestStatusRead/unchanged_copy
         TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures
         TestStatusReadFailures/cancel TestStatusReadFailures/suspend TestStatusReadFailures/changed_checkout
         TestStatusReadFailures/replaced_source TestStatusReadFailures/lost_reply TestStatusReadFailures/other_record
         TestStatusReadFailures/extra_job TestStatusReadFailures/unclean_exit TestStatusReadFailures/replaced_copy
-        TestStatusDemand TestStatusDemandRequests TestStatusDemandAdmission TestStatusDemandBusy TestStatusDemandRefusals
+        TestStatusDemand TestStatusDemandVisits TestStatusDemandRequests TestStatusDemandAdmission TestStatusDemandBusy TestStatusDemandRefusals
         TestStatusDemandPublication TestStatusDemandPublication/short TestStatusDemandPublication/failed TestStatusDemandPublication/late_error TestStatusDemandTakeover
         TestStatusDemandFailures TestStatusDemandFailures/deadline TestStatusDemandFailures/cancel_boot TestStatusDemandFailures/lost_port
         TestStatusDemandFailures/replaced_source TestStatusDemandFailures/changed_between_visits TestStatusDemandFailures/changed_during_boot

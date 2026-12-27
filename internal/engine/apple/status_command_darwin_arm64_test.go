@@ -100,7 +100,7 @@ func newCommandTrial(t *testing.T, op statusOperation, script string) *commandTr
 		record := fmt.Sprintf("#!/bin/sh\nseen='%s'\nurl='%s'\nprintf '%%s\\n' \"$@\" >>\"$seen/args\"\n/bin/cat >>\"$seen/input\"\n", s.seen, s.url())
 		return os.WriteFile(filepath.Join(dir, probeCommand), []byte(record+script+"\n"), 0500)
 	}}
-	if op == statusServe {
+	if op.serves() {
 		s.sink = &commandSink{lines: make(chan string, 4)}
 		s.out = s.sink
 	}
@@ -157,7 +157,11 @@ func (s *commandTrial) afterStage(event func()) {
 // checkCall requires one helper call with the record only on stdin.
 func (s *commandTrial) checkCall(t *testing.T) {
 	t.Helper()
-	args := strings.Join([]string{s.op.command, "-boot-inputs", s.inputs, s.root, s.base}, "\n") + "\n"
+	call := []string{s.op.command}
+	if s.op.visits != "" {
+		call = append(call, "-visits", s.op.visits)
+	}
+	args := strings.Join(append(call, "-boot-inputs", s.inputs, s.root, s.base), "\n") + "\n"
 	for name, want := range map[string]string{"args": args, "input": commandRecord} {
 		if got, err := os.ReadFile(filepath.Join(s.seen, name)); err != nil || string(got) != want {
 			t.Errorf("helper %s: %q %v", name, got, err)
@@ -427,15 +431,22 @@ func TestStatusCommandReadTranscript(t *testing.T) {
 // Split the only valid output at every byte, end it there and put a wrong
 // byte there. The URL must come out once, and only as a whole line.
 func TestStatusCommandServeBytes(t *testing.T) {
+	for _, visits := range []int{1, 2, 3, 8} {
+		t.Run(strconv.Itoa(visits), func(t *testing.T) { checkServeBytes(t, serveOn(t, visits).done) })
+	}
+}
+
+func checkServeBytes(t *testing.T, done string) {
+	t.Helper()
 	const origin = "http://127.0.0.1:20000/"
 	url := origin + commandPath + "\n"
-	whole := url + statusServedLine
+	whole := url + done
 	check := func(name string, published, complete bool, stops int, parts ...string) {
 		t.Helper()
 		var lines []string
 		stopped := 0
 		o := &statusServeOutput{
-			statusOutput: new(statusOutput), origin: origin, done: statusServedLine,
+			statusOutput: new(statusOutput), origin: origin, done: done,
 			publish: func(line string) error { lines = append(lines, line); return nil },
 			stop:    func() { stopped++ },
 		}
@@ -460,6 +471,118 @@ func TestStatusCommandServeBytes(t *testing.T) {
 	}
 	check("single bytes", true, true, 0, strings.Split(whole, "")...)
 	check("flood", true, false, 1, whole, strings.Repeat(whole, 1000))
+}
+
+// serveOn returns the operation for a valid number of visits.
+func serveOn(t *testing.T, visits int) statusOperation {
+	t.Helper()
+	op, err := serveStatusOn(visits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
+func TestStatusCommandVisitCount(t *testing.T) {
+	lines := map[int]string{
+		1: "one visit", 2: "two visits", 3: "3 visits", 4: "4 visits",
+		5: "5 visits", 6: "6 visits", 7: "7 visits", 8: "8 visits",
+	}
+	for visits, words := range lines {
+		value := strconv.Itoa(visits)
+		if got, err := ParseStatusVisits(value); err != nil || got != visits {
+			t.Errorf("refused %s: %d %v", value, got, err)
+		}
+		op := serveOn(t, visits)
+		if want := "status record verified on " + words + "\n"; op.done != want {
+			t.Errorf("result for %s: %q, want %q", value, op.done, want)
+		}
+		if visits == 2 {
+			value = "" // the call that every helper accepts
+		}
+		if op.visits != value || op.command != statusServe.command || op.refused != statusServe.refused {
+			t.Errorf("wrong call for %d visits: %+v", visits, op)
+		}
+	}
+	if serveOn(t, 2) != statusServe {
+		t.Error("two visits changed the default call")
+	}
+	for _, value := range []string{
+		"", "0", "9", "10", "03", "-1", "+3", " 3", "3 ", "3\n", "3.0", "0x3", "x", "/", ":", "\x00", "\xb3", "³", "٣", "３", "two",
+	} {
+		if got, err := ParseStatusVisits(value); err != errStatusVisits || got != 0 {
+			t.Errorf("accepted %q: %d %v", value, got, err)
+		}
+	}
+	// A wrong number must not even read the record.
+	for _, visits := range []int{-1, 0, 9, 256 + 3} {
+		in := strings.NewReader(commandRecord)
+		out := &commandSink{lines: make(chan string, 4)}
+		if err := RunStatusServe(t.Context(), "", "", "", [32]byte{}, "", visits, in, out); err != errStatusVisits {
+			t.Errorf("%d visits: %v", visits, err)
+		}
+		if in.Len() != len(commandRecord) || len(out.lines) != 0 {
+			t.Errorf("%d visits: read or wrote something", visits)
+		}
+	}
+}
+
+// The helper must confirm exactly the number that it was asked for.
+func TestStatusCommandServeVisits(t *testing.T) {
+	counts := []int{1, 2, 3, 8}
+	result := func(visits int) string {
+		return "printf 'status record verified on " + StatusVisits(visits) + "\\n'"
+	}
+	for _, asked := range counts {
+		check := func(name, script string, want error, published bool) {
+			t.Run(fmt.Sprintf("%d/%s", asked, name), func(t *testing.T) {
+				s := newCommandTrial(t, serveOn(t, asked), script)
+				if err := s.call(); err != want {
+					t.Errorf("got %v, want %v", err, want)
+				}
+				s.checkCall(t)
+				s.checkPublished(t, published)
+			})
+		}
+		for _, confirmed := range counts {
+			want := ErrStatusUnknown
+			if confirmed == asked {
+				want = nil
+			}
+			check(fmt.Sprintf("confirmed %d", confirmed), commandURL+"; "+result(confirmed), want, true)
+		}
+		check("busy port", commandPortBusy+"; exit 1", ErrStatusPortBusy, false)
+		check("not served", commandUnserved+"; exit 1", errStatusRefused, false)
+		check("failed exit", commandURL+"; "+result(asked)+"; exit 1", ErrStatusUnknown, true)
+	}
+	for name, line := range map[string]string{
+		"digit for one": "1 visit", "plural for one": "1 visits", "word for three": "three visits",
+		"padded": "03 visits", "other digit": "30 visits", "no number": "visits",
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked := 3
+			if strings.HasSuffix(name, "one") {
+				asked = 1
+			}
+			s := newCommandTrial(t, serveOn(t, asked), commandURL+"; printf 'status record verified on "+line+"\\n'")
+			if err := s.call(); err != ErrStatusUnknown {
+				t.Errorf("got %v, want %v", err, ErrStatusUnknown)
+			}
+			s.checkCall(t)
+			s.checkPublished(t, true)
+		})
+	}
+
+	// A helper from before the flag prints its usage and stops.
+	t.Run("older helper", func(t *testing.T) {
+		s := newCommandTrial(t, serveOn(t, 3), `[ "$2" != -visits ] || { printf 'usage: stackfork-guest serve-status-owned -boot-inputs DIR ROOT STATE_DIR\n' >&2; exit 2; }
+`+commandURL+"; "+result(3))
+		if err := s.call(); err != ErrStatusUnknown {
+			t.Errorf("got %v, want %v", err, ErrStatusUnknown)
+		}
+		s.checkCall(t)
+		s.checkPublished(t, false)
+	})
 }
 
 func TestStatusCommandServeTranscript(t *testing.T) {
@@ -764,6 +887,9 @@ func TestStatusCommandCleanup(t *testing.T) {
 		{statusServe, commandUnserved + "; exit 1", errStatusRefused},
 		{statusServe, commandPortBusy + "; exit 1", ErrStatusPortBusy},
 		{statusServe, commandURL + "; exit 1", ErrStatusUnknown},
+		{serveOn(t, 1), commandURL + "; printf 'status record verified on one visit\\n'", ErrStatusCleanup},
+		{serveOn(t, 3), commandPortBusy + "; exit 1", ErrStatusPortBusy},
+		{serveOn(t, 3), commandURL + "; " + commandServed, ErrStatusUnknown},
 	} {
 		s := newCommandTrial(t, tc.op, "/bin/chmod 0500 .\n"+tc.script)
 		err := s.call()
@@ -779,7 +905,7 @@ func TestStatusCommandCleanup(t *testing.T) {
 			}
 		}
 		// Only a failed serve reports the copy beside its own outcome.
-		if want := tc.op == statusServe && tc.want != ErrStatusCleanup; errors.Is(err, ErrStatusLeftover) != want {
+		if want := tc.op.serves() && tc.want != ErrStatusCleanup; errors.Is(err, ErrStatusLeftover) != want {
 			t.Errorf("%s: got %v, want a leftover copy %v", tc.op.command, err, want)
 		}
 	}

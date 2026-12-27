@@ -20,10 +20,9 @@ import (
 )
 
 const (
-	// statusDemandLimit covers the whole call: the checks, both waits and
-	// both boots.
+	// statusDemandLimit covers the whole call: the checks, every wait and
+	// every boot. More visits do not extend it.
 	statusDemandLimit = time.Minute
-	statusVisits      = 2
 
 	// Each limit applies to one connection. The port admits 64 at a time.
 	statusRequestLimit = 2 * time.Second
@@ -32,24 +31,25 @@ const (
 
 var errStatusPublish = errors.New("build status URL not published")
 
-// ServeStatus verifies the record in entry once for each of two requests to
-// one private URL on the saved port. Every verification is a ReadStatus boot
-// on a new copy of the disk. No VM or copy exists between requests.
+// ServeStatus verifies the record in entry once for each visit, a request to
+// one private URL on the saved port. The number of visits is one to eight.
+// Every verification is a ReadStatus boot on a new copy of the disk. No VM or
+// copy exists between requests.
 //
 // The call checks everything that ReadStatus checks, takes the port, checks
 // the saved files again and then writes the URL and a newline to out in one
 // Write. The caller must trust out, because the URL is the only credential,
 // and its Write must not block. A short or failed write withdraws the URL.
 //
-// It returns nil only after two verified replies. The first failed check,
-// a cancellation or the one-minute limit ends the call and is never
-// retried. The journal stays locked until the port has closed, and nothing
-// under the preparation changes.
+// It returns nil only after a verified reply to every visit. The first
+// failed check, a cancellation or the one-minute limit ends the call and is
+// never retried. The journal stays locked until the port has closed, and
+// nothing under the preparation changes.
 //
 // ErrStatusPortBusy means that the port was taken. No URL was written then,
 // and the journal is free again.
-func ServeStatus(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) error {
-	d := statusDemand{temp: "/private/tmp", limit: statusDemandLimit, power: macPower, reserve: reserveDemand}
+func ServeStatus(ctx context.Context, root, base, bundle, kernel, entry string, visits int, out io.Writer) error {
+	d := statusDemand{temp: "/private/tmp", limit: statusDemandLimit, visits: visits, power: macPower, reserve: reserveDemand}
 	return d.serve(ctx, root, base, bundle, kernel, entry, out)
 }
 
@@ -67,6 +67,7 @@ func reserveDemand(service forward.Service, port int) (demandPort, error) {
 type statusDemand struct {
 	temp    string
 	limit   time.Duration
+	visits  int
 	power   func() (powerState, error)
 	reserve func(forward.Service, int) (demandPort, error)
 }
@@ -74,6 +75,9 @@ type statusDemand struct {
 // serve owns the source, the port and every boot. Connection handlers only
 // parse requests and hand over an admitted connection.
 func (d statusDemand) serve(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) (result error) {
+	if err := checkStatusVisits(d.visits); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, d.limit)
 	defer cancel()
 	source, err := openStatusSource(ctx, root, base, bundle, kernel, entry)
@@ -112,7 +116,7 @@ func (d statusDemand) serve(ctx context.Context, root, base, bundle, kernel, ent
 		return errors.Join(errStatusPublish, err)
 	}
 
-	for left := statusVisits; left > 0; left-- {
+	for left := d.visits; left > 0; left-- {
 		select {
 		case <-work.Done():
 			return work.Err()

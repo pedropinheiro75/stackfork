@@ -55,7 +55,7 @@ func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 // demand returns the owner that ServeStatus uses, with the test's own
 // directory for private copies.
 func (r statusReader) demand() statusDemand {
-	return statusDemand{temp: r.temp, limit: statusDemandLimit, power: r.power, reserve: reserveDemand}
+	return statusDemand{temp: r.temp, limit: statusDemandLimit, visits: statusVisits, power: r.power, reserve: reserveDemand}
 }
 
 type serveFunc func(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) error
@@ -227,6 +227,97 @@ func TestStatusDemand(t *testing.T) {
 	if r.evidence(t) != before {
 		t.Fatal("the next owner changed the preparation")
 	}
+}
+
+// One owner, port and URL last for exactly the requested visits.
+func TestStatusDemandVisits(t *testing.T) {
+	bundle, kernel := fakeStatusBundle(t)
+	for _, visits := range []int{1, 3, 8} {
+		t.Run(fmt.Sprint(visits), func(t *testing.T) {
+			r := newStatusReader(t, bundle, kernel, fakeStored)
+			before := r.evidence(t)
+			d := r.demand()
+			d.visits = visits
+			s := startDemand(t, r, d.serve)
+			for boots := range visits {
+				r.checkIdle(t, boots)
+				if err := r.read(t.Context()); !errors.Is(err, syscall.EWOULDBLOCK) {
+					t.Fatal("expected a locked source", err)
+				}
+				s.expect(t, "HEAD "+s.target+" HTTP/1.1\r\nHost: "+s.host+"\r\n\r\n", demandMissing)
+				s.expect(t, s.request(), demandVerified)
+				r.checkIdle(t, boots+1)
+			}
+			if err := s.wait(t); err != nil {
+				t.Fatal(err, r.fault())
+			}
+			if _, err := exchange(s.host, s.request()); err == nil {
+				t.Fatal("still listening after the last visit")
+			}
+			r.checkIdle(t, visits)
+			r.checkStored(t, r.entry)
+			if r.evidence(t) != before {
+				t.Fatal("a visit changed the preparation")
+			}
+		})
+	}
+
+	// Two verified visits confirm nothing when the caller asked for more.
+	t.Run("canceled before the last", func(t *testing.T) {
+		r := newStatusReader(t, bundle, kernel, fakeStored)
+		before := r.evidence(t)
+		d := r.demand()
+		d.visits = 3
+		s := startDemand(t, r, d.serve)
+		for range 2 {
+			s.expect(t, s.request(), demandVerified)
+		}
+		s.cancel()
+		if err := s.wait(t); !errors.Is(err, context.Canceled) {
+			t.Fatal("expected a canceled owner", err)
+		}
+		r.checkIdle(t, 2)
+		r.checkStored(t, r.entry)
+		if r.evidence(t) != before {
+			t.Fatal("canceled owner changed the preparation")
+		}
+	})
+
+	t.Run("one deadline", func(t *testing.T) {
+		r := newStatusReader(t, bundle, kernel, fakeStored)
+		before := r.evidence(t)
+		d := r.demand()
+		d.visits, d.limit = 8, 6*time.Second
+		start := time.Now()
+		s := startDemand(t, r, d.serve)
+		time.Sleep(time.Until(start.Add(d.limit / 2)))
+		s.expect(t, s.request(), demandVerified)
+		if err := s.wait(t); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("expected the end of the session", err, r.fault())
+		}
+		// A limit that starts again at the visit would last half as long again.
+		if elapsed := time.Since(start); elapsed >= d.limit*3/2 {
+			t.Fatal("a visit extended the session", elapsed)
+		}
+		r.checkIdle(t, 1)
+		r.checkStored(t, r.entry)
+		if r.evidence(t) != before {
+			t.Fatal("expired owner changed the preparation")
+		}
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		silent := writerFunc(func([]byte) (int, error) {
+			t.Error("published a URL for a wrong number")
+			return 0, io.ErrClosedPipe
+		})
+		// The number is wrong before anything else is looked at.
+		for _, visits := range []int{-1, 0, 9} {
+			if err := ServeStatus(t.Context(), "", "", "", "", "", visits, silent); err != errStatusVisits {
+				t.Errorf("%d visits: %v", visits, err)
+			}
+		}
+	})
 }
 
 // Nothing but the exact request may cause a copy or a boot, and none of the
@@ -656,7 +747,9 @@ func TestStatusDemandTakeover(t *testing.T) {
 	bundle, kernel := fakeStatusBundle(t)
 	r := newStatusReader(t, bundle, kernel, fakeStored)
 	before := r.evidence(t)
-	first := startDemand(t, r, ServeStatus)
+	first := startDemand(t, r, func(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) error {
+		return ServeStatus(ctx, root, base, bundle, kernel, entry, statusVisits, out)
+	})
 	first.cancel()
 	if err := first.wait(t); !errors.Is(err, context.Canceled) {
 		t.Fatal("expected a canceled owner", err)

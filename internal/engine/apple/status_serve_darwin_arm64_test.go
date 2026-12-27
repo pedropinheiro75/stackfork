@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,7 +23,7 @@ import (
 
 const (
 	serveUsage     = "usage: stackfork-guest serve-status -boot-inputs DIR ROOT STATE_DIR\n"
-	ownedUsage     = "usage: stackfork-guest serve-status-owned -boot-inputs DIR ROOT STATE_DIR\n"
+	ownedUsage     = "usage: stackfork-guest serve-status-owned [-visits N] -boot-inputs DIR ROOT STATE_DIR\n"
 	serveRefused   = "status record not served\n"
 	servePortBusy  = "status port is busy\n"
 	serveDone      = "status record verified on two visits\n"
@@ -52,6 +53,15 @@ func (h serveHelper) owned(t *testing.T) (serveHelper, *os.File) {
 
 func (h serveHelper) args(command string) []string {
 	return []string{command, "-boot-inputs", h.kernel, h.root, h.base}
+}
+
+// visitArgs asks for another number of visits.
+func (h serveHelper) visitArgs(command string, visits ...string) []string {
+	args := h.args(command)
+	for _, value := range visits {
+		args = slices.Insert(args, 1, "-visits", value)
+	}
+	return args
 }
 
 // serveProcess is one helper process. Only its goroutine calls Wait. The
@@ -269,6 +279,8 @@ func testStatusServe(t *testing.T, h serveHelper) {
 		}
 		refuse(2, serveUsage, h.entry, "serve-status", h.root, h.base)
 		refuse(2, serveUsage, h.entry, append(h.args("serve-status"), "extra")...)
+		// Only the owned command takes a number of visits.
+		refuse(2, serveUsage, h.entry, h.visitArgs("serve-status", "2")...)
 		refuse(1, serveRefused, "", h.args("serve-status")...)
 		refuse(1, serveRefused, h.entry+"\n", h.args("serve-status")...)
 		refuse(1, serveRefused, h.entry, "serve-status", "-boot-inputs", h.work, h.root, h.base)
@@ -385,9 +397,20 @@ func testStatusServe(t *testing.T, h serveHelper) {
 			p, r := none.open(t, h.entry, args...)
 			p.wait(t, 1, serveRefused)
 			checkRest(t, r, "")
-			p, r = none.open(t, h.entry, "serve-status-owned", h.root, h.base)
-			p.wait(t, 2, ownedUsage)
-			checkRest(t, r, "")
+			for _, wrong := range [][]string{
+				{"serve-status-owned", h.root, h.base},
+				h.visitArgs("serve-status-owned", ""),
+				h.visitArgs("serve-status-owned", "0"),
+				h.visitArgs("serve-status-owned", "9"),
+				h.visitArgs("serve-status-owned", "03"),
+				h.visitArgs("serve-status-owned", "+3"),
+				h.visitArgs("serve-status-owned", "3", "3"),
+				append(h.args("serve-status-owned"), "-visits", "3"),
+			} {
+				p, r = none.open(t, h.entry, wrong...)
+				p.wait(t, 2, ownedUsage)
+				checkRest(t, r, "")
+			}
 			unchanged(t)
 		})
 		t.Run("input", func(t *testing.T) {
@@ -490,6 +513,36 @@ func testStatusServe(t *testing.T, h serveHelper) {
 		}
 		p.wait(t, 0, "")
 		checkRest(t, r, serveDone)
+		if err := owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		fresh.checkStored(t, h.entry)
+		if fresh.evidence(t) != before {
+			t.Fatal("serve-status-owned changed the preparation")
+		}
+	})
+
+	// The CLI passes another number of visits like this.
+	t.Run("serve owned visits", func(t *testing.T) {
+		const visits = 3
+		fresh, before := store(t)
+		o, owner := fresh.owned(t)
+		p, r := o.open(t, h.entry, fresh.visitArgs("serve-status-owned", strconv.Itoa(visits))...)
+		s := fresh.published(t, r)
+		for range visits {
+			// The URL and its owner must survive every earlier visit.
+			select {
+			case <-p.done:
+				t.Fatal("the helper exited before the last visit", p.cmd.ProcessState)
+			default:
+			}
+			fresh.visit(t, s, demandVerified)
+			if left := helperCopies(t, p.cmd); len(left) != 0 {
+				t.Fatal("a visit left its copy of the disk", left)
+			}
+		}
+		p.wait(t, 0, "")
+		checkRest(t, r, "status record verified on 3 visits\n")
 		if err := owner.Close(); err != nil {
 			t.Fatal(err)
 		}
