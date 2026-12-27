@@ -38,7 +38,7 @@ func physicalTemp(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot resolve the temporary test directory")
 	}
 	return dir
 }
@@ -46,7 +46,7 @@ func physicalTemp(t *testing.T) string {
 func writeTrialFile(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot write the test file")
 	}
 }
 
