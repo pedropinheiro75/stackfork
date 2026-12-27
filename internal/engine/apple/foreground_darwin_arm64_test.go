@@ -157,6 +157,7 @@ func TestGuestRecoveryCommands(t *testing.T) {
 		{RecoverableHandoffTrial, []string{"handoff", "-recoverable"}, 175, true, os.Stdin},
 		{RecoverableReadURLTrial, []string{"handoff", "-read-url", "-recoverable"}, 175, true, os.Stdin},
 		{RecoveryTrial, []string{"recover"}, 150, false, os.Stdin},
+		{VerifyRecoveryTrial, []string{"verify-recovery"}, 150, false, os.Stdin},
 		{VerifyCheckpointTrial, []string{"verify-checkpoint"}, 150, false, os.Stdin},
 		{ResumeCheckpointTrial, []string{"resume"}, 150, false, os.Stdin},
 		{CancelCheckpointTrial, []string{"cancel-checkpoint"}, 150, false, os.Stdin},
