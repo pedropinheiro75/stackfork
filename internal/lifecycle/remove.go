@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,40 +53,98 @@ var namelessID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // ones without a name that its containers have ("db, without a name (93a8438dbc29)").
 // An error never has the words of Docker, which can hold anything: a page shows it.
 func ProjectVolumes(ctx context.Context, project string) ([]string, error) {
-	label := "label=com.docker.compose.project=" + project
-	run := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "docker", args...)
-		cmd.WaitDelay = time.Second // a child of it can keep the pipe open
-		out, err := cmd.Output()
-		if err != nil {
-			if ctx.Err() != nil || silentDocker(err) {
-				err = errors.New("Docker does not answer")
-			}
-			return "", fmt.Errorf("could not list the Docker volumes of %s: %w", project, err)
-		}
-		return string(out), nil
-	}
-	named, err := run("volume", "ls", "--filter", label, "--format", "{{.Name}}")
+	label, what := "label=com.docker.compose.project="+project, "the Docker volumes of "+project
+	named, err := listDocker(ctx, what, "volume", "ls", "--filter", label, "--format", "{{.Name}}")
 	if err != nil {
 		return nil, err
 	}
 	v := strings.Fields(named)
 	slices.Sort(v)
-	mounts, err := run("ps", "-a", "--no-trunc", "--filter", label, "--format", `{{.Label "com.docker.compose.service"}}{{"\t"}}{{.Mounts}}`)
+	mounts, err := listDocker(ctx, what, "ps", "-a", "--no-trunc", "--filter", label, "--format", `{{.Label "com.docker.compose.service"}}{{"\t"}}{{.Mounts}}`)
 	if err != nil {
 		return nil, err
 	}
-	var nameless []string
+	var nameless []Volume
 	for _, line := range strings.Split(mounts, "\n") {
 		service, list, _ := strings.Cut(line, "\t")
-		for _, m := range strings.Split(list, ",") {
-			if namelessID.MatchString(m) {
-				nameless = append(nameless, fmt.Sprintf("%s%s (%s)", service, Nameless, m[:12]))
-			}
+		nameless = append(nameless, namelessOf(service, list)...)
+	}
+	for _, one := range sorted(nameless) {
+		v = append(v, one.String())
+	}
+	return v, nil
+}
+
+// Volume is one that `down --volumes` deletes. Service is the one that has it when only Docker
+// gave it a name.
+type Volume struct{ Name, Service string }
+
+// String names it for a person: "db, without a name (93a8438dbc29)".
+func (v Volume) String() string {
+	if v.Service == "" {
+		return v.Name
+	}
+	return fmt.Sprintf("%s%s (%s)", v.Service, Nameless, v.Name[:12])
+}
+
+// AllVolumes is ProjectVolumes of every project at once, with two questions to Docker.
+func AllVolumes(ctx context.Context) (map[string][]Volume, error) {
+	const label, what = "com.docker.compose.project", "the Docker volumes"
+	named, err := listDocker(ctx, what, "volume", "ls", "--filter", "label="+label, "--format", `{{.Label "`+label+`"}}{{"\t"}}{{.Name}}`)
+	if err != nil {
+		return nil, err
+	}
+	mounts, err := listDocker(ctx, what, "ps", "-a", "--no-trunc", "--filter", "label="+label, "--format", `{{.Label "`+label+`"}}{{"\t"}}{{.Label "com.docker.compose.service"}}{{"\t"}}{{.Mounts}}`)
+	if err != nil {
+		return nil, err
+	}
+	all, nameless := map[string][]Volume{}, map[string][]Volume{}
+	for _, line := range strings.Split(named, "\n") {
+		if project, name, ok := strings.Cut(line, "\t"); ok {
+			all[project] = append(all[project], Volume{Name: name})
 		}
 	}
-	slices.Sort(nameless)
-	return append(v, slices.Compact(nameless)...), nil
+	for _, line := range strings.Split(mounts, "\n") {
+		if f := strings.Split(line, "\t"); len(f) == 3 {
+			nameless[f[0]] = append(nameless[f[0]], namelessOf(f[1], f[2])...)
+		}
+	}
+	for project, v := range all {
+		all[project] = sorted(v)
+	}
+	for project, v := range nameless {
+		all[project] = append(all[project], sorted(v)...)
+	}
+	return all, nil
+}
+
+// namelessOf are the volumes without a name in the mounts of a container of a service.
+func namelessOf(service, mounts string) (out []Volume) {
+	for _, m := range strings.Split(mounts, ",") {
+		if namelessID.MatchString(m) {
+			out = append(out, Volume{Name: m, Service: cmp.Or(service, "a container")})
+		}
+	}
+	return out
+}
+
+// sorted has each volume one time: two containers can share one.
+func sorted(v []Volume) []Volume {
+	slices.SortFunc(v, func(a, b Volume) int { return strings.Compare(a.String(), b.String()) })
+	return slices.Compact(v)
+}
+
+func listDocker(ctx context.Context, what string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.WaitDelay = time.Second // a child of it can keep the pipe open
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil || silentDocker(err) {
+			err = errors.New("Docker does not answer")
+		}
+		return "", fmt.Errorf("could not list %s: %w", what, err)
+	}
+	return string(out), nil
 }
 
 // silentDocker says that the engine did not answer, from what the docker command wrote.
@@ -109,6 +168,12 @@ func NoMoreVolumes(ctx context.Context, project string, confirmed []string) erro
 		return fmt.Errorf("more Docker volumes than you confirmed (%s)", strings.Join(extra, ", "))
 	}
 	return nil
+}
+
+// Runs says that a container or a local app of an instance runs now.
+func Runs(ctx context.Context, project, instanceDir string) (bool, error) {
+	out, err := listDocker(ctx, "the containers of "+project, "ps", "-q", "--filter", "label=com.docker.compose.project="+project, "--filter", "status=running")
+	return err == nil && (out != "" || runningApp(instanceDir) != ""), err
 }
 
 // runningApp is the name of a local app of an instance that runs, "" when none does.

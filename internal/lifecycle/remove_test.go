@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/state"
 	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
 
@@ -94,6 +96,36 @@ esac`
 	}
 }
 
+// Every project at once has the same volumes as one after the other.
+func TestAllVolumes(t *testing.T) {
+	id, other := strings.Repeat("9f", 32), strings.Repeat("1c", 32)
+	withDocker(t, `case "$*" in
+"volume ls --filter label=com.docker.compose.project --format"*) printf 'sf-b\tsf-b_data\nsf-a\tsf-a_uploads\nsf-a\tsf-a_data\n' ;;
+"ps -a --no-trunc --filter label=com.docker.compose.project --format"*) printf 'sf-a\tweb\t/src,sf-a_uploads\nsf-a\tdb\t`+id+`,sf-a_data\nsf-a\tdb\t`+id+`\nsf-c\t\t`+other+`\nsf-d\tweb\t\n' ;;
+"volume ls --filter label=com.docker.compose.project=sf-a "*) printf 'sf-a_uploads\nsf-a_data\n' ;;
+"ps -a --no-trunc --filter label=com.docker.compose.project=sf-a "*) printf 'web\t/src,sf-a_uploads\ndb\t`+id+`,sf-a_data\ndb\t`+id+`\n' ;;
+*) exit 9 ;; esac`)
+	all, err := AllVolumes(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one, err := ProjectVolumes(t.Context(), "sf-a"); err != nil || fmt.Sprint(all["sf-a"]) != fmt.Sprint(one) || len(one) != 3 {
+		t.Errorf("%s, and alone %s %v", all["sf-a"], one, err)
+	}
+	if !slices.Equal(all["sf-b"], []Volume{{Name: "sf-b_data"}}) || !slices.Equal(all["sf-c"], []Volume{{Name: other, Service: "a container"}}) || len(all["sf-d"]) != 0 {
+		t.Errorf("%s", all)
+	}
+	if got := fmt.Sprint(all["sf-c"], all["sf-a"][2].Name == id); got != "[a container, without a name (1c1c1c1c1c1c)] true" {
+		t.Error(got)
+	}
+	for _, script := range []string{"exit 1", `[ "$1" = volume ]`, `[ "$1" != volume ]`} {
+		withDocker(t, script)
+		if _, err := AllVolumes(t.Context()); err == nil || err.Error() != "could not list the Docker volumes: exit status 1" {
+			t.Error(err)
+		}
+	}
+}
+
 func withDocker(t *testing.T, script string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -116,6 +148,38 @@ func TestNoMoreVolumes(t *testing.T) {
 	withDocker(t, "exit 1")
 	if err := NoMoreVolumes(t.Context(), "sf-a", []string{"sf-a_data", "sf-a_new"}); err == nil {
 		t.Error("nobody knows what would go")
+	}
+}
+
+// An environment runs when one of its containers or of its local apps does.
+func TestRuns(t *testing.T) {
+	dir := t.TempDir()
+	runs := func(what, script string, want bool, wantErr string) {
+		t.Helper()
+		withDocker(t, `[ "$*" = "ps -q --filter label=com.docker.compose.project=sf-a --filter status=running" ] || exit 1
+`+script)
+		got, err := Runs(t.Context(), "sf-a", dir)
+		if got != want || (err == nil) != (wantErr == "") || err != nil && err.Error() != wantErr {
+			t.Errorf("%s: %v %v", what, got, err)
+		}
+	}
+	runs("nothing", "", false, "")
+	runs("a container", "echo c1", true, "")
+	runs("nobody knows", "echo TOKEN=abc >&2; exit 3", false, "could not list the containers of sf-a: exit status 3")
+	started, err := state.ProcStart(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := state.HostProc{PID: os.Getpid(), StartedAt: started, Cmdline: os.Args}
+	for _, c := range []struct {
+		what string
+		app  state.HostProc
+		want bool
+	}{{"a local app", app, true}, {"one that ended", state.HostProc{PID: app.PID, StartedAt: "long ago", Cmdline: app.Cmdline}, false}} {
+		if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), state.Manifest{Project: "sf-a", HostProcs: map[string]state.HostProc{"web": c.app}}); err != nil {
+			t.Fatal(err)
+		}
+		runs(c.what, "", c.want, "")
 	}
 }
 

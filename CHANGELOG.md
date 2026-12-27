@@ -67,6 +67,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Free** in **Disk** can take one kind alone. It also asks before it removes volumes without a name, because nobody gets their data back. Before, **Free space** removed them without a question.
 
+- **Preview** in **Disk** now asks in the page. It names each environment of the group, with the data that is lost. Then a window of the system names them once more, and only those go, one after the other. Before, that window had the text of `stackfork prune`, cut after 1500 characters, and the environments of that moment went.
+
 - **Free** and `stackfork doctor --free-space` remove a volume without a name only when Docker itself marked it so, which it does since version 23. Before, a name of 64 hexadecimal digits was enough, and a person can give a volume such a name too.
 
 - `stackfork prune` now takes the volumes without a name along with the containers that have them, and counts them. Before, they stayed, and nobody could tell whose they were. `--keep-volumes` still keeps every volume.

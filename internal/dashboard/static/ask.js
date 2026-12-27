@@ -1,8 +1,8 @@
 // The question before an action that takes something away. A button with data-ask opens
-// it: reset, reset-main, remove, stop, proxy or free. The server writes what goes and what
-// stays (GET /fragments/ask, ask.go), or says that there is nothing to ask about: then
-// the action runs at once. A reset and a removal have a second question, in a window of
-// macOS or Windows. The dialog waits for the answer there.
+// it: reset, reset-main, remove, prune, stop, proxy or free. The server writes what goes and
+// what stays (GET /fragments/ask, ask.go), or says that there is nothing to ask about: then
+// the action runs at once. A reset and a removal, of one environment or of many (prune), have
+// a second question, in a window of macOS or Windows. The dialog waits for the answer there.
 (function () {
   "use strict";
   var LATE = 400; // ms until the dialog says that it reads: most answers are faster
@@ -60,18 +60,19 @@
   // rows again.
   function go(q) {
     var btn = q.btn.isConnected ? q.btn : dash().keyed(q.btn.dataset.key) || q.btn, done;
+    var also = $("ask-do") && $("ask-do").dataset.also; // what the person saw goes or stops too, and nothing else
+    also = also ? also.split(" ") : [];
     if (["stop", "proxy", "free"].indexOf(q.what) >= 0) {
-      var also = $("ask-do") && $("ask-do").dataset.also; // what the person saw stops too, and nothing else
       end(q);
-      done = dash().clickAction(btn, also ? also.split(" ") : []);
+      done = dash().clickAction(btn, also);
       if (q.follow) q.follow(done);
       return;
     }
     wait(q, true);
-    done = (q.what === "remove" ? dash().removeBranch : dash().runRepoAction)(btn, {
+    done = ({ remove: dash().removeBranch, prune: dash().removeMany }[q.what] || dash().runRepoAction)(btn, {
       approved: function () { end(q); if (q.follow) q.follow(done); },
       refused: function (o) { refused(q, o); }
-    });
+    }, also);
   }
 
   // wait is for the time until somebody answers in the window of the system. Nothing here
@@ -92,13 +93,14 @@
 
   // refused is for an action that did not begin.
   function refused(q, o) {
+    var of = q.name ? q.name + ": " : ""; // a group has no name
     if (o.cancelled) {
       end(q);
-      dash().log(q.name + ": " + (q.what === "remove" ? "remove" : "reset") + " cancelled, nothing changed", "ok");
-      dash().toast("ok", "Cancelled. " + q.name + " keeps its data");
+      dash().log(of + (q.what.indexOf("reset") === 0 ? "reset" : "remove") + " cancelled, nothing changed", "ok");
+      dash().toast("ok", "Cancelled. " + (q.name || "Every environment") + " keeps its data");
       return;
     }
-    dash().log(q.name + ": " + o.message, "failed");
+    dash().log(of + o.message, "failed");
     if (!$("ask").open) { end(q); dash().toast("failed", o.message); return; } // somebody closed it all the same
     wait(q, false);
     $("ask-error").textContent = dash().sentence(o.message);

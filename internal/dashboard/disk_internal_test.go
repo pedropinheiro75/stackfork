@@ -324,8 +324,8 @@ func TestDiskScopes(t *testing.T) {
 	if got := cells(html); strings.Join(got, "\n") != strings.Join(want(" / 340 MB", " / 40 MB", " / 1 GB"), "\n") {
 		t.Errorf("%s", strings.Join(got, "\n"))
 	}
-	lacks(t, "a scope", html, `<span class="disk-command"><code class="mono">stackfork prune --stopped</code><button type="button" class="icon-btn" data-key="disk/copy/Stopped" data-copy="stackfork prune --stopped" aria-label="Copy stackfork prune --stopped" title="Copy the command"></button></span>`,
-		`data-key="disk/preview/Stopped" data-run="stackfork prune --stopped" aria-label="Preview: Stopped"`)
+	lacks(t, "a scope", html, `<span class="disk-command"><code class="mono">stackfork prune --stopped</code><button type="button" class="icon-btn" data-key="disk/copy/stopped" data-copy="stackfork prune --stopped" aria-label="Copy stackfork prune --stopped" title="Copy the command"></button></span>`,
+		`data-key="disk/preview/stopped" data-action="prune" data-service="stopped" data-ask="prune" data-doing="Removing&hellip;" aria-label="Preview: Stopped"`)
 	if strings.Contains(html, "disk-kept") {
 		t.Error(html)
 	}

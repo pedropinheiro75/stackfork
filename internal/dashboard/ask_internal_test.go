@@ -353,7 +353,7 @@ func TestAskOnTheServer(t *testing.T) {
 	}
 	for query, want := range map[string]string{
 		"what=reset": "200 Reset main?", "what=reset-main": "200 Reset main from main?", "what=remove": "200 Remove main and its data?",
-		"what=stop&service=db": "200 Stop db and what needs it?", "what=stop&service=web": "204 ", "what=stop": "204 ", "what=files": "400 what must be reset, reset-main, remove, stop, proxy or free",
+		"what=stop&service=db": "200 Stop db and what needs it?", "what=stop&service=web": "204 ", "what=stop": "204 ", "what=files": "400 what must be reset, reset-main, remove, prune, stop, proxy or free",
 	} {
 		if got := get(query); got != want {
 			t.Errorf("%s: %q, want %q", query, got, want)
@@ -472,6 +472,16 @@ func TestAskMarkup(t *testing.T) {
 		`id="ask-cancel" class="btn btn-ghost" data-ask-cancel`, `id="ask-do" class="btn btn-danger" data-system="macOS">Remove</button>`)
 	if got := html(v); strings.Contains(got, "Empty") {
 		t.Errorf("a list without a row:\n%s", got)
+	}
+	if strings.Count(html(v), "ask-warning") != 1 || strings.Index(html(v), "ask-warning") < strings.Index(html(v), "Goes away") {
+		t.Errorf("the warning is after the list:\n%s", html(v))
+	}
+	group := html(askView{Warnings: []string{"It runs."}, Lists: []askList{{"Goes away", []askRow{{Icon: "branch", Name: "acme-web", What: "fix/login"}}}, {"Stays", []askRow{{Icon: "folder"}, {Icon: "branch"}}}}})
+	if strings.Count(group, `<section class="ask-part ask-group"><h3>Goes away</h3>`) != 1 || !strings.Contains(group, `<section class="ask-part"><h3>Stays</h3>`) {
+		t.Errorf("a group has long names:\n%s", group)
+	}
+	if strings.Count(group, "ask-warning") != 1 || strings.Index(group, "ask-warning") > strings.Index(group, "Goes away") {
+		t.Errorf("a group can be long, and its warning is before it:\n%s", group)
 	}
 	v.System, v.Command = "", "stackfork x"
 	if got := html(v); strings.Contains(got, "ask-do") || !strings.Contains(got, `data-copy="stackfork x"`) || strings.Contains(got, "asks you once more. If") {

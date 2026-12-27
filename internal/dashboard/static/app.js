@@ -472,11 +472,13 @@
   function operation(d) { return [d.action, d.project || "", d.service || ""].join(" "); }
 
   // paintPending shows what is on its way. An action that takes minutes says so on its button
-  // (data-doing), and space is freed one kind after the other.
+  // (data-doing). Space is freed one kind after the other, and so do the groups of
+  // environments go.
   function paintPending() {
-    var freeing = Object.keys(pending).some(function (p) { return p.indexOf("free-space ") === 0; });
+    function going(action) { return Object.keys(pending).some(function (p) { return p.indexOf(action + " ") === 0; }); }
+    var alone = { "free-space": going("free-space"), prune: going("prune") };
     document.querySelectorAll(":is(" + IN_BRANCHES + ", #view-disk, .page-head, .banners, #engine-pop) [data-action]").forEach(function (b) {
-      var d = b.dataset, mine = !!pending[operation(d)], busy = mine || freeing && d.action === "free-space";
+      var d = b.dataset, mine = !!pending[operation(d)], busy = mine || !!alone[d.action];
       if (busy !== (b.getAttribute("aria-busy") === "true")) setBusy(b, busy);
       if (!d.doing || mine === (d.was !== undefined)) return;
       if (mine) { d.was = b.innerHTML; b.textContent = d.doing; } else { b.innerHTML = d.was; delete d.was; }
@@ -1062,6 +1064,32 @@
     });
   }
 
+  // removeMany removes a group of environments, one after the other: the ones that the
+  // question named (askPrune), and no other one.
+  function removeMany(btn, asked, also) {
+    var d = btn.dataset, what = operation(d), begun = false;
+    function tell(ok, text) { log(text, ok ? "ok" : "failed"); toast(ok ? "ok" : "failed", text); }
+    return postLines({ action: "prune", service: d.service, also: also }, function (o) {
+      if (o.approved) {
+        begun = pending[what] = true;
+        paintPending();
+        asked.approved();
+        poll();
+      } else if (o.line !== undefined) {
+        log(o.line);
+        if (begun) poll(); // one more is gone
+      } else if (!begun) asked.refused(o);
+      else tell(o.ok, sentence(o.message));
+    }).catch(function (e) {
+      if (begun) tell(false, e.message); else asked.refused({ ok: false, message: e.message });
+    }).then(function () {
+      if (!begun) return;
+      delete pending[what];
+      paintPending();
+      return poll();
+    });
+  }
+
   function wireViews() {
     var side = document.getElementById("side");
     side.addEventListener("click", function (e) {
@@ -1304,14 +1332,14 @@
   }
 
   // The pages with a script of their own use these helpers instead of posting themselves.
-  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
+  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, removeMany: removeMany, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
     working: working, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
   // exercise; a browser never defines __sfExport.
   if (typeof window.__sfExport === "function") {
     window.__sfExport({ state: state, fmtDur: fmtDur, paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp,
-      runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
+      runRepoAction: runRepoAction, removeBranch: removeBranch, removeMany: removeMany, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

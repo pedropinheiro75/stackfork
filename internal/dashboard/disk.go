@@ -447,27 +447,27 @@ func (v diskView) Kinds() []diskKind {
 // Silent says that Docker had no answer to the last count.
 func (v diskView) Silent() bool { return v.contents == nil && v.silent && !v.Looking }
 
-// diskScope is one group of environments that `stackfork prune` removes.
+// diskScope is one group of environments that `stackfork prune` removes (pruneScopes).
 type diskScope struct {
-	Name, Note, Command string
-	Count               int
-	Size                string // "" when nobody counted yet
+	ID, Name, Note, Command string
+	Count                   int
+	Size                    string // "" when nobody counted yet
 }
 
 func (s *Server) diskScopes(inv inventory.Inventory, c *dockerdisk.Contents) []diskScope {
 	all := prune.Known(inv, s.NewStateBase, s.LegacyStateBase)
-	scope := func(name, note, flag string, of prune.Scopes) diskScope {
-		sel := prune.Select(all, of, 0, time.Time{})
-		d := diskScope{Name: name, Note: note, Command: "stackfork prune " + flag, Count: len(sel)}
+	scope := func(id, name, note string) diskScope {
+		sel := prune.Select(all, pruneScopes[id], 0, time.Time{})
+		d := diskScope{ID: id, Name: name, Note: note, Command: "stackfork prune --" + id, Count: len(sel)}
 		if c != nil && len(sel) > 0 {
 			d.Size = amount(heldBy(sel, c))
 		}
 		return d
 	}
 	return []diskScope{
-		scope("Stopped", "Nothing runs in them", "--stopped", prune.Scopes{Stopped: true}),
-		scope("Branch or checkout is gone", "Left behind by a removed worktree", "--orphaned", prune.Scopes{Orphaned: true}),
-		scope("Everything", "Running environments included", "--all", prune.Scopes{All: true}),
+		scope("stopped", "Stopped", "Nothing runs in them"),
+		scope("orphaned", "Branch or checkout is gone", "Left behind by a removed worktree"),
+		scope("all", "Everything", "Running environments included"),
 	}
 }
 

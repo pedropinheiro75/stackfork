@@ -15,6 +15,7 @@ func TestPlanRunAllowlist(t *testing.T) {
 	s := &Server{}
 	wt := func(repo, path string) (bool, string) { return repo == "/r" && path == "/r/.worktrees/a", "sf-a-1" }
 	refused := []string{
+		"stackfork prune --stopped", // Disk has a question of its own (askPrune)
 		"rm -rf /", "stackfork config add-root /", "stackfork up; rm -rf /", "stackfork up && echo x",
 		"stackfork prepare -f x.yaml", "stackfork --state-dir /tmp up", "stackfork learn record recipe --seed-once x",
 		"git -C /r worktree remove --force /r/.worktrees/a", "git -C /r worktree remove /r", "git push",
@@ -37,7 +38,6 @@ func TestPlanRunAllowlist(t *testing.T) {
 		{"stackfork --instance sf-a-1 seed --force", "", "--instance sf-a-1 seed --force", true},
 		{"stackfork down --instance sf-a-1 --volumes", "/w", "down --instance sf-a-1 --volumes", true},
 		{"stackfork down --instance sf-a-1 --volumes --forget", "/w", "down --instance sf-a-1 --volumes --forget", true},
-		{"stackfork prune --stopped", "", "prune --stopped --yes", true},
 		{"stackfork gc", "/w", "gc --apply", true},
 		{"git -C '/r' worktree remove '/r/.worktrees/a'", "", "-C /r worktree remove /r/.worktrees/a", true},
 		{"docker rm sf-a-1-app-run-1", "", "rm sf-a-1-app-run-1", false},
@@ -71,8 +71,9 @@ func TestRunCancelledInDialogRunsNothing(t *testing.T) {
 	}
 }
 
-// After a prune the sizes in Disk are old, and after a no they are not.
-func TestDiskIsOldAfterAPrune(t *testing.T) {
+// After a command that can take something away the sizes in Disk are old, and after a no they
+// are not.
+func TestDiskIsOldAfterACommand(t *testing.T) {
 	defer func(old func(string, string) (bool, error)) { Confirm = old }(Confirm)
 	srv, err := New(t.TempDir(), t.TempDir(), "test", 55127)
 	if err != nil {
@@ -81,7 +82,7 @@ func TestDiskIsOldAfterAPrune(t *testing.T) {
 	for _, yes := range []bool{false, true} {
 		Confirm = func(string, string) (bool, error) { return yes, nil }
 		srv.disk.count.at, srv.disk.frees = time.Now(), 0
-		doRun(srv, strings.NewReader(`{"command":"stackfork prune --stopped"}`)) // the test itself is no stackfork, so nothing goes
+		doRun(srv, strings.NewReader(`{"command":"stackfork gc"}`)) // the test itself is no stackfork, so nothing goes
 		if old := srv.disk.count.at.IsZero() && srv.disk.frees == 1; old != yes {
 			t.Errorf("a person said %v: %v", yes, old)
 		}

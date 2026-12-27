@@ -40,8 +40,8 @@ func diskSettles(t *testing.T, srv *dashboard.Server, host string) {
 	}
 }
 
-// Disk counts the environments that each scope of `stackfork prune` has, and only shows the
-// commands: /api/run asks a person before it runs one.
+// Disk counts the environments that each scope of `stackfork prune` has. Its button asks about
+// them (askPrune), and no script of the page removes one by itself.
 func TestDiskCountsEnvironments(t *testing.T) {
 	installFakeDocker(t)
 	newBase, legacyBase := t.TempDir(), t.TempDir()
@@ -59,13 +59,13 @@ func TestDiskCountsEnvironments(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	for command, want := range map[string]string{"stackfork prune --stopped": "2", "stackfork prune --orphaned": "1", "stackfork prune --all": "2"} {
-		if _, row, ok := strings.Cut(rec.Body.String(), `<td role="cell">`+want+`</td><td role="cell"><span class="disk-command"><code class="mono">`+command+`</code>`); !ok || !strings.Contains(row, `data-run="`+command+`"`) {
-			t.Errorf("no row with %s for %s:\n%s", want, command, rec.Body)
+	for scope, want := range map[string]string{"stopped": "2", "orphaned": "1", "all": "2"} {
+		if _, row, ok := strings.Cut(rec.Body.String(), `<td role="cell">`+want+`</td><td role="cell"><span class="disk-command"><code class="mono">stackfork prune --`+scope+`</code>`); !ok || !strings.Contains(row, `data-action="prune" data-service="`+scope+`" data-ask="prune"`) {
+			t.Errorf("no row with %s for %s:\n%s", want, scope, rec.Body)
 		}
 	}
 	diskSettles(t, srv, "127.0.0.1:55123")
 	if js := doRequest(srv, "GET", "/static/disk.js", "127.0.0.1:55123", nil).Body.String(); js == "" || strings.Contains(js, "prune") {
-		t.Fatal("the page must not remove an environment without the question of /api/run")
+		t.Fatal("the page must not remove an environment without a question")
 	}
 }

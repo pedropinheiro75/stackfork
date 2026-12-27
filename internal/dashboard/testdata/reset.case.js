@@ -1,13 +1,15 @@
-// The actions of a repository, and what comes from a question: a reset and a removal (ask.js)
-// show nothing on the row before the person agreed in macOS.
+// The actions of a repository, and what comes from a question: a reset and a removal, of one
+// environment or of a group (ask.js), show nothing on the page before the person agreed in macOS.
 module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
 
   // --- a page with one button, and answers that come piece by piece
-  const said = [], toasts = [], posts = [], reads = [], enc = new TextEncoder();
+  const said = [], toasts = [], tones = [], posts = [], reads = [], enc = new TextEncoder();
   ctx.TextDecoder = TextDecoder;
   doc.getElementById = (id) => (id === "status-text" ? { set textContent(v) { said.push(v); } } : id === "status-when" ? {} : id === "activity-log" ? { firstChild: null, children: [], insertBefore() {} } : /^toast-/.test(id) ? { appendChild() {} } : null);
-  doc.createElement = () => ({ className: "", textContent: "", setAttribute() {}, set innerHTML(_v) {}, querySelector: (sel) => (sel === ".toast-text" ? { set textContent(v) { toasts.push(v); } } : { addEventListener() {} }), classList: { contains: () => true }, remove() { this.gone = true; } });
+  // a line of the log has its tone in an icon, and a toast in its class
+  doc.createElement = () => ({ className: "", textContent: "", setAttribute() {}, set innerHTML(v) { tones.push("log " + (/class="g g-(\w+)"/.exec(v) || ["", "none"])[1]); },
+    querySelector(sel) { return sel !== ".toast-text" ? { addEventListener() {} } : { set textContent(v) { toasts.push(v); tones[tones.length - 1] = this.of.className; }, of: this }; }, classList: { contains: () => true }, remove() { this.gone = true; } });
   // what a script puts before an element is there until it is removed
   const place = { get previousElementSibling() { return this.put && !this.put.gone ? this.put : null; }, insertAdjacentElement(_where, e) { this.put = e; } };
   const make = (data) => {
@@ -178,6 +180,64 @@ module.exports = function (ex, t) {
       last().fail();
       return next();
     }).then(() => assert.deepEqual([q.got, said, reads.length], [["refused This environment is not in the list any more.", "refused network"], [], 0], "nothing began"));
+  }).then(() => {
+
+    // --- a group of environments: the ones of the question, one after the other. Its button
+    // says that it goes on, the other groups wait, and the page looks after each of them
+    const group = (service) => Object.defineProperty(Object.assign(make({ ask: "prune", action: "prune", service, doing: "Removing\u2026", key: "disk/preview/" + service }), { innerHTML: "Preview" }), "textContent", { set(v) { this.innerHTML = v; } });
+    const stopped = group("stopped"), all = group("all"), free = Object.assign(group("cache"), { dataset: { action: "free-space", service: "cache" } }), look = doc.querySelectorAll;
+    doc.querySelectorAll = (sel) => (/\[data-action\]$/.test(sel) ? [stopped, all, free] : look(sel));
+    const looks = () => [stopped, all, free].map((b) => [b.innerHTML, busy(b)].join()).join(" ");
+    q = asked();
+    take(toasts);
+    ex.removeMany(stopped, q, ["sf-a", "sf-b"]);
+    assert.deepEqual(last().body, { action: "prune", service: "stopped", also: ["sf-a", "sf-b"] });
+    last().stream();
+    last().send('{"line":"looking"}\n');
+    return next().then(() => {
+      assert.deepEqual([looks(), take(said), reads.length], ["Preview,false Preview,false Preview,false", ["looking"], 0], "nobody agreed yet");
+      last().send('{"approved":true}\n');
+      return next();
+    }).then(() => {
+      assert.deepEqual([looks(), take(q.got), take(reads).length], ["Removing\u2026,true Preview,true Preview,false", ["approved"], 1]);
+      last().send('{"line":"acme-web / one removed"}\n');
+      return next();
+    }).then(() => {
+      assert.deepEqual([looks(), take(said), take(reads).length], ["Removing\u2026,true Preview,true Preview,false", ["acme-web / one removed"], 1], "one less in the list");
+      take(tones);
+      last().send('{"line":"acme-web / two was not removed: volume is in use"}\n{"ok":false,"message":"1 of 2 environments not removed. acme-web / two: volume is in use"}\n');
+      last().end();
+      return next();
+    }).then(() => {
+      assert.deepEqual([looks(), take(said).pop(), take(toasts), take(reads).length], ["Preview,false Preview,false Preview,false", "1 of 2 environments not removed. acme-web / two: volume is in use", ["1 of 2 environments not removed. acme-web / two: volume is in use"], 2]);
+      assert.deepEqual(take(tones), ["log off", "log failed", "toast toast-failed"]);
+      ex.removeMany(stopped, q, ["sf-b"]);
+      last().stream();
+      last().send('{"approved":true}\n{"ok":true,"message":"removed 1 environment"}\n');
+      last().end();
+      return next();
+    }).then(() => {
+      assert.deepEqual([looks(), take(said), take(toasts), take(q.got), take(tones)], ["Preview,false Preview,false Preview,false", ["Removed 1 environment"], ["Removed 1 environment"], ["approved"], ["log ok", "toast toast-ok"]]);
+      take(reads);
+      ex.removeMany(stopped, q, ["sf-b"]);
+      last().stream();
+      last().send('{"approved":true}\n');
+      last().end();
+      return next();
+    }).then(() => {
+      assert.deepEqual([looks(), take(said), take(q.got), take(reads).length, take(tones)], ["Preview,false Preview,false Preview,false", ["the dashboard stopped before it was done"], ["approved"], 2, ["log failed", "toast toast-failed"]]);
+      take(toasts);
+      ex.removeMany(stopped, q, []);
+      last().plain(409, { ok: false, message: "they changed since the question. Nothing was removed" });
+      return next();
+    }).then(() => {
+      ex.removeMany(stopped, q, ["sf-b"]);
+      last().fail();
+      return next();
+    }).then(() => {
+      assert.deepEqual([q.got, said, toasts, reads.length], [["refused they changed since the question. Nothing was removed", "refused network"], [], [], 0], "nothing began");
+      doc.querySelectorAll = look;
+    });
   }).then(() => {
     // the other actions of a repository say what they do, on their button and for a screen
     // reader. The words come back with their icon, also on a button that a poll wrote meanwhile

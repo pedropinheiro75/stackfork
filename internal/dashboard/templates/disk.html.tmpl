@@ -18,8 +18,8 @@ that they are tables. */}}
 {{end}}</tbody></table>{{end}}</div>
 <div data-part="disk-scopes">{{with .Scopes}}<table role="table" class="disk-table disk-scopes"><caption class="sr-only">Environments you can remove</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Which</th><th scope="col" role="columnheader">Environments</th><th scope="col" role="columnheader">Command</th><th scope="col" role="columnheader"><span class="sr-only">Actions</span></th></tr></thead><tbody role="rowgroup">
 {{range .}}<tr role="row"{{if not .Count}} class="disk-kept"{{end}}><th scope="row" role="rowheader"><div class="disk-name"><div>{{.Name}}<span class="bp-note">{{.Note}}</span></div></div></th><td role="cell">{{.Count}}{{with .Size}}<span class="bp-note">{{.}}</span>{{end}}</td>
-<td role="cell"><span class="disk-command"><code class="mono">{{.Command}}</code><button type="button" class="icon-btn" data-key="disk/copy/{{.Name}}" data-copy="{{.Command}}" aria-label="Copy {{.Command}}" title="Copy the command">{{icon "copy"}}</button></span></td>
-<td role="cell">{{if .Count}}<button type="button" class="btn btn-small" data-key="disk/preview/{{.Name}}" data-run="{{.Command}}" aria-label="Preview: {{.Name}}" title="Shows what would go, and asks">Preview</button>{{end}}</td></tr>
+<td role="cell"><span class="disk-command"><code class="mono">{{.Command}}</code><button type="button" class="icon-btn" data-key="disk/copy/{{.ID}}" data-copy="{{.Command}}" aria-label="Copy {{.Command}}" title="Copy the command">{{icon "copy"}}</button></span></td>
+<td role="cell">{{if .Count}}<button type="button" class="btn btn-small" data-key="disk/preview/{{.ID}}" data-action="prune" data-service="{{.ID}}" data-ask="prune" data-doing="Removing&hellip;" aria-label="Preview: {{.Name}}" title="Shows what would go, and asks">Preview</button>{{end}}</td></tr>
 {{end}}</tbody></table>
 {{else}}<p class="none">Docker does not answer, so nobody knows which ones run.</p>{{end}}</div>
 {{end}}

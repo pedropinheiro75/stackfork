@@ -20,7 +20,8 @@ module.exports = function (ex, t) {
   let asked = null; // what the action calls back
   ctx.window.sfDash = { openerOf: (b) => ({ node: b }), focusBack: (o) => said.push("focus " + o.node.dataset.key), branchName: (p) => "acme-web / " + p, keyed: (key) => (live[key] ? live[key] : null), sentence: (text) => "Sentence: " + text, copyText: (text) => said.push("copy " + text),
     log: (m, tone) => said.push(tone + " " + m), toast: (tone, m) => said.push("toast " + tone + " " + m),
-    clickAction: (b, also) => { ran.push("click " + b.dataset.key + " " + JSON.stringify(also)); return "stopped"; }, removeBranch: (b, a) => { ran.push("remove " + b.dataset.key); asked = a; return "removed"; }, runRepoAction: (b, a) => { ran.push("reset " + b.dataset.key); asked = a; return "reset"; } };
+    clickAction: (b, also) => { ran.push("click " + b.dataset.key + " " + JSON.stringify(also)); return "stopped"; }, removeBranch: (b, a) => { ran.push("remove " + b.dataset.key); asked = a; return "removed"; }, runRepoAction: (b, a) => { ran.push("reset " + b.dataset.key); asked = a; return "reset"; },
+    removeMany: (b, a, also) => { ran.push("prune " + b.dataset.key + " " + JSON.stringify(also)); asked = a; return "gone"; } };
   const live = {};
   let gets = [];
   ctx.fetch = (url) => new Promise((ok, no) => gets.push({ url, answer: (status, text) => ok({ status, text: () => Promise.resolve(text || "") }), fail: () => no(new Error("network")) }));
@@ -124,6 +125,26 @@ module.exports = function (ex, t) {
     byId["ask-do"].dataset.also = "111111111111 222222222222";
     press("#ask-do");
     assert.deepEqual([box.open, take(ran), take(said)], [false, ['click k/free ["111111111111","222222222222"]'], ["focus k/free"]]);
+
+    // a group of environments has a second question, as one of them has. It has no name
+    ex.open(button("prune", { project: undefined, service: "stopped" }));
+    assert.equal(gets[0].url, "/fragments/ask?what=prune&project=&service=stopped");
+    return answer(200, QUESTION);
+  }).then(() => {
+    byId["ask-do"].dataset.also = "sf-a sf-b";
+    press("#ask-do");
+    assert.deepEqual([box.open, take(ran), byId["ask-status"].textContent, ran], [true, ['prune k/prune ["sf-a","sf-b"]'], "Waiting for macOS", []]);
+    asked.refused({ ok: false, message: "they changed since the question. Nothing was removed" });
+    assert.deepEqual([box.open, take(said)], [true, ["failed they changed since the question. Nothing was removed"]]);
+    press("#ask-do");
+    asked.refused({ ok: false, cancelled: true, message: "cancelled; nothing was changed" });
+    assert.deepEqual([box.open, take(ran).length, take(said)], [false, 1, ["focus k/prune", "ok remove cancelled, nothing changed", "toast ok Cancelled. Every environment keeps its data"]]);
+    ex.open(button("reset"));
+    return answer(200, QUESTION);
+  }).then(() => {
+    press("#ask-do");
+    asked.refused({ ok: false, cancelled: true, message: "cancelled; nothing was changed" });
+    assert.deepEqual([take(ran).length, take(said)[1]], [1, "ok acme-web / sf-a: reset cancelled, nothing changed"]);
 
     // the server needs time: the dialog says so, and one can leave
     timers.length = 0;

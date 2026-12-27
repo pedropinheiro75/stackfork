@@ -17,6 +17,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/dockerdisk"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
+	"github.com/pedropinheiro75/stackfork/internal/prune"
 	"github.com/pedropinheiro75/stackfork/internal/repos"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
@@ -38,13 +39,18 @@ type askView struct {
 	Hint        string
 	Do          string // the word on the button
 	Danger      bool
-	Also        []string // what stops with a service, restarts with the proxy or goes with Free: the page sends it back
+	Also        []string // what stops with a service, restarts with the proxy or goes with Free or Preview: the page sends it back
 }
 
 type askList struct {
 	Title string
 	Rows  []askRow
 }
+
+// Group says that the lines are environments (askPrune): a repository needs more place than
+// "Volume", and there can be many of them.
+func (l askList) Group() bool { return len(l.Rows) > 0 && l.Rows[0].Icon == "branch" }
+func (v askView) Group() bool { return len(v.Lists) > 0 && v.Lists[0].Group() }
 
 // askRow is one line: what it is, which one, and what happens to it.
 type askRow struct {
@@ -63,7 +69,7 @@ var askSystem = func() string {
 	return map[string]string{"darwin": "macOS", "windows": "Windows"}[runtime.GOOS]
 }
 
-// handleAsk serves GET /fragments/ask?what=reset|reset-main|remove|stop|proxy|free
+// handleAsk serves GET /fragments/ask?what=reset|reset-main|remove|prune|stop|proxy|free
 // [&project=P][&service=S]. 204 says that there is nothing to ask about, so the page acts at
 // once.
 func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
@@ -81,10 +87,9 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	case "proxy":
 		v = askProxy(inv, s.proxyApps())
 	case "free":
-		if v, err = s.askFree(ctx, q.Get("service")); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
+		v, err = s.askFree(ctx, q.Get("service"))
+	case "prune":
+		v, err = s.askPrune(ctx, inv, q.Get("service"))
 	default:
 		at := slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == q.Get("project") })
 		if at < 0 {
@@ -92,8 +97,9 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in := inv.Instances[at]
-		dir, _, _, info, err := s.resolveInstance(in.Project)
-		if err == nil {
+		var dir string
+		var info *state.Manifest
+		if dir, _, _, info, err = s.resolveInstance(in.Project); err == nil {
 			switch what := q.Get("what"); what {
 			case "reset", "reset-main", "remove":
 				if inv.Docker.Silent() {
@@ -108,14 +114,14 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 			case "stop":
 				v = askStop(in, dir, q.Get("service"))
 			default:
-				http.Error(w, "what must be reset, reset-main, remove, stop, proxy or free", http.StatusBadRequest)
+				http.Error(w, "what must be reset, reset-main, remove, prune, stop, proxy or free", http.StatusBadRequest)
 				return
 			}
 		}
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if v == nil {
@@ -176,7 +182,7 @@ func (s *Server) askReset(ctx context.Context, in inventory.Instance, info *stat
 	if p.Gap != "" {
 		v.Warnings = append(v.Warnings, p.Gap)
 	}
-	v.Lists = []askList{{"Goes away", gone}, {"Stays", append(append(stays, overrideRows(in, "kept")...), secretRows(info, "kept")...)}}
+	v.Lists = []askList{{"Goes away", gone}, {"Stays", append(append(stays, overrideRows(in, "kept")...), secretRows(info.ResolvedSecrets(), "kept")...)}}
 	return &v, nil
 }
 
@@ -203,7 +209,7 @@ func askRemove(ctx context.Context, in inventory.Instance, dir string, info *sta
 	v.Lists = []askList{{"Goes away", gone}}
 	if _, err := os.Stat(in.Root); err != nil { // nothing can prepare it again, so its references go too
 		v.Text += " Its folder is gone already."
-		v.Lists[0].Rows = append(gone, secretRows(info, "removed")...)
+		v.Lists[0].Rows = append(gone, secretRows(info.ResolvedSecrets(), "removed")...)
 		return &v, nil
 	}
 	switch {
@@ -215,7 +221,7 @@ func askRemove(ctx context.Context, in inventory.Instance, dir string, info *sta
 		v.Text += " A later start prepares it again, with empty volumes."
 	}
 	v.Lists = append(v.Lists, askList{"Stays", append([]askRow{{Icon: "folder", Name: "Code", What: in.RelRoot, Note: "not touched"},
-		{Icon: "branch", Name: "Branch", What: in.Branch, Note: "not touched"}}, secretRows(info, "kept")...)})
+		{Icon: "branch", Name: "Branch", What: in.Branch, Note: "not touched"}}, secretRows(info.ResolvedSecrets(), "kept")...)})
 	return &v, nil
 }
 
@@ -287,8 +293,8 @@ func overrideRows(in inventory.Instance, note string) []askRow {
 }
 
 // secretRows has the names of the secrets, and never a reference or a value.
-func secretRows(info *state.Manifest, note string) []askRow {
-	names := slices.Sorted(maps.Keys(info.ResolvedSecrets()))
+func secretRows(references map[string]string, note string) []askRow {
+	names := slices.Sorted(maps.Keys(references))
 	if len(names) == 0 {
 		return nil
 	}
@@ -382,6 +388,164 @@ func (s *Server) askFree(ctx context.Context, kind string) (*askView, error) {
 	v.Lists = []askList{{"Goes away", gone}, {"Stays", stays}}
 	return &v, nil
 }
+
+// pruneScopes are the groups of environments that Disk removes, as `stackfork prune` has them.
+var pruneScopes = map[string]prune.Scopes{"stopped": {Stopped: true}, "orphaned": {Orphaned: true}, "all": {All: true}}
+
+// ofScope are the environments of a group, by repository and branch. busy are the ones of
+// it that a run or another action has now: they stay.
+func (s *Server) ofScope(inv inventory.Inventory, scope string) (list, busy []inventory.Instance, err error) {
+	of, ok := pruneScopes[scope]
+	if !ok {
+		return nil, nil, errors.New("service must be stopped, orphaned or all")
+	}
+	if inv.Docker.Silent() {
+		return nil, nil, errors.New("Docker does not answer. Start Docker, then try again.") //nolint:staticcheck // a sentence for the page
+	}
+	for _, c := range prune.Select(prune.Known(inv, s.NewStateBase, s.LegacyStateBase), of, 0, time.Time{}) {
+		in := inv.Instances[slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == c.Project })]
+		if runs.Busy(c.StateDir) || s.ActionLocked(in.Project) {
+			busy = append(busy, in)
+		} else {
+			list = append(list, in)
+		}
+	}
+	byName := func(a, b inventory.Instance) int {
+		return cmp.Or(cmp.Compare(appName(a), appName(b)), cmp.Compare(a.Branch, b.Branch))
+	}
+	slices.SortStableFunc(list, byName)
+	slices.SortStableFunc(busy, byName)
+	return list, busy, nil
+}
+
+// askPrune is the question before a group of environments goes: each of them, with the data
+// that is lost. The volumes are the ones of now. A size is from the last count, and one that
+// nobody knows is left out. The proxy stays, also when all of them go: the next one needs it.
+func (s *Server) askPrune(ctx context.Context, inv inventory.Inventory, scope string) (*askView, error) {
+	list, busy, err := s.ofScope(inv, scope)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		if len(busy) > 0 {
+			return nil, errors.New(runInProgress)
+		}
+		return nil, errors.New("There is nothing to remove any more.") //nolint:staticcheck // a sentence for the page
+	}
+	volumes, err := lifecycle.AllVolumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v := groupWords(scope, list, busy, slices.ContainsFunc(list, func(in inventory.Instance) bool { return len(volumes[in.Project]) > 0 }))
+	c := s.disk.known().contents // nil when nobody counted yet
+	var gone []askRow
+	frees, sized := int64(0), c != nil
+	kept, lost := map[string]string{}, map[string]string{} // the references of secrets
+	for _, in := range list {
+		dir, root, _, info, err := s.resolveInstance(in.Project)
+		if err != nil {
+			return nil, err
+		}
+		row := askRow{Icon: "branch", Name: appName(in), What: in.Branch, Note: "no volumes"}
+		if its := volumes[in.Project]; len(its) > 0 {
+			row.Note, row.Lost = plural(len(its), "volume"), true
+			var names []string
+			for _, one := range its {
+				names = append(names, one.Name)
+			}
+			size, known := c.SizeOf(names)
+			if known {
+				row.Note += ", " + spaceText(size)
+			}
+			frees, sized = frees+size, sized && known
+		}
+		if c != nil {
+			for _, ref := range lifecycle.BuiltImages(dir, in.Project) {
+				n := c.ImageSize[ref] // 0 for one that nobody built yet
+				frees, sized = frees+max(n, 0), sized && n >= 0
+			}
+		}
+		to := kept
+		if _, err := os.Stat(root); err != nil { // nothing can prepare it again, so its references go too
+			to = lost
+		}
+		maps.Copy(to, info.ResolvedSecrets())
+		gone, v.Also = append(gone, row), append(v.Also, in.Project)
+	}
+	if sized && frees > 0 {
+		v.Hint = "Frees about " + spaceText(frees)
+	}
+	stays := append([]askRow{{Icon: "folder", Name: "Code", What: "every folder and branch", Words: true, Note: "not touched"}}, secretRows(kept, "kept")...)
+	if scope == "all" && inv.Proxy.Running {
+		stays = append(stays, askRow{Icon: "link", Name: "Proxy", What: "for the next environment", Words: true, Note: "keeps running"})
+	}
+	v.Lists = []askList{{"Goes away", append(gone, secretRows(lost, "removed")...)}, {"Stays", stays}}
+	return &v, nil
+}
+
+// groupWords is what the question says about a group as a whole. data says that one of them
+// has volumes.
+func groupWords(scope string, list, busy []inventory.Instance, data bool) askView {
+	one := func(single, many string) string {
+		if len(list) == 1 {
+			return single
+		}
+		return many
+	}
+	what, its := plural(len(list), "environment"), ""
+	v := askView{Danger: true, System: askSystem(), Do: one("Remove", "Remove "+what)}
+	if v.System == "" {
+		v.Command = "stackfork prune --" + scope
+	}
+	if scope == "stopped" {
+		what = plural(len(list), "stopped environment")
+	} else if scope == "all" && len(busy) == 0 {
+		what = one(what, "all "+what)
+	}
+	if data {
+		its = one(" and its data", " and their data")
+	}
+	v.Title, v.Text = "Remove "+what+its+"?", one("It goes", "Each one goes")+" with its containers, volumes, images, variables and runs."
+	var running, orphans int
+	for _, in := range list {
+		if in.Runs || in.AppRuns {
+			running++
+		}
+		if in.State == inventory.StateMissingCheckout || in.State == inventory.StateMissingBranch {
+			orphans++
+		}
+	}
+	switch orphans {
+	case 0:
+		v.Text += " A later start prepares it again, with empty volumes."
+	case len(list):
+		v.Text += " Its branch or checkout is gone, so nothing can start it again."
+	default:
+		v.Text += " A later start prepares it again, with empty volumes, unless its branch or checkout is gone."
+	}
+	switch running {
+	case 0:
+	case 1:
+		v.Warnings = append(v.Warnings, one("It runs now, and stops first.", "One of them runs now, and stops first."))
+	default:
+		v.Warnings = append(v.Warnings, fmt.Sprintf("%d of them run now, and stop first.", running))
+	}
+	var names []string
+	for _, in := range busy {
+		names = append(names, longName(in))
+	}
+	switch len(busy) {
+	case 0:
+	case 1:
+		v.Warnings = append(v.Warnings, names[0]+" is busy now, so it stays.")
+	default:
+		v.Warnings = append(v.Warnings, strings.Join(names, ", ")+" are busy now, so they stay.")
+	}
+	return v
+}
+
+// longName names an environment in a sentence: "acme-web / fix/login".
+func longName(in inventory.Instance) string { return appName(in) + " / " + in.Branch }
 
 // askStop has what stops together with a service. Nil says that the service stops alone.
 func askStop(in inventory.Instance, dir, service string) *askView {
