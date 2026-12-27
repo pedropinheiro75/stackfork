@@ -111,6 +111,18 @@ func NoMoreVolumes(ctx context.Context, project string, confirmed []string) erro
 	return nil
 }
 
+// runningApp is the name of a local app of an instance that runs, "" when none does.
+func runningApp(instanceDir string) string {
+	if m, _ := state.ReadManifest(filepath.Join(instanceDir, "manifest.json")); m != nil {
+		for name, app := range m.HostProcs {
+			if state.HostIdentity(app) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 // cleanProjectVolumes removes the volumes of a project that Compose left: an older snapshot
 // had them, and the newest one does not. A person agreed to lose them, because ProjectVolumes
 // names every volume of the project.
@@ -220,6 +232,9 @@ func Remove(stdout, stderr io.Writer, root, branch, project, instanceDir, newBas
 		cmd := exec.Command("docker", append([]string{"image", "rm"}, images...)...)
 		cmd.Env = compose.DockerEnv(nil)
 		cmd.Run() //nolint:errcheck // see above
+	}
+	if name := runningApp(instanceDir); name != "" { // without its record nobody finds the process again
+		return 1, fmt.Errorf("the local app %s did not stop, so the environment stays in the list", name)
 	}
 	if err := ForgetInstance(stderr, instanceDir, newBase, legacyBase, lock, run); err != nil {
 		return 1, err

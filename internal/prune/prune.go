@@ -43,7 +43,8 @@ type Candidate struct {
 	Root        string `json:"root"`
 	Branch      string `json:"branch"`
 	Legacy      bool   `json:"legacy"`
-	Running     bool   `json:"running"`
+	Running     bool   `json:"running"`               // a container
+	AppRunning  bool   `json:"app_running,omitempty"` // a local app
 	IdlePending bool   `json:"idle_pending,omitempty"`
 	Sleeping    bool   `json:"sleeping,omitempty"`
 	Orphaned    bool   `json:"orphaned"`
@@ -61,6 +62,11 @@ type Candidate struct {
 	VolumeBytes int64 `json:"volume_bytes"`
 	ImageBytes  int64 `json:"image_bytes"`
 	SizePartial bool  `json:"size_partial,omitempty"`
+}
+
+// Stopped says that nothing of it runs, and that it does not sleep to wake again.
+func (c Candidate) Stopped() bool {
+	return !c.Running && !c.AppRunning && !c.Sleeping && !c.IdlePending
 }
 
 // Plan is every prunable instance on the machine plus the shared proxy
@@ -83,12 +89,12 @@ func (p Plan) Groups(now time.Time) (orphaned, stopped, all int) {
 func Select(all []Candidate, s Scopes, olderThan time.Duration, now time.Time) []Candidate {
 	var out []Candidate
 	for _, c := range all {
-		ok := s.All || (s.Stopped && !c.Running && !c.Sleeping && !c.IdlePending) || (s.Orphaned && c.Orphaned && !c.Running)
+		ok := s.All || (s.Stopped && c.Stopped()) || (s.Orphaned && c.Orphaned && !c.Running)
 		if !ok {
 			continue
 		}
 		if olderThan > 0 {
-			if c.Running || c.LastActivity.IsZero() || now.Sub(c.LastActivity) <= olderThan {
+			if c.Running || c.AppRunning || c.LastActivity.IsZero() || now.Sub(c.LastActivity) <= olderThan {
 				continue
 			}
 		}
@@ -199,7 +205,7 @@ func Known(inv inventory.Inventory, newBase, legacyBase string) []Candidate {
 		dir := filepath.Join(base, inst.Project)
 		out = append(out, Candidate{
 			Project: inst.Project, State: inst.State, Root: inst.Root, Branch: inst.Branch,
-			Legacy: inst.Legacy, Running: inst.Runs, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
+			Legacy: inst.Legacy, Running: inst.Runs, AppRunning: inst.AppRuns, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
 			Orphaned: inst.State == inventory.StateMissingCheckout || inst.State == inventory.StateMissingBranch,
 			StateDir: dir, Images: lifecycle.BuiltImages(dir, inst.Project),
 		})
@@ -232,7 +238,7 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 			}
 			last = newest(last, l.Activity[ct.ID])
 		}
-		if c.Running {
+		if c.Running || c.AppRunning {
 			last = now
 		}
 		c.LastActivity = last
@@ -462,6 +468,8 @@ func Execute(sel []Candidate, plan Plan, opts Options, stderr io.Writer) []Resul
 				r.Errors = append(r.Errors, err.Error())
 			}
 		}
+		// Without its record nobody finds the process of a local app again.
+		fail(lifecycle.StopAllHosts(stderr, c.StateDir, lifecycle.HostStopTimeout()))
 		if c.Running {
 			_, err := Run(append([]string{"stop"}, c.Containers...)...)
 			fail(err)

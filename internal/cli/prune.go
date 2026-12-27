@@ -42,7 +42,7 @@ func stdinIsTTY() bool {
 func cmdPrune(stdout, stderr io.Writer, subArgs []string, newBase, legacyBase string) (int, error) {
 	fs := newFlagSet(stdout, "prune")
 	orphaned := fs.Bool("orphaned", false, "instances whose checkout or branch is gone (never a running one)")
-	stopped := fs.Bool("stopped", false, "instances with no running container")
+	stopped := fs.Bool("stopped", false, "instances with no running container and no running local app")
 	all := fs.Bool("all", false, "every instance, running ones too (stopped first), and the shared proxy container")
 	older := fs.String("older-than", "", "only instances idle for longer than this (48h, 7d, 2w)")
 	keep := fs.Bool("keep-volumes", false, "keep the instances' volumes (their data)")
@@ -167,7 +167,7 @@ func (r pruneRun) run(stdout, stderr io.Writer) (int, error) {
 
 func anyRunning(sel []prune.Candidate) bool {
 	for _, c := range sel {
-		if c.Running {
+		if c.Running || c.AppRunning {
 			return true
 		}
 	}
@@ -236,7 +236,7 @@ func (r pruneRun) printPlan(stdout io.Writer, plan prune.Plan, sel []prune.Candi
 		fmt.Fprintln(w, "PROJECT\tSTATE\tCHECKOUT\tBRANCH\tLEGACY\tVOLUMES\tIMAGES\tLAST ACTIVITY\tGROUPS")
 		for _, c := range sel {
 			state, legacy := c.State, "-"
-			if c.Running && c.State != "running" {
+			if (c.Running || c.AppRunning) && c.State != "running" {
 				state += " (running)"
 			}
 			if c.Legacy {
@@ -283,7 +283,7 @@ func groupsOf(c prune.Candidate) string {
 	if c.Orphaned && !c.Running {
 		g = append(g, "orphaned")
 	}
-	if !c.Running && !c.Sleeping && !c.IdlePending {
+	if c.Stopped() {
 		g = append(g, "stopped")
 	}
 	g = append(g, "all")

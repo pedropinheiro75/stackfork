@@ -597,6 +597,47 @@ func TestRunsWithAnyContainer(t *testing.T) {
 	}
 }
 
+// A local app runs too, also one of a checkout that is gone.
+func TestALocalAppRuns(t *testing.T) {
+	installFakeDocker(t)
+	base, root := t.TempDir(), gitRepo(t, "main")
+	writeInstance(t, base, "sf-a", root, "main", []string{"app"}, nil)
+	started, err := state.ProcStart(os.Getpid())
+	if err != nil {
+		t.Skip("no process start time on this platform")
+	}
+	mine := state.HostProc{PID: os.Getpid(), StartedAt: started, Cmdline: os.Args}
+	starting := mine
+	starting.Port = 1 // nothing answers there
+	path := filepath.Join(base, "sf-a", "manifest.json")
+	with := func(proc state.HostProc) Instance {
+		t.Helper()
+		m, err := state.ReadManifest(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.HostProcs = map[string]state.HostProc{"web": proc}
+		if err := state.WritePrivate(path, m); err != nil {
+			t.Fatal(err)
+		}
+		return collectOne(t, base)
+	}
+	for what, c := range map[string]struct {
+		proc state.HostProc
+		want bool
+	}{"runs": {mine, true}, "starts": {starting, true}, "ended": {state.HostProc{PID: os.Getpid(), StartedAt: "1970-01-01T00:00:00Z"}, false}} {
+		if i := with(c.proc); i.AppRuns != c.want || i.Runs {
+			t.Errorf("%s: %v, and a container %v", what, i.AppRuns, i.Runs)
+		}
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if i := with(mine); i.State != StateMissingCheckout || !i.AppRuns {
+		t.Errorf("%s, runs %v", i.State, i.AppRuns)
+	}
+}
+
 func TestCreatedServiceWaitingForAStartingDependencyIsNotAnAlarm(t *testing.T) {
 	installFakeDocker(t)
 	base := t.TempDir()

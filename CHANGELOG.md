@@ -71,6 +71,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `stackfork prune` now takes the volumes without a name along with the containers that have them, and counts them. Before, they stayed, and nobody could tell whose they were. `--keep-volumes` still keeps every volume.
 
+- `stackfork prune --stopped` and **Disk** no longer count an environment as stopped while a local app of it runs. When an environment is removed, its local app stops first, and one that does not stop keeps the environment in the list. Before, the app could go on, and stackfork did not know it any more.
+
 - To remove an environment now also removes the images that stackfork built for it, in the dashboard and with `down --volumes --forget`. Before, only `prune` did, and they took space for ever.
 
 - `down --volumes`, a removal and a reset now also delete the volumes that only an older snapshot of the environment had. The question named them already, but they stayed.

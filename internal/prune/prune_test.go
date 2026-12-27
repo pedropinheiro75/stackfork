@@ -117,6 +117,8 @@ func TestKnownSelectsWhatThePlanDoes(t *testing.T) {
 	add("sf-gone-up", inventory.StateMissingCheckout, true, false, false)
 	add("sf-unreadable", inventory.StateUnknown, false, false, false)
 	add("idv-old", inventory.StateStopped, false, false, false)
+	add("sf-app", inventory.StateRunning, false, false, false)
+	inv.Instances[len(inv.Instances)-1].AppRuns = true // nothing in Docker
 	names := func(cs []Candidate) (out []string) {
 		for _, c := range cs {
 			out = append(out, c.Project)
@@ -153,7 +155,7 @@ func TestKnownSelectsWhatThePlanDoes(t *testing.T) {
 	}{
 		{Scopes{Stopped: true}, "sf-down sf-gone sf-no-branch idv-old"},
 		{Scopes{Orphaned: true}, "sf-gone sf-no-branch"},
-		{Scopes{All: true}, "sf-up sf-down sf-sleeps sf-wakes sf-gone sf-no-branch sf-gone-up idv-old"},
+		{Scopes{All: true}, "sf-up sf-down sf-sleeps sf-wakes sf-gone sf-no-branch sf-gone-up idv-old sf-app"},
 	} {
 		page, command := strings.Join(names(Select(known, c.scope, 0, now)), " "), strings.Join(names(Select(plan.Candidates, c.scope, 0, now)), " ")
 		if page != c.want || command != c.want {
