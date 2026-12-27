@@ -200,20 +200,22 @@ func main() {
 			fmt.Fprintln(os.Stderr, "guest probe failed")
 			os.Exit(1)
 		}
-		if command == "verify-recovery" {
-			if _, err := fmt.Println("recovery receipt verified"); err != nil {
-				os.Exit(1)
-			}
-			return
+		var confirmed string
+		switch command {
+		case "verify-recovery":
+			confirmed = "recovery receipt verified\n"
+		case "cancel-recovery":
+			confirmed = "recovery receipt cancelled\n"
+		case "verify-checkpoint":
+			confirmed = "checkpoint verified\n"
+		case "cancel-checkpoint":
+			confirmed = "stopped\n"
 		}
-		if command == "cancel-recovery" {
-			if _, err := fmt.Println("recovery receipt cancelled"); err != nil {
-				os.Exit(1)
-			}
-			return
-		}
-		if command == "verify-checkpoint" {
-			if _, err := fmt.Println("checkpoint verified"); err != nil {
+		if confirmed != "" {
+			// The deadline above no longer applies. A cancellation is already
+			// saved, so a failure here only leaves it unconfirmed. Print no
+			// reason, because stderr may be the same full pipe.
+			if writeBounded(context.Background(), os.Stdout, confirmed) != nil {
 				os.Exit(1)
 			}
 			return
@@ -342,7 +344,8 @@ func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, 
 	return 0
 }
 
-// outputLimit applies to each line that a serve prints.
+// outputLimit applies to each line that a serve prints and to the final line
+// of a receipt check or cancellation.
 const outputLimit = 3 * time.Second
 
 // writeBounded gives up at outputLimit or when ctx ends. An inherited pipe

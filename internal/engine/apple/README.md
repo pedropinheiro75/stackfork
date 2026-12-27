@@ -1604,6 +1604,8 @@ and no reason. The first owner or another command may hold the journal, the
 files may have changed, or the receipt may be wrong, spent, cancelled or
 revoked by a manual stop. A checkpoint code also fails here. Use
 [`--guest-checkpoint verify`](#check-an-unused-checkpoint) for that one.
+The message is the same when the check succeeds but its line
+[cannot be printed](#if-a-receipt-confirmation-is-not-printed).
 
 ### Cancel a recovery receipt before returning to Docker
 
@@ -1660,6 +1662,39 @@ state, because that could make a cancelled receipt work again. An older
 build of Stackfork also refuses the saved stop. A checkpoint code fails
 here. Use [`--guest-checkpoint cancel`](#cancel-a-checkpoint-before-returning-to-docker)
 for that one.
+
+### If a receipt confirmation is not printed
+
+This applies to `verify` and `cancel` for both kinds of receipt, through
+the CLI or the standalone helper. The helper ends its work and releases the
+journal lock before it prints the last line. If stdout is a full pipe, it
+gives up on that line after three seconds. This limit is separate from the
+140 seconds for the work. It covers only the confirmation, not a private code,
+a URL or anything on stderr. The helper does not change the flags of an
+inherited pipe.
+
+If the write times out or returns an error, the helper exits with status 1 and
+gives no reason. If the reader has closed the pipe, SIGPIPE can end the helper
+instead, so do not expect status 1 from the standalone command. In both cases
+the CLI tries to print its usual failure message on stderr. If stderr goes to
+the same closed pipe, SIGPIPE can end the CLI too.
+
+That message has no time limit. Read stderr separately from stdout while the
+command runs. If you use `2>&1` with a full pipe that nobody reads, the helper
+still gives up, but the CLI can wait forever to print its message. A refusal
+from the standalone helper can wait in the same way.
+
+The line can still arrive late if something reads the pipe just before the
+helper exits. Require the exact line and exit status zero together.
+
+- `verify` changes nothing. Make sure that something reads both outputs, then
+  run it again.
+- `cancel` may already have saved the stop. A missing line, an error or a
+  signal does not tell you whether it did, and nothing undoes a saved stop.
+  Run `verify` with the same receipt. If it succeeds, the receipt is still
+  unused and you can cancel again. If it fails, do not assume either result.
+  Keep the preparation unchanged until you know that no owner is running. If
+  you still cannot confirm the result, discard the disposable trial.
 
 ### Rehearse a lost launcher
 
@@ -1930,7 +1965,8 @@ service port or starts a VM.
 A successful check applies only at that moment. Another process can
 claim the checkpoint after the check. A listening service can also
 prevent resume. If verification fails, another owner may be active,
-the files may have changed or the receipt may already be spent.
+the files may have changed or the receipt may already be spent. It also
+fails if its line [cannot be printed](#if-a-receipt-confirmation-is-not-printed).
 Do not use a GET to test recovery or replay a previous request.
 
 ### Cancel a checkpoint before returning to Docker
@@ -1956,8 +1992,9 @@ calls Docker. Verify, resume and cancel now refuse the receipt. Return to Docker
 manually using its original volume.
 
 If the command fails, the stop may already be saved even if the verifier
-remains. Do not assume the checkpoint is still usable. Discard the
-disposable trial after a storage failure.
+remains. Do not assume the checkpoint is still usable. Follow the steps for
+[a missing confirmation](#if-a-receipt-confirmation-is-not-printed). Discard
+the disposable trial after a storage failure.
 
 ## Prepared checkouts
 
@@ -1981,6 +2018,13 @@ cases use a synthetic handoff value in place of a live Docker transfer.
 Both check that verification preserves the proof file and its contents.
 One resumes the guest after the port becomes available. The other must
 cancel the checkpoint while the port is still busy.
+
+These two cases, `repeat-recover` and `repeat-cancel` also run the helper
+with a full output pipe that nobody reads. It must exit with status 1 after
+its three-second limit. A check must then succeed again, and a cancelled
+receipt must stay refused. The cancellation cases first put back the saved
+record and proof of their own disposable trial. Never do this with a trial
+that you use.
 
 The `paired` case runs without a VM. It clones and learns two local
 copies in sequence, then runs both `prepare` commands concurrently

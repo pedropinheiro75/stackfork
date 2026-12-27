@@ -61,6 +61,33 @@ func buildCycleBundle(t *testing.T) string {
 	return bundle
 }
 
+// checkCycleRecord inspects a private copy without taking the writer lock
+// from the live owner or opening its disk while mounted.
+func checkCycleRecord(t *testing.T, journal string, generation uint64, phase recovery.Phase) {
+	t.Helper()
+	const name = "volume-00000001"
+	raw, err := os.ReadFile(filepath.Join(journal, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := recovery.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	want := recovery.Record{Key: recovery.Key{Project: [32]byte{1}, Volume: 1}, Generation: generation, Phase: phase}
+	if got, err := store.Load(want.Key); err != nil || got != want {
+		t.Fatal("cycle journal", got, err)
+	}
+}
+
 func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, transfer *valueTransfer) {
 	session := mode == "handoff-reads-session" || mode == "handoff-reads-session-recover" || mode == "foreground-session"
 	cancelInstead := mode == "foreground-cancel" || mode == "handoff-reads-cancel"
@@ -344,31 +371,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 			t.Fatalf("cycle %s: %d %v", method, res.StatusCode, err)
 		}
 	}
-	// Inspect a private copy without taking the writer lock from the
-	// live owner or opening its disk while mounted.
 	checkRecord := func(generation uint64, phase recovery.Phase) {
 		t.Helper()
-		const name = "volume-00000001"
-		raw, err := os.ReadFile(filepath.Join(journal, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		dir := t.TempDir()
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		store, err := recovery.Open(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer store.Close()
-		want := recovery.Record{Key: recovery.Key{Project: [32]byte{1}, Volume: 1}, Generation: generation, Phase: phase}
-		if got, err := store.Load(want.Key); err != nil || got != want {
-			t.Fatal("cycle journal", got, err)
-		}
+		checkCycleRecord(t, journal, generation, phase)
 	}
 	write, read := token(), token()
 	if readURL {
@@ -476,6 +481,12 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		request("GET", path, 200, "api:"+path+":"+value)
 	}
 	generation := uint64(3)
+	// These runs call the helper itself, because its diagnostics tell a
+	// refusal from a line that was not printed. The CLI hides the difference.
+	direct := serveHelper{
+		statusTrial: statusTrial{root: f.root, base: base},
+		ctx:         ctx, work: f.dir, bundle: bundle, kernel: inputs,
+	}
 	warmStop := mode == "repeat-warm-stop"
 	reopen := "recover"
 	recoverCmd := func(code string) *exec.Cmd {
@@ -637,6 +648,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				}
 			}
 			verify()
+			putBack := keepReceipt(t, checkpointProof)
 			refuseCheckpoint := func(code string) {
 				t.Helper()
 				reopen = "verify-checkpoint"
@@ -684,6 +696,11 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				t.Fatal("expected resume to check the port", err)
 			}
 			conn.Close()
+			if mode == "handoff-reads-checkpoint" {
+				t.Run("blocked output", func(t *testing.T) {
+					checkBlockedReceipt(t, direct, "verify-checkpoint", receipt)
+				})
+			}
 			verify()
 			if cancelInstead {
 				reopen = "cancel-checkpoint"
@@ -712,6 +729,34 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Fatal("cancellation changed checkpoint disk, preparation or listener")
 				}
 				t.Log("checkpoint cancelled with port occupied and no connection, disk unchanged, stopped without proof after three refused replays")
+				if mode == "handoff-reads-cancel" {
+					// The stop is saved before the line, so it must stay final
+					// also when the helper cannot print the line.
+					for _, tc := range []struct {
+						name  string
+						check func(*testing.T, serveHelper, string, string)
+					}{{"failed output", checkFailedReceipt}, {"blocked output", checkBlockedReceipt}} {
+						ran := false
+						t.Run(tc.name, func(t *testing.T) {
+							ran = true
+							putBack(t)
+							checkCycleRecord(t, journal, generation-1, recovery.Sleeping)
+							tc.check(t, direct, "cancel-checkpoint", receipt)
+						})
+						// Run also returns true for a case that -run leaves out.
+						// Its receipt was not put back, so there is no new stop.
+						if !ran {
+							continue
+						}
+						// The case has already waited for its helper to exit.
+						checkSpentCheckpoint(generation - 1)
+						refuseCheckpoint(receipt)
+						checkSpentCheckpoint(generation - 1)
+						if inspect() != saved || p.current(f.root, base) != nil {
+							t.Fatal("unconfirmed cancellation changed checkpoint disk or preparation")
+						}
+					}
+				}
 				return
 			}
 			reopen = "resume"
@@ -873,6 +918,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					files := savedFiles(t, base)
 					reopen = "verify-recovery"
 					refuse(strings.Repeat("0", 64))
+					t.Run("blocked output", func(t *testing.T) {
+						checkBlockedReceipt(t, direct, "verify-recovery", receipt)
+					})
 					for range 2 {
 						c := recoverCmd(receipt)
 						var diagnostic bytes.Buffer
@@ -928,6 +976,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					if got, err := os.ReadFile(proofPath); err != nil || !bytes.Equal(got, proof) {
 						t.Fatal("refused cancellation changed the proof", err)
 					}
+					putBack := keepReceipt(t, proofPath)
 					c := recoverCmd(receipt)
 					var diagnostic bytes.Buffer
 					c.Stderr = &diagnostic
@@ -977,6 +1026,22 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 						t.Fatal("replay opened the saved port")
 					}
 					t.Log("cancelled the receipt beside another listener, kept the detached disk and refused every replay")
+					if mode == "repeat-cancel" {
+						// A missing line must not undo the saved stop.
+						ran := false
+						t.Run("blocked output", func(t *testing.T) {
+							ran = true
+							putBack(t)
+							checkCycleRecord(t, journal, 3, recovery.Sleeping)
+							checkBlockedReceipt(t, direct, "cancel-recovery", receipt)
+						})
+						// If -run leaves the case out, the proof written above is
+						// still there and no new stop needs a check.
+						if ran {
+							requireNoProof()
+							refuseSpent()
+						}
+					}
 					return
 				}
 				next = freshOwner(receipt, 3, "wake-proof", write, read, firstWake, active, again)
