@@ -1005,6 +1005,15 @@ They leave the Docker service port free.
   It runs `stackfork doctor --guest-recover` with the receipt and checks
   that a new GET on the same port returns the original Docker value
   without another write.
+- `foreground-cancel-recovery` loses the sleeping owner in the same way,
+  then gives up the last guest read. Verify, recover and cancel must all
+  refuse the receipt while the owner is alive. After the loss,
+  `stackfork doctor --guest-recover cancel` must succeed while a test
+  listener holds the port. The guest disk must stay unchanged. All three
+  commands must then refuse the spent receipt, also with the port free
+  and the old proof file put back. Before the test starts Docker again,
+  it checks that the project has no containers or network. The original
+  volume must still exist and no container may use it.
 - `foreground-manual` starts the CLI handoff with `--recoverable` and
   interrupts it at the second sleep. The CLI must refuse recovery
   before Docker returns.
