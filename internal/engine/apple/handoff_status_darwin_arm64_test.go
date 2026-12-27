@@ -17,6 +17,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/buildstatus"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/ports"
 )
 
@@ -27,25 +28,31 @@ const (
 	statusHandoffStop  = 15 * time.Second
 )
 
-// statusHandoff runs the build status guest through the built CLI on the
-// checkout that also has the Docker service. Only the shared case passes
-// a record between them. No message here includes the record,
+// statusHandoff runs the build status guest through the built CLI. The
+// handoff cases use the checkout that also has the Docker service, and only
+// the shared case passes a record between them. The standalone test has a
+// checkout without Docker. No message here includes the record,
 // the URL, a digest or a private path. Unexpected output from the CLI is
 // reported only by its size.
 type statusHandoff struct {
 	serveHelper
-	cli, pin  string
-	revision  string // the commit that the test compiled
-	stateDir  os.FileInfo
-	keepState bool         // a killed CLI may still have a helper
-	saved     storedStatus // the finished attempt, once the guest stored it
+	cli, pin    string
+	revision    string // the commit that the test compiled
+	stateDir    os.FileInfo
+	keepState   bool         // a killed CLI may still have a helper
+	unconfirmed bool         // the standalone store has no confirmed result
+	saved       storedStatus // the finished attempt, once the guest stored it
 }
 
 // newStatusHandoff puts the pinned status source in the checkout, compiles a
-// fixed program from the same commit and builds the trusted bundle. Call it
-// before Docker starts. It encodes no record and prepares no state.
-func (c liveCheckout) newStatusHandoff(t *testing.T) *statusHandoff {
+// fixed program from the same commit and builds the trusted bundle. A handoff
+// calls it before Docker starts. It encodes no record and prepares no state.
+func (c checkoutFixture) newStatusHandoff(t *testing.T) *statusHandoff {
 	t.Helper()
+	project, err := identity.ProjectName(c.root, "main")
+	if err != nil {
+		t.Fatal("cannot name the disposable project")
+	}
 	source, err := os.ReadFile("../composeplan/testdata/status/compose.yaml")
 	if err != nil || digest(source) != statusCheckoutPin {
 		t.Fatal("unexpected status source")
@@ -60,7 +67,7 @@ func (c liveCheckout) newStatusHandoff(t *testing.T) *statusHandoff {
 	bundle := filepath.Join(work, "bundle")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	if err := buildStatusTrial(ctx, "../../../scripts/build-guest-trial.sh", "--status", bundle, os.Getenv("STACKFORK_VM_MKE2FS")); err != nil {
+	if err := buildStatusTrial(ctx, c.buildEnv, "../../../scripts/build-guest-trial.sh", "--status", bundle, os.Getenv("STACKFORK_VM_MKE2FS")); err != nil {
 		t.Fatal(err)
 	}
 	// Take the digest from the fresh build, before anything else runs.
@@ -70,7 +77,7 @@ func (c liveCheckout) newStatusHandoff(t *testing.T) *statusHandoff {
 	}
 	h := &statusHandoff{
 		serveHelper: serveHelper{
-			statusTrial: statusTrial{root: c.root, project: c.project},
+			statusTrial: statusTrial{root: c.root, project: project},
 			work:        work, bundle: bundle, kernel: kernel,
 		},
 		cli: c.cli, pin: digest(helper), revision: revision,
@@ -87,7 +94,7 @@ func (c liveCheckout) newStatusHandoff(t *testing.T) *statusHandoff {
 // the first 12 digits of the commit, but only if the program compiles. The
 // compiler gets none of the caller's environment and writes outside the
 // checkout. Nothing runs the program.
-func (c liveCheckout) commitBuild(t *testing.T) string {
+func (c checkoutFixture) commitBuild(t *testing.T) string {
 	t.Helper()
 	// The file errors hold private paths, so leave them out.
 	if os.WriteFile(filepath.Join(c.root, "go.mod"), []byte("module example.invalid/build\n\ngo 1.26\n"), 0600) != nil {
@@ -125,9 +132,10 @@ func (c liveCheckout) commitBuild(t *testing.T) string {
 // kills only that group when ctx ends. The output can name private paths, so
 // it goes to the null device. Without a pipe, Wait needs only the script to
 // exit, even if a compiler still has the output open. The status is -1 for a
-// script that did not start or was killed.
-func buildStatusTrial(ctx context.Context, script string, args ...string) error {
+// script that did not start or was killed. A nil env inherits the caller's.
+func buildStatusTrial(ctx context.Context, env []string, script string, args ...string) error {
 	cmd := exec.CommandContext(ctx, script, args...)
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second // then kill the script itself
@@ -157,6 +165,11 @@ func (h *statusHandoff) removeStates(t *testing.T) {
 	t.Helper()
 	states := h.states(t)
 	if len(states) == 0 {
+		return
+	}
+	// The files may be the only evidence of what the guest stored.
+	if h.unconfirmed {
+		t.Error("kept guest state without a confirmed store")
 		return
 	}
 	if len(states) != 1 || h.keepState {
@@ -291,16 +304,18 @@ func TestStatusHandoffRecord(t *testing.T) {
 	}
 }
 
-// guest runs one of the options that take the record and the bundle.
-func (h *statusHandoff) guest(t *testing.T, option string) (*serveProcess, *os.File) {
+// guest runs one of the options that take the record and the bundle. The
+// flags go directly after the option.
+func (h *statusHandoff) guest(t *testing.T, option string, flags ...string) (*serveProcess, *os.File) {
 	t.Helper()
-	return h.doctor(t, h.entry, option, h.root, h.base, h.bundle, h.pin, h.kernel)
+	args := append([]string{option}, flags...)
+	return h.doctor(t, h.entry, append(args, h.root, h.base, h.bundle, h.pin, h.kernel)...)
 }
 
-// trial stores the supplied record in its own preparation and serves it
-// twice. Docker is down and dockerPort is its saved allocation.
-func (h *statusHandoff) trial(t *testing.T, dockerPort int, entry string) {
-	h.entry = entry
+// prepare creates the only guest state of this project and identifies it for
+// the cleanup.
+func (h *statusHandoff) prepare(t *testing.T) {
+	t.Helper()
 	p, r := h.doctor(t, "", "--guest-status-prepare", h.root)
 	h.succeeded(t, p)
 	states := h.states(t)
@@ -312,9 +327,6 @@ func (h *statusHandoff) trial(t *testing.T, dockerPort int, entry string) {
 	if err != nil {
 		t.Fatal("the CLI prepared an invalid guest state")
 	}
-	if port == dockerPort {
-		t.Fatal("the guest got the port of the Docker service")
-	}
 	h.stateDir, err = os.Lstat(states[0])
 	if err != nil {
 		t.Fatal("cannot identify the guest state directory")
@@ -325,29 +337,62 @@ func (h *statusHandoff) trial(t *testing.T, dockerPort int, entry string) {
 	if _, err := os.Lstat(h.journal); !os.IsNotExist(err) {
 		t.Fatal("cannot confirm that the guest has no journal yet")
 	}
-	t.Log("prepared a separate guest state and port")
+}
 
-	p, r = h.guest(t, "--guest-status-create")
+// create stores the entry. Call it once, because an attempt with an unknown
+// outcome must not be repeated.
+func (h *statusHandoff) create(t *testing.T) {
+	t.Helper()
+	p, r := h.guest(t, "--guest-status-create")
 	h.succeeded(t, p)
 	checkRest(t, r, statusStoredLine)
 	h.saved = h.stored(t)
 	t.Log("the guest stored the encoded record and read it back")
+}
 
-	p, r = h.guest(t, "--guest-status-serve")
+// served requires the exact last line of a session, a clean exit and the
+// same saved files. Old connections can still block an exclusive bind, so
+// require only that nobody listens on the port.
+func (h *statusHandoff) served(t *testing.T, p *serveProcess, r *os.File, done string) {
+	t.Helper()
+	h.succeeded(t, p)
+	checkRest(t, r, done)
+	if ports.Listening(h.port) {
+		t.Fatal("guest port still open after the CLI exited")
+	}
+	h.unchanged(t)
+}
+
+// verify makes one read without the port. The saved files must match before
+// and after it.
+func (h *statusHandoff) verify(t *testing.T) {
+	t.Helper()
+	h.unchanged(t)
+	p, r := h.guest(t, "--guest-status-read")
+	h.succeeded(t, p)
+	checkRest(t, r, statusVerifiedLine)
+	h.unchanged(t)
+}
+
+// trial stores the supplied record in its own preparation and serves it
+// twice. Docker is down and dockerPort is its saved allocation.
+func (h *statusHandoff) trial(t *testing.T, dockerPort int, entry string) {
+	h.entry = entry
+	h.prepare(t)
+	if h.port == dockerPort {
+		t.Fatal("the guest got the port of the Docker service")
+	}
+	t.Log("prepared a separate guest state and port")
+	h.create(t)
+
+	p, r := h.guest(t, "--guest-status-serve")
 	s := h.published(t, r)
 	t.Log("the CLI published a private URL for the stored record")
 	for visit := range statusVisits {
 		h.visit(t, s, demandVerified)
 		t.Logf("guest verification %d of %d succeeded", visit+1, statusVisits)
 	}
-	h.succeeded(t, p)
-	checkRest(t, r, statusServedLine)
-	// Old connections can still block an exclusive bind. Nothing below
-	// needs this port again, so require only that nobody listens on it.
-	if ports.Listening(h.port) {
-		t.Fatal("guest port still open after the CLI exited")
-	}
-	h.unchanged(t)
+	h.served(t, p, r, statusServedLine)
 	t.Log("the CLI confirmed both verifications and left the stored record unchanged")
 }
 
@@ -364,11 +409,7 @@ func (h *statusHandoff) again(t *testing.T) {
 	}
 	h.entry = record
 	t.Log("the CLI encoded the same record after the Docker return")
-	h.unchanged(t)
-	p, r := h.guest(t, "--guest-status-read")
-	h.succeeded(t, p)
-	checkRest(t, r, statusVerifiedLine)
-	h.unchanged(t)
+	h.verify(t)
 	t.Log("one more guest verification succeeded with the same preparation")
 }
 

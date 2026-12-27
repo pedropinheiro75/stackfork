@@ -813,6 +813,98 @@ The CLI and the bundle must both know the option. With an older bundle the
 command ends with `guest status record not served` and prints no URL. Rebuild
 the bundle from the revision of the CLI, or leave out `--wait-port`.
 
+### Run the whole cycle without Docker
+
+`TestStandaloneStatusCLI` runs the CLI steps above once, from a compiled
+sample to a last read. It is opt-in. It needs no Docker client or daemon, and
+no `.harness/check.sh` mode runs it. The build tags are the ones of the live
+handoff, but the test does not need `STACKFORK_LIVE` or a socket.
+
+You need:
+
+- An Apple silicon Mac with Go 1.26.10 on an absolute PATH entry, Git and the
+  Swift compiler. Trust the local toolchain and this source tree.
+- `STACKFORK_VM_INPUTS`, the absolute path of the directory with the pinned
+  kernel and [all 13 modules](#verify-the-local-boot-files-too).
+- `STACKFORK_VM_MKE2FS`, the absolute path of the trusted
+  [`mke2fs`](#volume-recovery) from the disk tests.
+
+Export both variables and run this command from the repository root.
+
+```sh
+go test -race -tags enginevm,enginecli,enginehandoff -count=1 -timeout 15m \
+  -v -run '^TestStandaloneStatusCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass. It means that the name, the tags or the platform
+is wrong.
+
+The test creates a temporary checkout with an empty home, and Git uses no user
+settings or hooks. It builds the ordinary CLI and a matching `--status` bundle
+from this source tree. All builds use the Go toolchain that runs the test, work
+offline and start with an empty cache in a private home. They get none of your
+environment variables, shell startup files or Go settings. The test then does
+each step once:
+
+1. Commit a fixed Go sample with the pinned status Compose file and compile it
+   offline. The sample never runs.
+2. Encode its commit, build number 1 and `passed`. The output must be exactly
+   the expected 32 bytes.
+3. Prepare a disposable state directory and store the record.
+4. Serve with `--visits 1` and send one GET. Require the verified reply, the
+   exact last line, exit status zero and no listener on the port.
+5. Serve again with `--visits 1 --wait-port`. Require the same port and a new
+   path. The first path must get an empty 404 and must not use up the visit.
+   One GET to the new path must verify the record. The session must end as in
+   step 4.
+6. Read the record with `--guest-status-read`, which needs no port.
+
+The saved disk, journal and receipt must stay the same from step 3 to the end.
+
+Expect `--- PASS: TestStandaloneStatusCLI`. The `-v` output has a fixed line for
+each finished part. It never shows the record, a private URL or the state
+directory.
+
+Know the limits:
+
+- Each session has [one minute](#serve-a-record-with-the-normal-cli) for its
+  checks, the wait and its visit. The wait takes up to 35 seconds of it. The
+  test does not require the port to stay busy for any time.
+- The test never repeats a CLI command, a write or a request. If the port stays
+  busy for longer than the wait, the test fails. You can run it again. Each run
+  uses a new checkout and state directory.
+- The 15 minutes cover the builds and all steps. The run usually ends much
+  earlier.
+- A pass covers only this fixed status sample. The record does not show that a
+  build ran. The test does not cover automatic sleep, wake on demand or your own
+  project. `stackfork up` still uses Docker.
+
+The test removes its temporary files. It removes the state directory only if it
+is still the one that it created and matches the checkout. Otherwise the test
+fails and keeps the directory.
+
+The test also keeps the directory if it cannot confirm the store. A confirmed
+store needs exit status zero, the exact success line and matching saved files.
+Without them the test fails with `kept guest state without a confirmed store`.
+The message does not show the path. The disk may or may not hold the record.
+The temporary checkout is gone, so the CLI cannot read this directory again.
+Keep it as evidence until you know why the store failed, and do not store to it
+again.
+
+If the test is killed or reaches its 15 minutes, no cleanup runs. In all these
+cases:
+
+1. Check that the CLI, the helper and the launcher have exited.
+2. Look in `/private/tmp` for `sf-guest-state-*`, `sf-status-*` and
+   `sf-read-PID-*` directories. The temporary checkout and builds are in a
+   `TestStandaloneStatusCLI*` directory in `$TMPDIR`.
+3. Remove only the directories that you know are from this run, when you no
+   longer need them as evidence.
+
+There is nothing else to roll back. The test installs nothing and changes no
+other checkout or Stackfork state.
+
 ## Live Docker handoff
 
 This separate test uses a real local Docker daemon. Use the
