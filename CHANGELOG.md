@@ -187,6 +187,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, the guest helper gives up after three seconds if a full pipe blocks the final line of a receipt check or cancellation. A timeout or write error now fails the command, including checkpoint cancellation. A closed pipe can end the writer with SIGPIPE. Read stderr separately because error messages have no time limit. The cancellation may already be saved.
 
+- On Apple silicon, `doctor --guest-recover` and `doctor --guest-checkpoint resume` no longer hang when a full pipe blocks the private URL. After three seconds the guest helper gives up the last read, saves a stop, closes the port and fails without starting a VM. The receipt stays spent, and a URL that arrives late does not work. The final `stopped` has the same limit, and the command now fails if it cannot print it. Read stderr separately because error messages still have no time limit.
+
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.
