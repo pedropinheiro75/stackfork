@@ -74,37 +74,22 @@ func TestStandaloneIdleCLI(t *testing.T) {
 	// Any doubt from here on ends the test. The cleanup then keeps the state.
 	h.use = idleStarted
 	p, r := h.guest(t, "--guest-idle")
-	write, read := h.next(t, r), h.next(t, r)
-	h.live(t, 2, recovery.Ready)
-	h.request(t, "GET", write, idleMissing)
-	// The only accepted write of the test. Never send it again.
-	h.request(t, "PUT", write, idleReply("200 OK", "api:"+write))
-	h.request(t, "GET", read, idleReply("200 OK", "api:"+read))
-	replied := time.Now()
-	t.Log("the first boot refused a GET on the write URL, took one PUT and answered one GET")
-
-	wake := h.next(t, r)
-	if time.Since(replied) < time.Second {
-		t.Fatal("the guest did not wait for a quiet second before the first sleep")
-	}
-	first := h.asleep(t, 2, wake, write, read)
-	t.Log("the first idle shutdown detached the disk, and refused requests left it unchanged")
-	h.request(t, "GET", wake, idleReply("200 OK", "api:"+wake+":"+write))
-	replied = time.Now()
-	t.Log("the first wake returned the original value")
+	value, first, replied := h.writeAndWake(t, r)
 
 	// Nobody visits the warm URL, so the guest must sleep on its own.
-	warm, again := h.next(t, r), h.next(t, r)
+	h.next(t, r)
+	stale := h.tokens
+	again := h.next(t, r)
 	if time.Since(replied) < time.Second {
 		t.Fatal("the guest did not wait for a quiet second before the second sleep")
 	}
 	// Each boot saves its generation on the disk. An equal digest would mean
 	// that the comparisons in asleep cannot see a write.
-	if h.asleep(t, 3, again, write, read, wake, warm) == first {
+	if h.asleep(t, 3, again, stale...) == first {
 		t.Fatal("the first wake did not update the disk")
 	}
 	t.Log("the second idle shutdown needed no visit to the warm URL")
-	h.request(t, "GET", again, idleReply("200 OK", "api:"+again+":"+write))
+	h.request(t, "GET", again, idleReply("200 OK", "api:"+again+":"+value))
 	t.Log("the second wake returned the original value")
 
 	h.stopped(t, p, r)
@@ -209,11 +194,43 @@ func (h *idleTrial) prepare(t *testing.T) {
 	}
 }
 
-// next reads one URL and returns its path. It takes only the bytes of that
-// line, because the CLI can print two lines at once.
+// writeAndWake writes the value of a new idle trial, lets the guest sleep and
+// wakes it once. It returns that value, the disk of the first sleep and the
+// time of the wake reply. The caller must read the warm URL next.
+func (h *idleTrial) writeAndWake(t *testing.T, r *os.File) (value string, saved recovery.Disk, replied time.Time) {
+	t.Helper()
+	write, read := h.next(t, r), h.next(t, r)
+	h.live(t, 2, recovery.Ready)
+	h.request(t, "GET", write, idleMissing)
+	// The only accepted write of the test. Never send it again.
+	h.request(t, "PUT", write, idleReply("200 OK", "api:"+write))
+	h.request(t, "GET", read, idleReply("200 OK", "api:"+read))
+	replied = time.Now()
+	t.Log("the first boot refused a GET on the write URL, took one PUT and answered one GET")
+
+	wake := h.next(t, r)
+	if time.Since(replied) < time.Second {
+		t.Fatal("the guest did not wait for a quiet second before the first sleep")
+	}
+	saved = h.asleep(t, 2, wake, write, read)
+	t.Log("the first idle shutdown detached the disk, and refused requests left it unchanged")
+	h.request(t, "GET", wake, idleReply("200 OK", "api:"+wake+":"+write))
+	replied = time.Now()
+	t.Log("the first wake returned the original value")
+	return write, saved, replied
+}
+
+// next reads one URL and returns its path.
 func (h *idleTrial) next(t *testing.T, r *os.File) string {
 	t.Helper()
-	if r.SetReadDeadline(time.Now().Add(idleURLLimit)) != nil {
+	return h.nextWithin(t, r, idleURLLimit)
+}
+
+// nextWithin takes only the bytes of one line, because two lines can come at
+// once.
+func (h *idleTrial) nextWithin(t *testing.T, r *os.File, limit time.Duration) string {
+	t.Helper()
+	if r.SetReadDeadline(time.Now().Add(limit)) != nil {
 		t.Fatal("cannot limit the wait for a URL")
 	}
 	origin := fmt.Sprintf("http://127.0.0.1:%d/", h.port)
@@ -261,8 +278,8 @@ func (h *idleTrial) asleep(t *testing.T, generation uint64, wake string, stale .
 	return saved
 }
 
-// live checks a private copy of the record, because the CLI's helper holds the
-// lock of the journal.
+// live checks a private copy of the record, because the helper holds the lock
+// of the journal.
 func (h *idleTrial) live(t *testing.T, generation uint64, phase recovery.Phase) {
 	t.Helper()
 	record, err := boundedFile(filepath.Join(h.journal, idleRecord), true, 128)
@@ -433,6 +450,7 @@ func TestStandaloneIdleCleanup(t *testing.T) {
 		{name: "started", use: idleStarted, journal: true},
 		{name: "stopped without a journal", use: idleStopped},
 		{name: "stopped, unrelated journal file", use: idleStopped, journal: true, extra: idleJournal + "/notes"},
+		{name: "stopped, leftover proof", use: idleStopped, journal: true, extra: idleJournal + "/" + recoveryProof},
 		{name: "stopped, unreadable journal", use: idleStopped, journal: true, locked: idleJournal},
 	} {
 		t.Run(c.name, func(t *testing.T) {

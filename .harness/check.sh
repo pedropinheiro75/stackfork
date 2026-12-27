@@ -88,9 +88,9 @@ case ${1:-} in
     elif [ "$1" = --engine-standalone ]; then
       # These tags also build the live Docker handoff. Name each test in full,
       # so that the pattern can never select a test that needs a daemon.
-      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI' \
+      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneRecoveryCLI' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
-        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI)$' ./internal/engine/apple
+        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneRecoveryCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
