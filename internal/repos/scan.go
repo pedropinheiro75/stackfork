@@ -76,7 +76,7 @@ func Scan(o Options) Result {
 		}
 		res.Repos = append(res.Repos, *r)
 		for _, root := range roots {
-			if config.Inside(root, r.Path) {
+			if config.Under(root, r.Path) {
 				counts[root]++
 			}
 		}

@@ -30,7 +30,7 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/repository.html.tmpl templates/repositories.html.tmpl templates/settings.html.tmpl templates/disk.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/setup.html.tmpl templates/repository.html.tmpl templates/repositories.html.tmpl templates/settings.html.tmpl templates/disk.html.tmpl
 var indexTemplateSrc embed.FS
 
 // indexFuncs are the view helpers that the page needs beyond plain fields.
@@ -55,7 +55,6 @@ var indexFuncs = template.FuncMap{
 	"retryOf":         retryOf,
 	"stamp":           stamp,
 	"withCode":        withCode,
-	"prompt":          repos.Prompt,
 	"tilde":           tildePath,
 	"ago":             ago,
 	"shq":             shq,
@@ -75,7 +74,7 @@ var indexTemplate = parseIndexTemplate()
 // and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
 	t := template.New("dashboard").Funcs(indexFuncs)
-	for _, name := range []string{"index", "icons", "environments", "branch", "ask", "processes", "start", "repository", "repositories", "settings", "disk"} {
+	for _, name := range []string{"index", "icons", "environments", "branch", "ask", "processes", "start", "setup", "repository", "repositories", "settings", "disk"} {
 		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
 		if err != nil {
 			panic(err)
@@ -220,6 +219,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /fragments/environment", s.handleBranchFragment)
 	mux.HandleFunc("GET /fragments/ask", s.handleAsk)
 	mux.HandleFunc("GET /fragments/start", s.handleStart)
+	mux.HandleFunc("GET /fragments/setup", s.handleSetup)
 	mux.HandleFunc("GET /fragments/repository", s.handleRepository)
 	mux.HandleFunc("GET /fragments/repos", s.handleReposFragment)
 	mux.HandleFunc("GET /fragments/settings", s.handleSettingsFragment)
@@ -227,7 +227,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/config", s.handleConfig)
 	mux.HandleFunc("GET /api/disk", s.handleDisk)
 	mux.HandleFunc("POST /api/run", s.handleRun)
-	mux.HandleFunc("GET /api/agents", s.handleAgents)
 	mux.HandleFunc("POST /api/learn", s.handleLearn)
 	mux.HandleFunc("GET /api/logs", s.handleLogs)
 	mux.HandleFunc("GET /api/secrets", s.handleSecrets)

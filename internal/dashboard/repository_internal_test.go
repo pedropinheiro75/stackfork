@@ -254,7 +254,7 @@ func TestRepositoryNotices(t *testing.T) {
 		want    []string
 	}{
 		"nothing":     {nil, "", nil},
-		"not set up":  {func(p *repositoryPage) { p.Ready, p.ReadinessReason = false, "nobody <looked>" }, "setup", []string{"stackfork does not know how acme web starts", "nobody &lt;looked&gt;", `learn-btn" data-key="rp/R/setup" data-repo="R" data-name="acme web" data-prompt="Using stackfork`}},
+		"not set up":  {func(p *repositoryPage) { p.Ready, p.ReadinessReason = false, "nobody <looked>" }, "setup", []string{"stackfork does not know how acme web starts", "nobody &lt;looked&gt;", `btn-primary" data-key="rp/R/setup" data-setup="R">Set up with your agent`}},
 		"broken file": {func(p *repositoryPage) { p.Plan = &planView{LoadError: "bad <json>"} }, "plan", []string{"stackfork cannot read how it starts", `title="bad &lt;json&gt;">bad &lt;json&gt;<`}},
 		"a plan with problems": {func(p *repositoryPage) {
 			p.Plan = &planView{Refusal: "no entry", Gap: "b.yaml", NeedsTrust: true, TrustTitle: "2 host steps", Diff: []string{"+ <web>", "+ api"}}

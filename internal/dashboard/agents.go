@@ -16,8 +16,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/repos"
 )
 
-// agentDef is a coding agent CLI the Learn modal can open in a terminal
-// with the learn prompt as its first message.
+// agentDef is a coding agent CLI that the set up (setup.go) can open in a
+// terminal with the learn prompt as its first message.
 type agentDef struct {
 	ID, Name, Bin string
 	Flag          string // before the prompt ("" = positional)
@@ -33,12 +33,8 @@ var learnAgents = []agentDef{
 // "installed".
 var LookPath = exec.LookPath
 
-type agentChoice struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
-}
+// agentChoice is an agent, and why it cannot open in a folder ("" = it can).
+type agentChoice struct{ ID, Name, Reason string }
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
@@ -57,11 +53,11 @@ func (s *Server) scannedRepo(path string) *repos.Repo {
 func agentChoices(cfg *config.Config, repo string) []agentChoice {
 	var out []agentChoice
 	for _, a := range learnAgents {
-		c := agentChoice{ID: a.ID, Name: a.Name, Available: true}
+		c := agentChoice{ID: a.ID, Name: a.Name}
 		if denied, reason := cfg.AgentDenied(a.ID, repo); denied {
-			c.Available, c.Reason = false, reason
+			c.Reason = reason
 		} else if _, err := LookPath(a.Bin); err != nil {
-			c.Available, c.Reason = false, "not installed"
+			c.Reason = "not installed on this machine"
 		}
 		out = append(out, c)
 	}
@@ -83,26 +79,19 @@ func terminalApp(cfg *config.Config) string {
 	return "terminal"
 }
 
-// handleAgents is GET /api/agents?repo=PATH: the Learn modal's agents
-// (installed, allowed for that folder) and the prompt.
-func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
-	repo := s.scannedRepo(r.URL.Query().Get("repo"))
-	if repo == nil {
-		http.Error(w, "not a repo found by the scan", http.StatusNotFound)
-		return
+// terminalName is the name of a terminal on the screen.
+func terminalName(term string) string {
+	switch {
+	case runtime.GOOS == "windows":
+		return "PowerShell"
+	case term == "warp":
+		return "Warp"
+	case term == "iterm":
+		return "iTerm"
+	case term == "terminal":
+		return "Terminal"
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"prompt":   repos.Prompt(repo.Name, repo.Path, repo.DefaultBranch),
-		"agents":   agentChoices(cfg, repo.Path),
-		"terminal": terminalApp(cfg),
-		"canOpen":  runtime.GOOS == "darwin" || runtime.GOOS == "windows",
-	})
+	return term
 }
 
 // handleLearn is POST /api/learn {repo, agent}: opens a terminal window in
@@ -142,17 +131,17 @@ func (s *Server) handleLearn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, c := range agentChoices(cfg, repo.Path) {
-		if c.ID == agent.ID && !c.Available {
+		if c.ID == agent.ID && c.Reason != "" {
 			writeActionResult(w, http.StatusForbidden, actionResponse{Message: agent.Name + ": " + c.Reason})
 			return
 		}
 	}
 	term := terminalApp(cfg)
 	if err := OpenAgentTerminal(s.NewStateBase, term, repo.Path, *agent, repos.Prompt(repo.Name, repo.Path, repo.DefaultBranch)); err != nil {
-		writeActionResult(w, http.StatusOK, actionResponse{Message: err.Error()})
+		writeActionResult(w, http.StatusOK, actionResponse{Message: terminalName(term) + " did not open: " + err.Error()})
 		return
 	}
-	writeActionResult(w, http.StatusOK, actionResponse{OK: true, Message: fmt.Sprintf("opened %s in %s for %s", agent.Name, term, repo.Name)})
+	writeActionResult(w, http.StatusOK, actionResponse{OK: true, Message: fmt.Sprintf("opened %s in %s for %s", agent.Name, terminalName(term), repo.Name)})
 }
 
 // removeOldLaunchFiles removes the launch files in launchDir that are more
@@ -218,13 +207,23 @@ var OpenAgentTerminal = func(stateBase, term, dir string, a agentDef, prompt str
 		if err := os.WriteFile(filepath.Join(cfgDir, "stackfork-learn.yaml"), []byte(yaml), 0o644); err != nil {
 			return err
 		}
-		return exec.Command("open", "warp://launch/stackfork-learn.yaml").Run()
+		return openMac("warp://launch/stackfork-learn.yaml")
 	case "iterm":
-		return exec.Command("open", "-a", "iTerm", scriptPath).Run()
+		return openMac("-a", "iTerm", scriptPath)
 	case "terminal":
-		return exec.Command("open", "-a", "Terminal", scriptPath).Run()
+		return openMac("-a", "Terminal", scriptPath)
 	}
 	return fmt.Errorf("unknown terminal %q in the config; use warp, iterm or terminal", term)
+}
+
+// openMac opens an app. It says why it could not in the words of the system, such as "Unable
+// to find application named 'iTerm'".
+func openMac(args ...string) error {
+	out, err := exec.Command("open", args...).CombinedOutput()
+	if err != nil {
+		return errors.New(lastLine(string(out), err))
+	}
+	return nil
 }
 
 // openWindowsTerminal writes the prompt and a .ps1 launcher next to each

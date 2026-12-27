@@ -18,8 +18,7 @@
   --tech-python:#7FB2E5; --tech-mail:#F2A65A; --tech-minio:#F36F87; --tech-host:#C9CDD8; --tech-service:#A8ADBC;
   --shadow-popover:0 12px 32px rgba(5,5,13,.42),0 2px 6px rgba(5,5,13,.22); --shadow-modal:0 20px 48px rgba(5,5,13,.6);
   --backdrop:#08090CB8;
-  /* names of the pages that still have their first layout */
-  --surface-1:var(--chrome); --surface-2:var(--raised); --surface-3:var(--overlay);
+  --card:var(--chrome);
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -38,7 +37,7 @@
   --tech-python:#2C689E; --tech-mail:#9B5205; --tech-minio:#BB2B45; --tech-host:#4B5262; --tech-service:#535A6B;
   --shadow-popover:0 12px 32px rgba(21,23,30,.14),0 2px 6px rgba(21,23,30,.08); --shadow-modal:0 20px 48px rgba(21,23,30,.2);
   --backdrop:#15171E66;
-  --surface-1:var(--raised); --surface-2:var(--well); --surface-3:var(--overlay);
+  --card:var(--raised);
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
@@ -58,7 +57,7 @@
     --tech-python:#2C689E; --tech-mail:#9B5205; --tech-minio:#BB2B45; --tech-host:#4B5262; --tech-service:#535A6B;
     --shadow-popover:0 12px 32px rgba(21,23,30,.14),0 2px 6px rgba(21,23,30,.08); --shadow-modal:0 20px 48px rgba(21,23,30,.2);
     --backdrop:#15171E66;
-    --surface-1:var(--raised); --surface-2:var(--well); --surface-3:var(--overlay);
+    --card:var(--raised);
   }
 }
 :root {

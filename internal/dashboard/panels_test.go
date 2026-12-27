@@ -55,24 +55,10 @@ func TestSettingsHasOneFilledButton(t *testing.T) {
 	}
 }
 
-func TestLearnModalMarkup(t *testing.T) {
-	srv := newTestServer(t)
-	body := doRequest(srv, "GET", "/", "127.0.0.1:55123", nil).Body.String()
-	m := section(t, body, `<dialog id="learn-modal"`, "</dialog>")
-	for _, want := range []string{`aria-labelledby="learn-title"`, `id="learn-close"`, `id="learn-start"`, `btn-primary`, `id="learn-agents"`, `id="learn-copy"`} {
-		if !strings.Contains(m, want) {
-			t.Errorf("modal lacks %s:\n%s", want, m)
-		}
-	}
-	if strings.Contains(m, "repo-btn") {
-		t.Error("legacy repo-btn in modal")
-	}
-}
-
 func TestPanelsCSS(t *testing.T) {
 	srv := newTestServer(t)
 	css := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil).Body.String()
-	for _, want := range []string{"var(--shadow-modal)", "var(--surface-3)", "var(--radius-lg)", "prefers-reduced-motion"} {
+	for _, want := range []string{"var(--shadow-modal)", "var(--overlay)", "var(--radius-lg)", "prefers-reduced-motion"} {
 		if !strings.Contains(css, want) {
 			t.Errorf("app.css lacks %q", want)
 		}

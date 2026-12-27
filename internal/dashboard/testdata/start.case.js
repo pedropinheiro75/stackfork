@@ -3,7 +3,7 @@
 module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
   const byId = {}, on = {}, timers = [], said = [], kept = {};
-  let gets = [], sent = null, all = [], inView = "";
+  let gets = [], sent = null, all = [], inView = "", slow = false; // slow: a browser sends the close event later
   // node is an element. A radio that goes on turns the others of its name off.
   const node = (id, more) => {
     const n = Object.assign({ id, textContent: "", className: "", value: "", hidden: false, disabled: false, dataset: {}, attrs: {},
@@ -17,7 +17,7 @@ module.exports = function (ex, t) {
   };
   const named = (name) => all.filter((n) => n.name === name);
   const box = { open: false, addEventListener: (type, f) => { on[type] = f; }, focus() { doc.activeElement = box; },
-    showModal() { assert.equal(this.open, false, "a dialog opens once"); this.open = true; }, close() { this.open = false; on.close(); },
+    showModal() { assert.equal(this.open, false, "a dialog opens once"); this.open = true; }, close() { this.open = false; if (!slow) on.close(); },
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
     querySelectorAll(sel) {
       const of = { ".pick": () => named("branch").map((n) => n.pick), "button, input, select": () => all.filter((n) => n.tag), 'input[name="mode"]': () => named("mode"),
@@ -286,7 +286,7 @@ module.exports = function (ex, t) {
     return answer({ repo: "/new" });
   }).then(() => {
     assert.equal(doc.activeElement.id, "start-repo");
-    press(".learn-btn");
+    press("[data-setup]");
     assert.deepEqual([box.open, take()], [false, ["focus button"]]);
     open("button");
     timers[timers.length - 1].f();
@@ -376,5 +376,59 @@ module.exports = function (ex, t) {
     assert.match(byId["start-error"].textContent, /^S: no space\. detached @ 1 is not in this list any more/);
     box.close();
     assert.deepEqual(timers.filter(Boolean), []);
+    take();
+
+    // Escape: the dialog closes at once, and an answer comes before the event that tells it
+    slow = true;
+    open("button", "/a");
+    timers[timers.length - 1].f();
+    box.close();
+    return answer(A);
+  }).then(() => {
+    assert.deepEqual([box.open, /Looking at your repositories/.test(box.html)], [false, true], "it does not open again");
+    on.close();
+    assert.deepEqual([box.html, take()], ["", ["focus button"]]);
+    open("button", "/a");
+    timers[timers.length - 1].f();
+    box.close();
+    gets.shift().fail();
+    return next();
+  }).then(() => {
+    on.close();
+    assert.deepEqual(take(), ["focus button"], "who left does not hear of it");
+    open("button", "/a");
+    return answer(A);
+  }).then(() => {
+    enter();
+    act.line({ run: { steps: [] } });
+    box.close();
+    act.no(new Error("no space"));
+    return next();
+  }).then(() => {
+    assert.deepEqual([gets, take().slice(1)], [[], ["failed a.com / chore/deps: no space", "toast failed a.com / chore/deps: no space"]], "but of a start that failed");
+    on.close();
+    take();
+
+    // the event of one that closed, with the next one on its way
+    open("button", "/a");
+    timers[timers.length - 1].f();
+    press("[data-start-cancel]");
+    open("another", "/b");
+    on.close();
+    gets.shift();
+    return answer(B);
+  }).then(() => {
+    assert.deepEqual([box.open, says()[2], gets, take()], [true, "Start main", [], ["focus another"]]);
+
+    // and with the next one on the page
+    press("[data-start-cancel]");
+    open("the last", "/a");
+    return answer(A);
+  }).then(() => {
+    on.close();
+    assert.deepEqual([box.open, says()[2], doc.activeElement.id, take()], [true, "Start chore/deps", "start-find", []]);
+    press("[data-start-cancel]");
+    on.close();
+    assert.deepEqual([box.open, box.html, take()], [false, "", ["focus the last"]]);
   });
 };

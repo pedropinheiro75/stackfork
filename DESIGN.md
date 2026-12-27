@@ -183,6 +183,7 @@ Berth is the design system of the stackfork dashboard: the place where the branc
 | `chrome` | `#14161D` | `#F1F2F6` | Top bar, sidebar and status bar. |
 | `raised` | `#1A1D26` | `#FFFFFF` | Buttons, inputs, the engine card, Activity. |
 | `overlay` | `#232733` | `#FFFFFF` | Menus, popovers, dialogs, toasts. |
+| `card` | `#14161D` | `#FFFFFF` | Cards of a page, and the track of a switch. |
 | `selected` | `#262B38` | `#FFFFFF` | The current view in the sidebar. |
 | `tile` | `#232733` | `#E7E9F0` | The tile of a repository, tags, value chips. |
 | `well` | `#0B0C10` | `#F4F5F8` | Log text. |
@@ -192,8 +193,6 @@ Berth is the design system of the stackfork dashboard: the place where the branc
 | `fg` | `#F1F0EC` | `#15171E` | Text. |
 | `fg-muted` | `#A8ADBC` | `#535A6B` | Secondary text: addresses, states, hints. |
 | `fg-subtle` | `#8E94A6` | `#5F6678` | Headers, counts, paths. The floor for text (4.67:1 in the worst case). |
-
-`surface-1` to `surface-3` are aliases for what still has its first layout (the dialog that sets up with an agent).
 
 ### Accent
 
@@ -473,6 +472,35 @@ One dialog for every place that starts a branch: the button of Environments, `+`
 
 The server writes the dialog (`GET /fragments/start`) from the last scan and from what runs at that moment.
 
+### Set up with your agent
+
+```
++----------------------------------------------------------------+
+| Set up acme-docs with your agent                           [x] |
+| Your agent reads the project once and saves how it starts, ... |
+| (*) Claude Code                                                |
+|     Opens in a new Terminal window, in the repository          |
+| ( ) Codex                                                      |
+|     Opens in a new Terminal window, in the repository          |
+| ( ) Copilot CLI                                                |
+|     Not installed on this machine                              |
+| What it checks with you                                        |
+| o----------- o----------- o----------- o                       |
+| Starts it    Migrates     Seeds once   Signs in                |
+| > Prompt it will run                             [Copy prompt] |
++----------------------------------------------------------------+
+| Saved in .stackfork, inside the ...     [Cancel] [Start setup] |
++----------------------------------------------------------------+
+```
+
+One dialog for every button that sets up a repository, or verifies one that has a setup already.
+
+- **Each agent says what happens.** It opens, it is not on this machine, or a rule of `agentRules` keeps it away from that folder, in the words of the rule. The first one that can open is chosen, and `Enter` starts it.
+- **A person can read it before.** `Prompt it will run` has the whole prompt. `Copy prompt` is for an agent that is not in the list, and it is the filled button where none can open.
+- **The window says the rest.** The dialog waits until the window is there, then it closes, and a toast says which one opened. Nothing takes a window back that is on its way, so `Cancel` is `Close` until then. What went wrong shows in the dialog, and a person can try again.
+
+The server writes the dialog (`GET /fragments/setup`) from the agents that it finds at that moment.
+
 ### Processes
 
 ```
@@ -667,9 +695,10 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. A ro
 | **Step** | `run-dot` in `run-line`, `run-dots` and `run-steps` | A node of a run: `data-node` is `done`, `failed`, `stopped`, `busy` or `open`. |
 | **Setting** | `set`, `set-now` | A row of Settings and of Configuration. |
 | **Segments** | `segmented` | Radio buttons side by side: the mode, the theme, the store of a secret. |
-| **Dialog** | `modal` | `<dialog>`. The one that sets up with an agent still has its first layout. |
+| **Dialog** | `modal` | `<dialog>`, with the head, the body and the foot of a Question. |
 | **Table** | `disk-table` | Rows of 56 px with a tile, a name and a note, in columns with a header. It becomes a list when there is no place for columns. |
 | **Question** | `ask` in `modal` | Before an action, and for a secret. Lists of lines, then what comes next, and a foot in `raised` with a hint and the buttons. The body scrolls, the foot stays. |
+| **Agent** | `agent` | A radio button that takes a card of two lines: the agent, and what happens. |
 | **Choice** | `pick` | A radio button that takes the whole row: a branch in the dialog that starts one, with its node, state and age, or where to use a secret. |
 | **Switch** | `switch` | `role="switch"`, for what is on or off at once: the proxy, live mode, resume after a restart. |
 

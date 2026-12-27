@@ -25,7 +25,7 @@ in the list, line breaks and indents do not reach the page. */}}
 <div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$k}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{$r.Name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/fetch" data-repo-action="fetch" data-repo="{{$p}}" title="git fetch --prune, in this repository only">{{icon "refresh"}}<span class="menu-label">Fetch</span></button>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/path" data-copy="{{$p}}" title="{{$p}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
-<button type="button" role="menuitem" class="menu-item learn-btn" tabindex="-1" data-key="{{$k}}/menu/learn" data-repo="{{$p}}" data-name="{{$r.Name}}" data-prompt="{{prompt $r.Name $p $r.DefaultBranch}}">{{icon "wrench"}}<span class="menu-label">{{if .Ready}}Verify{{else}}Set up{{end}} with your agent&hellip;</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/learn" data-setup="{{$p}}">{{icon "bot"}}<span class="menu-label">{{if .Ready}}Verify{{else}}Set up{{end}} with your agent&hellip;</span></button>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$k}}/menu/rescan" data-rescan>{{icon "restart"}}<span class="menu-label">Scan the folders again</span></button>
 </div></div>
 {{if .Ready}}<button type="button" class="btn btn-primary" data-key="{{$k}}/start" data-start-branch="{{$p}}">{{icon "plus"}}Start a branch</button>{{end}}
@@ -43,7 +43,7 @@ in the list, line breaks and indents do not reach the page. */}}
 {{define "repository-notices"}}
 {{$r := .Repo}}{{$p := $r.Path}}{{$k := print "rp/" $p}}
 {{if not .Ready}}<div class="notice notice-attention" data-notice="setup">{{icon "warning"}}<div class="notice-text"><span class="notice-title">stackfork does not know how {{$r.Name}} starts</span><span class="notice-detail">{{$r.ReadinessReason}}</span></div>
-<div class="notice-actions"><button type="button" class="btn btn-small btn-primary learn-btn" data-key="{{$k}}/setup" data-repo="{{$p}}" data-name="{{$r.Name}}" data-prompt="{{prompt $r.Name $p $r.DefaultBranch}}">Set up with your agent</button></div></div>{{end}}
+<div class="notice-actions"><button type="button" class="btn btn-small btn-primary" data-key="{{$k}}/setup" data-setup="{{$p}}">Set up with your agent</button></div></div>{{end}}
 {{with .Plan}}
 {{if .LoadError}}<div class="notice notice-failed" data-notice="plan">{{icon "alert"}}<div class="notice-text"><span class="notice-title">stackfork cannot read how it starts</span><span class="notice-detail mono" title="{{.LoadError}}">{{.LoadError}}</span></div></div>{{end}}
 {{if .Refusal}}<div class="notice notice-attention" data-notice="refusal">{{icon "warning"}}<div class="notice-text"><span class="notice-title">A start would be refused</span><span class="notice-detail">{{.Refusal}}</span></div></div>{{end}}
@@ -132,5 +132,5 @@ in the list, line breaks and indents do not reach the page. */}}
 <p><button type="button" class="btn" data-secret-add data-repo="{{$p}}" data-name="{{$r.Name}}" data-folder="{{.Folder}}" data-key="{{$k}}/secret/add">{{icon "key"}}Add secret</button>{{if .Secrets}}<button type="button" class="btn btn-ghost" data-secrets-check data-repo="{{$p}}" data-key="{{$k}}/secret/check" title="Reads each reference once. 1Password may ask you to unlock it">Check</button>{{end}}</p></div></section>
 <section class="set" aria-labelledby="rp-steps-h"><div><h2 id="rp-steps-h">Startup steps</h2><p>Saved in the repository, in <code>.stackfork</code>. Your agent records them. You read and trust them.</p></div><div class="set-now">
 <span class="bp-note">{{if and .Plan (not .Plan.LoadError)}}{{plural .Plan.Steps "step"}}, {{or .Plan.From .SetUp}}{{else}}{{.SetUp}}{{end}}</span><a class="btn btn-ghost" href="{{.Href "startup"}}" data-key="{{$k}}/steps/open">Open Startup</a>
-<button type="button" class="btn btn-ghost learn-btn" data-key="{{$k}}/steps/learn" data-repo="{{$p}}" data-name="{{$r.Name}}" data-prompt="{{prompt $r.Name $p $r.DefaultBranch}}">{{icon "wrench"}}{{if .Ready}}Verify{{else}}Set up{{end}} with your agent</button></div></section>
+<button type="button" class="btn btn-ghost" data-key="{{$k}}/steps/learn" data-setup="{{$p}}">{{icon "bot"}}{{if .Ready}}Verify{{else}}Set up{{end}} with your agent</button></div></section>
 {{end}}

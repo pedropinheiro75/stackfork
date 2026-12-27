@@ -24,7 +24,7 @@ const doc = {
   readyState: "loading", addEventListener() {}, activeElement: null,
 };
 const ctx = {
-  window: { __sfExport: (e) => { ex = e; }, __sfBranchExport: (e) => { ex = e; }, __sfLogsExport: (e) => { ex = e; }, __sfVarsExport: (e) => { ex = e; }, __sfAskExport: (e) => { ex = e; }, __sfProcsExport: (e) => { ex = e; }, __sfStartExport: (e) => { ex = e; }, __sfRepositoryExport: (e) => { ex = e; }, __sfRepositoriesExport: (e) => { ex = e; }, __sfSettingsExport: (e) => { ex = e; }, __sfSecretsExport: (e) => { ex = e; }, __sfDiskExport: (e) => { ex = e; }, addEventListener() {} }, document: doc, console,
+  window: { __sfExport: (e) => { ex = e; }, __sfBranchExport: (e) => { ex = e; }, __sfLogsExport: (e) => { ex = e; }, __sfVarsExport: (e) => { ex = e; }, __sfAskExport: (e) => { ex = e; }, __sfProcsExport: (e) => { ex = e; }, __sfStartExport: (e) => { ex = e; }, __sfSetupExport: (e) => { ex = e; }, __sfRepositoryExport: (e) => { ex = e; }, __sfRepositoriesExport: (e) => { ex = e; }, __sfSettingsExport: (e) => { ex = e; }, __sfSecretsExport: (e) => { ex = e; }, __sfDiskExport: (e) => { ex = e; }, addEventListener() {} }, document: doc, console,
   setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {}, fetch() { return Promise.reject(new Error("no network")); },
   TextEncoder, location: { hash: "" }, navigator: {},
 };

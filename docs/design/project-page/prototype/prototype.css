@@ -7,6 +7,12 @@
    does not, so point at the same file relative to this prototype. */
 @font-face { font-family: "Geist Mono"; src: url(../../../../internal/dashboard/static/fonts/GeistMono-Variable.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
 
+/* Names of the first layout, which the dashboard does not have any more. */
+:root { --surface-1: var(--chrome); --surface-2: var(--raised); --surface-3: var(--overlay); }
+:root[data-theme="light"] { --surface-1: var(--raised); --surface-2: var(--well); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --surface-1: var(--raised); --surface-2: var(--well); } }
+.btn-icon { min-width: 30px; padding: 0; }
+
 ::selection { background: var(--accent-soft); color: var(--fg); }
 html { scrollbar-color: var(--line-strong) transparent; scroll-padding-top: 64px; }
 button, a, summary, select { touch-action: manipulation; -webkit-tap-highlight-color: var(--accent-soft); }

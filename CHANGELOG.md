@@ -67,6 +67,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Free** in **Disk** can take one kind alone. It also asks before it removes volumes without a name, because nobody gets their data back. Before, **Free space** removed them without a question.
 
+- **Set up with your agent** has the layout of the other dialogs, and is there at once with the agents of this machine. When a terminal does not open, it says why. Before, it said `exit status 1`.
+
+- A rule of `agentRules` in `config.json` now also holds for a repository that is the folder of the rule. Before, it held only for the repositories in that folder, and the agent could open there.
+
+- A folder in **Settings** can now be a repository itself. Before, the dashboard had it in the list and then refused every action on it, such as **Start** and **Fetch**, and Settings did not count it.
+
+- `Escape` in a dialog that waits for the dashboard now closes it for good. Before, an answer at that moment could open it again without its text, or begin an action that has no question.
+
 - **Preview** in **Disk** now asks in the page. It names each environment of the group, with the data that is lost. Then a window of the system names them once more, and only those go, one after the other. One that changed since the question stays. Before, that window had the text of `stackfork prune`, cut after 1500 characters, and the environments of that moment went.
 
 - **Free** and `stackfork doctor --free-space` remove a volume without a name only when Docker itself marked it so, which it does since version 23. Before, a name of 64 hexadecimal digits was enough, and a person can give a volume such a name too.

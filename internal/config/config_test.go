@@ -151,3 +151,34 @@ func TestResumeOnStartDefaultsOnAndRoundTrips(t *testing.T) {
 		t.Fatalf("off must persist: %v", err)
 	}
 }
+
+// A rule keeps an agent away from its folder and from all of them in it. A client can forbid
+// an agent, and the folder of a rule can be a repository.
+func TestAgentDenied(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("STACKFORK_CONFIG_DIR", dir)
+	client, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]any{"agentRules": []AgentRule{{Path: client, Deny: []string{"claude"}, Reason: "client policy"}, {Path: "not a path", Deny: []string{"codex"}}, {Path: client + "-2", Deny: []string{"codex"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{
+		"claude " + client: "client policy", "claude " + filepath.Join(client, "a", "b"): "client policy", "claude " + client + "-2": "", "claude " + filepath.Dir(client): "",
+		"codex " + client: "", "codex " + filepath.Join(client+"-2", "app"): "not allowed under " + client + "-2",
+	} {
+		agent, folder, _ := strings.Cut(in, " ")
+		if denied, reason := c.AgentDenied(agent, folder); denied != (want != "") || reason != want {
+			t.Errorf("%s: %v %q", in, denied, reason)
+		}
+	}
+}

@@ -437,15 +437,15 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 var repoActions = map[string]bool{"start": true, "reset": true, "worktree-add": true, "fetch": true}
 
-// inConfiguredRoots re-checks, at action time, that the path is still under
-// a configured root (a root may have been removed since the scan).
+// inConfiguredRoots re-checks, at action time, that a repo of the scan is still a
+// configured root or under one (a root may have been removed since the scan).
 func inConfiguredRoots(path string) bool {
 	cfg, err := config.Load()
 	if err != nil {
 		return false
 	}
 	for _, root := range cfg.ResolvedRoots() {
-		if config.Inside(root, path) {
+		if config.Under(root, path) {
 			return true
 		}
 	}
@@ -511,7 +511,7 @@ func (s *Server) handleRepoAction(w http.ResponseWriter, req actionRequest) {
 			return
 		}
 		if req.Action == "start" && repo.Readiness != repos.Ready {
-			writeActionResult(w, http.StatusConflict, actionResponse{Message: fmt.Sprintf("%s is %s: %s. Use \"Learn with your agent\" instead", repo.Name, repo.Readiness, repo.ReadinessReason)})
+			writeActionResult(w, http.StatusConflict, actionResponse{Message: fmt.Sprintf("%s is %s: %s. Use \"Set up with your agent\" instead", repo.Name, repo.Readiness, repo.ReadinessReason)})
 			return
 		}
 		if req.Action == "start" && s.StartEnv == nil {

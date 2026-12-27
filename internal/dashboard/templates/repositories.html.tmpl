@@ -37,11 +37,11 @@ the element with that id. As in the other lists, line breaks and indents do not 
 <div data-col="last" class="repo-last" title="{{stamp .LastCommit}}"><span class="sr-only">Last commit </span>{{ago .LastCommit}}</div>
 <div class="repo-actions">
 {{if .Ready}}<button type="button" class="btn btn-small" data-key="{{$p}}/start" data-start-branch="{{$p}}" aria-label="Start a branch of {{.Name}}">Start&hellip;</button>
-{{else}}<button type="button" class="btn btn-small{{if .First}} btn-primary{{end}} learn-btn" data-key="{{$p}}/setup" data-repo="{{$p}}" data-name="{{.Name}}" data-prompt="{{prompt .Name $p .DefaultBranch}}" aria-label="Set up {{.Name}}">{{icon "wrench"}}Set up</button>{{end}}
+{{else}}<button type="button" class="btn btn-small{{if .First}} btn-primary{{end}}" data-key="{{$p}}/setup" data-setup="{{$p}}" aria-label="Set up {{.Name}}">{{icon "bot"}}Set up</button>{{end}}
 <div class="menu-anchor"><button type="button" class="icon-btn icon-btn-line" data-key="{{$p}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{.Name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/fetch" data-repo-action="fetch" data-repo="{{$p}}" title="git fetch --prune, in this repository only">{{icon "refresh"}}<span class="menu-label">Fetch</span></button>
 <button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/path" data-copy="{{$p}}" title="{{$p}}">{{icon "copy"}}<span class="menu-label">Copy path</span></button>
-<button type="button" role="menuitem" class="menu-item learn-btn" tabindex="-1" data-key="{{$p}}/menu/learn" data-repo="{{$p}}" data-name="{{.Name}}" data-prompt="{{prompt .Name $p .DefaultBranch}}">{{icon "wrench"}}<span class="menu-label">{{if .Ready}}Verify{{else}}Set up{{end}} with your agent&hellip;</span></button>
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$p}}/menu/learn" data-setup="{{$p}}">{{icon "bot"}}<span class="menu-label">{{if .Ready}}Verify{{else}}Set up{{end}} with your agent&hellip;</span></button>
 </div></div>
 <span class="repo-in" aria-hidden="true">{{icon "right"}}</span>
 </div>

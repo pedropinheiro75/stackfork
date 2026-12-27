@@ -90,6 +90,12 @@ func TestStartScript(t *testing.T) {
 	runScript(t, "start.js", "start.case.js")
 }
 
+// Set up with your agent (setup.go): the dialog, the window that it opens, and one that does
+// not open.
+func TestSetupScript(t *testing.T) {
+	runScript(t, "setup.js", "setup.case.js")
+}
+
 // Processes: what a person chose stays while the server writes the rows again.
 func TestProcessesScript(t *testing.T) {
 	runScript(t, "processes.js", "processes.case.js")
