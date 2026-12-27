@@ -57,6 +57,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A folder that you add, remove or skip in **Settings** now shows in the list at once. Before, you had to come back to the page.
 
+- When Docker Compose does not answer, a page that shows secrets now waits ten seconds at most. Before, it waited without an end, and so did a check. The names that Compose has show when its answer comes.
+
 - A branch whose name begins with `detached-` now shows its whole name. Before, the dashboard took it for a checkout that is on no branch.
 
 - Two environments that are prepared at the same time no longer get the same address. Before, two names such as `feat.one` and `feat-one` could both get `app-feat-one.localhost`, and the proxy refused them.
