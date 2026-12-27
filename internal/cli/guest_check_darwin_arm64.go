@@ -148,6 +148,11 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 		if opts.readURL {
 			trial = apple.IdleReadURLTrial
 		}
+		if opts.checkpointAfter != 0 {
+			// The trial can fail before or after it saves a checkpoint, or
+			// before it starts. The error does not tell which.
+			failure = "guest API idle trial failed. Do not repeat its requests. Wait for any helper and launcher to exit. If you have a complete checkpoint line, send only its code on stdin to doctor --guest-checkpoint verify. Without that line, the trial cannot be resumed"
+		}
 	case "--guest-recoverable":
 		trial, failure = apple.RecoverableTrial, "guest API idle trial failed"
 		if opts.readURL {

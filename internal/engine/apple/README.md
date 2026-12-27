@@ -1444,7 +1444,9 @@ a reason on stderr. The disk stays in the state directory, but no command can
 continue the trial.
 
 The CLI discards the stderr of the helper. For every failure of the trial it
-prints only `guest API idle trial failed` on its own stderr.
+prints only `guest API idle trial failed` on its own stderr. With
+`--checkpoint-after` the message also gives
+[the next steps](#keep-a-checkpoint-in-the-idle-trial).
 
 A missing `stopped` alone does not tell you what happened:
 
@@ -1718,7 +1720,8 @@ Know the limits:
   process that knows it can take a read. It works until the helper closes its
   listener, which can be after the CLI has exited.
 - A busy port, a changed checkout or an interruption also ends the trial. The
-  CLI then prints only `guest API idle trial failed`.
+  CLI then prints only `guest API idle trial failed`. With `--checkpoint-after`
+  it adds [the next steps](#keep-a-checkpoint-in-the-idle-trial).
 - Without `--checkpoint-after` there is no receipt or checkpoint. If you lose the
   command, you cannot recover the trial, but the helper can still be running.
 - This runs only the pinned API sample from a source tree that you trust. It does
@@ -1922,7 +1925,21 @@ The trial can also end without a checkpoint:
 
 Once the checkpoint is saved, an interrupt can no longer withdraw it. The helper
 still tries to print the receipt for up to three seconds. The CLI then exits with
-status 1, even if the receipt came out. So after any failure:
+status 1, even if the receipt came out.
+
+If the trial fails on Apple silicon after the CLI has validated the arguments, it
+prints this on stderr, as one line:
+
+```text
+stackfork: guest API idle trial failed. Do not repeat its requests. Wait for any
+helper and launcher to exit. If you have a complete checkpoint line, send only
+its code on stdin to doctor --guest-checkpoint verify. Without that line, the
+trial cannot be resumed
+```
+
+The text is the same if the CLI refuses the prepared files before it starts the
+helper. It does not say whether a checkpoint exists. Invalid arguments still print
+the usage or `invalid guest trial SHA-256`. After a trial failure:
 
 - If you have a complete `checkpoint` line, wait until the helper and the launcher
   have exited. Then verify the code. If this succeeds, you can resume or cancel.
@@ -2003,7 +2020,9 @@ everything else. The case also checks on a real pipe that `warm` still fits when
 the receipt does not.
 
 Before step 1, the test runs five shorter trials, each with its own preparation
-of the same checkout:
+of the same checkout. In the first four the CLI must exit with status 1 and print
+exactly [the failure message with the next steps](#keep-a-checkpoint-in-the-idle-trial)
+on stderr:
 
 - `interrupt before the checkpoint` interrupts the CLI while the guest sleeps
   between the two sessions. The CLI must fail and print nothing more. The helper
@@ -2016,7 +2035,7 @@ of the same checkout:
 - `closed reader at the checkpoint` watches the journal lock from the reply to
   `next-4` until the helper releases it. It then waits for the port to close. The
   checkpoint must be complete while the CLI still runs. The test closes the only
-  reader of the pipe. The CLI must fail with its usual message and change nothing in
+  reader of the pipe. The CLI must fail with the same message and change nothing in
   the saved checkpoint. It must also exit less than three seconds after the test
   last saw the journal locked. The time limit of the receipt cannot cause such an
   exit, because it is also three seconds and starts later.

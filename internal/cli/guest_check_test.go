@@ -442,12 +442,17 @@ func TestGuestCheckpointOptions(t *testing.T) {
 			case "--guest-handoff":
 				want = "stackfork: guest API handoff failed\n"
 			case "--guest-idle":
-				want = "stackfork: guest API idle trial failed\n"
+				want = "stackfork: guest API idle trial failed. Do not repeat its requests. Wait for any helper and launcher to exit. If you have a complete checkpoint line, send only its code on stdin to doctor --guest-checkpoint verify. Without that line, the trial cannot be resumed\n"
 			}
 		}
-		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || stderr != want {
+		if out, stderr, code := runCLI(t, invocation...); code != 1 || out != "" || stderr != want {
 			t.Errorf("checkpoint options: %d %q %q", code, out, stderr)
 		}
+	}
+	nonhex := args("--guest-idle", "--read-url", "--checkpoint-after", "2")
+	nonhex[len(nonhex)-2] = strings.Repeat("g", 64)
+	if out, stderr, code := runCLI(t, nonhex...); code != 1 || out != "" || stderr != "stackfork: invalid guest trial SHA-256\n" {
+		t.Errorf("nonhex checkpoint digest: %d %q %q", code, out, stderr)
 	}
 	invalid := [][]string{
 		args("--guest-checkpoint"),
