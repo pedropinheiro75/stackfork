@@ -30,6 +30,9 @@ const (
 
 	// A session prints this line only if it still has time for an extra read.
 	warmLine = "warm\n"
+
+	// Every trial failure has this message, with or without a checkpoint.
+	idleCheckpointFailed = "stackfork: guest API idle trial failed. Do not repeat its requests. Wait for any helper and launcher to exit. If you have a complete checkpoint line, send only its code on stdin to doctor --guest-checkpoint verify. Without that line, the trial cannot be resumed\n"
 )
 
 // idleCheckpointFlags ask the idle trial to exit after two renewed sessions.
@@ -116,7 +119,7 @@ func testCheckpointInterrupt(t *testing.T, h *idleTrial) {
 	if p.cmd.Process.Signal(os.Interrupt) != nil {
 		t.Fatal("cannot interrupt the CLI")
 	}
-	p.wait(t, 1, idleFailed)
+	p.wait(t, 1, idleCheckpointFailed)
 	checkRest(t, r, "")
 	h.spentCheckpoint(t)
 	// The helper had already armed the next generation.
@@ -144,7 +147,7 @@ func testCheckpointLateInterrupt(t *testing.T, h *idleTrial) {
 		t.Fatal("the interrupt ended the CLI before it printed the receipt")
 	}
 	o.takeFilled(t, o.filled)
-	o.p.wait(t, 1, idleFailed)
+	o.p.wait(t, 1, idleCheckpointFailed)
 	if o.w.Close() != nil {
 		t.Fatal("cannot close the output of the CLI")
 	}
@@ -169,7 +172,7 @@ func testCheckpointFullPipe(t *testing.T, h *idleTrial) {
 	if elapsed := time.Since(began); elapsed < serveOutputLimit-time.Second {
 		t.Fatal("the helper did not wait for its output", elapsed)
 	}
-	o.p.wait(t, 1, idleFailed)
+	o.p.wait(t, 1, idleCheckpointFailed)
 	o.unprinted(t)
 	saved := h.checkpointed(t, idleCheckpointSleep, value)
 	h.settled(t, idleCheckpointSleep, recovery.Sleeping, files)
@@ -208,7 +211,7 @@ func testCheckpointClosedReader(t *testing.T, h *idleTrial) {
 		h.abandon(t, o, "the CLI did not exit after its reader closed")
 	}
 	elapsed := time.Since(held)
-	o.p.wait(t, 1, idleFailed)
+	o.p.wait(t, 1, idleCheckpointFailed)
 	// The limit of the receipt starts after held, so it cannot cause an exit
 	// before this. A later exit proves nothing, for example on a busy Mac.
 	if elapsed >= serveOutputLimit {
