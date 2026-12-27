@@ -1940,6 +1940,7 @@ Know the limits:
 - The receipt works once, on the same Mac, with the same build, checkout and
   state. It does not cover a power loss or a remount.
 - The sample stays on the guest disk. Nothing copies it to a Docker volume.
+- An immediate resume can still [wait for the port](#when-a-resume-waits-for-the-port).
 - This runs only the pinned API sample from a source tree that you trust.
   `stackfork up` still uses Docker.
 
@@ -2794,14 +2795,39 @@ printf '%s\n' "$checkpoint" |
 Keep `-q` as the first option of `curl`. It ignores your saved `curl`
 settings, which could log the private URL and the value or repeat the GET.
 
-Resume can wait up to 90 seconds for the port. It consumes the
-checkpoint before printing the URL. A URL that
+Resume can [wait up to 90 seconds for the port](#when-a-resume-waits-for-the-port).
+It consumes the checkpoint before printing the URL. A URL that
 [cannot be printed](#if-a-recovery-url-is-not-printed), a missed 12-second
 demand window or a failed read then ends the trial. Never replay the GET.
 A changed checkout or disk, an active owner or an old receipt prevents resume.
 Use this only with private, trusted state on the same Mac. This does
 not cover power loss or a remount. Returning to Docker is a separate
 manual operation on the original Docker volume.
+
+#### When a resume waits for the port
+
+On macOS, the side that closes a TCP connection first keeps it in TIME_WAIT
+for a while. If that side is the helper, `resume` cannot reserve the same port
+until the wait ends.
+
+With `--checkpoint-after`, the helper therefore lets the client close first.
+After each complete 200 reply to a PUT or GET, it waits up to 20 ms, or until
+the deadline of the connection if that is sooner. The documented `curl`
+commands stop at `Content-Length` and need no change. The helper reports the
+result of the read before this wait. It never sends more data or serves a
+second request on the connection.
+
+`resume` can still wait in these cases:
+
+- The client reads until EOF, or takes more than 20 ms to close. It gets the
+  complete reply, but the helper closes first.
+- The reply is not a complete 200 to a PUT or GET. A HEAD, a refused request
+  or a failed write skips this wait, and an interrupt ends it. As before, a
+  refused request that declares a body and does not send it can stay open
+  until the deadline of the connection.
+
+One such connection is enough. Keep the 90 seconds in your own time limits.
+Other trials, and the read after a `resume`, close as before.
 
 ### Check an unused checkpoint
 

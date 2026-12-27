@@ -46,6 +46,7 @@ type probeReads struct {
 	demand       chan recovery.Record
 	tokens       [2]string
 	published    atomic.Bool
+	peerClose    bool // set for the whole trial when its owner plans a checkpoint
 	used         [2]atomic.Bool
 	results      chan error
 }
@@ -55,10 +56,12 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 	if r.demand != nil {
 		limit = 15 * time.Second
 	}
-	if !r.published.Load() || c.SetDeadline(time.Now().Add(limit)) != nil {
+	deadline := time.Now().Add(limit)
+	if !r.published.Load() || c.SetDeadline(deadline) != nil {
 		return
 	}
-	req, err := http.ReadRequest(bufio.NewReader(io.LimitReader(c, 4096)))
+	input := bufio.NewReader(io.LimitReader(c, 4096))
+	req, err := http.ReadRequest(input)
 	if err != nil {
 		return
 	}
@@ -90,7 +93,8 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, readTimeout)
 		defer cancel()
-		if err := c.SetDeadline(time.Now().Add(readTimeout)); err != nil {
+		deadline = time.Now().Add(readTimeout)
+		if err := c.SetDeadline(deadline); err != nil {
 			r.results <- err
 			return
 		}
@@ -109,7 +113,8 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 	if r.previous != "" {
 		want += ":" + r.previous
 	}
-	r.results <- g.DispatchService(ctx, func(call context.Context, ready recovery.Record, link *relay.Link) error {
+	complete := false
+	err = g.DispatchService(ctx, func(call context.Context, ready recovery.Record, link *relay.Link) error {
 		if ready.Project != route.Project || ready.Generation != route.Generation || ready.Volume != 1 || route.Slot != 1 {
 			return forward.ErrRoute
 		}
@@ -124,9 +129,35 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		if err != nil || !r.matches(body, want) {
 			return relay.ErrProtocol
 		}
-		_, err = fmt.Fprintf(c, "HTTP/1.1 200 OK\r\n%sCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", header, len(body), body)
+		reply := fmt.Appendf(nil, "HTTP/1.1 200 OK\r\n%sCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", header, len(body), body)
+		n, err := c.Write(reply)
+		complete = err == nil && n == len(reply)
 		return err
 	})
+	r.results <- err
+	// The dispatch is over and its result is out. Nothing below can change
+	// the outcome or keep the gate busy.
+	if r.peerClose && err == nil && complete && req.Body == http.NoBody && input.Buffered() == 0 {
+		awaitPeerClose(ctx, c, deadline)
+	}
+}
+
+const peerCloseWait = 20 * time.Millisecond
+
+// The side that closes first keeps the connection in TIME_WAIT. On the service
+// port that blocks an exclusive bind after a planned exit. Give a client with a
+// complete reply one short chance to close first. Any result of the read ends
+// the wait, and the caller then closes as usual.
+func awaitPeerClose(ctx context.Context, c net.Conn, deadline time.Time) {
+	until := time.Now().Add(peerCloseWait)
+	if deadline.Before(until) {
+		until = deadline
+	}
+	if ctx.Err() != nil || c.SetReadDeadline(until) != nil {
+		return
+	}
+	var b [1]byte
+	_, _ = c.Read(b[:])
 }
 
 // Select exactly one turn before competing for it. A caller that loses
@@ -466,6 +497,8 @@ func (o *probeOwner) requests() *probeReads {
 		write:   o.disk != nil && o.disk.phase == probe.CycleCreate,
 		warm:    o.disk != nil && (o.disk.phase == probe.CycleWarm || o.disk.phase == probe.CycleContinue),
 		results: make(chan error, 2),
+		// A resumed read has no checkpoint of its own and closes at once.
+		peerClose: o.checkpoint != nil,
 	}
 	r.session.Store(o.session)
 	return r
