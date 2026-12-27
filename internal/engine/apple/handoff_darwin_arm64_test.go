@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +36,7 @@ func TestTrustedHandoff(t *testing.T) {
 	// Verify the pinned guest program before creating any Docker resources.
 	packApplication(t, t.TempDir())
 	program := dockerProgram(t)
-	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel", "foreground-status"} {
+	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel", "foreground-status", "foreground-shared-status"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCheckout(t)
 			project, err := identity.ProjectName(f.root, "main")
@@ -74,7 +73,11 @@ volumes:
 func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	refuse := mode == "wrong-owner" || mode == "foreground-refusal"
 	var status *statusHandoff
-	if mode == "foreground-status" {
+	shared := mode == "foreground-shared-status"
+	if shared {
+		program = compileStatus(t, "apple/testdata/dockerstatus", "main.go")
+	}
+	if shared || mode == "foreground-status" {
 		// Docker reads only docker.yaml. The guest source must be in place
 		// before the first launch and stay the same until the end.
 		status = c.newStatusHandoff(t)
@@ -130,9 +133,7 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	})
 	source := fmt.Sprintf(dockerService, image, owner, owner)
 	compose := filepath.Join(c.root, "docker.yaml")
-	if err := os.WriteFile(compose, []byte(source), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeTrialFile(t, compose, []byte(source))
 	base := filepath.Join(c.dir, "stable")
 	prepare := func() state.PortAlloc {
 		checkImage()
@@ -165,15 +166,24 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	var token [16]byte
 	rand.Read(token[:])
 	value := hex.EncodeToString(token[:])
-	valueRequest(t, url, "GET", "", http.StatusNotFound, "")
-	valueRequest(t, url, "PUT", "short", http.StatusBadRequest, "")
-	valueRequest(t, url, "PUT", value, http.StatusOK, value)
-	valueRequest(t, url, "PUT", strings.Repeat("f", 32), http.StatusConflict, "")
+	request := valueRequest
+	conflict := strings.Repeat("f", 32)
+	if shared {
+		request = statusRequest
+		value = status.encode(t)
+		// A valid claim for the same build with a different result.
+		conflict = "0102" + value[4:]
+		t.Log("the CLI encoded the fixture build for Docker")
+	}
+	request(t, url, "GET", "", http.StatusNotFound, "")
+	request(t, url, "PUT", "short", http.StatusBadRequest, "")
+	request(t, url, "PUT", value, http.StatusOK, value)
+	request(t, url, "PUT", conflict, http.StatusConflict, "")
 	c.sf(t, "restart", "api")
 	if containers() != first || before == "" || startedAt(first) == before {
 		t.Fatal("expected the original service to restart")
 	}
-	acknowledged := valueRequest(t, url, "GET", "", http.StatusOK, value)
+	acknowledged := request(t, url, "GET", "", http.StatusOK, value)
 	t.Log("confirmed Docker value after restart on", addr)
 	c.sf(t, "down")
 	if containers() != "" || volumeID() != original {
@@ -191,7 +201,13 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 			return
 		case "foreground-status":
 			// This guest gets nothing from Docker, not even the value.
-			status.trial(t, port.Host)
+			entry := status.encode(t)
+			t.Log("the CLI encoded the fixture build")
+			status.trial(t, port.Host, entry)
+			return
+		case "foreground-shared-status":
+			t.Log("using the build record read from Docker after restart")
+			status.trial(t, port.Host, acknowledged)
 			return
 		case "recover", "wrong-owner":
 			// These two cases use the test harness and host proxy.
@@ -223,7 +239,7 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	if second == first || volumeID() != original {
 		t.Fatal("expected fresh service on original Docker volume")
 	}
-	valueRequest(t, url, "GET", "", http.StatusOK, value)
+	request(t, url, "GET", "", http.StatusOK, value)
 	t.Log("fresh Docker service returned the original value on", addr)
 	if status != nil {
 		before := startedAt(second)
@@ -231,7 +247,7 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 		if containers() != second || startedAt(second) != before || volumeID() != original {
 			t.Fatal("the last guest verification changed the Docker service")
 		}
-		valueRequest(t, url, "GET", "", http.StatusOK, value)
+		request(t, url, "GET", "", http.StatusOK, value)
 		t.Log("Docker service kept running with the original value")
 	}
 	c.sf(t, "down", "--volumes")
@@ -264,6 +280,15 @@ func (c liveCheckout) prepareDocker(t *testing.T, base, source string) state.Por
 
 func valueRequest(t *testing.T, target, method, body string, status int, want string) string {
 	t.Helper()
+	got := dockerRequest(t, target, method, body, "", status, 32)
+	if string(got) != want {
+		t.Fatal("unexpected value response length or content", len(got))
+	}
+	return string(got)
+}
+
+func dockerRequest(t *testing.T, target, method, body, challenge string, status int, limit int64) []byte {
+	t.Helper()
 	client := http.Client{
 		Transport:     &http.Transport{DisableKeepAlives: true},
 		Timeout:       5 * time.Second,
@@ -273,19 +298,18 @@ func valueRequest(t *testing.T, target, method, body string, status int, want st
 	if err != nil {
 		t.Fatal("invalid value request")
 	}
+	if challenge != "" {
+		req.Header.Set("X-Challenge", challenge)
+	}
 	response, err := client.Do(req)
 	if err != nil {
-		// The client's error spells out the URL with its private path.
-		var failed *url.Error
-		if errors.As(err, &failed) {
-			err = failed.Err
-		}
-		t.Fatal("value request failed", err)
+		// A client error can include the private URL.
+		t.Fatal("value request failed")
 	}
 	defer response.Body.Close()
-	got, err := io.ReadAll(io.LimitReader(response.Body, 33))
-	if err != nil || response.StatusCode != status || string(got) != want {
-		t.Fatal("unexpected value response", response.StatusCode, len(got), err)
+	got, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || response.StatusCode != status || int64(len(got)) > limit {
+		t.Fatal("unexpected value response", response.StatusCode, len(got))
 	}
-	return string(got)
+	return got
 }
