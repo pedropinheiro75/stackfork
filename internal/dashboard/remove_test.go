@@ -73,6 +73,17 @@ func TestRemoveAsksThenDeletesTheEnvironment(t *testing.T) {
 	}
 
 	answers(t, true)
+	counts := func() int {
+		t.Helper()
+		doRequest(srv, "GET", "/fragments/disk", host, nil)
+		diskSettles(t, srv, host)
+		b, _ := os.ReadFile(log)
+		return strings.Count(string(b), "system df -v")
+	}
+	if first := counts(); first == 0 || counts() != first {
+		t.Errorf("Disk counts at every poll, or never")
+	}
+	before := counts()
 	state := func() string {
 		t.Helper()
 		var inv inventory.Inventory
@@ -104,6 +115,9 @@ func TestRemoveAsksThenDeletesTheEnvironment(t *testing.T) {
 	}
 	if rec := postRemove(srv, host, project, nil); rec.Code != 404 {
 		t.Errorf("a second one: %d %s", rec.Code, rec.Body)
+	}
+	if counts() == before {
+		t.Error("Disk has the sizes from before the removal")
 	}
 }
 

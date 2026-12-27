@@ -15,6 +15,7 @@ module.exports = function (ex, t) {
   ctx.window.sfBranch = mine("environment");
   ctx.window.sfRepositories = { refresh: () => calls.push("read the list") };
   ctx.window.sfSettings = { refresh: () => calls.push("read the settings") };
+  ctx.window.sfDisk = { refresh: () => calls.push("read the disk") };
   ctx.window.sfStart = { open: () => calls.push("which branch, over " + (el("view-environments").hidden ? "?" : "environments")) };
   // go follows an address and says what shows, what is marked and who was told
   const go = (hash, first) => {
@@ -34,6 +35,7 @@ module.exports = function (ex, t) {
   assert.equal(go("#nothing-like-it"), "environments | environments | leave project, leave environment | ");
   assert.equal(go("#start-a-branch"), "environments | environments | leave project, leave environment, which branch, over environments | replace #environments", "Back does not ask again");
   assert.equal(go("#settings"), "settings | settings | read the settings, leave project, leave environment | ");
+  assert.equal(go("#cleanup"), "disk | disk | read the disk, leave project, leave environment | ", "a link from before the views had these names");
   assert.equal(go("#processes"), "processes | processes | leave project, leave environment | ");
   assert.equal(el("view-title").textContent, "Processes");
   assert.equal(go("#repos"), "repos | repos | read the list, leave project, leave environment | ");
@@ -91,18 +93,29 @@ module.exports = function (ex, t) {
   go("#processes");
   assert.equal(back("#view-processes", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "sf-a/service/host:web/stop");
   assert.equal(back("#view-environments", "sf-a/service/host:web/stop", [control("sf-a/service/host:web/stop")]), "lost", "the list has the same button, and nobody sees it");
+  go("#disk");
+  assert.deepEqual([back("#view-disk", "disk/free/volumes", [control("disk/free/volumes")]), back(".page-head", "disk/free", [control("disk/free")]), back(".banners", "disk-banner/free", [control("disk-banner/free")])],
+    ["disk/free/volumes", "disk/free", "disk-banner/free"], "also in the head of the page, and over every view");
   doc.querySelectorAll = was;
 
   // a button that works takes no second click
   const clicks = {};
-  ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-settings", "settings-file"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
+  ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-disk", "disk-do", "view-settings", "settings-file"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
   doc.querySelectorAll = () => [];
   ex.wireActions();
   // what copies does so in every view, and the page head of Settings has one too
   const copied = [];
   ctx.navigator.clipboard = { writeText: (text) => { copied.push(text); return new Promise(() => {}); } };
-  ["view-repos", "view-settings", "settings-file"].forEach((id) => clicks[id]({ target: { closest: (sel) => (sel === "[data-copy]" ? { dataset: { copy: "of " + id }, getAttribute: () => "Copy it" } : null) } }));
-  assert.deepEqual(copied, ["of view-repos", "of view-settings", "of settings-file"]);
+  ["view-repos", "view-disk", "view-settings", "settings-file"].forEach((id) => clicks[id]({ target: { closest: (sel) => (sel === "[data-copy]" ? { dataset: { copy: "of " + id }, getAttribute: () => "Copy it" } : null) } }));
+  assert.deepEqual(copied, ["of view-repos", "of view-disk", "of view-settings", "of settings-file"]);
+  // a button with words says that it copied. One with an icon has only its border
+  const marks = [], copier = (icon) => ({ tagName: "BUTTON", id: "", dataset: {}, textContent: "Copy", classList: { contains: () => false, add: (c) => marks.push(c), remove() {} }, querySelector: (sel) => (icon && sel === ".i" ? {} : null) });
+  ctx.navigator.clipboard = { writeText: () => ({ then: (yes) => yes() }) };
+  Object.assign(el("activity-log"), { insertBefore() {}, children: [] });
+  doc.createElement = () => ({ setAttribute() {}, querySelector: () => ({}), appendChild() {}, classList: { contains: () => false } });
+  const word = copier(false), icon = copier(true);
+  [word, icon].forEach((b) => ctx.window.sfDash.copyText("text", "Copy it", b));
+  assert.deepEqual([word.textContent, icon.textContent, marks], ["Copied \u2713", "Copy", ["just-copied"]]);
   const posts = [], start = (busy) => ({ dataset: { repoAction: "start", repo: "/r", key: "k" }, textContent: "Start", classList: { contains: () => false }, getAttribute: (k) => (k === "aria-busy" ? busy : null), setAttribute() {}, removeAttribute() {}, insertAdjacentElement() {} });
   const wasMade = doc.createElement;
   Object.assign(el("activity-log"), { insertBefore() {}, children: [] });

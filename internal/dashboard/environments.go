@@ -42,6 +42,7 @@ type pageView struct {
 	Repos    []repoTree
 	Resume   bool // start what was running when Docker comes back
 	Procs    procPage
+	Disk     diskView // of the banner and the sidebar
 }
 
 // filterPill is one state that the list can be narrowed to.
@@ -534,6 +535,8 @@ func (s *Server) page(inv inventory.Inventory) pageView {
 	p.Version, p.Token = s.Version, s.Token
 	cfg, err := config.Load()
 	p.Resume = err != nil || cfg.ResumeEnabled()
+	p.Disk = s.disk.known()
+	p.Disk.Away = inv.Docker.Silent()
 	return p
 }
 

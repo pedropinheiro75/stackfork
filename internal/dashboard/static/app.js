@@ -179,7 +179,9 @@
   // engine over it.
   var BRANCHES = ["environments", "environment", "processes", "repos", "project"];
   var IN_BRANCHES = BRANCHES.map(function (v) { return "#view-" + v; }).join(", ");
-  function keyed(key) { return keyedIn("#view-" + state.view, key) || keyedIn("#engine-pop", key); }
+  function keyed(key) {
+    return ["#view-" + state.view, "#engine-pop", ".page-head", ".banners"].map(function (scope) { return keyedIn(scope, key); }).filter(Boolean)[0] || null;
+  }
 
   // --- The tree, and the parts of the shell that follow it ----------------------
   // GET /fragments/environments sends every part with the id of its element.
@@ -191,7 +193,7 @@
   // that hides the row, the popover that the button was in, the name of the page, or the field
   // that adds another one.
   var PRESSED = ' .pill[aria-pressed="true"]';
-  var HOMES = { tree: "#tree-pills" + PRESSED, proc: "#proc-pills" + PRESSED, repos: "#repos-pills" + PRESSED, engine: "#engine-pop", branch: "#view-environment .bp-name", rp: "#view-project .bp-name", "settings-folders": "#set-folder", "settings-skip": "#set-skip", "settings-secrets": "#settings-secrets [data-secret-add]" };
+  var HOMES = { tree: "#tree-pills" + PRESSED, proc: "#proc-pills" + PRESSED, repos: "#repos-pills" + PRESSED, engine: "#engine-pop", branch: "#view-environment .bp-name", rp: "#view-project .bp-name", "settings-folders": "#set-folder", "settings-skip": "#set-skip", "settings-secrets": "#settings-secrets [data-secret-add]", disk: '[data-key="disk/again"]' };
 
   function writePart(id, html) {
     var el = document.getElementById(id);
@@ -211,6 +213,7 @@
     if (id.indexOf("repos-") === 0) { paintShared(el); window.sfRepositories.written(); }
     if (id.indexOf("rp-") === 0) paintShared(el);
     if (id === "rp-config" || id === "settings-secrets") window.sfSecrets.paint();
+    if (id.indexOf("disk-") === 0) { window.sfDisk.written(); paintPending(); paintCommands(); }
     if (menuKey) {
       var trigger = keyedIn("#" + id, menuKey);
       if (inSight(trigger)) openMenu(trigger, false); // its row can be in a closed group now, or far away
@@ -405,7 +408,7 @@
 
   // refreshPage reads again the page that shows, when it has a script of its own.
   function refreshPage() {
-    var page = { environment: window.sfBranch, repos: window.sfRepositories, project: window.sfRepository, settings: window.sfSettings }[state.view];
+    var page = { environment: window.sfBranch, repos: window.sfRepositories, project: window.sfRepository, settings: window.sfSettings, disk: window.sfDisk }[state.view];
     return page ? page.refresh() : null;
   }
 
@@ -468,10 +471,15 @@
   }
   function operation(d) { return [d.action, d.project || "", d.service || ""].join(" "); }
 
+  // paintPending shows what is on its way. An action that takes minutes says so on its button
+  // (data-doing), and space is freed one kind after the other.
   function paintPending() {
-    document.querySelectorAll(":is(" + IN_BRANCHES + ", .banners, #engine-pop) [data-action]").forEach(function (b) {
-      var busy = !!pending[operation(b.dataset)];
+    var freeing = Object.keys(pending).some(function (p) { return p.indexOf("free-space ") === 0; });
+    document.querySelectorAll(":is(" + IN_BRANCHES + ", #view-disk, .page-head, .banners, #engine-pop) [data-action]").forEach(function (b) {
+      var d = b.dataset, mine = !!pending[operation(d)], busy = mine || freeing && d.action === "free-space";
       if (busy !== (b.getAttribute("aria-busy") === "true")) setBusy(b, busy);
+      if (!d.doing || mine === (d.was !== undefined)) return;
+      if (mine) { d.was = b.innerHTML; b.textContent = d.doing; } else { b.innerHTML = d.was; delete d.was; }
     });
   }
 
@@ -479,7 +487,7 @@
   // what the question about a stop named, and data-app the run of an app that it removes.
   function clickAction(btn, also) {
     var d = btn.dataset, what = operation(d);
-    if (btn.disabled || pending[what]) return;
+    if (isBusy(btn) || pending[what]) return;
     pending[what] = true;
     paintPending();
     return runAction(d.action, d.project || "", d.service, also, d.app).then(function () {
@@ -666,80 +674,8 @@
     setInterval(paintLastLine, 30000);
   }
 
-  // Disk lists the prune commands with their dry-run counts.
-  var cleanupLabels = [
-    ["stopped", "Stopped", "Nothing runs in them"],
-    ["orphaned", "Branch or checkout is gone", "Left behind by a removed worktree"],
-    ["all", "Everything", "Running environments included"]
-  ];
-
-  function loadCleanup() {
-    var list = document.getElementById("cleanup-list");
-    fetch("/api/cleanup", { credentials: "same-origin" })
-      .then(function (r) { if (!r.ok) throw new Error("unavailable"); return r.json(); })
-      .then(function (data) {
-        list.innerHTML = cleanupLabels.map(function (l) {
-          var g = data[l[0]], cmd = escapeHtml(g.command), key = "cleanup/" + l[0];
-          return '<tr class="prune-row"><td class="prune-target"><span class="prune-name">' + l[1] + '</span><span class="muted">' + l[2] + "</span></td>" +
-            '<td class="num prune-count" data-label="Environments">' + g.count + "</td>" +
-            '<td class="prune-cmd"><span class="command-row"><code class="mono cmd-text" title="' + cmd + '">' + cmd + "</code>" +
-            '<button type="button" class="btn btn-ghost copyable" data-key="' + key + '/copy" data-copy="' + cmd + '" aria-label="Copy ' + cmd + '">Copy</button></span></td>' +
-            '<td class="prune-act"><button type="button" class="btn" data-key="' + key + '/run" data-run="' + cmd + '" title="Shows what would go, and asks">Preview</button></td></tr>';
-        }).join("");
-      })
-      .catch(function () { list.innerHTML = '<tr><td colspan="4">Docker is unreachable; run <code>stackfork prune</code> in a terminal.</td></tr>'; });
-  }
-
-  // Docker disk: the banner shows from 85% used; the Disk view always
-  // shows the gauge. Measured server-side at most every 5 minutes.
-  function loadDisk() {
-    fetch("/api/disk", { credentials: "same-origin" })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        var banner = document.getElementById("disk-banner");
-        banner.hidden = !d.full;
-        // attention from 85 %, failed only from 95 %
-        banner.className = "notice " + (d.percent >= 95 ? "notice-failed" : "notice-attention");
-        document.getElementById("disk-text").textContent = d.percent ? "Docker's disk is " + d.percent + " % full" : "";
-        var text = (d.text || "").replace(/^Docker disk:\s*/, "");
-        document.getElementById("cleanup-disk").textContent = text || "Not measured yet";
-        var meter = document.getElementById("disk-meter");
-        var pct = d.percent || 0;
-        meter.setAttribute("aria-valuenow", String(pct));
-        meter.setAttribute("aria-valuetext", text || "not measured yet");
-        meter.dataset.tone = pct >= 95 ? "failed" : pct >= 85 ? "attention" : "ok";
-        meter.firstElementChild.style.width = pct + "%";
-        var count = document.getElementById("count-disk");
-        count.textContent = d.percent ? d.percent + " %" : "";
-        count.dataset.tone = d.full ? "attention" : "";
-      })
-      .catch(function () { /* keep the last state */ });
-  }
-
-  function freeSpace(btn) {
-    var buttons = document.querySelectorAll(".free-space-btn");
-    buttons.forEach(function (b) { b.disabled = true; });
-    btn.textContent = "Freeing\u2026";
-    runAction("free-space", "").then(function () {
-      buttons.forEach(function (b) { b.disabled = false; b.textContent = "Free space"; });
-      loadDisk();
-    });
-  }
-
-  function wireCleanup() {
-    document.addEventListener("click", function (e) {
-      var btn = e.target.closest(".free-space-btn");
-      if (btn && !btn.disabled) freeSpace(btn);
-    });
-    var panel = document.getElementById("view-disk");
-    panel.addEventListener("click", function (e) {
-      var copy = e.target.closest(".copyable");
-      if (copy) copyText(copy.dataset.copy, copy.textContent.trim(), copy);
-    });
-  }
-
   function wireActions() {
-    BRANCHES.map(function (v) { return "view-" + v; }).concat("view-settings", "settings-file").forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
+    BRANCHES.map(function (v) { return "view-" + v; }).concat("view-disk", "disk-do", "view-settings", "settings-file").forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
     function onAction(e) {
       function on(sel) { return e.target.closest(sel); }
       var el;
@@ -884,7 +820,7 @@
         word.textContent = ok ? "Copied \u2713" : "Copy failed";
         clearTimeout(el._copyTimer);
         el._copyTimer = setTimeout(function () { word.textContent = el.dataset.label; }, 1500);
-      } else if (el.tagName === "BUTTON" && !el.classList.contains("copyable") && !el.querySelector(".i")) {
+      } else if (el.tagName === "BUTTON" && !el.querySelector(".i")) {
         if (!el.dataset.label) el.dataset.label = el.textContent;
         el.textContent = ok ? (el.id === "learn-copy" ? "Copied \u2713 paste it into your agent" : "Copied \u2713") : "Copy failed";
         clearTimeout(el._copyTimer);
@@ -952,7 +888,7 @@
       document.getElementById("nav-forward").disabled = !window.navigation.canGoForward;
     }
     if (view === "repos") window.sfRepositories.refresh();
-    if (view === "disk") { loadCleanup(); loadDisk(); }
+    if (view === "disk") window.sfDisk.refresh();
     if (view === "settings") window.sfSettings.refresh();
     var pages = { project: window.sfRepository, environment: window.sfBranch }, at = document.activeElement;
     Object.keys(pages).forEach(function (p) { if (p !== view && pages[p]) pages[p].leave(); });
@@ -1337,10 +1273,14 @@
     });
   }
 
+  // measureDisk asks how full Docker's disk is. The server measures when it is time, and the
+  // polls show what it says: over every view, and in the sidebar.
+  function measureDisk() { fetch("/api/disk", { credentials: "same-origin" }).catch(function () { /* the next minute asks again */ }); }
+
   function start() {
     state.sort = recall("stackfork:sort") || "rank";
     // what the first page has: a poll that brings the same writes nothing
-    ["tree-pills", "tree-list", "engine-face", "engine-body", "status-engine", "count-environments", "proc-pills", "proc-list", "count-processes"].forEach(function (id) {
+    ["tree-pills", "tree-list", "engine-face", "engine-body", "status-engine", "count-environments", "proc-pills", "proc-list", "count-processes", "disk-banner", "count-disk"].forEach(function (id) {
       parts[id] = document.getElementById(id).innerHTML;
     });
     paintPills();
@@ -1350,17 +1290,16 @@
     wireControls();
     wireActions();
     wireMenus();
-    wireCleanup();
     wireShell();
     wireViews();
     wireLive();
-    loadDisk();
+    measureDisk();
     poll();
     setInterval(function () {
       if (document.visibilityState === "visible") poll();
     }, 3000);
     setInterval(function () {
-      if (document.visibilityState === "visible") loadDisk();
+      if (document.visibilityState === "visible") measureDisk();
     }, 60000);
   }
 

@@ -123,7 +123,6 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .side-item-last { margin-top: 10px; }
 .side-name { flex: 1 1 auto; min-width: 0; }
 .side-n { color: var(--fg-subtle); font-size: 12px; line-height: 16px; font-weight: 400; }
-.side-n[data-tone="attention"] { color: var(--attention); }
 .side-item[aria-current="page"] { background: var(--selected); border-color: var(--line); color: var(--fg); }
 .side-item[aria-current="page"] .i { color: var(--accent-text); }
 @media (hover: hover) and (pointer: fine) { .side-item:not([aria-current="page"]):hover { background: var(--hover); color: var(--fg); } }
@@ -487,20 +486,6 @@ a.port-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .setting-value { font: 400 11px/16px var(--font-mono); background: var(--tile); border-radius: var(--radius-xs); padding: 1px 6px; overflow-wrap: anywhere; }
 code.setting-value { display: inline-block; }
 .command-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
-/* Text that copies on a click: a small copy icon in front and a colour shift
-   under the pointer, so it does not read as plain text. */
-.copyable {
-  cursor: copy;
-  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
-}
-.copyable::before {
-  content: "⧉";
-  display: inline-block;
-  margin-right: 5px;
-  font-size: 10px;
-  opacity: 0.6;
-}
-.copyable:hover::before { opacity: 1; }
 
 .service-logo {
   flex: none;
@@ -536,8 +521,9 @@ code.setting-value { display: inline-block; }
 .muted { color: var(--fg-muted); font-size: 13px; }
 .form-error { color: var(--failed); font-size: 13px; min-height: 1em; margin: 6px 0 0; }
 
-.copyable.just-copied { outline: 1px solid var(--ok); outline-offset: 2px; }
-.copyable.copy-failed { outline: 1px solid var(--failed); outline-offset: 2px; }
+/* an icon that copied, or did not: a button with words says it (copyText) */
+.just-copied { outline: 1px solid var(--ok); outline-offset: 1px; }
+.copy-failed { outline: 1px solid var(--failed); outline-offset: 1px; }
 
 .row-progress { font-size: 12px; color: var(--fg-muted); max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-progress::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); animation: sf-pulse 1s ease-in-out infinite; }
@@ -554,42 +540,7 @@ code.setting-value { display: inline-block; }
 /* it waits for an answer, and keeps the focus */
 :is(.btn, .switch)[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
 
-/* --- Disk (DiskBar, PruneTable) --- */
 .card { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); }
-.disk-card { padding: var(--space-4); margin-bottom: var(--space-5); }
-.disk-card > p { margin: 0; }
-.disk-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); margin-bottom: var(--space-3); }
-.disk-id { flex: 1 1 200px; min-width: 0; }
-.disk-id h2 { margin: 0; font-size: 14px; line-height: 20px; }
-.disk-id p { margin: 0; }
-.disk-gauge { flex: 2 1 280px; min-width: 0; display: flex; align-items: center; gap: var(--space-3); }
-.disk-bar { flex: 1 1 96px; height: 4px; border-radius: var(--radius-full); background: var(--line-strong); overflow: hidden; }
-.disk-fill { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--ok); }
-.disk-bar[data-tone="attention"] .disk-fill { background: var(--attention); }
-.disk-bar[data-tone="failed"] .disk-fill { background: var(--failed); }
-.disk-text { min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
-.prune-note { margin: 0 0 var(--space-3); }
-.prune-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); }
-.prune-table th { padding: var(--space-2) var(--space-3); text-align: left; color: var(--fg-subtle); border-bottom: 1px solid var(--line); }
-.prune-table td { padding: var(--space-2) var(--space-3); vertical-align: middle; border-bottom: 1px solid var(--line); }
-.prune-table tr:last-child td { border-bottom: 0; }
-.prune-table .num { text-align: right; width: 96px; }
-.prune-name { display: block; font-weight: 600; }
-.prune-target .muted { display: block; font-size: 12px; line-height: 16px; }
-.prune-act { width: 1%; text-align: right; }
-.prune-cmd .command-row { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-1); min-width: 0; padding: 0 2px 0 var(--space-3); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); }
-.cmd-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.btn.copyable::before { content: none; }
-.btn.copyable { cursor: pointer; min-height: 28px; }
-@media (max-width: 719px) {
-  .prune-table thead { display: none; }
-  .prune-table, .prune-table tbody { display: block; }
-  .prune-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-3); padding: var(--space-3); border-bottom: 1px solid var(--line); }
-  .prune-row:last-child { border-bottom: 0; }
-  .prune-row td { display: block; padding: 0; border: 0; width: auto; }
-  .prune-row .num { text-align: right; align-self: start; }
-  .prune-row .num::before { content: attr(data-label) " "; color: var(--fg-subtle); font-size: 12px; }
-}
 
 /* --- Learn modal (Modal preset) --- */
 #learn-modal, .modal {

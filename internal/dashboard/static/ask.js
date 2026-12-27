@@ -1,5 +1,5 @@
 // The question before an action that takes something away. A button with data-ask opens
-// it: reset, reset-main, remove, stop or proxy. The server writes what goes and what
+// it: reset, reset-main, remove, stop, proxy or free. The server writes what goes and what
 // stays (GET /fragments/ask, ask.go), or says that there is nothing to ask about: then
 // the action runs at once. A reset and a removal have a second question, in a window of
 // macOS or Windows. The dialog waits for the answer there.
@@ -60,7 +60,7 @@
   // rows again.
   function go(q) {
     var btn = q.btn.isConnected ? q.btn : dash().keyed(q.btn.dataset.key) || q.btn, done;
-    if (q.what === "stop" || q.what === "proxy") {
+    if (["stop", "proxy", "free"].indexOf(q.what) >= 0) {
       var also = $("ask-do") && $("ask-do").dataset.also; // what the person saw stops too, and nothing else
       end(q);
       done = dash().clickAction(btn, also ? also.split(" ") : []);

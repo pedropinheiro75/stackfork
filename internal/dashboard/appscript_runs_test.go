@@ -100,6 +100,11 @@ func TestSettingsScript(t *testing.T) {
 	runScript(t, "settings.js", "settings.case.js")
 }
 
+// Disk: the newest answer stays, and the page asks again while Docker measures.
+func TestDiskScript(t *testing.T) {
+	runScript(t, "disk.js", "disk.case.js")
+}
+
 // The variables of a branch: drafts against what the server sends, what Save sends, and
 // a person who types while answers come (add-env-overrides D7).
 func TestVariablesScript(t *testing.T) {

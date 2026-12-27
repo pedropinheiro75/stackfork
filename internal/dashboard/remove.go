@@ -46,6 +46,7 @@ func (s *Server) handleRemove(w http.ResponseWriter, project string) {
 	}
 	defer s.unlockProject(project)
 	defer s.acted()
+	defer s.disk.old()
 	lw, finish := stream(w, "removed "+appName(inv.Instances[at])+" "+inv.Instances[at].Branch)
 	finish(s.remove(lw, inv.Instances[at]))
 }

@@ -257,8 +257,8 @@ func TestActionMutexRejectsOverlap(t *testing.T) {
 	}
 }
 
-// The disk endpoint answers {} before the first reading, and free-space
-// is a known action that needs no project.
+// The disk endpoint answers {} before the first reading. free-space and measure-disk are
+// known actions that need no project.
 func TestDiskEndpointAndFreeSpaceAction(t *testing.T) {
 	installFakeDocker(t)
 	srv, err := dashboard.New(t.TempDir(), t.TempDir(), "test", 55126)
@@ -269,9 +269,17 @@ func TestDiskEndpointAndFreeSpaceAction(t *testing.T) {
 	if body := doRequest(srv, "GET", "/api/disk", host, nil).Body.String(); !strings.HasPrefix(body, "{") {
 		t.Fatalf("disk: %s", body)
 	}
-	code, resp := postAction(t, srv, host, actionRequestFixture{Action: "free-space"})
-	if code != http.StatusOK || !strings.Contains(resp.Message, "named volumes kept") {
-		t.Fatalf("free-space: %d %+v", code, resp)
+	for action, want := range map[string]string{"free-space": "There was nothing to free", "measure-disk": "measuring"} {
+		if code, resp := postAction(t, srv, host, actionRequestFixture{Action: action}); code != http.StatusOK || !resp.OK || resp.Message != want {
+			t.Fatalf("%s: %d %+v", action, code, resp)
+		}
+	}
+	diskSettles(t, srv, host)
+	if code, resp := postAction(t, srv, host, actionRequestFixture{Action: "free-space", Service: "databases"}); resp.OK || resp.Message != "unknown kind of space" {
+		t.Fatalf("%d %+v", code, resp)
+	}
+	if code, resp := postAction(t, srv, host, actionRequestFixture{Action: "down"}); code != http.StatusBadRequest || resp.Message != "project is required" {
+		t.Fatalf("%d %+v", code, resp)
 	}
 }
 

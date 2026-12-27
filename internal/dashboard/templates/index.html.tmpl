@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="/static/processes.css">
 <link rel="stylesheet" href="/static/repositories.css">
 <link rel="stylesheet" href="/static/settings.css">
+<link rel="stylesheet" href="/static/disk.css">
 <link rel="stylesheet" href="/static/repository.css">
 <link rel="stylesheet" href="/static/project-workflow.css">
 <link rel="stylesheet" href="/static/project-resources.css">
@@ -38,7 +39,7 @@
   <p class="side-label" aria-hidden="true">This machine</p>
   <button type="button" class="side-item" data-view="processes" title="Processes">{{icon "process"}}<span class="side-name">Processes</span><span class="side-n" id="count-processes">{{if not .Loading}}{{.Procs.Running}}{{end}}</span></button>
   <p class="side-label" aria-hidden="true">Engine</p>
-  <button type="button" class="side-item" data-view="disk" title="Disk">{{icon "disk"}}<span class="side-name">Disk</span><span class="side-n" id="count-disk"></span></button>
+  <button type="button" class="side-item" data-view="disk" title="Disk">{{icon "disk"}}<span class="side-name">Disk</span><span class="side-n" id="count-disk">{{template "disk-count" .Disk}}</span></button>
   <button type="button" class="side-item side-item-last" data-view="settings" title="Settings">{{icon "settings"}}<span class="side-name">Settings</span></button>
   <div class="engine">
     <button type="button" class="engine-card" id="engine-card" aria-haspopup="dialog" aria-expanded="false" aria-controls="engine-pop" title="Docker and the proxy"><span id="engine-face">{{template "engine-face" .}}</span></button>
@@ -88,6 +89,7 @@
     </div></div>
     <button type="button" id="rescan" class="btn" data-rescan data-key="repos/rescan" aria-label="Rescan" title="Read the folders and every repository again">{{icon "refresh"}}<span class="btn-word">Rescan</span></button>
   </div>
+  <div class="page-tools" data-for="disk" hidden><div id="disk-used"></div><span class="page-gap"></span><div id="disk-do"></div></div>
   <div class="page-tools" data-for="settings" hidden><span class="page-gap"></span><div id="settings-file"></div></div>
 </header>
 
@@ -95,7 +97,7 @@
   <div id="stale-banner" class="notice notice-attention" role="status" hidden>{{icon "warning"}}<div class="notice-text"><span class="notice-title">The dashboard does not answer</span><span class="notice-detail">You see the last state that it sent. If it does not come back, run <code>stackfork dashboard</code> again.</span></div></div>
   <div id="docker-banner" class="notice notice-failed" role="alert"{{if not .Docker.Silent}} hidden{{end}}>{{icon "alert"}}<div class="notice-text"><span class="notice-title">Docker does not answer</span><span class="notice-detail">A branch that may still run shows as Unknown. Start and Wake wait until Docker is back.</span></div><div class="notice-actions"><button type="button" class="btn btn-small" data-docker-retry>Try again</button></div></div>
   <div id="proxy-banner" class="notice notice-attention" role="status"{{if not .Proxy.Hint}} hidden{{end}}>{{icon "warning"}}<div class="notice-text"><span class="notice-title">The proxy is stopped</span><span class="notice-detail" id="proxy-banner-text" title="{{.Proxy.Hint}}">Addresses that end in .localhost do not open, and sleeping branches do not wake. Ports still work.</span></div><div class="notice-actions"><button type="button" id="proxy-banner-dismiss" class="btn btn-small btn-ghost">Dismiss</button><button type="button" class="btn btn-small" data-action="proxy-up" data-project="" data-key="proxy/start">Start proxy</button></div></div>
-  <div id="disk-banner" class="notice notice-attention" role="alert" hidden>{{icon "warning"}}<div class="notice-text"><span class="notice-title" id="disk-text"></span><span class="notice-detail">A build can fail when it fills up. Freeing space keeps every database.</span></div><div class="notice-actions"><button type="button" class="btn btn-small btn-ghost" data-goto="disk">Open Disk</button><button type="button" class="btn btn-small free-space-btn">Free space</button></div></div>
+  <div id="disk-banner">{{template "disk-banner" .Disk}}</div>
 </div>
 
 <main id="view-environments" class="view view-wide">
@@ -165,22 +167,12 @@
   <div id="repos-list"><p id="repos-wait" class="none" role="status">Scanning the folders&hellip;</p></div>
 </main>
 
-<main id="view-disk" class="view" hidden>
-  <section class="card disk-card" aria-labelledby="disk-title">
-    <div class="disk-head">
-      <div class="disk-id"><h2 id="disk-title">Docker disk</h2><p class="muted">Images, containers, volumes and build cache.</p></div>
-      <div class="disk-gauge"><div id="disk-meter" class="disk-bar" role="meter" aria-labelledby="disk-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="not measured yet"><span class="disk-fill"></span></div><span id="cleanup-disk" class="mono disk-text">Measuring&hellip;</span></div>
-      <button type="button" class="btn btn-primary free-space-btn">Free space</button>
-    </div>
-    <p class="muted">Removes build cache, images without a tag and anonymous volumes that no container uses. Named volumes, which hold your databases, are kept.</p>
-  </section>
-  <h2 class="section-title">Environments you can remove</h2>
-  <p class="muted prune-note"><strong>Preview</strong> shows what would go. Nothing is deleted until you confirm. In a terminal, each command is a dry run until you add <code>--yes</code>.</p>
-  <table class="prune-table">
-    <caption class="sr-only">Environments you can remove</caption>
-    <thead><tr><th scope="col" class="micro">Which</th><th scope="col" class="micro num">Environments</th><th scope="col" class="micro">Command</th><th scope="col" class="micro"><span class="sr-only">Actions</span></th></tr></thead>
-    <tbody id="cleanup-list"><tr><td colspan="4" class="muted">Reading&hellip;</td></tr></tbody>
-  </table>
+<main id="view-disk" class="view view-wide" hidden>
+  <div id="disk-bar"></div>
+  <section aria-labelledby="disk-kinds-h"><div class="disk-h"><h2 id="disk-kinds-h">What takes space</h2><p>Free keeps every volume with a name, and so the databases of your branches.</p></div>
+    <div id="disk-kinds"></div></section>
+  <section aria-labelledby="disk-scopes-h"><div class="disk-h"><h2 id="disk-scopes-h">Environments you can remove</h2><p>Preview shows what would go, and asks before anything does. The command does the same in a terminal.</p></div>
+    <div id="disk-scopes"></div></section>
 </main>
 
 <main id="view-project" class="view view-wide" hidden>
@@ -281,6 +273,7 @@
 <script src="/static/repositories.js"></script>
 <script src="/static/repository.js"></script>
 <script src="/static/settings.js"></script>
+<script src="/static/disk.js"></script>
 <script src="/static/secrets.js"></script>
 <script src="/static/logs.js"></script>
 <script src="/static/variables.js"></script>
