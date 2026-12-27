@@ -818,7 +818,7 @@ the bundle from the revision of the CLI, or leave out `--wait-port`.
 `TestStandaloneStatusCLI` runs the CLI steps above once, from a compiled
 sample to a last read. It is opt-in and needs no Docker client or daemon. Run it
 alone with the command below, or use the
-[project check](#check-both-cli-trials-together) for both CLI trials. The build
+[project check](#check-the-cli-trials-together) for all CLI trials. The build
 tags are the ones of the live handoff, but the test does not need
 `STACKFORK_LIVE` or a socket.
 
@@ -908,15 +908,16 @@ cases:
 There is nothing else to roll back. The test installs nothing and changes no
 other checkout or Stackfork state.
 
-### Check both CLI trials together
+### Check the CLI trials together
 
-One opt-in project check runs these four tests and no others:
+One opt-in project check runs these five tests and no others:
 
 - `TestStandaloneBuildIsolation` checks that the private builds ignore your
   settings and shell startup files.
 - `TestStandaloneStatusCLI` is the [build status cycle](#run-the-whole-cycle-without-docker).
 - `TestStandaloneIdleCleanup` checks the cleanup rules on synthetic files.
 - `TestStandaloneIdleCLI` is the [idle trial](#check-both-idle-wakes-without-docker).
+- `TestStandaloneRecoveryCLI` is the [recovery trial](#check-the-recovery-without-docker).
 
 You need the [prerequisites of the build status cycle](#run-the-whole-cycle-without-docker)
 and the preflight tools: Node.js, actionlint and Gitleaks. Docker and
@@ -928,24 +929,25 @@ root.
 .harness/check.sh --engine-standalone
 ```
 
-Expect exit status zero and a `--- PASS` line for each of the four tests. A
+Expect exit status zero and a `--- PASS` line for each of the five tests. A
 missing input, a failed test or a missing or skipped test fails the check. The
-test output appears only after all four tests end.
+test output appears only after all five tests end.
 
 Know the limits:
 
-- The four tests share one limit of 15 minutes.
+- The five tests share one limit of 15 minutes.
 - The check does not run the [live Docker handoff](#live-docker-handoff), and it
-  ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the two CLI
-  trials.
+  ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the
+  three CLI trials.
 - The trials run only the fixed build status program and the pinned API from
   this source tree. A pass does not cover your own project. In regular use,
   `stackfork up` starts your Compose services with Docker, and the CLI never
   selects the guest in its place.
 
 The check adds no cleanup of its own. If a trial fails or the check is killed,
-follow the cleanup steps of the [build status cycle](#run-the-whole-cycle-without-docker)
-and of the [idle trial](#check-both-idle-wakes-without-docker).
+follow the cleanup steps of the [build status cycle](#run-the-whole-cycle-without-docker),
+of the [idle trial](#check-both-idle-wakes-without-docker) and of the
+[recovery trial](#check-the-recovery-without-docker).
 
 ## Live Docker handoff
 
@@ -1399,7 +1401,7 @@ change how Docker environments sleep or wake.
 `TestStandaloneIdleCLI` runs the sequence above once with the ordinary CLI,
 from a new checkout to the final stop. It is opt-in and needs no Docker client
 or daemon. Run it alone with the command below, or use the
-[project check](#check-both-cli-trials-together) for both CLI trials. The build
+[project check](#check-the-cli-trials-together) for all CLI trials. The build
 tags are the ones of the live handoff, but the test does not need
 `STACKFORK_LIVE` or a socket.
 
@@ -1452,8 +1454,9 @@ Know the limits:
   fails, find the cause before you run it again. Each run uses a new checkout
   and state directory.
 - A pass covers only the pinned API and a CLI that stays in the foreground. It
-  does not cover recovery, a Docker handoff or your own project. `stackfork up`
-  still uses Docker.
+  does not cover a Docker handoff or your own project.
+  [Another test](#check-the-recovery-without-docker) covers recovery.
+  `stackfork up` still uses Docker.
 
 The test removes its temporary files. It removes the state directory only if it
 is still the one that it created and matches the checkout. The directory must
@@ -1606,6 +1609,71 @@ revoked by a manual stop. A checkpoint code also fails here. Use
 [`--guest-checkpoint verify`](#check-an-unused-checkpoint) for that one.
 The message is the same when the check succeeds but its line
 [cannot be printed](#if-a-receipt-confirmation-is-not-printed).
+
+#### Check the recovery without Docker
+
+`TestStandaloneRecoveryCLI` loses the owner of a sleeping guest once and reads
+the saved value through the ordinary CLI. It is opt-in and needs no Docker
+client or daemon. It has the same prerequisites, builds and isolation as the
+[idle trial](#check-both-idle-wakes-without-docker). Run it with the
+[project check](#check-the-cli-trials-together), or alone from the repository
+root:
+
+```sh
+go test -race -count=1 -timeout 15m -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandaloneRecoveryCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass.
+
+The test does each step once:
+
+1. Prepare and check a disposable state directory with the CLI, as in the idle
+   trial.
+2. Start the helper from the new bundle with `repeat -auto-idle -recoverable`
+   and an empty environment. Send the only valid PUT and one GET. After the
+   first sleep, the wake reply must end with the value of the PUT.
+3. Do not visit the warm URL. Read the receipt and the last URL. The journal must
+   be asleep at generation 3, and no boot may have a link to the disk.
+4. Kill the sleeping helper and wait for its exit. The port must be closed and
+   the journal unlocked. All saved files must stay the same.
+5. Send a wrong code to `--guest-recover verify` and to `--guest-recover`. Both
+   must refuse it. Then verify the correct code. None of the three commands may
+   change a file.
+6. Run `--guest-recover` with the correct code. Require a new URL on the same
+   port, no proof on disk and an unchanged disk. The earlier URLs must get a 404.
+   One GET to the new URL must return the value from step 2.
+7. Require `stopped` as the last output, exit status zero, a closed port and a
+   journal that is stopped at generation 4.
+8. Send the used code to both commands again. Both must refuse it and change
+   nothing.
+
+Expect `--- PASS: TestStandaloneRecoveryCLI`. The `-v` output never shows a URL,
+the value, the receipt or the state directory.
+
+Know the limits:
+
+- The test starts the first helper itself and kills only that process. This is
+  not a crash of the CLI. If the CLI dies, its helper can stay alive.
+- Old connections can hold the port, so the URL in step 6 can take up to two
+  minutes. The test interrupts a recovery that still runs after 170 seconds.
+- The test never repeats a write, a recovery or an accepted read. Find the cause
+  of a failure before you run it again.
+- A pass covers only the pinned API and a helper that dies while the guest
+  sleeps. It does not cover a running VM, an interrupted write or a power
+  failure. `stackfork up` still uses Docker.
+
+The [cleanup rules](#check-both-idle-wakes-without-docker) are the ones of the
+idle trial. After step 2 begins, the test removes the state directory only if it
+confirms the stop in step 7 and both refusals in step 8. Otherwise it keeps the
+directory. In that case, or if the test is killed, follow the numbered cleanup
+steps there. The temporary directory of this test is
+`TestStandaloneRecoveryCLI*`.
+
+The message `left a process that did not stop` means that the helper or the CLI
+ignored an interrupt. The test does not force it. Wait until it exits before you
+remove anything.
 
 ### Cancel a recovery receipt before returning to Docker
 
