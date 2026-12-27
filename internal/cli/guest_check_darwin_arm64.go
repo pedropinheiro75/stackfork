@@ -17,6 +17,7 @@ func prepareGuestAPI(stdout io.Writer, root string) (int, error) {
 	if err != nil {
 		return 1, errors.New("cannot prepare the guest API trial")
 	}
+	defer catchClosedOutput()()
 	return printGuestState(stdout, base)
 }
 
@@ -50,7 +51,10 @@ func checkGuestAPI(stdout io.Writer, root, base string) (int, error) {
 	if err != nil {
 		return 1, errors.New("checkout does not match the prepared guest API trial")
 	}
-	fmt.Fprintf(stdout, "Prepared guest API at 127.0.0.1:%d. Startup was not checked.\n", port)
+	defer catchClosedOutput()()
+	if _, err := fmt.Fprintf(stdout, "Prepared guest API at 127.0.0.1:%d. Startup was not checked.\n", port); err != nil {
+		return 1, errors.New("cannot print the guest API check")
+	}
 	return 0, nil
 }
 
