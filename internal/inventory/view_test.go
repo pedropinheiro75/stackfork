@@ -162,10 +162,16 @@ func TestDecide(t *testing.T) {
 			"stopped (live run interrupted)", "off", false, "up=Start"},
 	} {
 		v := Decide(c.inst, c.facts)
-		if v.Line() != c.line || v.Tone != c.tone || v.Live != c.live || acts(v) != c.acts || (v.Blocked != "") != c.facts.Docker.Silent() || v.Glyph == "" {
+		blocked := c.facts.Docker.Silent() || c.facts.Doing != ""
+		if v.Line() != c.line || v.Tone != c.tone || v.Live != c.live || acts(v) != c.acts || (v.Blocked != "") != blocked || v.Glyph == "" {
 			t.Errorf("%s:\n got %q %s live=%t %q blocked=%q\nwant %q %s live=%t %q", c.name,
 				v.Line(), v.Tone, v.Live, acts(v), v.Blocked, c.line, c.tone, c.live, c.acts)
 		}
+	}
+
+	// Nothing else can begin while it goes: a retry of its seed, for example.
+	if v := Decide(Instance{State: StateRunning, SeedCommand: "stackfork seed"}, with(up, func(f *Facts) { f.Doing = "Removing…" })); v.Blocked != "Removing… Wait for its end." || v.Problem != "Seed failed" {
+		t.Errorf("%+v", v)
 	}
 
 	// A silent Docker blocks what needs it on a branch that is stopped for sure.

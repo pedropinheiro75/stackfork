@@ -29,8 +29,8 @@ type View struct {
 	// Live branches have services running, or may have. They sort first and
 	// open expanded.
 	Live bool `json:"live,omitempty"`
-	// Blocked says why nothing that needs Docker can work now. Only an open and
-	// a look at the run still do.
+	// Blocked says why nothing that needs Docker can work now: Docker is away, or a person
+	// agreed to a removal or a reset. Only an open and a look at the run still do.
 	Blocked string `json:"blocked,omitempty"`
 	// Actions are what a person can do, the first one first.
 	Actions []Action `json:"actions,omitempty"`
@@ -205,6 +205,9 @@ func Decide(i Instance, f Facts) View {
 		v.State = StateStopped
 		v.show("off", "○", "Stopped", "")
 		v.act(Action{ID: ActUp, Label: "Start"})
+	}
+	if f.Doing != "" {
+		v.Blocked = f.Doing + " Wait for its end."
 	}
 	if f.Docker.Silent() {
 		v.Blocked = dockerSilent
