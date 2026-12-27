@@ -21,6 +21,7 @@ import (
 
 const (
 	serveUsage     = "usage: stackfork-guest serve-status -boot-inputs DIR ROOT STATE_DIR\n"
+	ownedUsage     = "usage: stackfork-guest serve-status-owned -boot-inputs DIR ROOT STATE_DIR\n"
 	serveRefused   = "status record not served\n"
 	serveDone      = "status record verified on two visits\n"
 	serveUnprinted = "status record verified on two visits, but the result was not printed\n"
@@ -34,6 +35,17 @@ type serveHelper struct {
 	statusTrial
 	ctx                         context.Context
 	work, bundle, kernel, entry string
+
+	stdin *os.File   // replaces the entry, if set
+	extra []*os.File // descriptor 3 of the helper, if set
+}
+
+// owned gives the next helper a lifetime pipe and returns its write end.
+func (h serveHelper) owned(t *testing.T) (serveHelper, *os.File) {
+	t.Helper()
+	r, w := servePipe(t)
+	h.extra = []*os.File{r}
+	return h, w
 }
 
 func (h serveHelper) args(command string) []string {
@@ -60,6 +72,10 @@ func (h serveHelper) start(t *testing.T, entry string, stdout, stderr *os.File, 
 	if stderr != nil {
 		p.cmd.Stderr = stderr
 	}
+	if h.stdin != nil {
+		p.cmd.Stdin = h.stdin
+	}
+	p.cmd.ExtraFiles = h.extra
 	p.cmd.WaitDelay = 5 * time.Second
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -301,6 +317,78 @@ func testStatusServe(t *testing.T, h serveHelper) {
 		unchanged(t)
 	})
 
+	// Losing the owner must end the helper long before its own minute, and
+	// free the port and the journal for the next session.
+	t.Run("serve owner", func(t *testing.T) {
+		args := h.args("serve-status-owned")
+		withdrawn := func(t *testing.T, p *serveProcess, r *os.File, end func() error) {
+			t.Helper()
+			lost := time.Now()
+			if err := end(); err != nil {
+				t.Fatal(err)
+			}
+			p.wait(t, 1, serveRefused)
+			if elapsed := time.Since(lost); elapsed >= 4*time.Second {
+				t.Fatal("the helper outlived its owner", elapsed)
+			}
+			checkRest(t, r, "")
+		}
+
+		t.Run("no pipe", func(t *testing.T) {
+			none := h
+			none.extra = []*os.File{nil} // closes the number in the helper
+			p, r := none.open(t, h.entry, args...)
+			p.wait(t, 1, serveRefused)
+			checkRest(t, r, "")
+			p, r = none.open(t, h.entry, "serve-status-owned", h.root, h.base)
+			p.wait(t, 2, ownedUsage)
+			checkRest(t, r, "")
+			unchanged(t)
+		})
+		t.Run("input", func(t *testing.T) {
+			o, owner := h.owned(t)
+			// The record never gets its EOF, which alone takes five seconds.
+			in, w := servePipe(t)
+			if _, err := w.WriteString(h.entry); err != nil {
+				t.Fatal(err)
+			}
+			o.stdin = in
+			p, r := o.open(t, "", args...)
+			withdrawn(t, p, r, owner.Close)
+			unchanged(t)
+		})
+		t.Run("waiting", func(t *testing.T) {
+			o, owner := h.owned(t)
+			p, r := o.open(t, h.entry, args...)
+			h.published(t, r)
+			withdrawn(t, p, r, owner.Close)
+			unchanged(t)
+		})
+		t.Run("data", func(t *testing.T) {
+			o, owner := h.owned(t)
+			p, r := o.open(t, h.entry, args...)
+			h.published(t, r)
+			withdrawn(t, p, r, func() error { _, err := owner.WriteString("x"); return err })
+			unchanged(t)
+		})
+		// The standalone command must not look at the same descriptor.
+		t.Run("standalone", func(t *testing.T) {
+			o, owner := h.owned(t)
+			if err := owner.Close(); err != nil {
+				t.Fatal(err)
+			}
+			p, r := o.open(t, h.entry, h.args("serve-status")...)
+			h.published(t, r)
+			select {
+			case <-p.done:
+				t.Fatal("the standalone helper followed the pipe", p.cmd.ProcessState)
+			case <-time.After(500 * time.Millisecond):
+			}
+			withdrawn(t, p, r, func() error { return p.cmd.Process.Signal(syscall.SIGTERM) })
+			unchanged(t)
+		})
+	})
+
 	t.Run("serve takeover", func(t *testing.T) {
 		p, r := h.open(t, h.entry, h.args("serve-status")...)
 		first := h.published(t, r)
@@ -335,17 +423,81 @@ func testStatusServe(t *testing.T, h serveHelper) {
 		unchanged(t)
 	})
 
-	t.Run("serve blocked completion", func(t *testing.T) {
-		// The visits above can keep the first port busy for a short time.
-		fresh := h
+	// Visits can keep a port busy for a short time, so each case below stores
+	// the record in a preparation of its own.
+	store := func(t *testing.T) (fresh serveHelper, before string) {
+		t.Helper()
+		fresh = h
 		fresh.statusTrial = newStatusTrial(t)
 		p, r := fresh.open(t, h.entry, fresh.args("create-status")...)
 		p.wait(t, 0, "")
 		checkRest(t, r, statusStoredLine)
-		before := fresh.evidence(t)
+		return fresh, fresh.evidence(t)
+	}
 
+	t.Run("serve owned completion", func(t *testing.T) {
+		fresh, before := store(t)
+		o, owner := fresh.owned(t)
+		p, r := o.open(t, h.entry, fresh.args("serve-status-owned")...)
+		s := fresh.published(t, r)
+		for range statusVisits {
+			fresh.visit(t, s, demandVerified)
+		}
+		p.wait(t, 0, "")
+		checkRest(t, r, serveDone)
+		if err := owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		fresh.checkStored(t, h.entry)
+		if fresh.evidence(t) != before {
+			t.Fatal("serve-status-owned changed the preparation")
+		}
+	})
+
+	t.Run("serve owner lost in a visit", func(t *testing.T) {
+		fresh, before := store(t)
+		o, owner := fresh.owned(t)
+		p, r := o.open(t, h.entry, fresh.args("serve-status-owned")...)
+		s := fresh.published(t, r)
+		reply := make(chan string, 1)
+		go func() {
+			got, _ := exchange(s.host, s.request())
+			reply <- got
+		}()
+		// Wait for the packed boot files, right before the launch.
+		for booting := false; !booting; {
+			for _, dir := range helperCopies(t, p.cmd) {
+				_, err := os.Lstat(filepath.Join(dir, "boot", "volume.img"))
+				booting = booting || err == nil
+			}
+			select {
+			case <-p.done:
+				t.Fatal("the helper exited before the boot", p.cmd.ProcessState)
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		lost := time.Now()
+		if err := owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		p.wait(t, 1, serveRefused)
+		if elapsed := time.Since(lost); elapsed > 5*time.Second {
+			t.Fatal("the boot outlived its owner", elapsed)
+		}
+		if got := <-reply; got != "" {
+			t.Fatal("a canceled visit got a reply", len(got))
+		}
+		checkRest(t, r, "")
+		fresh.checkStored(t, h.entry)
+		if fresh.evidence(t) != before {
+			t.Fatal("serve-status-owned changed the preparation")
+		}
+	})
+
+	t.Run("serve blocked completion", func(t *testing.T) {
+		fresh, before := store(t)
 		r, w := servePipe(t)
-		p = fresh.start(t, h.entry, w, nil, fresh.args("serve-status")...)
+		p := fresh.start(t, h.entry, w, nil, fresh.args("serve-status")...)
 		s := fresh.published(t, r)
 		filled := fillPipe(t, w)
 		for range statusVisits {

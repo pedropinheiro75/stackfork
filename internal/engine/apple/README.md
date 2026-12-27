@@ -574,8 +574,13 @@ missing when its output is closed or full. While the helper prints its last
 line or an error, a signal or a closed pipe can end it. The exit status is
 then not zero.
 
+If you start this command from another program, the helper does not notice
+when that program dies. It then keeps the port until a signal, the visits or
+its minute ends it.
+
 The serve cases of `TestStatusCreateHelper` run the real helper and VM. They
-need the VM inputs.
+also cover the [owned command](#serve-a-record-with-the-normal-cli) that the
+CLI uses. They need the VM inputs.
 
 ### Serve a record with the normal CLI
 
@@ -652,10 +657,23 @@ or `invalid guest trial SHA-256`.
 
 The helper has one minute for the input, the checks, both waits and both
 boots. The CLI interrupts it after 70 seconds or on a signal, and kills it
-eight seconds later. If you kill the CLI itself, the helper can keep the port
-and the URL until its own minute ends. After a forced kill of the CLI or the
-helper, look for `/private/tmp/sf-status-*` and `/private/tmp/sf-read-PID-*`.
-Check that the helper and the launcher have exited before you remove them.
+eight seconds later.
+
+If the CLI dies, even from a forced kill, the helper withdraws the URL, closes
+the port, releases the lock and exits. Stopping a VM can add a short time.
+Nobody removes the CLI's private copy in that case. After a forced kill of the
+CLI or the helper, look for `/private/tmp/sf-status-*` and
+`/private/tmp/sf-read-PID-*`. Check that the helper and the launcher have
+exited before you remove them.
+
+For this the CLI runs `serve-status-owned`, an internal command of the helper.
+It works like `serve-status`, but also needs the read end of a pipe as file
+descriptor 3. The CLI holds the only write end and never writes to it. The
+helper stops when that end closes, on any data or on a read error, also while
+it waits for the record. Without the pipe it refuses to serve. An older helper
+does not have this command, so the CLI reports `guest status record not served`.
+Build the CLI and the bundle from the same revision. The direct commands never
+look at descriptor 3.
 
 The serve never writes to the preparation. You can repeat it or use the
 [read option](#read-a-record-with-the-normal-cli) afterward. macOS can refuse

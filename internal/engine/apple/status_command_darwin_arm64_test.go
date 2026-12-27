@@ -612,6 +612,51 @@ func TestStatusCommandServeStopped(t *testing.T) {
 	}
 }
 
+// Only a serve gets the lifetime pipe. It must stay open and empty while the
+// helper runs, and close when the command returns.
+func TestStatusCommandOwner(t *testing.T) {
+	const absent = "[ ! -p /dev/fd/3 ] || exit 1; "
+	checkTranscript(t, statusCreate, absent+commandStored, nil)
+	checkTranscript(t, statusRead, absent+commandVerified, nil)
+
+	// The reader outlives the helper, so it must not keep its output open.
+	s := newCommandTrial(t, statusServe, `[ -p /dev/fd/3 ] || exit 1
+{ /bin/cat <&3 >"$seen/owner"; : >"$seen/lost"; } >/dev/null 2>&1 &
+/bin/sleep 0.3
+[ ! -e "$seen/lost" ] || exit 1
+`+commandURL+"; "+commandServed)
+	if err := s.call(); err != nil {
+		t.Fatal("the pipe did not stay open for the helper", err)
+	}
+	s.checkCall(t)
+	s.checkPublished(t, true)
+	lost := filepath.Join(s.seen, "lost")
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Lstat(lost); err == nil {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("the pipe stayed open after the command")
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(s.seen, "owner")); err != nil || len(data) != 0 {
+		t.Fatal("the pipe carried data", len(data), err)
+	}
+
+	// A helper that cannot start leaves nothing behind.
+	s = newCommandTrial(t, statusServe, commandServed)
+	s.afterStage(func() {
+		if err := os.Chmod(filepath.Join(s.staged, probeCommand), 0400); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := s.call(); !errors.Is(err, os.ErrPermission) || errors.Is(err, ErrStatusUnknown) {
+		t.Fatal("expected a failed start", err)
+	}
+	s.checkRemoved(t)
+	s.checkPublished(t, false)
+}
+
 func TestStatusCommandInterrupted(t *testing.T) {
 	// The private copy must still exist while the helper stops.
 	const stopped = `; [ -x "$0" ] && : >"$seen/stopped"; `

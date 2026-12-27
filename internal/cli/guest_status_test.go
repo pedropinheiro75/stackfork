@@ -824,13 +824,19 @@ func serve(stop <-chan os.Signal) bool {
 func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
+	if os.Args[1] == "serve-status-owned" {
+		go func() {
+			os.NewFile(3, "owner").Read(make([]byte, 1))
+			stop <- os.Interrupt
+		}()
+	}
 	exe, _ := os.Executable()
 	dir := filepath.Dir(exe)
 	outcome, _ := os.ReadFile(filepath.Join(dir, "status"))
 	input, _ := io.ReadAll(os.Stdin)
 	info, _ := os.Stat(dir)
 	call, _ := json.Marshal(map[string]any{
-		"Args": os.Args[1:], "Env": os.Environ(), "Input": string(input), "Dir": dir, "Mode": info.Mode().String(),
+		"Args": os.Args[1:], "Env": os.Environ(), "Input": string(input), "Dir": dir, "Mode": info.Mode().String(), "Pid": os.Getpid(),
 	})
 	seen := filepath.Join(os.Args[3], "seen")
 	os.WriteFile(seen+".new", call, 0600)
@@ -965,6 +971,7 @@ type guestStatusTrial struct {
 	root, home, base   string
 	bundle, pin        string
 	inputs, seen, tree string
+	pid                int // of the last helper that checkStarted saw
 }
 
 func newGuestStatusTrial(t *testing.T, option, helper string) *guestStatusTrial {
@@ -1044,6 +1051,7 @@ func (s *guestStatusTrial) checkStarted(t *testing.T) string {
 	var call struct {
 		Args, Env        []string
 		Input, Dir, Mode string
+		Pid              int
 	}
 	data, err := os.ReadFile(s.seen)
 	if err != nil || json.Unmarshal(data, &call) != nil {
@@ -1052,6 +1060,7 @@ func (s *guestStatusTrial) checkStarted(t *testing.T) string {
 	if err := os.Remove(s.seen); err != nil {
 		t.Fatal(err)
 	}
+	s.pid = call.Pid
 	if want := []string{s.helper, "-boot-inputs", s.inputs, s.root, s.base}; !slices.Equal(call.Args, want) || call.Input != guestStatusRecord {
 		t.Errorf("helper input: %q %q", call.Args, call.Input)
 	}
@@ -1417,7 +1426,7 @@ func fullGuestPipe(t *testing.T, gap int) (r, w *os.File, zeros int) {
 }
 
 func TestGuestStatusServe(t *testing.T) {
-	s := newGuestStatusTrial(t, guestStatusServe, "serve-status")
+	s := newGuestStatusTrial(t, guestStatusServe, "serve-status-owned")
 	port := readGuestPort(t, s.root, s.base)
 	url := fmt.Sprintf("http://127.0.0.1:%d%s\n", port, guestStatusPath)
 
@@ -1562,6 +1571,46 @@ func TestGuestStatusServe(t *testing.T) {
 		}
 		s.checkCall(t, true)
 		p.rest(t, strings.Repeat("\x00", zeros)+url)
+	})
+
+	// A killed CLI cannot interrupt its helper or remove the private copy.
+	t.Run("killed between visits", func(t *testing.T) {
+		s.answer(t, "served")
+		r, w := guestPipe(t)
+		p := s.open(t, r, w)
+		visitGuest(t, p.published(t, port))
+		dir := s.checkStarted(t)
+		if dir == "" {
+			t.Fatal("the helper ran outside a private copy")
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		helper, err := os.FindProcess(s.pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer helper.Release()
+		if err := helper.Signal(syscall.Signal(0)); err != nil {
+			t.Fatal("the helper did not wait for the second visit", err)
+		}
+		if err := p.cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		p.cmd.Wait()
+		// On its own this helper would wait for 30 seconds.
+		for start := time.Now(); !errors.Is(helper.Signal(syscall.Signal(0)), os.ErrProcessDone); time.Sleep(5 * time.Millisecond) {
+			if time.Since(start) > 5*time.Second {
+				t.Fatal("the helper outlived the CLI")
+			}
+		}
+		p.rest(t, "")
+		ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal("the port is still taken", err)
+		}
+		ln.Close()
+		if _, err := os.Lstat(dir); err != nil {
+			t.Error("something removed the copy of a killed CLI", err)
+		}
 	})
 
 	t.Run("served again", served)

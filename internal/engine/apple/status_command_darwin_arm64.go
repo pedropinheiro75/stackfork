@@ -54,7 +54,7 @@ type statusOperation struct{ command, done, refused string }
 var (
 	statusCreate = statusOperation{"create-status", statusStoredLine, statusRefusedLine}
 	statusRead   = statusOperation{"read-status", statusVerifiedLine, statusUnverifiedLine}
-	statusServe  = statusOperation{"serve-status", statusServedLine, statusUnservedLine}
+	statusServe  = statusOperation{"serve-status-owned", statusServedLine, statusUnservedLine}
 )
 
 const (
@@ -106,6 +106,9 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 // leaves the visits unconfirmed. If out got the URL, a client may already
 // have a verified reply. ErrStatusLeftover adds to such an error that a
 // private copy was left behind. The helper has exited in every case.
+//
+// If this process dies, the helper withdraws the URL and exits on its own.
+// Its private copy then stays on disk.
 func RunStatusServe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, in io.Reader, out io.Writer) error {
 	if err := runStatusHelper(ctx, statusServe, root, base, bundle, pin, inputs, in, out); err != nil {
 		return err
@@ -210,6 +213,15 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 			stop:         cancel,
 		}
 		cmd.Stdout, done = serve, serve.complete
+		// The helper gets the read end as descriptor 3 and stops when it
+		// closes. Nobody writes to it. Hold the write end until Wait returns.
+		lifetime, owner, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer owner.Close()
+		defer lifetime.Close()
+		cmd.ExtraFiles = []*os.File{lifetime}
 	}
 	// A terminal interrupt must reach the helper once, through Cancel. A
 	// second signal could end it before it prints the outcome.
