@@ -62,9 +62,10 @@
   }
 
   // go runs the action. The button that asked can be another one now: a poll writes the
-  // rows again.
+  // rows again. A row of the search is gone, and its key is the field that opens the search.
   function go(q) {
-    var btn = q.btn.isConnected ? q.btn : dash().keyed(q.btn.dataset.key) || q.btn, done;
+    var there = !q.btn.isConnected && dash().keyed(q.btn.dataset.key), done;
+    var btn = there && there.dataset.ask === q.what ? there : q.btn;
     var also = $("ask-do") && $("ask-do").dataset.also; // what the person saw goes or stops too, and nothing else
     also = also ? also.split(" ") : [];
     if (["stop", "proxy", "free"].indexOf(q.what) >= 0) {

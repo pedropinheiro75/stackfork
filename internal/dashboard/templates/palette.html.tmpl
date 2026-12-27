@@ -1,0 +1,33 @@
+{{/* What Search or run a command found (palette.go). palette.js puts it in the list of the dialog.
+A row is an option of the list, and at the same time the control of its action. */}}
+
+{{define "palette"}}
+{{range $i, $g := .Groups}}<div role="group" aria-labelledby="palette-g{{$i}}"><p class="palette-label" id="palette-g{{$i}}">{{.Title}}{{if gt .Found (len .Rows)}} <span>{{len .Rows}} of {{.Found}}</span>{{end}}</p>
+{{range .Rows}}{{template "palette-row" .}}{{end}}</div>
+{{else}}<p class="palette-none">Nothing here has &ldquo;{{.Text}}&rdquo;. You can search for a branch, a repository, a port or an action.</p>{{end}}
+{{end}}
+
+{{define "palette-row"}}
+{{if and .App (not .Href)}}<a class="palette-row" role="option" id="palette-{{.N}}" tabindex="-1" aria-selected="false" data-key="palette/open" href="{{.App}}" target="_blank" rel="noopener">{{template "palette-face" .}}</a>
+{{else if .Href}}<a class="palette-row" role="option" id="palette-{{.N}}" tabindex="-1" aria-selected="false" data-key="palette/open" href="{{.Href}}"{{with .App}} data-app="{{.}}"{{end}}>{{template "palette-face" .}}</a>
+{{else}}<button type="button" class="palette-row" role="option" id="palette-{{.N}}" tabindex="-1" aria-selected="false" data-key="palette/open"
+{{- with .Ask}} data-ask="{{.}}"{{end}}
+{{- with .Action}} data-action="{{.}}"{{end}}
+{{- with .Copy}} data-copy="{{.}}" data-copy-kind="database_url" data-copy-project="{{$.Project}}" data-copy-service="{{$.Service}}"
+{{- else}}{{with .Project}} data-project="{{.}}"{{end}}{{with .Service}} data-service="{{.}}"{{end}}{{end}}
+{{- with .Goto}} data-goto="{{.}}"{{end}}
+{{- with .Theme}} data-theme-to="{{.}}"{{end}}
+{{- if .Rescan}} data-rescan{{end}}
+{{- with .Setup}} data-setup="{{.}}"{{end}}
+{{- with .Start}} data-start-branch="{{.Repo}}"{{with .Branch}} data-branch="{{.}}"{{end}}{{with .Path}} data-path="{{.}}"{{end}}{{with .Name}} data-name="{{.}}"{{end}}{{end}}
+{{- with .Off}} disabled title="{{.}}"{{end}}>{{template "palette-face" .}}</button>{{end}}
+{{end}}
+
+{{define "palette-face"}}
+{{if .Env}}<span class="palette-node{{if .Env.Trunk}} node-trunk{{else}} fork-{{.Env.Lane}}{{end}} node-{{.Env.Node}}" aria-hidden="true"></span>
+{{else if .Node}}<span class="palette-node node-none" aria-hidden="true"></span>
+{{else}}{{icon .Icon}}{{end}}
+<span class="palette-name{{if .Mono}} mono{{end}}"{{if .Mono}} title="{{.Name}}"{{end}}>{{.Name}}</span>{{with (or .Off .Note)}} <span class="palette-note">{{.}}</span>{{end}}<span class="palette-gap"></span>
+{{with .Env}}{{$c := viewChip .View}}<span class="state state-{{if eq .View.State "unknown"}}unknown{{else}}{{$c.Class}}{{end}}">{{glyph $c}}{{$c.Label}}</span>{{end}}
+{{with .Word}}<span class="palette-word">{{.}}</span>{{end}}<kbd class="palette-enter" aria-hidden="true">enter</kbd>
+{{end}}

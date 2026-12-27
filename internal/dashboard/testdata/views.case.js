@@ -100,14 +100,14 @@ module.exports = function (ex, t) {
 
   // a button that works takes no second click
   const clicks = {};
-  ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-disk", "disk-do", "view-settings", "settings-file"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
+  ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-disk", "disk-do", "view-settings", "settings-file", "palette"].forEach((id) => { el(id).addEventListener = (_t, f) => { clicks[id] = f; }; });
   doc.querySelectorAll = () => [];
   ex.wireActions();
   // what copies does so in every view, and the page head of Settings has one too
   const copied = [];
   ctx.navigator.clipboard = { writeText: (text) => { copied.push(text); return new Promise(() => {}); } };
-  ["view-repos", "view-disk", "view-settings", "settings-file"].forEach((id) => clicks[id]({ target: { closest: (sel) => (sel === "[data-copy]" ? { dataset: { copy: "of " + id }, getAttribute: () => "Copy it" } : null) } }));
-  assert.deepEqual(copied, ["of view-repos", "of view-disk", "of view-settings", "of settings-file"]);
+  ["view-repos", "view-disk", "view-settings", "settings-file", "palette"].forEach((id) => clicks[id]({ target: { closest: (sel) => (sel === "[data-copy]" ? { dataset: { copy: "of " + id }, getAttribute: () => "Copy it" } : null) } }));
+  assert.deepEqual(copied, ["of view-repos", "of view-disk", "of view-settings", "of settings-file", "of palette"]);
   // a button with words says that it copied. One with an icon has only its border
   const marks = [], copier = (icon) => ({ tagName: "BUTTON", id: "", dataset: {}, textContent: "Copy", classList: { contains: () => false, add: (c) => marks.push(c), remove() {} }, querySelector: (sel) => (icon && sel === ".i" ? {} : null) });
   ctx.navigator.clipboard = { writeText: () => ({ then: (yes) => yes() }) };

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/config"
 	"github.com/pedropinheiro75/stackfork/internal/repos"
@@ -98,17 +97,11 @@ func isAbout(res repos.Result, roots []string) bool {
 	return slices.EqualFunc(res.Roots, roots, func(r repos.RootInfo, root string) bool { return r.Path == root })
 }
 
-// foundIn is the last scan, when it is about these folders, and nil before that. It never
-// waits: it asks for a new scan when the last one is old. The caller asked the file system
-// for the folders before, because a slow one must not hold the lock.
+// foundIn is the last scan, when it is about these folders, and nil before that. The caller
+// asked the file system for the folders before, because a slow one must not hold the lock.
 func (s *Server) foundIn(roots []string) *repos.Result {
-	s.repos.mu.Lock()
-	defer s.repos.mu.Unlock()
-	if !s.repos.scanning && time.Since(s.repos.at) > s.rescanAfter() {
-		s.goScan()
+	if res := s.knownRepos(); res != nil && isAbout(*res, roots) {
+		return res
 	}
-	if s.repos.res == nil || !isAbout(*s.repos.res, roots) {
-		return nil
-	}
-	return s.repos.res
+	return nil
 }

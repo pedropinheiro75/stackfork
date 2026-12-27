@@ -174,7 +174,7 @@
   var BRANCHES = ["environments", "environment", "processes", "repos", "project"];
   var IN_BRANCHES = BRANCHES.map(function (v) { return "#view-" + v; }).join(", ");
   function keyed(key) {
-    return ["#view-" + state.view, "#engine-pop", ".page-head", ".banners"].map(function (scope) { return keyedIn(scope, key); }).filter(Boolean)[0] || null;
+    return ["#view-" + state.view, "#engine-pop", ".page-head", ".banners", ".topbar"].map(function (scope) { return keyedIn(scope, key); }).filter(Boolean)[0] || null;
   }
 
   // --- The tree, and the parts of the shell that follow it ----------------------
@@ -685,7 +685,7 @@
   }
 
   function wireActions() {
-    BRANCHES.map(function (v) { return "view-" + v; }).concat("view-disk", "disk-do", "view-settings", "settings-file").forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
+    BRANCHES.map(function (v) { return "view-" + v; }).concat("view-disk", "disk-do", "view-settings", "settings-file", "palette").forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
     function onAction(e) {
       function on(sel) { return e.target.closest(sel); }
       var el;
@@ -719,7 +719,7 @@
   // through /api/copy for the real value (design.md D3b), which is never logged
   // or shown, only written to the clipboard.
   function copyFrom(el) {
-    var d = el.dataset, label = el.getAttribute("aria-label") || (el.querySelector(".menu-label") || el).textContent.trim();
+    var d = el.dataset, label = el.getAttribute("aria-label") || (el.querySelector(".menu-label, .palette-name") || el).textContent.trim();
     if (!d.copyKind || d.copy.indexOf("<password>") === -1) { copyText(d.copy, label, el); return; }
     fetchCopyValue(d.copyKind, d.copyProject, d.copyService)
       .then(function (value) { copyText(value, label, el); })
@@ -795,6 +795,7 @@
       if (!e.target.closest('[role="menu"]')) closeMenus(false);
     });
     document.addEventListener("keydown", function (e) {
+      if (document.querySelector("dialog[open]")) return; // the keys are for the dialog
       var open = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
       var onTrigger = e.target.closest && e.target.closest('[aria-haspopup="menu"]');
       if (!open) {
@@ -1277,7 +1278,7 @@
   }
 
   // The pages with a script of their own use these helpers instead of posting themselves.
-  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, removeMany: removeMany, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
+  window.sfDash = { closeMenus: closeMenus, post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, removeMany: removeMany, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
     working: working, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
