@@ -5,12 +5,14 @@ package apple
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/buildstatus"
@@ -33,13 +35,15 @@ const (
 type statusHandoff struct {
 	serveHelper
 	cli, pin  string
+	revision  string // the commit that the test compiled
 	stateDir  os.FileInfo
 	keepState bool         // a killed CLI may still have a helper
 	saved     storedStatus // the finished attempt, once the guest stored it
 }
 
-// newStatusHandoff puts the pinned status source in the checkout and builds
-// the trusted bundle. Call it before Docker starts. It prepares no state.
+// newStatusHandoff puts the pinned status source in the checkout, compiles a
+// fixed program from the same commit and builds the trusted bundle. Call it
+// before Docker starts. It encodes no record and prepares no state.
 func (c liveCheckout) newStatusHandoff(t *testing.T) *statusHandoff {
 	t.Helper()
 	source, err := os.ReadFile("../composeplan/testdata/status/compose.yaml")
@@ -47,6 +51,7 @@ func (c liveCheckout) newStatusHandoff(t *testing.T) *statusHandoff {
 		t.Fatal("unexpected status source")
 	}
 	writeTrialFile(t, filepath.Join(c.root, "compose.yaml"), source)
+	revision := c.commitBuild(t)
 	kernel, err := filepath.EvalSymlinks(os.Getenv("STACKFORK_VM_INPUTS"))
 	if err != nil {
 		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
@@ -66,9 +71,9 @@ func (c liveCheckout) newStatusHandoff(t *testing.T) *statusHandoff {
 	h := &statusHandoff{
 		serveHelper: serveHelper{
 			statusTrial: statusTrial{root: c.root, project: c.project},
-			work:        work, bundle: bundle, kernel: kernel, entry: statusRecord,
+			work:        work, bundle: bundle, kernel: kernel,
 		},
-		cli: c.cli, pin: digest(helper),
+		cli: c.cli, pin: digest(helper), revision: revision,
 	}
 	if len(h.states(t)) != 0 {
 		t.Fatal("disposable project already has guest state")
@@ -76,6 +81,44 @@ func (c liveCheckout) newStatusHandoff(t *testing.T) *statusHandoff {
 	// This also covers a CLI that fails before it prints the directory.
 	t.Cleanup(func() { h.removeStates(t) })
 	return h
+}
+
+// commitBuild commits a fixed Go program next to the status source and returns
+// the first 12 digits of the commit, but only if the program compiles. The
+// compiler gets none of the caller's environment and writes outside the
+// checkout. Nothing runs the program.
+func (c liveCheckout) commitBuild(t *testing.T) string {
+	t.Helper()
+	// The file errors hold private paths, so leave them out.
+	if os.WriteFile(filepath.Join(c.root, "go.mod"), []byte("module example.invalid/build\n\ngo 1.26\n"), 0600) != nil {
+		t.Fatal("cannot write the fixture module file")
+	}
+	if os.WriteFile(filepath.Join(c.root, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0600) != nil {
+		t.Fatal("cannot write the fixture program")
+	}
+	c.runIn(t, c.root, "/usr/bin/git", "add", "compose.yaml", "go.mod", "main.go")
+	c.runIn(t, c.root, "/usr/bin/git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "Add build fixture")
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	head, err := c.command(ctx, c.root, filepath.Dir(c.cli), "/usr/bin/git", "rev-parse", "--verify", "HEAD").Output()
+	if err != nil || len(head) < 12 {
+		t.Fatal("cannot read the fixture commit")
+	}
+	out := filepath.Join(c.dir, "build")
+	if os.Mkdir(out, 0700) != nil {
+		t.Fatal("cannot create the private build directory")
+	}
+	if os.Mkdir(filepath.Join(out, "tmp"), 0700) != nil {
+		t.Fatal("cannot create the compiler's temporary directory")
+	}
+	build := fixtureCompiler(ctx, out, filepath.Join(out, "program"), ".")
+	build.Dir = c.root
+	if build.Run() != nil {
+		t.Fatal("the fixture did not compile", build.ProcessState.ExitCode())
+	}
+	t.Log("committed and compiled the fixed build fixture")
+	return string(head[:12])
 }
 
 // buildStatusTrial runs the build script in a process group of its own, and
@@ -191,15 +234,76 @@ func (h *statusHandoff) succeeded(t *testing.T, p *serveProcess) {
 	}
 }
 
+// encode sends the fields of the fixture build to the CLI and returns what it
+// printed. The fields say passed because commitBuild requires a clean build.
+func (h *statusHandoff) encode(t *testing.T) string {
+	t.Helper()
+	p, r := h.doctor(t, h.revision+" 1 passed\n", "--guest-status-record")
+	h.succeeded(t, p)
+	if err := r.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal("cannot limit the read of the encoded record")
+	}
+	record, err := readFixtureRecord(r, h.revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// readFixtureRecord requires the record of a passed build 1 and then EOF. It
+// spells out the expected bytes, so that a fault in the shared encoder cannot
+// hide. The error gives only the size.
+func readFixtureRecord(r io.Reader, revision string) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, buildstatus.RecordSize+1))
+	if err != nil || string(data) != "0101"+revision+"00000001"+"00000000" {
+		return "", fmt.Errorf("unexpected encoder output of %d bytes", len(data))
+	}
+	return string(data), nil
+}
+
+// TestStatusHandoffRecord needs no Docker, VM or CLI.
+func TestStatusHandoffRecord(t *testing.T) {
+	const revision, record = "1a2b3c4d5e6f", "01011a2b3c4d5e6f0000000100000000"
+	if got, err := readFixtureRecord(strings.NewReader(record), revision); err != nil || got != record {
+		t.Fatal("refused the expected record", err)
+	}
+	for name, output := range map[string]io.Reader{
+		"empty":     strings.NewReader(""),
+		"truncated": strings.NewReader(record[:31]),
+		"newline":   strings.NewReader(record + "\n"),
+		"uppercase": strings.NewReader(strings.ToUpper(record)),
+		"version":   strings.NewReader("02" + record[2:]),
+		"failed":    strings.NewReader("0102" + record[4:]),
+		"revision":  strings.NewReader("0101" + "1a2b3c4d5e60" + record[16:]),
+		"build":     strings.NewReader(record[:16] + "00000002" + record[24:]),
+		"reserved":  strings.NewReader(record[:31] + "1"),
+		"no EOF":    io.MultiReader(strings.NewReader(record), iotest.ErrReader(os.ErrDeadlineExceeded)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := readFixtureRecord(output, revision)
+			if err == nil || got != "" {
+				t.Fatal("accepted unexpected encoder output")
+			}
+			if strings.Contains(strings.ToLower(err.Error()), revision[:11]) {
+				t.Fatal("the error repeats the output")
+			}
+		})
+	}
+}
+
 // guest runs one of the options that take the record and the bundle.
 func (h *statusHandoff) guest(t *testing.T, option string) (*serveProcess, *os.File) {
 	t.Helper()
 	return h.doctor(t, h.entry, option, h.root, h.base, h.bundle, h.pin, h.kernel)
 }
 
-// trial stores one record in a preparation of its own and serves it twice.
-// The Docker service is down, and dockerPort is its saved allocation.
+// trial encodes the fixture build, stores that record in a preparation of its
+// own and serves it twice. The Docker service is down, and dockerPort is its
+// saved allocation.
 func (h *statusHandoff) trial(t *testing.T, dockerPort int) {
+	h.entry = h.encode(t)
+	t.Log("the CLI encoded the fixture build")
+
 	p, r := h.doctor(t, "", "--guest-status-prepare", h.root)
 	h.succeeded(t, p)
 	states := h.states(t)
@@ -230,7 +334,7 @@ func (h *statusHandoff) trial(t *testing.T, dockerPort int) {
 	h.succeeded(t, p)
 	checkRest(t, r, statusStoredLine)
 	h.saved = h.stored(t)
-	t.Log("the guest stored one synthetic record and read it back")
+	t.Log("the guest stored the encoded record and read it back")
 
 	p, r = h.guest(t, "--guest-status-serve")
 	s := h.published(t, r)
@@ -250,12 +354,19 @@ func (h *statusHandoff) trial(t *testing.T, dockerPort int) {
 	t.Log("the CLI confirmed both verifications and left the stored record unchanged")
 }
 
-// again verifies the same preparation once more. A one-shot read needs no
-// port, so the Docker service keeps running beside it.
+// again encodes the same fields once more and verifies the same preparation
+// with that output. A one-shot read needs no port, so the Docker service keeps
+// running beside it.
 func (h *statusHandoff) again(t *testing.T) {
 	if h.saved == (storedStatus{}) {
 		t.Fatal("no stored guest record to verify")
 	}
+	record := h.encode(t)
+	if record != h.entry {
+		t.Fatal("the CLI encoded the same build differently")
+	}
+	h.entry = record
+	t.Log("the CLI encoded the same record after the Docker return")
 	h.unchanged(t)
 	p, r := h.guest(t, "--guest-status-read")
 	h.succeeded(t, p)

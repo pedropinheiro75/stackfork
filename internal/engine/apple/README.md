@@ -824,19 +824,33 @@ Before Docker starts, the test puts the pinned
 checkout as `compose.yaml`. The Docker service uses only `docker.yaml`.
 Neither file changes after that.
 
-1. Docker stores a value, restarts and returns it. `down` keeps the volume.
-2. The built CLI runs `doctor --guest-status-prepare` on the same checkout.
-   The new state directory must have a different port from the Docker service.
-3. `--guest-status-create` stores one synthetic record. `--guest-status-serve`
-   verifies it on two GET requests and must confirm both before it exits.
-4. The project must still have no container or network, and the Docker volume
-   must be unattached and the same as before.
-5. The test starts Docker again. A new container must return the original
-   value on the original address from the original volume.
-6. `--guest-status-read` verifies the record once more with the same
-   preparation while the Docker service runs. The service must not restart.
+The test also writes a fixed, minimal Go program there. It commits the program
+with the status file, then compiles it offline with the local Go toolchain.
+The compiled file stays outside the checkout and never runs. The record has the
+first 12 digits of that commit, build number 1 and `passed`. If the program
+does not compile, the test stops before Docker starts.
 
-The saved disk, journal and receipt must stay the same from step 3 to the end.
+1. Docker stores a value, restarts and returns it. `down` keeps the volume.
+2. The built CLI encodes the three fields with
+   [`doctor --guest-status-record`](#prepare-a-record-from-its-fields). The
+   output must be exactly the expected 32 bytes and EOF.
+3. `--guest-status-prepare` runs on the same checkout. The new state directory
+   must have a different port from the Docker service.
+4. `--guest-status-create` stores the output of step 2. `--guest-status-serve`
+   verifies it on two GET requests and must confirm both before it exits.
+5. The project must still have no container or network, and the Docker volume
+   must be unattached and the same as before.
+6. The test starts Docker again. A new container must return the original
+   value on the original address from the original volume.
+7. The CLI encodes the same fields again while the Docker service runs. The
+   output must match step 2. `--guest-status-read` verifies the stored record
+   with this new output and the same preparation. The service must not restart.
+
+The saved disk, journal and receipt must stay the same from step 4 to the end.
+The build is a synthetic sample, separate from the program in the Docker
+service. The CLI and the guest only carry its fields. They do not check the
+commit or show that the build ran.
+
 The guest record and the Docker value are separate. Nothing copies one to the
 other. The CLI runs these guest commands with an empty environment, so they get
 no Docker socket. Only the test starts Docker. Stackfork does not fall back to
@@ -847,6 +861,14 @@ record, the private URL or the state directory. The test removes only the state
 directory of its own project. If it reports a killed CLI, look for
 `/private/tmp/sf-status-*` and `/private/tmp/sf-read-PID-*`. Check that the
 helper and the launcher have exited before you remove them.
+
+To check only that the test refuses unexpected encoder output, run this
+command. It starts no VM and uses no Docker, CLI or guest inputs.
+
+```sh
+go test -race -tags enginevm,enginecli,enginehandoff -count=1 \
+  -v -run '^TestStatusHandoffRecord$' ./internal/engine/apple
+```
 
 ## Check a prepared API without booting a VM
 
