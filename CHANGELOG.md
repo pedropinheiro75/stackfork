@@ -71,6 +71,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A rule of `agentRules` in `config.json` now also holds for a repository that is the folder of the rule. Before, it held only for the repositories in that folder, and the agent could open there.
 
+- A folder in **Settings** can now be a repository itself. Before, the dashboard had it in the list and then refused every action on it, such as **Start** and **Fetch**, and Settings did not count it.
+
 - **Preview** in **Disk** now asks in the page. It names each environment of the group, with the data that is lost. Then a window of the system names them once more, and only those go, one after the other. One that changed since the question stays. Before, that window had the text of `stackfork prune`, cut after 1500 characters, and the environments of that moment went.
 
 - **Free** and `stackfork doctor --free-space` remove a volume without a name only when Docker itself marked it so, which it does since version 23. Before, a name of 64 hexadecimal digits was enough, and a person can give a volume such a name too.

@@ -296,6 +296,27 @@ func TestStartExistingWorktreeAndBranchWithoutOne(t *testing.T) {
 	}
 }
 
+// A folder in Settings can be a repository itself. The list has it, so each action works on it
+// as on the others, until somebody removes the folder.
+func TestActionsOnAFolderThatIsARepository(t *testing.T) {
+	e := newBrowserEnv(t)
+	repo := e.readyRepo("")
+	e.get("/api/repos")
+	start := map[string]string{"action": "start", "repo": repo, "path": repo}
+	rec := e.post("/api/actions", start, reqOpts{})
+	if _, final := ndjson(t, rec.Body.String()); rec.Code != 200 || final["ok"] != true || strings.Join(e.started(), "|") != repo {
+		t.Fatalf("%d %v started %v", rec.Code, final, e.started())
+	}
+	e.srv.Wait()
+	var out, errBuf bytes.Buffer
+	if code := cli.Run([]string{"config", "remove-root", repo}, &out, &errBuf); code != 0 {
+		t.Fatalf("remove-root: %s", errBuf.String())
+	}
+	if rec := e.post("/api/actions", start, reqOpts{}); rec.Code != 403 || len(e.started()) != 1 {
+		t.Fatalf("the folder is gone from Settings: %d %s started %v", rec.Code, rec.Body, e.started())
+	}
+}
+
 func TestWorktreeAddAndFetchActions(t *testing.T) {
 	e := newBrowserEnv(t)
 	repo := scratchRepoAt(t, filepath.Join(e.root, "proj"))

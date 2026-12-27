@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -16,7 +17,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/repos"
 )
 
-// agentsHere is a machine that has some agents, and a folder where a rule keeps claude away.
+// agentsHere is a machine that has some agents, and two folders in Settings: client/, where a
+// rule keeps claude away from the repository in it, and mine/app, which is a repository itself.
 func agentsHere(t *testing.T, installed ...string) (cfg *config.Config, client, mine string) {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -34,7 +36,7 @@ func agentsHere(t *testing.T, installed ...string) (cfg *config.Config, client, 
 	}
 	t.Setenv("STACKFORK_CONFIG_DIR", dir)
 	t.Setenv("TERM_PROGRAM", "")
-	b, err := json.Marshal(map[string]any{"roots": []string{dir}, "agentRules": []map[string]any{{"path": filepath.Dir(client), "deny": []string{"claude"}, "reason": "client policy"}}})
+	b, err := json.Marshal(map[string]any{"roots": []string{filepath.Dir(client), mine}, "agentRules": []map[string]any{{"path": filepath.Dir(client), "deny": []string{"claude"}, "reason": "client policy"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +107,7 @@ func TestSetupMarkup(t *testing.T) {
 	}
 	v := setupView{Name: "<a>", Prompt: "run `x` for <a>\n  \"now\"", Opens: true, Agents: []setupAgent{{ID: "claude", Name: "Claude Code", Note: "client <policy>", Off: true}, {ID: "codex", Name: "Codex", Note: "opens", Chosen: true}}}
 	got := html(v)
-	lacks(t, "the dialog", got, `<h2 id="setup-title">Set up &lt;a&gt; with your agent</h2><p id="setup-text">Your agent reads the project once and saves how it starts, for you, your team and every other agent.</p>`,
+	lacks(t, "the dialog", got, `data-setup-cancel aria-label="Close"`, `<section aria-labelledby="setup-checks"><h3 id="setup-checks"`, `<h2 id="setup-title">Set up &lt;a&gt; with your agent</h2><p id="setup-text">Your agent reads the project once and saves how it starts, for you, your team and every other agent.</p>`,
 		`<div class="agents" role="radiogroup" aria-label="Agent">`, `<label class="agent"><input type="radio" name="agent" value="claude" data-name="Claude Code" disabled data-off aria-describedby="agent-claude"><span class="agent-name">Claude Code</span><span id="agent-claude" class="agent-note">client &lt;policy&gt;</span></label>`,
 		`<input type="radio" name="agent" value="codex" data-name="Codex" checked aria-describedby="agent-codex">`, `<ol class="setup-checks"><li>Starts it</li><li>Migrates</li><li>Seeds once</li><li>Signs in</li></ol>`,
 		"<summary>Prompt it will run</summary><pre id=\"setup-prompt\" class=\"mono-log\" tabindex=\"0\">run `x` for &lt;a&gt;\n  &#34;now&#34;</pre>", `id="setup-copy" class="btn btn-small btn-ghost" data-copy="run `,
@@ -203,5 +205,55 @@ func TestSetupOnTheServer(t *testing.T) {
 		if said := map[bool]string{true: "true ", false: "false "}[got.OK] + got.Message; rec.Code != c.code || said != c.want || strings.Join(opened, "|") != c.opened {
 			t.Errorf("%s in %s: %d %q %q", c.agent, c.repo, rec.Code, said, opened)
 		}
+	}
+}
+
+// The window runs a script: it goes to the repository, starts the agent with the prompt and
+// leaves a shell. When no window opens the words of the system say why. The only open that this
+// test can find is its own one.
+func TestOpenAgentTerminal(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the terminals of macOS")
+	}
+	bin, home := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", home)
+	open := func(term, does string) (asked, script string, err error) {
+		t.Helper()
+		state, log := t.TempDir(), filepath.Join(t.TempDir(), "asked")
+		if err := os.WriteFile(filepath.Join(bin, "open"), []byte("#!/bin/sh\nprintf '%s ' \"$@\" > '"+log+"'\n"+does+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		err = OpenAgentTerminal(state, term, "/src/it's", agentDef{Name: "Codex", Bin: "codex", Flag: "-i"}, "run `x`, don't ask")
+		b, _ := os.ReadFile(log)
+		made, _ := filepath.Glob(filepath.Join(state, "agent-launch", "learn-*.command"))
+		if len(made) != 1 {
+			t.Fatalf("%s: one script, not %v", term, made)
+		}
+		code, _ := os.ReadFile(made[0])
+		return strings.ReplaceAll(string(b), made[0], "SCRIPT"), string(code), err
+	}
+	const script = "#!/bin/zsh -l\ncd '/src/it'\\''s' || exit 1\ncodex -i 'run `x`, don'\\''t ask'\nexec /bin/zsh -l\n"
+	for term, want := range map[string]struct{ name, asks string }{
+		"terminal": {"Terminal", "-a Terminal SCRIPT "}, "iterm": {"iTerm", "-a iTerm SCRIPT "}, "warp": {"Warp", "warp://launch/stackfork-learn.yaml "},
+	} {
+		asked, got, err := open(term, "exit 0")
+		if err != nil || asked != want.asks || got != script || terminalName(term) != want.name {
+			t.Errorf("%s (%s): %v, open got %q, the script is\n%s", term, terminalName(term), err, asked, got)
+		}
+		if _, _, err := open(term, "echo opening; echo 'Unable to find application' >&2; exit 1"); err == nil || err.Error() != "Unable to find application" {
+			t.Errorf("%s: %v", term, err)
+		}
+		if _, _, err := open(term, "exit 3"); err == nil || err.Error() != "exit status 3" {
+			t.Errorf("%s says nothing: %v", term, err)
+		}
+	}
+	warp, err := os.ReadFile(filepath.Join(home, ".warp", "launch_configurations", "stackfork-learn.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lacks(t, "the window of Warp", string(warp), `title: "learn it's (Codex)"`, `cwd: "/src/it's"`, `exec: "`, `.command"`)
+	if asked, _, err := open("kitty", "exit 0"); asked != "" || err == nil || err.Error() != `unknown terminal "kitty" in the config; use warp, iterm or terminal` || terminalName("kitty") != "kitty" {
+		t.Errorf("another one: %v, open got %q", err, asked)
 	}
 }

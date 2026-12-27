@@ -230,6 +230,10 @@ func Inside(dir, child string) bool {
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// Under reports whether p is dir or inside it (both resolved): a root can be
+// a repository itself.
+func Under(dir, p string) bool { return p == dir || Inside(dir, p) }
+
 // AddRoot validates and appends a root.
 func (c *Config) AddRoot(raw string) (string, error) {
 	p, err := c.ValidateRoot(raw)
@@ -337,7 +341,7 @@ func (c *Config) AgentDenied(agent, dir string) (bool, string) {
 	}
 	for _, r := range rules {
 		p, err := resolve(r.Path)
-		if err != nil || p != dir && !Inside(p, dir) {
+		if err != nil || !Under(p, dir) {
 			continue
 		}
 		for _, d := range r.Deny {

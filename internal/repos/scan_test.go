@@ -104,6 +104,16 @@ func TestScanJoinsInstancesGroupsAndCounts(t *testing.T) {
 	}
 }
 
+// A root that is a repository itself is one of those that it holds.
+func TestScanCountsARootThatIsARepository(t *testing.T) {
+	root := mkRepo(t, filepath.Join(tempRoot(t), "work"))
+	mkRepo(t, filepath.Join(root, "Acme", "app"))
+	res := Scan(Options{Config: &config.Config{Roots: []string{root}}})
+	if len(res.Roots) != 1 || res.Roots[0].Repos != 2 || len(res.Repos) != 2 {
+		t.Fatalf("%+v", res)
+	}
+}
+
 func TestScanWithNoRootsScansNothing(t *testing.T) {
 	logPath := installGitLog(t)
 	res := Scan(Options{Config: &config.Config{}})

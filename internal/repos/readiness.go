@@ -99,7 +99,7 @@ func profileMention(name string, profileDirs []string) string {
 	return ""
 }
 
-// Prompt is the text "Learn with your agent" copies (design.md D7).
+// Prompt is the text that "Set up with your agent" hands over (design.md D7).
 func Prompt(name, path, branch string) string {
 	where := "in a worktree created with `stackfork worktree add`"
 	if at, gone := CheckedOutAt(path, branch); at != "" && !gone {
