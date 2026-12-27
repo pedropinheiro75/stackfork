@@ -353,10 +353,10 @@ One stack, forked into as many isolated copies as you need.
 ```
 
 - The step that comes next is the current one, and it has the filled button. One that waits looks like a branch that sleeps. One that is done has a check, and says what came out of it.
-- The field begins with a folder of this machine that has a usual name, such as `~/code` or `~/Projects`. stackfork looks in it only after `Add folder`. What is wrong with a folder shows under the field.
+- The field begins with a folder of this machine that has a usual name, such as `~/code` or `~/Projects`. stackfork looks in it only after `Add folder`. What is wrong with a folder shows under the field, and what a person typed stays there.
 - A folder without a repository keeps the first step open. When somebody began with the set up of a repository, the second step is about that one, else about the one with the newest commit.
 - The server decides the step from the folders and the last scan (`firstRunOf`), so a poll brings the next one, also when an agent ends its work. The focus goes to its button. While the first scan is on its way the step says so.
-- When the last environment goes, the page is at the third step again.
+- When the last environment goes, the steps are back. The third one is next while a repository has a set up.
 
 **Remembered in the browser:** the open rows (`stackfork:open:PROJECT`), the open folds (`stackfork:fold:PATH`), the order (`stackfork:sort`).
 

@@ -9,7 +9,7 @@ module.exports = function (ex, t) {
   ctx.fetch = (url) => new Promise((ok, no) => gets.push({ url, ok: (html) => ok({ ok: true, text: () => Promise.resolve(html) }), status: (n) => ok({ ok: false, status: n }), no: () => no(new Error("gone")) }));
   let answer = { ok: true, body: { ok: true, message: "saved" } };
   const reply = (a) => (a ? Promise.resolve({ ok: a.ok, json: () => Promise.resolve(a.body) }) : Promise.reject(new Error("no answer")));
-  ctx.window.sfDash = { writeParts: (html) => { wrote.push(html); writes(); }, log: (m, tone) => said.push(tone + " " + m), forgetPart: (id) => forgot.push(id), sentence: (s) => s.charAt(0).toUpperCase() + s.slice(1), setBusy(el, on) { busy.push(on); el.attrs["aria-busy"] = on ? "true" : null; }, poll: () => said.push("poll"),
+  ctx.window.sfDash = { writeParts: (html) => { wrote.push(html); writes(); }, log: (m, tone) => said.push(tone + " " + m), forgetPart: (id) => forgot.push(id), sentence: (s) => s.charAt(0).toUpperCase() + s.slice(1), setBusy(el, on) { busy.push(on); el.attrs["aria-busy"] = on ? "true" : null; }, poll: () => { said.push("poll"); return Promise.resolve(); },
     post: (url, body) => { assert.equal(url, "/api/config"); posts.push(body.op + " " + body.value); return held ? new Promise((ok, no) => held.push((a) => reply(a).then(ok, no))) : reply(answer); } };
   ctx.window.sfRepositories = { refresh: () => said.push("the list again") };
   ctx.window.setTheme = (theme) => said.push("theme " + theme);
@@ -182,28 +182,42 @@ module.exports = function (ex, t) {
   }).then(() => {
     // --- the first folder, in Environments and in Repositories. A refusal stays in the form
     [posts, busy, wrote].forEach(take);
-    const button = control(null, "", { is: "" }), field = { value: "~/nowhere", focus() { doc.activeElement = this; } }, error = { textContent: "from before" };
-    const form = { matches: (sel) => sel === "[data-first-folder]", elements: { value: field }, nextElementSibling: error, querySelector: (sel) => (sel === "button" ? button : null) };
+    const button = control(null, "", { is: "" }), field = { value: "~/nowhere", focus() { doc.activeElement = this; } }, error = { textContent: "from before" }, elsewhere = {};
+    const form = { dataset: {}, matches: (sel) => sel === "[data-first-folder]", elements: { value: field }, nextElementSibling: error, querySelector: (sel) => (sel === "button" ? button : null),
+      contains: (e) => e === field || e === button, reset() { said.push("as it was"); }, closest: (sel) => (sel === "#tree-list, #repos-list" ? { id: "tree-list" } : null) };
     const enter = (target) => { let stopped = false; anywhere.submit({ target, preventDefault() { stopped = true; } }); return stopped; };
     assert.equal(enter({ matches: () => false }), false, "the forms of the page have their own");
     answer = { ok: false, body: { message: "~/nowhere does not exist" } };
     doc.activeElement = button;
     assert.equal(enter(form), true, "a form that sends itself loads the page again");
     enter(form);
-    assert.deepEqual([take(posts), take(busy), error.textContent], [["add-root ~/nowhere"], [true], ""], "one time");
+    assert.deepEqual([take(posts), take(busy), error.textContent, form.dataset], [["add-root ~/nowhere"], [true], "", { sent: "1" }], "one time, and no poll writes the form until the answer");
     let scanned = null;
     ctx.window.sfRepositories = { refresh: () => { said.push("the list again"); return new Promise((ok) => { scanned = ok; }); } };
     return next().then(next).then(() => {
-      assert.deepEqual([error.textContent, field.value, doc.activeElement === field, take(busy), take(said)], ["~/nowhere does not exist", "~/nowhere", true, [false], []]);
+      assert.deepEqual([error.textContent, field.value, doc.activeElement === field, take(busy), take(said), form.dataset], ["~/nowhere does not exist", "~/nowhere", true, [false], [], {}]);
+      // a person who went elsewhere stays there. Safari gives a button that somebody clicks no focus
+      enter(form);
+      doc.activeElement = elsewhere;
+      return next().then(next);
+    }).then(() => {
+      assert.equal(doc.activeElement, elsewhere);
+      enter(form);
+      doc.activeElement = doc.body;
+      return next().then(next);
+    }).then(() => {
+      assert.equal(doc.activeElement, field);
+      [posts, busy].forEach(take);
       // a yes: the button waits for the scan, and the poll after it brings the next step
       answer = { ok: true, body: { message: "added ~/code" } };
       field.value = "~/code";
       enter(form);
       return next().then(next);
     }).then(() => {
-      assert.deepEqual([take(posts), take(busy), error.textContent, take(said)], [["add-root ~/code"], [true], "", ["ok settings: added ~/code", "the list again"]]);
+      assert.deepEqual([take(posts), take(busy), error.textContent, take(said), form.dataset.sent], [["add-root ~/code"], [true], "", ["ok settings: added ~/code", "the list again"], "1"]);
+      take(forgot);
       scanned();
       return next();
-    }).then(() => assert.deepEqual([take(said), take(busy), gets], [["poll"], [], []]));
+    }).then(() => assert.deepEqual([take(said), take(busy), take(forgot), form.dataset, gets], [["as it was", "poll"], [false], ["tree-list"], {}, []], "the form is for the next folder, or gone"));
   });
 };

@@ -9,7 +9,9 @@ the element with that id. As in the other lists, line breaks and indents do not 
 {{end}}
 
 {{define "repositories-list"}}
-{{if not .Configured}}
+{{if .Looking}}
+<div class="empty"><h2>Where are your repositories?</h2>{{template "first-wait" .Looking}}</div>
+{{else if not .Configured}}
 <div class="empty" id="repos-first"><h2>Where are your repositories?</h2>
 <p>Choose the folder that has them. stackfork finds each Git repository in it and shows its branches here.</p>
 {{template "first-folder" .Likely}}

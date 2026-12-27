@@ -540,7 +540,8 @@ func (s *Server) page(inv inventory.Inventory) pageView {
 	}
 	p.Resume = err != nil || cfg.ResumeEnabled()
 	if p.Total == 0 {
-		p.First = firstRunOf(cfg, s.foundIn(cfg))
+		roots := cfg.ResolvedRoots()
+		p.First = firstRunOf(cfg, roots, s.foundIn(roots))
 	}
 	p.Disk = s.disk.known()
 	p.Disk.Away = inv.Docker.Silent()

@@ -187,11 +187,13 @@
   // that hides the row, the popover that the button was in, the name of the page, or the field
   // that adds another one.
   var PRESSED = ' .pill[aria-pressed="true"]';
-  var HOMES = { tree: "#tree-pills" + PRESSED + ', #tree-list [aria-current="step"] :is(.btn-primary, .first-wait)', proc: "#proc-pills" + PRESSED, repos: "#repos-pills" + PRESSED, engine: "#engine-pop", branch: "#view-environment .bp-name", rp: "#view-project .bp-name", "settings-folders": "#set-folder", "settings-skip": "#set-skip", "settings-secrets": "#settings-secrets [data-secret-add]", disk: '[data-key="disk/again"]' };
+  var HOMES = { tree: "#tree-pills" + PRESSED + ', #tree-list [aria-current="step"] :is(.btn-primary, .first-wait)', proc: "#proc-pills" + PRESSED, repos: "#repos-pills" + PRESSED + ", #repos-list .first-wait", engine: "#engine-pop", branch: "#view-environment .bp-name", rp: "#view-project .bp-name", "settings-folders": "#set-folder", "settings-skip": "#set-skip", "settings-secrets": "#settings-secrets [data-secret-add]", disk: '[data-key="disk/again"]' };
 
   function writePart(id, html) {
     var el = document.getElementById(id);
     if (!el || parts[id] === html) return false;
+    var form = el.querySelector("[data-first-folder]");
+    if (form && form.dataset.sent) return false; // its answer says what comes next (settings.js)
     parts[id] = html;
     var active = document.activeElement;
     var focusKey = active && el.contains(active) && active.dataset ? active.dataset.key : "";
@@ -199,6 +201,7 @@
     var menuKey = menu ? menu.dataset.key : "";
     var content = document.getElementById("content"), top = content ? content.scrollTop : 0;
     el.innerHTML = html;
+    if (form) keepTyped(form, el.querySelector("[data-first-folder]"));
     if (id === "tree-list") paintTree();
     if (id === "tree-pills") paintPills();
     if (id === "engine-body") paintPending();
@@ -217,9 +220,20 @@
       var home = document.querySelector(HOMES[id] || HOMES[id.split("-")[0]] || "#view-title");
       var again = [keyedIn("#" + id, focusKey), besideKey(id, focusKey), home, document.getElementById("view-title")].filter(seen)[0];
       if (again && again !== document.activeElement) again.focus({ preventScroll: true });
+      var step = again && again.dataset.key !== focusKey && again.closest(".first-step");
     }
     if (content && content.scrollTop !== top) content.scrollTop = top;
+    if (step) step.scrollIntoView({ block: "nearest" }); // the next one can be under the page
     return true;
+  }
+
+  // keepTyped puts the form of the first folder back, in the place of the one that a poll wrote,
+  // when a person typed in it or has to read why the folder was refused.
+  function keepTyped(form, fresh) {
+    var field = form.elements.value, why = form.nextElementSibling;
+    if (!fresh || field.value === field.defaultValue && !why.textContent) return;
+    fresh.nextElementSibling.replaceWith(why);
+    fresh.replaceWith(form);
   }
 
   // forgetPart makes the next answer write a part again, also when it brings the same: a

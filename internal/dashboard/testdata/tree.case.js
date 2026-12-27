@@ -54,7 +54,7 @@ module.exports = function (ex, t) {
   const focused = [];
   const control = (text) => {
     const key = text.replace(/-$/, "");
-    return { dataset: { key }, disabled: false, getClientRects: () => (text === key ? [1] : []), focus() { focused.push(key); doc.activeElement = this; } };
+    return { dataset: { key }, disabled: false, getClientRects: () => (text === key ? [1] : []), focus() { focused.push(key); doc.activeElement = this; }, closest: () => null };
   };
   let controls = [];
   const fill = (id) => ({ writes: 0, contains: (e) => controls.indexOf(e) >= 0, querySelector: () => null, set innerHTML(h) { this.writes++; this.html = h; controls = h.split(" ").map(control); } });
@@ -86,6 +86,39 @@ module.exports = function (ex, t) {
   assert.equal(focused.pop(), "the popover", "Try again is gone: the focus stays in the popover");
   assert.equal(ex.writePart("no-such-part", "x"), false);
 
+  // The form of the first folder. A poll can bring another one, with another folder in it: what
+  // a person typed stays, and so does the reason of a refusal. One that is sent waits.
+  const folder = (name, value, why) => { const p = { textContent: why || "" }, f = { name, dataset: {}, elements: { value: { value: value || name, defaultValue: name } }, nextElementSibling: p, replaceWith(x) { way.form = x; } }; p.replaceWith = (x) => { way.why = x; }; return f; };
+  const way = { form: null, why: null, writes: 0, contains: () => false, querySelector: (sel) => (sel === "[data-first-folder]" ? way.form : null), set innerHTML(h) { this.writes++; this.form = this.next; this.why = this.next && this.next.nextElementSibling; } };
+  doc.getElementById = (id) => (id === "tree-pills" ? way : null);
+  let n = 0;
+  const poll = (was, now) => { way.form = was; way.next = now; const wrote = ex.writePart("tree-pills", "step " + ++n); return [wrote, way.form && way.form.name + "=" + way.form.elements.value.value, way.why && way.why.textContent]; };
+  assert.deepEqual(poll(folder("~/Projects"), folder("~/code")), [true, "~/code=~/code", ""], "nobody touched it");
+  assert.deepEqual(poll(folder("~/Projects", "~/other"), folder("~/code")), [true, "~/Projects=~/other", ""]);
+  assert.deepEqual(poll(folder("~/Projects", "", "Why not"), folder("~/code")), [true, "~/Projects=~/Projects", "Why not"]);
+  assert.deepEqual(poll(folder("~/Projects", "~/other"), null), [true, null, null], "the next step has no form");
+  assert.deepEqual(poll(null, folder("~/code")), [true, "~/code=~/code", ""]);
+  const sent = folder("~/code");
+  sent.dataset.sent = "1";
+  assert.deepEqual([poll(sent, folder("~/Projects"))[0], way.form === sent], [false, true]);
+  delete sent.dataset.sent;
+  assert.equal(ex.writePart("tree-pills", "step " + n), true, "and what the poll brought is written then");
+
+  // The next step takes the focus. It can be under the page, and then the page goes there. A
+  // control that has it again moves nothing.
+  const moved = [], step = control("first/setup");
+  step.closest = (sel) => { assert.equal(sel, ".first-step"); return { scrollIntoView: (how) => moved.push(how.block + " at " + content.scrollTop) }; };
+  doc.getElementById = (id) => ({ "tree-pills": part, content })[id] || null;
+  doc.querySelector = (sel) => (sel === TREE ? step : null);
+  controls = [doc.activeElement = control("first/folder")];
+  content.scrollTop = 120;
+  ex.writePart("tree-pills", "nothing/here-");
+  assert.deepEqual([focused.pop(), moved], ["first/setup", ["nearest at 120"]]);
+  controls = [doc.activeElement = control("first/setup")];
+  doc.querySelectorAll = (sel) => (/^#tree-pills .*\[data-key\]$/.test(sel) ? controls.map((c) => Object.assign(c, { closest: step.closest })) : []);
+  ex.writePart("tree-pills", "first/setup first/repos");
+  assert.deepEqual([focused.pop(), moved.length], ["first/setup", 1], "a poll moves nothing");
+
   // Processes: its script filters and sorts the new rows before the focus looks for a place,
   // and its own filter takes it when a row went to a closed group
   const procs = fill("proc-list"), all = control("procs/filter/all");
@@ -102,7 +135,7 @@ module.exports = function (ex, t) {
   repos.querySelectorAll = () => [];
   ctx.window.sfRepositories = { written() { focused.push("written"); } };
   doc.getElementById = (id) => ({ "repos-list": repos, content })[id] || null;
-  doc.querySelector = (sel) => (sel === '#repos-pills .pill[aria-pressed="true"]' ? all : null);
+  doc.querySelector = (sel) => (sel === '#repos-pills .pill[aria-pressed="true"], #repos-list .first-wait' ? all : null);
   doc.querySelectorAll = (sel) => (sel === "#repos-list [data-key]" ? controls : []);
   focused.length = 0;
   controls = [doc.activeElement = control("/r/a/live")];
@@ -138,7 +171,7 @@ module.exports = function (ex, t) {
   const menu = { hidden: true, style: {}, classList: { contains: () => false, toggle() {} } };
   const trigger = (text, top) => Object.assign(control(text), { attrs: {}, nextElementSibling: menu, getAttribute: () => null, setAttribute(k, v) { this.attrs[k] = v; }, getBoundingClientRect: () => ({ top, bottom: top + 30, left: 0, right: 0 }) });
   doc.activeElement = null;
-  procs.querySelector = () => ({ dataset: { key: "p/menu" } });
+  procs.querySelector = (sel) => (/^\[aria-haspopup/.test(sel) ? { dataset: { key: "p/menu" } } : null);
   const opened = (text, top) => {
     const now = trigger(text, top), item = { dataset: { key: "p/menu/copy" }, getClientRects: () => (menu.hidden ? [] : [1]), focus() { focused.push("the item"); } };
     doc.querySelectorAll = (sel) => (/^#proc-list \[data-key\]$/.test(sel) ? [now, item] : []);

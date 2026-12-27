@@ -9,18 +9,18 @@ no branch. settings.js sends the folder. */}}
 <ol class="first-steps" role="list">
 <li class="first-step"{{if eq .Step 1}} aria-current="step"{{end}}>{{template "first-fork" (gt .Step 1)}}
 <h3>{{if gt .Step 1}}<span class="sr-only">Done: </span>{{end}}Pick the folder that holds your code</h3>
-{{if gt .Step 1}}<p>{{if eq .Repos 1}}1 repository{{else}}{{.Repos}} repositories{{end}} in {{template "first-where" .}}{{template "first-change"}}</p>
-{{else if .Looking}}<p role="status" class="first-wait" tabindex="-1" data-key="first/wait"><svg class="g g-busy" aria-hidden="true" focusable="false"><use href="#g-arc"/></svg>Looking for repositories in {{template "first-where" .}}&hellip;</p>
-{{else if .Folders}}<p>No Git repository in {{template "first-where" .}}{{template "first-change"}}</p>
+{{if gt .Step 1}}<p>{{if eq .Repos 1}}1 repository{{else}}{{.Repos}} repositories{{end}} in {{template "first-where" .Folders}}{{template "first-change"}}</p>
+{{else if .Looking}}{{template "first-wait" .Folders}}
+{{else if .Folders}}<p>No Git repository in {{template "first-where" .Folders}}{{template "first-change"}}</p>
 {{template "first-folder" .Likely}}
 {{else}}<p>stackfork looks for Git repositories in it and lists their branches.</p>
 {{template "first-folder" .Likely}}{{end}}
 </li>
 <li class="first-step{{if lt .Step 2}} node-sleep{{end}}"{{if eq .Step 2}} aria-current="step"{{end}}>{{template "first-fork" (gt .Step 2)}}
 <h3>{{if gt .Step 2}}<span class="sr-only">Done: </span>{{end}}Set up a project with your agent</h3>
-{{if gt .Step 2}}<p>{{if eq .Ready 1}}{{.Next.Name}} is ready{{else}}{{.Ready}} of {{.Repos}} repositories are ready{{end}}{{if lt .Ready .Repos}}<button type="button" class="btn btn-small btn-ghost" data-goto="repos" data-key="first/another">Set up another</button>{{end}}</p>
+{{if gt .Step 2}}<p>{{if eq .Ready 1}}{{.Next.Name}} is ready{{else}}{{.Ready}} of {{.Repos}} repositories are ready{{end}}{{if lt .Ready .Repos}}<button type="button" class="btn btn-small btn-ghost" data-goto="repos" data-repos-all data-key="first/another">Set up another</button>{{end}}</p>
 {{else}}<p>{{if .Draft}}The set up of {{.Next.Name}} began, and nobody verified it yet.{{else}}Claude Code, Codex or Copilot CLI reads it once and saves how it starts.{{end}}</p>
-{{if eq .Step 2}}<p class="first-do"><button type="button" class="btn btn-primary" data-setup="{{.Next.Path}}" data-key="first/setup">{{icon "bot"}}<span>Set up {{.Next.Name}}</span></button>{{if gt .Repos 1}}<button type="button" class="btn btn-ghost" data-goto="repos" data-key="first/repos">Show all {{.Repos}}</button>{{end}}</p>{{end}}{{end}}
+{{if eq .Step 2}}<p class="first-do"><button type="button" class="btn btn-primary" data-setup="{{.Next.Path}}" data-key="first/setup">{{icon "bot"}}<span>Set up {{.Next.Name}}</span></button>{{if gt .Repos 1}}<button type="button" class="btn btn-ghost" data-goto="repos" data-repos-all data-key="first/repos">Show all {{.Repos}}</button>{{end}}</p>{{end}}{{end}}
 </li>
 <li class="first-step{{if lt .Step 3}} node-sleep{{end}}"{{if eq .Step 3}} aria-current="step"{{end}}>{{template "first-fork" false}}
 <h3>Start a branch</h3>
@@ -34,7 +34,9 @@ no branch. settings.js sends the folder. */}}
 {{/* the line of a step, from the trunk to its node. One that is done has a check */}}
 {{define "first-fork"}}<svg class="fork" width="60" height="56" viewBox="0 0 60 56" aria-hidden="true" focusable="false"><path class="fork-line" d="M14 4C14 20 19 28 32 28"/>{{if .}}<circle class="fork-node" cx="38" cy="28" r="8"/><path class="fork-check" d="m34.4 28.2 2.5 2.5 4.7-4.9"/>{{else}}<circle class="fork-node" cx="38" cy="28" r="5"/>{{end}}</svg>{{end}}
 
-{{define "first-where"}}<span class="mono">{{index .Folders 0}}</span>{{with .More}} and {{plural . "more folder"}}{{end}}{{end}}
+{{define "first-where"}}<span class="mono">{{index . 0}}</span>{{with .More}} and {{plural . "more folder"}}{{end}}{{end}}
+
+{{define "first-wait"}}<p role="status" class="first-wait" tabindex="-1" data-key="first/wait"><svg class="g g-busy" aria-hidden="true" focusable="false"><use href="#g-arc"/></svg>Looking for repositories in {{template "first-where" .}}&hellip;</p>{{end}}
 
 {{define "first-change"}}<button type="button" class="btn btn-small btn-ghost" data-goto="settings" data-key="first/folders" aria-label="Change the folders">Change</button>{{end}}
 

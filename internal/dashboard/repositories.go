@@ -18,10 +18,11 @@ import (
 
 // repositoryList is the view.
 type repositoryList struct {
-	Configured bool   // somebody chose the folders
-	Likely     string // before that, a folder that can be the one (likelyFolder)
-	Scanning   bool   // a person asked for a scan, and it did not end yet
-	Live       bool   // one of them can have live mode
+	Configured bool       // somebody chose the folders
+	Likely     string     // before that, a folder that can be the one (likelyFolder)
+	Looking    folderList // the ones that are set now, while the first look in them is on its way
+	Scanning   bool       // a person asked for a scan, and it did not end yet
+	Live       bool       // one of them can have live mode
 	Rows       []listedRepo
 }
 
@@ -47,8 +48,12 @@ func (s *Server) handleReposFragment(w http.ResponseWriter, r *http.Request) {
 	cfg, _ := config.Load()
 	rows := listedRepos(res.Repos, inv.Instances, s.liveViews(res.Repos, cfg))
 	list := repositoryList{Configured: res.Configured, Scanning: scanning, Live: slices.ContainsFunc(rows, listedRepo.HasLive), Rows: rows}
-	if !list.Configured && cfg != nil {
-		list.Likely = likelyFolder(cfg)
+	if len(rows) == 0 && cfg != nil {
+		if roots := cfg.ResolvedRoots(); !isAbout(res, roots) {
+			list.Looking = foldersAt(roots)
+		} else if !list.Configured {
+			list.Likely = likelyFolder(cfg)
+		}
 	}
 	var b bytes.Buffer
 	if err := indexTemplate.ExecuteTemplate(&b, "repositories-parts", list); err != nil {

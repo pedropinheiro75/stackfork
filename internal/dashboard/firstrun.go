@@ -17,7 +17,7 @@ import (
 // firstRun is the view.
 type firstRun struct {
 	Step    int        // the one that is next: 1 a folder, 2 a set up, 3 a start
-	Folders []string   // the ones in Settings
+	Folders folderList // the ones in Settings
 	Likely  string     // a folder of this machine that can have the code
 	Looking bool       // the first look in the folders is on its way
 	Repos   int        // that are in them
@@ -25,12 +25,24 @@ type firstRun struct {
 	Next    repos.Repo // the one that the step is about
 }
 
-// firstRunOf decides it. found is nil while nobody looked in the folders that are set now.
-func firstRunOf(cfg *config.Config, found *repos.Result) firstRun {
-	f := firstRun{Step: 1}
-	for _, root := range cfg.ResolvedRoots() {
-		f.Folders = append(f.Folders, tildePath(root))
+// folderList are folders as a person writes them.
+type folderList []string
+
+func foldersAt(roots []string) folderList {
+	var out folderList
+	for _, root := range roots {
+		out = append(out, tildePath(root))
 	}
+	return out
+}
+
+// More is how many there are beside the first one.
+func (f folderList) More() int { return len(f) - 1 }
+
+// firstRunOf decides it. roots are the folders that are set now, and found is nil while
+// nobody looked in them.
+func firstRunOf(cfg *config.Config, roots []string, found *repos.Result) firstRun {
+	f := firstRun{Step: 1, Folders: foldersAt(roots)}
 	if len(f.Folders) > 0 && found == nil {
 		f.Looking = true
 		return f
@@ -58,9 +70,6 @@ func firstRunOf(cfg *config.Config, found *repos.Result) firstRun {
 // Draft says that its set up began, and that nobody confirmed it.
 func (f firstRun) Draft() bool { return f.Next.Readiness == repos.Draft }
 
-// More is how many folders there are beside the first one.
-func (f firstRun) More() int { return len(f.Folders) - 1 }
-
 // likelyFolders are the names that people give to the folder of their code.
 var likelyFolders = []string{"code", "projects", "developer", "dev", "work", "workspace", "src", "source", "repos", "repositories", "git"}
 
@@ -84,17 +93,22 @@ func likelyFolder(cfg *config.Config) string {
 	return ""
 }
 
-// foundIn is the last scan, when it is about the folders that are set now, and nil before
-// that. It never waits: it asks for a new scan when the last one is old.
-func (s *Server) foundIn(cfg *config.Config) *repos.Result {
+// isAbout says that a scan looked in these folders, and in no other one.
+func isAbout(res repos.Result, roots []string) bool {
+	return slices.EqualFunc(res.Roots, roots, func(r repos.RootInfo, root string) bool { return r.Path == root })
+}
+
+// foundIn is the last scan, when it is about these folders, and nil before that. It never
+// waits: it asks for a new scan when the last one is old. The caller asked the file system
+// for the folders before, because a slow one must not hold the lock.
+func (s *Server) foundIn(roots []string) *repos.Result {
 	s.repos.mu.Lock()
 	defer s.repos.mu.Unlock()
 	if !s.repos.scanning && time.Since(s.repos.at) > s.rescanAfter() {
 		s.goScan()
 	}
-	res := s.repos.res
-	if res == nil || !slices.EqualFunc(res.Roots, cfg.ResolvedRoots(), func(r repos.RootInfo, root string) bool { return r.Path == root }) {
+	if s.repos.res == nil || !isAbout(*s.repos.res, roots) {
 		return nil
 	}
-	return res
+	return s.repos.res
 }

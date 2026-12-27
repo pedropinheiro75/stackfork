@@ -345,6 +345,7 @@ a.port-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .first-do { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .first-do .btn { min-width: 0; }
 .first-do .btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.first-wait { width: fit-content; } /* the frame of the focus goes around the words */
 .first-wait .g { margin-right: 6px; vertical-align: -1px; }
 
 .skeleton { padding-top: var(--space-1); }

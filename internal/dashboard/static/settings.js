@@ -49,15 +49,27 @@
     return during(control, op, function (error) { return send(error, op, value).then(function (saved) { if (then) then(saved); return saved; }); });
   }
 
-  // addFirst adds the first folder, from Environments or from Repositories. The list of the
-  // repositories waits for the scan, so the poll after it brings the next step.
+  // addFirst adds the first folder, from Environments or from Repositories. No poll writes the
+  // form while it is sent (writePart). The list of the repositories waits for the scan, so the
+  // poll after it brings the next step.
   function addFirst(form) {
     var button = form.querySelector("button"), field = form.elements.value;
-    if (button.getAttribute("aria-busy") === "true") return null;
+    if (form.dataset.sent) return null;
+    form.dataset.sent = "1";
     dash().setBusy(button, true);
     return send(form.nextElementSibling, "add-root", field.value).then(function (saved) {
-      if (!saved) { dash().setBusy(button, false); field.focus(); return null; }
-      return window.sfRepositories.refresh().then(dash().poll);
+      if (saved) {
+        return window.sfRepositories.refresh().then(function () {
+          form.reset(); // nothing in it is worth to keep
+          delete form.dataset.sent;
+          dash().forgetPart(form.closest("#tree-list, #repos-list").id);
+          return dash().poll();
+        }).then(function () { dash().setBusy(button, false); }); // it is still there when the dashboard went away
+      }
+      delete form.dataset.sent;
+      dash().setBusy(button, false);
+      var at = document.activeElement;
+      if (form.contains(at) || at === document.body) field.focus(); // or a person is elsewhere by now
     });
   }
 
