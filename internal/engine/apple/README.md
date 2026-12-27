@@ -410,21 +410,25 @@ Success needs exit status zero and exactly the expected line from the
 helper. The CLI never repeats the helper's output, the record or a path.
 On failure the exit status is 1 and the message says what is known.
 
-- `guest status create refused, this call started no attempt`: correct the
-  input, the files or a busy port and run it again. A preparation that
-  already has a `guest-status` directory always gets this answer.
-- `guest status create has an unknown outcome, do not retry this preparation`:
-  the helper started and did not confirm a result. This includes an
-  interrupt that arrives while the helper finishes. Look for
-  `guest-status/stored.json` as described above, and use a new preparation
-  for the next trial.
+- `guest status create refused, this call started no attempt` applies only
+  to this call. If you know the preparation is unused, correct the input,
+  the files or a busy port and try again. A preparation that already has
+  a `guest-status` directory always gets this answer.
+- `guest status create has an unknown outcome. Do not repeat
+  --guest-status-create on this preparation. Check the original record with
+  --guest-status-read` means the helper started but the CLI could not
+  confirm the result. This can happen if you interrupt the command as
+  the helper finishes.
 - `guest status record stored, but the result was not printed`: the record
   is stored. Standard output was closed.
 - `guest status record stored, but the private helper copy was not removed`:
   the record is stored. Remove the copy yourself.
 
-A signal that arrives while the CLI prints can end it without a message.
-Look for `guest-status/stored.json` in that case too.
+If the outcome is unknown or the CLI exits without a message, wait for the
+helper and launcher to exit. Use [`--guest-status-read`](#read-a-record-with-the-normal-cli)
+with the original 32 bytes, the same trusted bundle and the digest you saved
+at build time. A failed read does not prove that the write failed. Use a new
+preparation for any new write.
 
 The CLI interrupts the helper after 70 seconds, or when it receives a
 signal such as Ctrl-C. It kills the helper eight seconds later if it is
@@ -434,8 +438,7 @@ the CLI itself, the helper can finish alone and its copy stays in a
 launcher have exited before you remove it.
 
 The CLI never retries, removes a claim or starts this trial from another
-command. `stackfork up` still uses Docker. To check the record later, use
-the [read option](#read-a-record-with-the-normal-cli).
+command. `stackfork up` still uses Docker.
 
 These tests use stand-ins for the helper and start no VM. They also cover
 the read and serve options.

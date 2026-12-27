@@ -43,7 +43,7 @@ const (
 	guestStatusRecord     = "01020f1e2d3c4b5a0001117100000000" // synthetic
 	guestStatusStored     = "status record stored and read back\n"
 	guestStatusRefused    = "stackfork: guest status create refused, this call started no attempt\n"
-	guestStatusUnknown    = "stackfork: guest status create has an unknown outcome, do not retry this preparation\n"
+	guestStatusUnknown    = "stackfork: guest status create has an unknown outcome. Do not repeat --guest-status-create on this preparation. Check the original record with --guest-status-read\n"
 	guestStatusVerified   = "status record verified\n"
 	guestStatusUnverified = "stackfork: guest status record not verified\n"
 	guestStatusServed     = "status record verified on two visits\n"
@@ -846,6 +846,8 @@ func main() {
 	case "stored":
 		os.Stdout.WriteString("status record stored and read back\n")
 		return
+	case "stored then failed":
+		os.Stdout.WriteString("status record stored and read back\n")
 	case "padded":
 		os.Stdout.WriteString("status record stored and read back\n" + string(input))
 		return
@@ -1155,6 +1157,7 @@ func TestGuestStatusCreate(t *testing.T) {
 		started                   bool
 	}{
 		{"stored", "stored", s.pin, guestStatusRecord, guestStatusStored, "", true},
+		{"stored then failed", "stored then failed", s.pin, guestStatusRecord, "", guestStatusUnknown, true},
 		{"padded", "padded", s.pin, guestStatusRecord, "", guestStatusUnknown, true},
 		{"refused", "refused", s.pin, guestStatusRecord, "", guestStatusRefused, true},
 		{"other error", "other", s.pin, guestStatusRecord, "", guestStatusUnknown, true},
