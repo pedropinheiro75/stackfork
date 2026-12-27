@@ -37,6 +37,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `stackfork down --volumes --forget` now refuses while a run of the environment is in progress, and no run can begin before it is done.
 
+- A start that waits for the removal of its environment now begins with a new one when the removal ends. Before, it could fail with `no such file or directory`.
+
 - **Processes** is a new view with every app that runs on this machine and not in Docker, for all branches: its state, port, branch, PID, CPU and memory. A server that ended by itself is under **Problems**, also in a branch that you do not look at. You can stop, start and restart an app there, open its logs, and clear the commands that are done.
 
 - **Start a branch** is now a dialog, in place of a way into Repositories. It finds a branch, and says what the start creates and the address that the app will have. You can choose the mode of this start, and let the branch sleep when it is idle. A hybrid start turns auto sleep off. A start that fails before the branch has a row says why there. The macOS menu opens the same dialog.
