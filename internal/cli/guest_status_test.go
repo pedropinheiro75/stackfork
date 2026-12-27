@@ -48,6 +48,7 @@ const (
 	guestStatusUnverified = "stackfork: guest status record not verified\n"
 	guestStatusServed     = "status record verified on two visits\n"
 	guestStatusUnserved   = "stackfork: guest status record not served\n"
+	guestStatusPortBusy   = "stackfork: guest status port is busy. Wait for the port or use --guest-status-read\n"
 	guestStatusUnprinted  = "stackfork: guest status record verified on two visits, but the result was not printed\n"
 
 	// The stand-in uses this path when nothing listens behind its URL.
@@ -897,6 +898,14 @@ func main() {
 		case <-stop:
 		case <-time.After(30 * time.Second):
 		}
+	case "busy port":
+		os.Stderr.WriteString("status port is busy\n")
+	case "busy port after URL":
+		printURL(0)
+		os.Stderr.WriteString("status port is busy\n")
+	case "kept busy port":
+		os.Chmod(dir, 0500)
+		os.Stderr.WriteString("status port is busy\n")
 	case "unserved":
 		os.Stderr.WriteString("status record not served\n")
 	case "unverified":
@@ -1457,6 +1466,8 @@ func TestGuestStatusServe(t *testing.T) {
 		{"diagnostics", "noisy serve", s.pin, guestStatusRecord, url, guestStatusUnserved, true},
 		{"failed exit", "failed serve", s.pin, guestStatusRecord, url, guestStatusUnserved, true},
 		{"not served", "unserved", s.pin, guestStatusRecord, "", guestStatusUnserved, true},
+		{"busy port", "busy port", s.pin, guestStatusRecord, "", guestStatusPortBusy, true},
+		{"busy port after the URL", "busy port after URL", s.pin, guestStatusRecord, url, guestStatusUnserved, true},
 		{"other error", "other", s.pin, guestStatusRecord, "", guestStatusUnserved, true},
 		{"older helper", "older", s.pin, guestStatusRecord, "", guestStatusUnserved, true},
 		{"read answer", "verified", s.pin, guestStatusRecord, "", guestStatusUnserved, true},
@@ -1482,17 +1493,18 @@ func TestGuestStatusServe(t *testing.T) {
 		s.checkCall(t, true)
 	})
 
-	// Both helpers print the URL. Only the first one confirms the visits.
-	for _, tc := range []struct{ name, outcome, stderr string }{
-		{"kept copy", "kept serve", "stackfork: guest status record verified on two visits, but the private helper copy was not removed\n"},
-		{"kept copy after a failure", "kept failed serve", "stackfork: guest status record not served, and the private helper copy was not removed\n"},
+	// Only the first helper confirms the visits. The last one prints no URL.
+	for _, tc := range []struct{ name, outcome, out, stderr string }{
+		{"kept copy", "kept serve", url, "stackfork: guest status record verified on two visits, but the private helper copy was not removed\n"},
+		{"kept copy after a failure", "kept failed serve", url, "stackfork: guest status record not served, and the private helper copy was not removed\n"},
+		{"kept copy after a busy port", "kept busy port", "", "stackfork: guest status record not served, and the private helper copy was not removed\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if os.Geteuid() == 0 {
 				t.Skip("root ignores directory permissions")
 			}
 			s.answer(t, tc.outcome)
-			s.serveOnce(t, s.pin, guestStatusRecord, url, tc.stderr)
+			s.serveOnce(t, s.pin, guestStatusRecord, tc.out, tc.stderr)
 			dir := s.checkStarted(t)
 			if dir == "" {
 				return

@@ -34,6 +34,10 @@ var (
 	// private copy left, but without a confirmed write of its last line.
 	ErrStatusUnprinted = errors.New("build status result not printed")
 
+	// ErrStatusPortBusy reports that a serve could not take the saved port
+	// because it was in use. No URL was published.
+	ErrStatusPortBusy = errors.New("build status port is busy")
+
 	errStatusRefused = errors.New("build status helper refused")
 )
 
@@ -45,10 +49,12 @@ const (
 	statusUnverifiedLine = "status record not verified\n"
 	statusServedLine     = "status record verified on two visits\n"
 	statusUnservedLine   = "status record not served\n"
+	statusPortBusyLine   = "status port is busy\n" // only from serve-status-owned
 )
 
-// statusOperation is one fixed command of the helper with the only two
-// answers that count for it. A serve prints its URL line before done.
+// statusOperation is one fixed helper command with its success and
+// refusal lines. A serve prints its URL line before done and has
+// statusPortBusyLine as a second refusal.
 type statusOperation struct{ command, done, refused string }
 
 var (
@@ -104,7 +110,8 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 // A nil error means that out got both lines. ErrStatusCleanup and
 // ErrStatusUnprinted mean that both visits were verified. Any other error
 // leaves the visits unconfirmed. If out got the URL, a client may already
-// have a verified reply. ErrStatusLeftover adds to such an error that a
+// have a verified reply. ErrStatusPortBusy means that out got nothing because
+// the port was in use. ErrStatusLeftover adds to any of these errors that a
 // private copy was left behind. The helper has exited in every case.
 //
 // If this process dies, the helper withdraws the URL and exits on its own.
@@ -240,6 +247,10 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 	}
 	if cmd.ProcessState.ExitCode() == 1 && stdout.is("") && stderr.is(c.op.refused) {
 		return errStatusRefused
+	}
+	// An ended call may have interrupted the helper, so it gives no reason.
+	if c.op == statusServe && ctx.Err() == nil && cmd.ProcessState.ExitCode() == 1 && stdout.is("") && stderr.is(statusPortBusyLine) {
+		return ErrStatusPortBusy
 	}
 	return ErrStatusUnknown
 }

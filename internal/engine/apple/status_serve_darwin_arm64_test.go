@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,7 @@ const (
 	serveUsage     = "usage: stackfork-guest serve-status -boot-inputs DIR ROOT STATE_DIR\n"
 	ownedUsage     = "usage: stackfork-guest serve-status-owned -boot-inputs DIR ROOT STATE_DIR\n"
 	serveRefused   = "status record not served\n"
+	servePortBusy  = "status port is busy\n"
 	serveDone      = "status record verified on two visits\n"
 	serveUnprinted = "status record verified on two visits, but the result was not printed\n"
 
@@ -275,6 +277,49 @@ func testStatusServe(t *testing.T, h serveHelper) {
 				refuse(1, serveRefused, other.encoded, h.args("serve-status")...)
 			}
 		}
+
+		// Only the owned command names a busy port.
+		held, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: h.port})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		for _, tc := range []struct{ command, stderr string }{
+			{"serve-status", serveRefused},
+			{"serve-status-owned", servePortBusy},
+		} {
+			o, _ := h.owned(t)
+			p, r := o.open(t, h.entry, h.args(tc.command)...)
+			p.wait(t, 1, tc.stderr)
+			checkRest(t, r, "")
+			// The helper connects once to find a listener and sends nothing.
+			if err := held.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := held.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(io.LimitReader(conn, 1))
+			conn.Close()
+			if err != nil || len(data) != 0 {
+				t.Fatal("the helper sent data to another listener", len(data), err)
+			}
+		}
+		// The one-shot read works while the port is busy.
+		p, r := h.open(t, h.entry, h.args("read-status")...)
+		p.wait(t, 0, "")
+		checkRest(t, r, statusVerifiedLine)
+		if h.evidence(t) != before {
+			t.Fatal("a busy port changed the preparation")
+		}
+		if err := held.Close(); err != nil {
+			t.Fatal(err)
+		}
+		unchanged(t)
 	})
 
 	t.Run("serve closed output", func(t *testing.T) {

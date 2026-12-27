@@ -638,11 +638,17 @@ end the CLI.
 On failure the exit status is 1. No message includes the URL, the record or
 a path.
 
+- `guest status port is busy. Wait for the port or use --guest-status-read`:
+  the saved port was in use, so the CLI printed no URL. The holder can be
+  another program or an old connection from an earlier session. The CLI does
+  not name it and does not retry. Run the command again when the port is
+  free, or use the [read option](#read-a-record-with-the-normal-cli) now. It
+  does not need the port.
 - `guest status record not served`: the CLI has no confirmation of both
   visits. A client may already have a verified reply. The cause can be the
-  input, a changed checkout or bundle, a busy port, a failed visit, the time
-  limit, an interrupt or a URL that was not printed. Correct the cause and
-  run it again. You get a new path.
+  input, a changed checkout or bundle, a failed visit, the time limit, an
+  interrupt or a URL that was not printed. Correct the cause and run it
+  again. You get a new path.
 - `guest status record not served, and the private helper copy was not removed`:
   the same, and a `/private/tmp/sf-status-*` directory is still there. Check
   that the helper and the launcher have exited, then remove it yourself.
@@ -670,8 +676,11 @@ For this the CLI runs `serve-status-owned`, an internal command of the helper.
 It works like `serve-status`, but also needs the read end of a pipe as file
 descriptor 3. The CLI holds the only write end and never writes to it. The
 helper stops when that end closes, on any data or on a read error, also while
-it waits for the record. Without the pipe it refuses to serve. An older helper
-does not have this command, so the CLI reports `guest status record not served`.
+it waits for the record. Without the pipe it refuses to serve. If the saved
+port is in use, it prints only `status port is busy` to standard error and
+exits with status 1. The CLI accepts that answer only as the whole output and
+without an interrupt. With a helper that lacks the command or the new
+answer, the CLI reports `guest status record not served`.
 Build the CLI and the bundle from the same revision. The direct commands never
 look at descriptor 3.
 
