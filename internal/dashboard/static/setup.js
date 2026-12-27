@@ -14,9 +14,14 @@
   function chosen() { return $("setup").querySelector('input[name="agent"]:checked'); }
 
   function show(html) {
+    now.shown = true;
     $("setup").innerHTML = html;
     if (!$("setup").open) $("setup").showModal();
   }
+
+  // left says that a person closed it. With Escape the browser closes a dialog at once and
+  // tells it later (the close event), so an answer can come in between.
+  function left(q) { return now !== q || q.shown && !$("setup").open; }
 
   function open(btn) {
     if (now) return;
@@ -26,14 +31,14 @@
     fetch("/fragments/setup?repo=" + encodeURIComponent(q.repo), { credentials: "same-origin" })
       .then(function (res) { return res.text().then(function (text) { return { status: res.status, text: text.trim() }; }); })
       .then(function (a) {
-        if (now !== q) return; // somebody left
+        if (left(q)) return;
         clearTimeout(q.late);
         if (a.status !== 200) throw new Error(a.text || "status " + a.status);
         show(a.text);
         (chosen() || $("setup-copy")).focus();
       })
       .catch(function (err) {
-        if (now !== q) return;
+        if (left(q)) return;
         end(q);
         dash().log(err.message, "failed");
         dash().toast("failed", err.message);
@@ -48,10 +53,11 @@
     if ($("setup").open) $("setup").close();
   }
 
-  // off is for the time until the window is there. A person can close the dialog, and the
-  // window comes all the same.
+  // off is for the time until the window is there. Nothing can take it back: a person can
+  // close the dialog, and the window comes all the same.
   function off(on) {
     Array.prototype.forEach.call($("setup-form").querySelectorAll('#setup-do, input[name="agent"]:not([data-off])'), function (b) { b.disabled = on; });
+    $("setup-cancel").textContent = on ? "Close" : "Cancel";
   }
 
   function go(q) {
@@ -70,7 +76,7 @@
       .then(function (o) {
         var text = dash().sentence(o.message);
         dash().log(text, o.ok ? "ok" : "failed");
-        if (o.ok || now !== q) { end(q); dash().toast(o.ok ? "ok" : "failed", text); return; }
+        if (o.ok || left(q)) { end(q); dash().toast(o.ok ? "ok" : "failed", text); return; }
         status.className = "";
         status.innerHTML = was;
         $("setup-error").textContent = text;
@@ -92,7 +98,8 @@
       if (now && e.target.closest("[data-setup-cancel]")) end(now);
     });
     box.addEventListener("close", function () {
-      if (now) { clearTimeout(now.late); now = null; } // Escape
+      if (box.open) return; // it is about the one before
+      if (now && now.shown) { clearTimeout(now.late); now = null; } // Escape
       dash().focusBack(opener);
       box.innerHTML = "";
     });

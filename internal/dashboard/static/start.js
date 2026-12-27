@@ -18,9 +18,14 @@
   function chosen() { return $("start").querySelector('input[name="branch"]:checked'); }
 
   function show(html) {
+    now.shown = true;
     $("start").innerHTML = html;
     if (!$("start").open) $("start").showModal();
   }
+
+  // left says that a person closed it. With Escape the browser closes a dialog at once and
+  // tells it later (the close event), so an answer can come in between.
+  function left(q) { return now !== q || q.shown && !$("start").open; }
 
   // open shows the dialog. repo is the path of a repository, or nothing: then it is the
   // one of last time. want is the branch that a person clicked, if any: branch and path as
@@ -57,7 +62,7 @@
     fetch("/fragments/start?" + query, { credentials: "same-origin" })
       .then(function (res) { return res.text().then(function (text) { return { status: res.status, text: text.trim() }; }); })
       .then(function (a) {
-        if (now !== q || mine !== q.asked) return; // somebody left, or chose another repository
+        if (left(q) || mine !== q.asked) return; // or somebody chose another repository
         clearTimeout(q.late);
         q.reads = false;
         if (a.status === 204) { end(q); dash().setView("repos"); return; } // it says how to add a folder
@@ -68,7 +73,7 @@
         else ($("start-find") || $("start-repo")).focus();
       })
       .catch(function (err) {
-        if (now !== q || mine !== q.asked) return;
+        if (left(q) || mine !== q.asked) return;
         end(q);
         dash().log(err.message, "failed");
         dash().toast("failed", err.message);
@@ -191,7 +196,7 @@
   // the branch can have a worktree by now, with the same choices and the reason.
   function failed(q, repo, want, what, message) {
     dash().log(what + ": " + message, "failed");
-    if (now !== q) { dash().toast("failed", what + ": " + message); return; }
+    if (left(q)) { dash().toast("failed", what + ": " + message); return; }
     q.waits = q.runs = false;
     load(q, "repo=" + encodeURIComponent(repo), function () {
       var same = pick(want);
@@ -234,7 +239,8 @@
     });
     box.addEventListener("cancel", function (e) { if (now && now.waits) e.preventDefault(); });
     box.addEventListener("close", function () {
-      if (now) { clearTimeout(now.late); now = null; } // Escape
+      if (box.open) return; // it is about the one before
+      if (now && now.shown) { clearTimeout(now.late); now = null; } // Escape
       dash().focusBack(opener);
       box.innerHTML = "";
     });

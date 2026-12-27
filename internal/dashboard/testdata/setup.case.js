@@ -3,11 +3,11 @@
 module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
   const on = {}, timers = [], said = [], gets = [];
-  let byId = {}, radios = [], posts = [];
+  let byId = {}, radios = [], posts = [], slow = false; // slow: a browser sends the close event later
   const node = (id, more) => (byId[id] = Object.assign({ id, textContent: "", className: "", disabled: false, focus() { doc.activeElement = this; },
     set innerHTML(x) { this.html = x; this.textContent = x; this.lastChild = { set textContent(v) { byId[id].textContent = v; } }; }, get innerHTML() { return this.textContent; } }, more));
   const box = { open: false, addEventListener: (type, f) => { on[type] = f; }, focus() { doc.activeElement = box; },
-    showModal() { assert.equal(this.open, false, "a dialog opens once"); this.open = true; }, close() { this.open = false; on.close(); },
+    showModal() { assert.equal(this.open, false, "a dialog opens once"); this.open = true; }, close() { this.open = false; if (!slow) on.close(); },
     querySelector(sel) { assert.equal(sel, 'input[name="agent"]:checked'); return radios.find((r) => r.checked) || null; },
     // the server writes HTML; here it is a list of the agents
     set innerHTML(html) {
@@ -36,7 +36,7 @@ module.exports = function (ex, t) {
   const press = (sel) => on.click({ target: { closest: (s) => (s === sel ? {} : null) } });
   const enter = () => { let stopped = false; on.submit({ preventDefault() { stopped = true; } }); assert.ok(stopped, "a form that sends itself loads the page again"); };
   const back = (text) => { posts.shift().answer(text); return next(); };
-  const take = () => said.splice(0), status = () => [byId["setup-status"].className, byId["setup-status"].textContent, byId["setup-error"].textContent, byId["setup-do"].disabled, radios.map((r) => r.disabled).join()];
+  const take = () => said.splice(0), status = () => [byId["setup-status"].className, byId["setup-status"].textContent, byId["setup-error"].textContent, byId["setup-do"].disabled, radios.map((r) => r.disabled).join(), byId["setup-cancel"].textContent];
 
   open();
   open("button", "/a & b");
@@ -49,13 +49,13 @@ module.exports = function (ex, t) {
     radios[0].checked = false;
     radios[1].checked = true;
     enter();
-    assert.deepEqual([posts[0].path, posts[0].body, status(), doc.activeElement === box], ["/api/learn", { repo: "/a & b", agent: "codex" }, ["ask-waits", "Opening CODEX\u2026", "", true, "true,true"], true]);
+    assert.deepEqual([posts[0].path, posts[0].body, status(), doc.activeElement === box], ["/api/learn", { repo: "/a & b", agent: "codex" }, ["ask-waits", "Opening CODEX\u2026", "", true, "true,true", "Close"], true], "nothing takes the window back, so the button does not say Cancel");
     enter();
     assert.equal(posts.length, 1, "it opens one window");
     return back('{"ok": false, "message": "no such app"}');
   }).then(() => {
     // it did not open: the reason, and everything as before
-    assert.deepEqual([status(), doc.activeElement.id, take(), box.open], [["", "Saved in the repository", "S: no such app", false, "false,false"], "setup-do", ["failed S: no such app"], true]);
+    assert.deepEqual([status(), doc.activeElement.id, take(), box.open], [["", "Saved in the repository", "S: no such app", false, "false,false", "Cancel"], "setup-do", ["failed S: no such app"], true]);
     enter();
     assert.equal(status()[2], "", "the reason of last time is gone");
     return back('{"ok": true, "message": "opened it"}');
@@ -97,7 +97,7 @@ module.exports = function (ex, t) {
     open("button", "/a");
     return answer("It is gone.\n", 404);
   }).then(() => {
-    assert.deepEqual([box.open, take()], [false, ["failed It is gone.", "toast failed It is gone."]]);
+    assert.deepEqual([box.open, take(), timers.filter(Boolean)], [false, ["failed It is gone.", "toast failed It is gone."], []], "and nothing opens later");
     open("button", "/a");
     press("[data-setup-cancel]");
     gets.shift().fail();
@@ -117,5 +117,68 @@ module.exports = function (ex, t) {
   }).then(() => {
     enter();
     return back("missing or invalid token\n");
-  }).then(() => assert.equal(status()[2], "S: missing or invalid token"));
+  }).then(() => {
+    assert.equal(status()[2], "S: missing or invalid token");
+
+    // the window of the one before is there: the dialog that is open now stays
+    enter();
+    press("[data-setup-cancel]");
+    open("another", "/b");
+    return answer(["claude"]);
+  }).then(() => back('{"ok": true, "message": "opened it"}')).then(() => {
+    assert.deepEqual([box.open, status()[1]], [true, "Saved in the repository"]);
+    box.close();
+    take();
+
+    // Escape: the dialog closes at once, and an answer comes before the event that tells it
+    slow = true;
+    open("button", "/a");
+    timers[timers.length - 1].f();
+    box.close();
+    return answer(["claude"]);
+  }).then(() => {
+    assert.deepEqual([box.open, /Looking for agents/.test(box.html)], [false, true], "it does not open again");
+    on.close();
+    assert.deepEqual([box.html, take()], ["", ["focus button"]]);
+    open("button", "/a");
+    timers[timers.length - 1].f();
+    box.close();
+    gets.shift().fail();
+    return next();
+  }).then(() => {
+    on.close();
+    assert.deepEqual(take(), ["focus button"], "who left does not hear of it");
+    open("button", "/a");
+    return answer(["claude"]);
+  }).then(() => {
+    enter();
+    box.close();
+    return back('{"ok": false, "message": "no such app"}');
+  }).then(() => {
+    assert.deepEqual(take(), ["failed S: no such app", "toast failed S: no such app"], "but of a window that did not open");
+    on.close();
+    assert.deepEqual([box.html, take()], ["", ["focus button"]]);
+
+    // the event of one that closed, with the next one on its way
+    open("button", "/a");
+    timers[timers.length - 1].f();
+    press("[data-setup-cancel]");
+    open("another", "/b");
+    on.close();
+    gets.shift();
+    return answer(["claude"]);
+  }).then(() => {
+    assert.deepEqual([box.open, gets, take()], [true, [], ["focus another"]]);
+
+    // and with the next one on the page
+    press("[data-setup-cancel]");
+    open("the last", "/c");
+    return answer(["codex"]);
+  }).then(() => {
+    on.close();
+    assert.deepEqual([box.open, status()[1], doc.activeElement.value, take()], [true, "Saved in the repository", "codex", []]);
+    press("[data-setup-cancel]");
+    on.close();
+    assert.deepEqual([box.open, box.html, take()], [false, "", ["focus the last"]]);
+  });
 };

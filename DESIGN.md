@@ -497,7 +497,7 @@ One dialog for every button that sets up a repository, or verifies one that has 
 
 - **Each agent says what happens.** It opens, it is not on this machine, or a rule of `agentRules` keeps it away from that folder, in the words of the rule. The first one that can open is chosen, and `Enter` starts it.
 - **A person can read it before.** `Prompt it will run` has the whole prompt. `Copy prompt` is for an agent that is not in the list, and it is the filled button where none can open.
-- **The window says the rest.** The dialog waits until the window is there, then it closes, and a toast says which one opened. What went wrong shows in the dialog, and a person can try again.
+- **The window says the rest.** The dialog waits until the window is there, then it closes, and a toast says which one opened. Nothing takes a window back that is on its way, so `Cancel` is `Close` until then. What went wrong shows in the dialog, and a person can try again.
 
 The server writes the dialog (`GET /fragments/setup`) from the agents that it finds at that moment.
 

@@ -17,12 +17,17 @@
 
   function show(html) {
     var box = $("ask");
+    now.shown = true;
     box.innerHTML = html;
     if (!box.open) box.showModal();
     var body = box.querySelector(".ask-body");
     if (body && body.scrollHeight > body.clientHeight) body.tabIndex = 0; // the arrow keys move a long list
     $("ask-cancel").focus(); // nothing goes away with Enter alone
   }
+
+  // left says that a person closed it. With Escape the browser closes a dialog at once and
+  // tells it later (the close event), so an answer can come in between.
+  function left(q) { return now !== q || q.shown && !$("ask").open; }
 
   // open asks about the action of a button. follow gets the promise of the action when it
   // begins, for a page that waits for its end.
@@ -35,14 +40,14 @@
     fetch("/fragments/ask?what=" + q.what + "&project=" + encodeURIComponent(q.project) + "&service=" + encodeURIComponent(q.service), { credentials: "same-origin" })
       .then(function (res) { return res.text().then(function (text) { return { status: res.status, text: text.trim() }; }); })
       .then(function (a) {
-        if (now !== q) return; // somebody cancelled meanwhile
+        if (left(q)) return;
         clearTimeout(q.late);
         if (a.status === 204) { go(q); return; }
         if (a.status !== 200) throw new Error(a.text || "status " + a.status);
         show(a.text);
       })
       .catch(function (err) {
-        if (now !== q) return;
+        if (left(q)) return;
         end(q);
         dash().log((q.name ? q.name + ": " : "") + err.message, "failed");
         dash().toast("failed", err.message);
@@ -117,7 +122,8 @@
     });
     box.addEventListener("cancel", function (e) { if (now && now.waits) e.preventDefault(); });
     box.addEventListener("close", function () {
-      if (now && !now.waits) now = null; // Escape
+      if (box.open) return; // it is about the one before
+      if (now && now.shown && !now.waits) now = null; // Escape
       dash().focusBack(opener);
       box.innerHTML = "";
     });

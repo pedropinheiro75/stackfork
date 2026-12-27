@@ -4,8 +4,8 @@ module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
   const byId = {};
   const node = (id, more) => Object.assign({ id, textContent: "", className: "", disabled: false, dataset: {}, focus() { doc.activeElement = this; }, append(x) { this.textContent += x; }, set innerHTML(x) { this.html = x; this.textContent = ""; }, closest: () => null }, more);
-  let body = null;
-  const on = {}, box = byId.ask = node("ask", { open: false, addEventListener: (type, f) => { on[type] = f; }, showModal() { assert.equal(this.open, false, "a dialog opens once"); this.open = true; }, close() { this.open = false; on.close(); }, querySelector: (sel) => (sel === ".ask-body" ? body : null), querySelectorAll: () => ["ask-cancel", "ask-do", "x"].map((id) => byId[id]).filter(Boolean) });
+  let body = null, slow = false; // slow: a browser sends the close event later
+  const on = {}, box = byId.ask = node("ask", { open: false, addEventListener: (type, f) => { on[type] = f; }, showModal() { assert.equal(this.open, false, "a dialog opens once"); this.open = true; }, close() { this.open = false; if (!slow) on.close(); }, querySelector: (sel) => (sel === ".ask-body" ? body : null), querySelectorAll: () => ["ask-cancel", "ask-do", "x"].map((id) => byId[id]).filter(Boolean) });
   Object.defineProperty(box, "innerHTML", { set(html) { // the ids that the server writes
     this.html = html;
     ["ask-cancel", "ask-do", "ask-status", "ask-error", "x"].forEach((id) => { delete byId[id]; if (html.includes(id)) byId[id] = node(id); });
@@ -194,5 +194,56 @@ module.exports = function (ex, t) {
   }).then(() => {
     on.click({ target: { closest: (s) => (s === "[data-copy]" ? { dataset: { copy: "stackfork x" } } : null) } });
     assert.deepEqual([take(said), box.open, ran], [["copy stackfork x"], true, []]);
+    box.close();
+    take(said);
+
+    // Escape: the dialog closes at once, and an answer comes before the event that tells it.
+    // The question does not open again, and nothing begins
+    slow = true;
+    ex.open(button("remove"));
+    timers[timers.length - 1].f();
+    box.close();
+    return answer(200, QUESTION);
+  }).then(() => {
+    assert.deepEqual([box.open, /Looking at what is there/.test(box.html)], [false, true]);
+    on.close();
+    assert.deepEqual([box.html, take(said)], ["", ["focus k/remove"]]);
+    ex.open(button("stop"));
+    timers[timers.length - 1].f();
+    box.close();
+    return answer(204);
+  }).then(() => {
+    on.close();
+    assert.deepEqual([ran, take(said)], [[], ["focus k/stop"]]);
+    ex.open(button("stop"));
+    timers[timers.length - 1].f();
+    box.close();
+    gets.shift().fail();
+    return next();
+  }).then(() => {
+    on.close();
+    assert.deepEqual(take(said), ["focus k/stop"]);
+
+    // the event of one that closed, with the next one on its way
+    ex.open(button("remove"));
+    timers[timers.length - 1].f();
+    press("[data-ask-cancel]");
+    ex.open(button("reset"));
+    on.close();
+    gets.shift();
+    return answer(200, QUESTION);
+  }).then(() => {
+    assert.deepEqual([box.open, box.html, gets, take(said)], [true, QUESTION, [], ["focus k/reset"]]);
+
+    // and with the next one on the page
+    press("[data-ask-cancel]");
+    ex.open(button("remove"));
+    return answer(200, QUESTION);
+  }).then(() => {
+    on.close();
+    assert.deepEqual([box.open, box.html, doc.activeElement.id, take(said)], [true, QUESTION, "ask-cancel", []]);
+    press("[data-ask-cancel]");
+    on.close();
+    assert.deepEqual([box.open, box.html, take(said)], [false, "", ["focus k/remove"]]);
   });
 };
