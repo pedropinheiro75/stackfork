@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -567,4 +571,77 @@ func TestGuestPrepare(t *testing.T) {
 			t.Fatalf("unexpected writes under %s: %v %v", path, entries, err)
 		}
 	}
+}
+
+func TestGuestAPIClosedOutput(t *testing.T) {
+	root, _ := guestStatusCheckout(t)
+	writeGuestFile(t, filepath.Join(root, "compose.yaml"), guestSample(t, "", "compose.yaml"))
+	project, err := identity.ProjectName(root, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove a leaked directory even when an assertion below stops the test.
+	// The project name includes a hash of this test's own temporary root.
+	t.Cleanup(func() {
+		for _, base := range guestStates(t, project) {
+			os.RemoveAll(base)
+		}
+	})
+	first := prepareGuestState(t, "--guest-prepare", root)
+	check := []string{"doctor", "--guest-check", root, first}
+	saved, _ := readGuestState(t, filepath.Join(first, project))
+	ready := fmt.Sprintf("Prepared guest API at 127.0.0.1:%d. Startup was not checked.\n", saved.Ports[0].Host)
+	accept := func() {
+		t.Helper()
+		if out, stderr, code := runCLI(t, check...); code != 0 || out != ready || stderr != "" {
+			t.Fatalf("valid API state: %d %q %q", code, out, stderr)
+		}
+	}
+	accept()
+	before := guestTree(t, root, first)
+	for _, tc := range []struct {
+		name, want, output string
+		args               []string
+	}{
+		{"prepare", "stackfork: cannot print the guest trial directory\n", "/private/tmp/sf-guest-state-", []string{"doctor", "--guest-prepare", root}},
+		{"check", "stackfork: cannot print the guest API check\n", ready, check},
+	} {
+		unchanged := func(t *testing.T) {
+			t.Helper()
+			if got := guestStates(t, project); !reflect.DeepEqual(got, []string{first}) {
+				t.Errorf("want only the earlier state %s, got %v", first, got)
+			}
+			if guestTree(t, root, first) != before {
+				t.Error("changed the checkout or the earlier state")
+			}
+		}
+		t.Run(tc.name+" with a closed pipe", func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Close() // no reader is left before the process starts
+			var stderr bytes.Buffer
+			cmd := exec.Command(os.Args[0], tc.args...)
+			cmd.Env = append(os.Environ(), guestStatusProcess+"=1")
+			cmd.Stdout, cmd.Stderr = w, &stderr
+			err = cmd.Run()
+			w.Close()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || stderr.String() != tc.want {
+				t.Errorf("unexpected result: %v %q", err, stderr.String())
+			}
+			unchanged(t)
+		})
+		t.Run(tc.name+" with a failing writer", func(t *testing.T) {
+			var out refusedOutput
+			var stderr bytes.Buffer
+			code := Run(tc.args, &out, &stderr)
+			if code != 1 || !strings.HasPrefix(out.String(), tc.output) || stderr.String() != tc.want {
+				t.Errorf("unexpected result: %d %q %q", code, out.String(), stderr.String())
+			}
+			unchanged(t)
+		})
+	}
+	accept()
 }

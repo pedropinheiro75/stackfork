@@ -155,6 +155,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-prepare ROOT` prepares the pinned experimental API without Docker Compose. It prints a fresh private directory for the trial. Ordinary projects still use Docker.
 
+- On Apple silicon, `stackfork doctor --guest-prepare` and `doctor --guest-check` now report a closed stdout pipe on stderr. `--guest-prepare` also tries to remove the directory that it could not print. Before, SIGPIPE ended the command and could leave that directory in `/private/tmp`. Earlier preparations stay as they were.
+
 - On Apple silicon, `stackfork doctor --guest-status-prepare ROOT` prepares the pinned build status sample without Docker or Git. `stackfork doctor --guest-status-check ROOT STATE_DIR` checks the prepared files. Neither command starts a VM, and the API trial commands refuse this state.
 
 - On Apple silicon, `stackfork doctor --guest-status-create` can store one build record from standard input in the experimental build status sample and read it back. It requires a trusted local build and its SHA-256 digest. Each preparation gets one attempt. If the CLI cannot confirm the write, it now suggests checking the original record with `--guest-status-read`. Docker remains the default.
