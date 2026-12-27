@@ -35,7 +35,8 @@ type Kind struct {
 	Least             bool
 }
 
-// Volume is one volume. Project is the one of Compose, when it has the label of it.
+// Volume is one volume. Project is the one of Compose: a label of it says so, or the container
+// that has it.
 type Volume struct {
 	Project               string
 	Size                  int64
@@ -130,7 +131,7 @@ func Count(ctx context.Context) (Contents, error) {
 func parseContents(long, summary string) (Contents, error) {
 	var all struct {
 		Images     []struct{ Repository, Tag, Containers, Size, SharedSize, UniqueSize string }
-		Containers []struct{ Size string }
+		Containers []struct{ Size, Labels, Mounts string }
 		Volumes    []struct{ Name, Labels, Links, Size string }
 		BuildCache []struct{ CacheType, InUse, Shared, Size string }
 	}
@@ -173,13 +174,10 @@ func parseContents(long, summary string) (Contents, error) {
 		}
 	}
 	for _, v := range all.Volumes {
-		one := Volume{Used: v.Links != "0"}
+		one := Volume{Project: projectOf(v.Labels), Used: v.Links != "0"}
 		one.Size, one.Known = ParseSize(v.Size)
 		for _, l := range strings.Split(v.Labels, ",") {
-			switch key, value, _ := strings.Cut(l, "="); key {
-			case "com.docker.compose.project":
-				one.Project = value
-			case anonymousLabel:
+			if key, _, _ := strings.Cut(l, "="); key == anonymousLabel {
 				one.Nameless = anonymous.MatchString(v.Name)
 			}
 		}
@@ -190,8 +188,26 @@ func parseContents(long, summary string) (Contents, error) {
 		own, _, _ := strings.Cut(x.Size, " ") // "12kB (virtual 1.2GB)"
 		size, known := ParseSize(own)
 		c.Containers.add(size, known, false, false)
+		if p := projectOf(x.Labels); p != "" { // a volume without a name is of its container
+			for _, name := range strings.Split(x.Mounts, ",") {
+				if v := c.Volume[name]; v.Nameless {
+					v.Project = p
+					c.Volume[name] = v
+				}
+			}
+		}
 	}
 	return c, nil
+}
+
+// projectOf is the Compose project of a container or of a volume.
+func projectOf(labels string) string {
+	for _, l := range strings.Split(labels, ",") {
+		if p, ok := strings.CutPrefix(l, "com.docker.compose.project="); ok {
+			return p
+		}
+	}
+	return ""
 }
 
 // add counts one more. goes says that Free takes it away when nothing uses it.

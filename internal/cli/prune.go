@@ -242,7 +242,7 @@ func (r pruneRun) printPlan(stdout io.Writer, plan prune.Plan, sel []prune.Candi
 			if c.Legacy {
 				legacy = "legacy"
 			}
-			vols := fmt.Sprint(len(c.Volumes))
+			vols := fmt.Sprint(len(c.Volumes) + len(c.Nameless))
 			if r.keepVolumes {
 				vols = "kept"
 			}

@@ -69,6 +69,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Free** and `stackfork doctor --free-space` remove a volume without a name only when Docker itself marked it so, which it does since version 23. Before, a name of 64 hexadecimal digits was enough, and a person can give a volume such a name too.
 
+- `stackfork prune` now takes the volumes without a name along with the containers that have them, and counts them. Before, they stayed, and nobody could tell whose they were. `--keep-volumes` still keeps every volume.
+
 - To remove an environment now also removes the images that stackfork built for it, in the dashboard and with `down --volumes --forget`. Before, only `prune` did, and they took space for ever.
 
 - `stackfork doctor` and **Disk** count a GB as Docker does, as 1000 MB. Before, the size of the disk was 2 % too small.

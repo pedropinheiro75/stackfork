@@ -2,10 +2,12 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,6 +140,8 @@ func runPrune(t *testing.T, base, legacy string, args ...string) (string, int, e
 	return out.String(), code, err
 }
 
+const namelessVolume = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // machine builds: stopped (sf), running (sf), orphan (idv legacy), plus
 // foreign objects that must survive everything.
 type machine struct {
@@ -154,7 +158,7 @@ func newMachine(t *testing.T) machine {
 	m.running, _ = pruneInstance(t, m.base, false, "running-app", false)
 	m.orphan, _ = pruneInstance(t, m.legacy, true, "gone-app", true)
 	f.set(t, "ps",
-		psRow("c-stopped", "stopped-web", "exited", m.stopped),
+		strings.TrimSuffix(psRow("c-stopped", "stopped-web", "exited", m.stopped), "}")+`,"Mounts":"`+namelessVolume+`,`+m.stopped+`_pgdata"}`,
 		psRow("c-running", "running-web", "running", m.running),
 		psRow("c-orphan", "orphan-web", "exited", m.orphan),
 		// foreign: no stackfork label but a stackfork-looking project name
@@ -236,7 +240,7 @@ func TestPruneStoppedRemovesOnlyOwnedStoppedResources(t *testing.T) {
 	}
 	rm := m.f.removals(t)
 	wantOnly := []string{
-		"rm -f c-stopped", "rm -f c-orphan",
+		"rm -f -v c-stopped", "rm -f -v c-orphan",
 		"network rm " + m.stopped + "_default", "network rm " + m.orphan + "_default",
 		"volume rm " + m.stopped + "_pgdata", "volume rm " + m.orphan + "_pgdata",
 		"image rm " + m.stopped + "-web:dev", "image rm " + m.orphan + "-web:dev",
@@ -288,8 +292,42 @@ func TestPruneKeepVolumes(t *testing.T) {
 	if hasRemoval(m.f.removals(t), "volume") {
 		t.Fatalf("volumes removed: %v", m.f.removals(t))
 	}
-	if !hasRemoval(m.f.removals(t), "c-stopped") {
-		t.Fatal("containers should still go")
+	if rm := m.f.removals(t); !slices.Contains(rm, "rm -f c-stopped") {
+		t.Fatalf("containers should still go, and leave their volumes without a name: %v", rm)
+	}
+}
+
+// A volume without a name goes with its container, so the plan counts it.
+func TestPruneCountsVolumesWithoutAName(t *testing.T) {
+	m := newMachine(t)
+	m.f.set(t, "df", fmt.Sprintf(`{"Volumes":[{"Name":%q,"Size":"1.5GB"},{"Name":%q,"Size":"300MB"}]}`, m.stopped+"_pgdata", namelessVolume))
+	out, _, err := runPrune(t, m.base, m.legacy, "--stopped", "--json")
+	var plan struct {
+		Selected []struct {
+			Project  string   `json:"project"`
+			Volumes  []string `json:"volumes"`
+			Nameless []string `json:"nameless_volumes"`
+			Bytes    int64    `json:"volume_bytes"`
+		} `json:"instances"`
+	}
+	if jerr := json.Unmarshal([]byte(out), &plan); err != nil || jerr != nil {
+		t.Fatalf("%v %v\n%s", err, jerr, out)
+	}
+	if len(plan.Selected) != 2 {
+		t.Fatalf("%s", out)
+	}
+	for _, c := range plan.Selected {
+		if c.Project == m.stopped && (len(c.Volumes) != 1 || !slices.Equal(c.Nameless, []string{namelessVolume}) || c.Bytes != 1_800_000_000) {
+			t.Errorf("%+v", c)
+		}
+	}
+	out, _, _ = runPrune(t, m.base, m.legacy, "--stopped")
+	i := strings.Index(out, "\n"+m.stopped+" ")
+	if i < 0 {
+		t.Fatal(out)
+	}
+	if row := strings.Fields(strings.SplitN(out[i+1:], "\n", 2)[0]); row[5] != "2" {
+		t.Errorf("%q", row)
 	}
 }
 
@@ -314,7 +352,7 @@ func TestPruneAllStopsRunningFirstAndRemovesProxy(t *testing.T) {
 		if l == "stop c-running" {
 			stopAt = i
 		}
-		if l == "rm -f c-running" {
+		if l == "rm -f -v c-running" {
 			rmAt = i
 		}
 	}

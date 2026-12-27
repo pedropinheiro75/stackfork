@@ -52,7 +52,8 @@ type Candidate struct {
 	Containers []string `json:"containers,omitempty"` // ids
 	Networks   []string `json:"networks,omitempty"`
 	Volumes    []string `json:"volumes,omitempty"`
-	Images     []string `json:"images,omitempty"` // repository:tag
+	Nameless   []string `json:"nameless_volumes,omitempty"` // only its containers have these
+	Images     []string `json:"images,omitempty"`           // repository:tag
 
 	// LastActivity is the zero time when unknown.
 	LastActivity time.Time `json:"last_activity"`
@@ -139,6 +140,7 @@ func Totals(sel []Candidate, keepVolumes bool) (bytes int64, partial bool) {
 type Container struct {
 	ID, Name, State string
 	Labels          map[string]string
+	Nameless        []string // the volumes of it that only Docker gave a name
 }
 type Network struct {
 	ID, Name string
@@ -223,6 +225,7 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 		for _, ct := range ownedContainers(l.Containers, c.Project) {
 			if ct.ID != "" {
 				c.Containers = append(c.Containers, ct.ID)
+				c.Nameless = append(c.Nameless, ct.Nameless...)
 			}
 			if strings.EqualFold(ct.State, "running") {
 				c.Running = true
@@ -244,7 +247,7 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 			}
 		}
 		c.Images = slices.DeleteFunc(c.Images, func(ref string) bool { return !imageListed[ref] })
-		for _, v := range c.Volumes {
+		for _, v := range slices.Concat(c.Volumes, c.Nameless) {
 			if n, ok := l.VolumeSize[v]; ok {
 				c.VolumeBytes += n
 			} else {
@@ -360,6 +363,7 @@ func List(withVolumeSizes bool) (Listings, error) {
 	jsonLines(out, func(m map[string]interface{}) {
 		l.Containers = append(l.Containers, Container{
 			ID: str(m, "ID"), Name: str(m, "Names"), State: str(m, "State"), Labels: parseLabels(str(m, "Labels")),
+			Nameless: dockerdisk.AnonymousVolumes(strings.Split(str(m, "Mounts"), ",")),
 		})
 	})
 	if out, err := Run("network", "ls", "--no-trunc", "--format", "json"); err == nil {
@@ -463,7 +467,11 @@ func Execute(sel []Candidate, plan Plan, opts Options, stderr io.Writer) []Resul
 			fail(err)
 		}
 		if len(c.Containers) > 0 {
-			_, err := Run(append([]string{"rm", "-f"}, c.Containers...)...)
+			rm := []string{"rm", "-f"}
+			if !opts.KeepVolumes { // without this the ones without a name stay, and nobody can find them again
+				rm = append(rm, "-v")
+			}
+			_, err := Run(append(rm, c.Containers...)...)
 			fail(err)
 		}
 		for _, n := range c.Networks {
