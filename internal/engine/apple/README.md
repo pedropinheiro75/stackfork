@@ -2002,7 +2002,7 @@ without. The test must accept both, take no byte of the next line and refuse
 everything else. The case also checks on a real pipe that `warm` still fits when
 the receipt does not.
 
-Before step 1, the test runs three shorter trials, each with its own preparation
+Before step 1, the test runs five shorter trials, each with its own preparation
 of the same checkout:
 
 - `interrupt before the checkpoint` interrupts the CLI while the guest sleeps
@@ -2013,14 +2013,33 @@ of the same checkout:
   still come out, and the CLI must fail.
 - `full pipe at the checkpoint` never empties the pipe. The CLI must fail in time
   without a receipt and change nothing in the saved checkpoint.
+- `closed reader at the checkpoint` watches the journal lock from the reply to
+  `next-4` until the helper releases it. It then waits for the port to close. The
+  checkpoint must be complete while the CLI still runs. The test closes the only
+  reader of the pipe. The CLI must fail with its usual message and change nothing in
+  the saved checkpoint. It must also exit less than three seconds after the test
+  last saw the journal locked. The time limit of the receipt cannot cause such an
+  exit, because it is also three seconds and starts later.
+- `explicit finish at the checkpoint` sends `Prefer: stackfork-finish-v2` with
+  `next-4`, where a renewal would save the checkpoint. The reply must confirm the
+  finish, with a new challenge and the value of the PUT. The CLI must exit with
+  status zero and print only `stopped` after that read. The journal must be stopped
+  at generation 4 with new disk content, no proof and a closed port.
 
-The last two fill the stdout pipe while the guest still sleeps before the second
-session. They leave room for `warm`, but not for the receipt. At the end they
-verify their checkpoint with the CLI, cancel it and require that all three actions
-then refuse the receipt. In the full pipe case the test works out the code from
-the saved value. This is only for the test. No command does it.
+The last two trials end without a `checkpoint` line for different reasons. After the
+finish, `stopped` and exit status zero mean that there is nothing to resume. After
+the closed reader, the failed command leaves a complete checkpoint without its
+receipt.
 
-A fourth trial, `three sessions with warm reads`, also runs before step 1 on its own
+The trials `interrupt after`, `full pipe` and `closed reader` fill the stdout pipe
+while the guest still sleeps before the second session. They leave room for `warm`,
+but not for the receipt. At the end they verify their checkpoint with the CLI,
+cancel it and require that all three actions then refuse the receipt. In the full
+pipe and closed reader cases the test works out the code from the saved value. This
+is only for the test. No command does it, so a real receipt that did not come out
+is lost.
+
+A sixth trial, `three sessions with warm reads`, also runs before step 1 on its own
 preparation. It starts with `--checkpoint-after 3` and checks that extra reads do
 not count as sessions:
 
@@ -2042,8 +2061,15 @@ not count as sessions:
    the used code.
 
 Expect `--- PASS: TestStandaloneCheckpointCLI` and a pass for `output_sequences`
-and each of the four trials. The trial with three sessions ends with the log line
-`three renewed sessions with two warm reads each kept one checkpoint, and it resumed once`.
+and each of the six trials. Three of them have these log lines:
+
+- Closed reader:
+  `the CLI failed on a closed reader before its time limit and left the checkpoint unchanged`.
+- Explicit finish:
+  `the CLI confirmed an explicit finish with only a stop and kept no checkpoint`.
+- Three sessions, at the end:
+  `three renewed sessions with two warm reads each kept one checkpoint, and it resumed once`.
+
 The `-v` output never shows a URL, the value, the receipt or the state directory.
 
 Know the limits:
@@ -2057,8 +2083,17 @@ Know the limits:
 - The line does not prove an extra read. In the trial with three sessions, all six
   extra reads must be on offer and succeed, with or without the last `warm`. Each
   offer lasts at most one second.
+- The closed reader trial needs its timing evidence. It fails if the test never saw
+  the journal locked. It also fails if the port or the CLI takes three seconds or
+  more after the last time the test saw the lock. Either can happen on a very busy
+  Mac. The test then cannot tell the closed reader from the time limit. Such a
+  failure alone does not prove a fault in the CLI.
+- After the reader closes, the test cannot look into the pipe. It relies on the
+  missing room and the failed command. The CLI hides how the helper ended, so the
+  test cannot tell an exit with status 1 from SIGPIPE.
 - The test does not cover more than two extra reads in a session, more than three
-  sessions, a closed pipe at the receipt or a failure to save the checkpoint.
+  sessions, a reader that closes before the checkpoint is saved or a failure to save
+  the checkpoint.
 - The test never repeats a write, a resume or an accepted read. Find the cause of
   a failure before you run it again.
 
