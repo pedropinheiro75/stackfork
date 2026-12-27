@@ -28,8 +28,8 @@ const (
 )
 
 // statusHandoff runs the build status guest through the built CLI on the
-// checkout that also has the Docker service. The two share only the source
-// directory. Once the bundle is built, no message here includes the record,
+// checkout that also has the Docker service. Only the shared case passes
+// a record between them. No message here includes the record,
 // the URL, a digest or a private path. Unexpected output from the CLI is
 // reported only by its size.
 type statusHandoff struct {
@@ -297,13 +297,10 @@ func (h *statusHandoff) guest(t *testing.T, option string) (*serveProcess, *os.F
 	return h.doctor(t, h.entry, option, h.root, h.base, h.bundle, h.pin, h.kernel)
 }
 
-// trial encodes the fixture build, stores that record in a preparation of its
-// own and serves it twice. The Docker service is down, and dockerPort is its
-// saved allocation.
-func (h *statusHandoff) trial(t *testing.T, dockerPort int) {
-	h.entry = h.encode(t)
-	t.Log("the CLI encoded the fixture build")
-
+// trial stores the supplied record in its own preparation and serves it
+// twice. Docker is down and dockerPort is its saved allocation.
+func (h *statusHandoff) trial(t *testing.T, dockerPort int, entry string) {
+	h.entry = entry
 	p, r := h.doctor(t, "", "--guest-status-prepare", h.root)
 	h.succeeded(t, p)
 	states := h.states(t)

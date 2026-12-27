@@ -758,8 +758,8 @@ prepares the pinned guest API on the same checkout. It allows up to 90 seconds
 for an exclusive bind on the same service port. Each attempt checks the
 branch, manifest, Compose source and prepared snapshot. The owner checks them
 again after binding. A changed input aborts the launch. No write is retried.
-Only `foreground-status` differs. It runs the build status guest instead of
-the guest API and never takes the Docker service port.
+The two build status cases use the build status guest on a separate port.
+They leave the Docker service port free.
 
 - `recover` uses the test harness and a host proxy. One listener stays
   reserved through four boots and proxy withdrawal. After a forced shutdown
@@ -797,6 +797,8 @@ the guest API and never takes the Docker service port.
 - `foreground-status` stores and verifies a
   [build status record](#store-a-record-with-the-normal-cli) between the two
   Docker runs. See [the steps below](#build-status-reads-around-a-docker-return).
+- `foreground-shared-status` gives the guest the build record that Docker
+  returned after restart. See [the shared record test](#check-the-same-build-record-on-docker-and-the-guest).
 - `foreground-refusal` sends the wrong project to `doctor --guest-handoff`.
   It must refuse the transfer before creating a journal or starting a VM.
 - `foreground-changed` waits for the guest started by `doctor --guest-handoff`
@@ -871,6 +873,37 @@ command. It starts no VM and uses no Docker, CLI or guest inputs.
 ```sh
 go test -race -tags enginevm,enginecli,enginehandoff -count=1 \
   -v -run '^TestStatusHandoffRecord$' ./internal/engine/apple
+```
+
+### Check the same build record on Docker and the guest
+
+Use the same prerequisites as for `foreground-status`.
+
+```sh
+STACKFORK_LIVE=1 STACKFORK_HANDOFF_SOCKET="$socket_path" \
+  go test -race -tags enginevm,enginecli,enginehandoff -count=1 -timeout 15m \
+  -v -run '^TestTrustedHandoff$/^foreground-shared-status$' ./internal/engine/apple
+```
+
+This case builds the same sample and encodes its record before the first
+Docker write. A test HTTP server in the Docker container uses the same
+`buildstatus.Store.Serve` code as the guest. It must refuse a short write,
+store the record once and refuse a second write with a different result.
+
+After restart, the test sends a fresh challenge to Docker. It checks the
+whole reply against the challenge and the expected build, then encodes the
+returned record for the guest. After `down`, the test passes those 32 bytes
+to `--guest-status-create` on standard input. Steps 3 to 7 above still apply.
+Each Docker read has its own challenge. Only the test transfers a record.
+The guest disk and Docker volume stay separate.
+
+To check the HTTP server and reply validation without Docker or a VM on
+the same Mac, run both commands.
+
+```sh
+go test -race -count=1 ./internal/engine/apple/testdata/dockerstatus
+go test -race -tags enginevm,enginecli,enginehandoff -count=1 \
+  -run '^TestAcknowledgedStatus$' ./internal/engine/apple
 ```
 
 ## Check a prepared API without booting a VM

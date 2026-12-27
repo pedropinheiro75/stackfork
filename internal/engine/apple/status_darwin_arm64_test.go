@@ -20,44 +20,49 @@ import (
 // Copy only the named sources from this trusted checkout into a clean module.
 func buildStatus(t *testing.T) []byte {
 	t.Helper()
+	return compileStatus(t, "apple/testdata/status", "main_linux_arm64.go", "session.go")
+}
+
+// The two entry points use the same storage and reply code. Build each in
+// its own module so the Docker adapter never enters the guest image.
+func compileStatus(t *testing.T, pkg string, files ...string) []byte {
+	t.Helper()
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "tmp"), 0700); err != nil {
-		t.Fatal(err)
+	if os.Mkdir(filepath.Join(dir, "tmp"), 0700) != nil {
+		t.Fatal("cannot create the compiler's temporary directory")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(apiModule), 0600); err != nil {
-		t.Fatal(err)
-	}
-	const pkg = "apple/testdata/status"
-	for _, name := range []string{
-		pkg + "/main_linux_arm64.go", pkg + "/session.go",
+	writeTrialFile(t, filepath.Join(dir, "go.mod"), []byte(apiModule))
+	sources := []string{
 		"buildstatus/record.go", "buildstatus/reply.go",
 		"buildstatus/store_unix.go", "buildstatus/serve_unix.go",
-	} {
+	}
+	for _, file := range files {
+		sources = append(sources, filepath.Join(pkg, file))
+	}
+	for _, name := range sources {
 		src := filepath.Join("..", name)
 		if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("expected a regular source file at %s", src)
 		}
 		data, err := os.ReadFile(src)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal("cannot read a status source")
 		}
 		dst := filepath.Join(dir, "internal/engine", name)
-		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
-			t.Fatal(err)
+		if os.MkdirAll(filepath.Dir(dst), 0700) != nil {
+			t.Fatal("cannot create a status source directory")
 		}
-		if err := os.WriteFile(dst, data, 0600); err != nil {
-			t.Fatal(err)
-		}
+		writeTrialFile(t, dst, data)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := fixtureCompiler(ctx, dir, "status", "./internal/engine/"+pkg)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build status: %v\n%s", err, output)
+	if cmd.Run() != nil {
+		t.Fatal("cannot compile the status program", cmd.ProcessState.ExitCode())
 	}
 	program, err := os.ReadFile(filepath.Join(dir, "status"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot read the status program")
 	}
 	return program
 }
