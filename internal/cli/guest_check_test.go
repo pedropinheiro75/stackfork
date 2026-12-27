@@ -215,7 +215,7 @@ func TestGuestRecoveryAndHandoffArguments(t *testing.T) {
 				if flag == "--guest-handoff" {
 					usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
 				} else if flag == "--guest-recover" {
-					usage += " [verify]"
+					usage += " [verify | cancel]"
 				}
 				want := "stackfork: usage: stackfork doctor " + usage + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 				if code == 0 || out != "" || stderr != want {
@@ -240,6 +240,15 @@ func TestGuestRecoveryAndHandoffArguments(t *testing.T) {
 }
 
 func TestGuestRecoverVerifyArguments(t *testing.T) {
+	checkRecoverAction(t, "verify", "guest API recovery receipt not verified")
+}
+
+func TestGuestRecoverCancelArguments(t *testing.T) {
+	checkRecoverAction(t, "cancel", "guest API recovery cancellation not confirmed")
+}
+
+func checkRecoverAction(t *testing.T, action, failure string) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", "")
@@ -250,42 +259,44 @@ func TestGuestRecoverVerifyArguments(t *testing.T) {
 	}
 	want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		want = "stackfork: guest API recovery receipt not verified\n"
+		want = "stackfork: " + failure + "\n"
 	}
-	if out, stderr, code := runCLI(t, args("--guest-recover", "verify")...); code == 0 || out != "" || stderr != want {
+	if out, stderr, code := runCLI(t, args("--guest-recover", action)...); code == 0 || out != "" || stderr != want {
 		t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
 	}
-	const usage = "stackfork: usage: stackfork doctor --guest-recover [verify] ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	const usage = "stackfork: usage: stackfork doctor --guest-recover [verify | cancel] ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 	for _, invocation := range [][]string{
-		{"doctor", "--guest-recover", "verify"},
-		args("--guest-recover", "verify")[:7],
-		args("--guest-recover", "verify", "verify"),
-		args("--guest-recover", "Verify"),
-		args("--guest-recover", "--verify"),
-		args("--guest-recover", "verify=1"),
-		args("--guest-recover", "verify-recovery"),
+		{"doctor", "--guest-recover", action},
+		args("--guest-recover", action)[:7],
+		args("--guest-recover", action, action),
+		args("--guest-recover", "verify", "cancel"),
+		args("--guest-recover", "cancel", "verify"),
+		args("--guest-recover", strings.ToUpper(action[:1])+action[1:]),
+		args("--guest-recover", "--"+action),
+		args("--guest-recover", action+"=1"),
+		args("--guest-recover", action+"-recovery"),
 		args("--guest-recover", ""),
 		args("--guest-recover", "resume"),
 		args("--guest-recover", "private-input"),
-		args("verify", "--guest-recover"),
-		append(args("--guest-recover"), "verify"),
+		args(action, "--guest-recover"),
+		append(args("--guest-recover"), action),
 		// The receipt goes only to standard input.
-		append(args("--guest-recover", "verify"), "private-input"),
-		append([]string{"--root", dir}, args("--guest-recover", "verify")...),
-		{"doctor", "--guest-recover", "verify", ".", dir, dir, pin, dir},
-		{"doctor", "--guest-recover", "verify", dir, ".", dir, pin, dir},
-		{"doctor", "--guest-recover", "verify", dir, dir, ".", pin, dir},
-		{"doctor", "--guest-recover", "verify", dir, dir, dir, "bad", dir},
-		{"doctor", "--guest-recover", "verify", dir, dir, dir, pin, "."},
+		append(args("--guest-recover", action), "private-input"),
+		append([]string{"--root", dir}, args("--guest-recover", action)...),
+		{"doctor", "--guest-recover", action, ".", dir, dir, pin, dir},
+		{"doctor", "--guest-recover", action, dir, ".", dir, pin, dir},
+		{"doctor", "--guest-recover", action, dir, dir, ".", pin, dir},
+		{"doctor", "--guest-recover", action, dir, dir, dir, "bad", dir},
+		{"doctor", "--guest-recover", action, dir, dir, dir, pin, "."},
 	} {
 		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || stderr != usage {
-			t.Errorf("unexpected verify syntax result: %d %q %q", code, out, stderr)
+			t.Errorf("unexpected %s syntax result: %d %q %q", action, code, out, stderr)
 		}
 	}
 	// No other trial takes the word in this position.
 	for _, mode := range []string{"--guest-recoverable", "--guest-idle", "--guest-probe", "--guest-handoff"} {
-		if out, stderr, code := runCLI(t, args(mode, "verify")...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor "+mode+" ") {
-			t.Errorf("%s accepted verify: %d %q %q", mode, code, out, stderr)
+		if out, stderr, code := runCLI(t, args(mode, action)...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor "+mode+" ") {
+			t.Errorf("%s accepted %s: %d %q %q", mode, action, code, out, stderr)
 		}
 	}
 }
@@ -368,7 +379,7 @@ func TestGuestCheckpointOptions(t *testing.T) {
 		args("--guest-checkpoint", "verify", "resume"),
 		args("--guest-checkpoint", "resume")[:7],
 		append(args("--guest-checkpoint", "cancel"), "private-input"),
-		args("--guest-recover", "cancel"),
+		args("--guest-recover", "resume"),
 	}
 	for _, n := range []string{"", "-1", "0", "1", "2.5", "4294967296", "--read-url"} {
 		invalid = append(invalid, args("--guest-handoff", "--read-url", "--checkpoint-after", n))

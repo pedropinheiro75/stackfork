@@ -27,6 +27,7 @@ const (
 	RecoverableTrial
 	RecoveryTrial
 	VerifyRecoveryTrial
+	CancelRecoveryTrial
 	HandoffTrial
 	RecoverableHandoffTrial
 	ReadURLTrial
@@ -74,12 +75,15 @@ func (trial GuestTrial) command(checkpointAfter uint32) (trialCommand, error) {
 			op.limit = 175 * time.Second
 		}
 		return op, nil
-	case RecoveryTrial, VerifyRecoveryTrial, VerifyCheckpointTrial, ResumeCheckpointTrial, CancelCheckpointTrial:
+	case RecoveryTrial, VerifyRecoveryTrial, CancelRecoveryTrial, VerifyCheckpointTrial, ResumeCheckpointTrial, CancelCheckpointTrial:
 		// These operations check a receipt against an existing disk.
 		command := "recover"
 		switch trial {
 		case VerifyRecoveryTrial:
 			command = "verify-recovery"
+		case CancelRecoveryTrial:
+			// A separate verb makes an older helper refuse it.
+			command = "cancel-recovery"
 		case VerifyCheckpointTrial:
 			command = "verify-checkpoint"
 		case ResumeCheckpointTrial:
@@ -93,9 +97,9 @@ func (trial GuestTrial) command(checkpointAfter uint32) (trialCommand, error) {
 	}
 }
 
-// RunGuestProbe starts, checks or recovers a sample API trial. The caller
-// supplies the digest from a trusted build, independently of the checkout
-// and state.
+// RunGuestProbe starts, checks, recovers or cancels a sample API trial. The
+// caller supplies the digest from a trusted build, independently of the
+// checkout and state.
 // The child rechecks the preparation, boot files and port under its own
 // launch policy. It owns the VM, journal and shutdown.
 func RunGuestProbe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, trial GuestTrial, checkpointAfter uint32, out io.Writer) (result error) {

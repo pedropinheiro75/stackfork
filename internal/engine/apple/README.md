@@ -1592,9 +1592,65 @@ receipt or change the files. Recovery makes every check again.
 
 If the check fails, the CLI prints `guest API recovery receipt not verified`
 and no reason. The first owner or another command may hold the journal, the
-files may have changed, or the receipt may be wrong, spent or revoked by a
-manual stop. A checkpoint code also fails here. Use
+files may have changed, or the receipt may be wrong, spent, cancelled or
+revoked by a manual stop. A checkpoint code also fails here. Use
 [`--guest-checkpoint verify`](#check-an-unused-checkpoint) for that one.
+
+### Cancel a recovery receipt before returning to Docker
+
+After you lose the sleeping owner, you can give up the last guest read
+and return to Docker. Cancel the unused receipt **before** you change the
+preparation. Without a cancellation, restoring the exact guest preparation
+can make the receipt work again.
+
+The owner must have exited, as for
+[recovery](#recover-after-losing-the-sleeping-owner). This command never
+stops a process. Run it in Bash with the same build, preparation and
+private variables.
+
+```bash
+printf '%s\n' "$receipt" |
+  stackfork doctor --guest-recover cancel "$root" "$state" "$bundle" "$pin" "$inputs"
+```
+
+Expect exit status zero and only `recovery receipt cancelled` on stdout.
+The standalone equivalent is
+`"$bundle/stackfork-guest" cancel-recovery -boot-inputs "$inputs" "$root" "$state"`.
+Build the CLI and the bundle from the same revision. An older bundle
+refuses this command and does not start a recovery in its place.
+
+The command holds the journal lock and makes the same checks as `verify`.
+It then saves a permanent stop and removes the local proof. It keeps the
+detached disk and the checkout. It never contacts the service port, so
+another service can already use it. It needs no blank disk, starts no VM
+and does not call Docker. Send the code and EOF within five seconds.
+
+After a success, verify, recover and cancel all refuse the receipt, even
+when the port is free. Start Docker yourself with its original volume.
+Changes from the guest trial stay on the guest disk only.
+
+If the command fails, the CLI prints
+`guest API recovery cancellation not confirmed` and no reason.
+
+- Before the stop is saved, a failure leaves the proof in place. The
+  receipt may still work.
+- After the stop is saved, a failure cannot make the receipt work again,
+  even if the proof stays on disk.
+- A missing line or a nonzero exit status does not tell you which one
+  happened. A second `cancel` refuses a cancelled receipt with the same
+  message.
+
+You can run `verify` with the same receipt. If it succeeds, the receipt
+is still unused and you can cancel again. If it fails, do not assume that
+the receipt is cancelled. Keep the preparation unchanged until you know
+that no owner is running. If you still cannot confirm the result, or after
+a storage failure, discard the disposable trial.
+
+You cannot undo a cancellation. Never restore an older copy of the trial
+state, because that could make a cancelled receipt work again. An older
+build of Stackfork also refuses the saved stop. A checkpoint code fails
+here. Use [`--guest-checkpoint cancel`](#cancel-a-checkpoint-before-returning-to-docker)
+for that one.
 
 ### Rehearse a lost launcher
 
@@ -1905,7 +1961,9 @@ check both URLs on the same port. The ordinary `cycle` run uses two disk boots
 for a write, idle shutdown and a read on demand. Its `repeat` cases also
 exercise another shutdown and wake, with and without a warm read. The
 `repeat-recover` case first checks the receipt while another listener holds
-the port, then recovers with it. The `shared-wake`, `stopped-retry`
+the port, then recovers with it. The `repeat-cancel` case cancels the
+receipt beside that listener. It requires an unchanged disk and refuses
+every replay, also after the port is free. The `shared-wake`, `stopped-retry`
 and `in-place-retry` cases use one boot each. The `interrupted-wake` case
 uses two.
 

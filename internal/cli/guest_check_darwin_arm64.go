@@ -157,8 +157,12 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 		}
 	case "--guest-recover":
 		trial, failure = apple.RecoveryTrial, "guest API recovery failed"
-		if opts.verifyRecovery {
+		switch opts.recoveryAction {
+		case "verify":
 			trial, failure = apple.VerifyRecoveryTrial, "guest API recovery receipt not verified"
+		case "cancel":
+			// The stop may be saved even if the command then fails.
+			trial, failure = apple.CancelRecoveryTrial, "guest API recovery cancellation not confirmed"
 		}
 	case "--guest-checkpoint":
 		failure = "guest API checkpoint failed"
