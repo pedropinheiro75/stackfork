@@ -239,7 +239,7 @@ func readStatus(root, base, kernel string) int {
 
 // serveStatus serves until the visits, a signal or the time limit end it.
 func serveStatus(root, base, kernel string) int {
-	return serveStatusFor(context.Background(), root, base, kernel)
+	return serveStatusFor(context.Background(), root, base, kernel, false)
 }
 
 // ownerPipe is the inherited read end of a pipe. The process that started
@@ -247,7 +247,8 @@ func serveStatus(root, base, kernel string) int {
 const ownerPipe = 3
 
 // serveOwnedStatus is serveStatus for a caller that may die. The system then
-// closes the write end, which cancels the work like a signal does.
+// closes the write end, which cancels the work like a signal does. Only this
+// command names a busy port.
 func serveOwnedStatus(root, base, kernel string) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -264,20 +265,25 @@ func serveOwnedStatus(root, base, kernel string) int {
 			cancel()
 		}()
 	}
-	return serveStatusFor(ctx, root, base, kernel)
+	return serveStatusFor(ctx, root, base, kernel, true)
 }
 
 // serveStatusFor returns the exit code. The URL on stdout is private, so no
 // message includes it. The last line comes only after both verified visits,
 // with the port and the journal released.
-func serveStatusFor(ctx context.Context, root, base, kernel string) int {
+func serveStatusFor(ctx context.Context, root, base, kernel string, owned bool) int {
+	refusal := "status record not served\n"
 	serve := func(ctx context.Context, root, base, bundle, kernel, entry string) error {
 		err := apple.ServeStatus(ctx, root, base, bundle, kernel, entry, boundedOutput{ctx, os.Stdout})
 		// The withdrawal ignores ctx, so it can succeed after a cancellation.
-		return errors.Join(err, ctx.Err())
+		ended := ctx.Err()
+		if owned && ended == nil && errors.Is(err, apple.ErrStatusPortBusy) {
+			refusal = "status port is busy\n"
+		}
+		return errors.Join(err, ended)
 	}
 	if err := runStatus(ctx, serve, root, base, kernel); err != nil {
-		_ = writeBounded(context.Background(), os.Stderr, "status record not served\n")
+		_ = writeBounded(context.Background(), os.Stderr, refusal)
 		return 1
 	}
 	if err := writeBounded(context.Background(), os.Stdout, "status record verified on two visits\n"); err != nil {

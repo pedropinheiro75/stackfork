@@ -12,9 +12,11 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
 
 const (
@@ -43,6 +45,9 @@ var errStatusPublish = errors.New("build status URL not published")
 // a cancellation or the one-minute limit ends the call and is never
 // retried. The journal stays locked until the port has closed, and nothing
 // under the preparation changes.
+//
+// ErrStatusPortBusy means that the port was taken. No URL was written then,
+// and the journal is free again.
 func ServeStatus(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) error {
 	d := statusDemand{temp: "/private/tmp", limit: statusDemandLimit, power: macPower, reserve: reserveDemand}
 	return d.serve(ctx, root, base, bundle, kernel, entry, out)
@@ -75,14 +80,14 @@ func (d statusDemand) serve(ctx context.Context, root, base, bundle, kernel, ent
 	if err != nil {
 		return err
 	}
-	// This runs last, after the port has closed.
-	defer func() { result = errors.Join(result, source.close()) }()
-
 	service := forward.Service{Project: source.session.owner, Slot: 1}
 	port, err := d.reserve(service, source.prepared.manifest.Ports[0].Host)
 	if err != nil {
-		return err
+		return reserveError(ctx, err, source.close())
 	}
+	// This runs last, after the port has closed.
+	defer func() { result = errors.Join(result, source.close()) }()
+
 	// A listener failure frees the port, so it must interrupt the work.
 	work, interrupt := context.WithCancel(ctx)
 	waited := make(chan error, 1)
@@ -123,6 +128,17 @@ func (d statusDemand) serve(ctx context.Context, root, base, bundle, kernel, ent
 		}
 	}
 	return nil
+}
+
+// reserveError adds ErrStatusPortBusy to a failed reservation of a port that
+// was taken. A call that has ended or a source that did not close keeps the
+// plain errors, because the port is then not the only problem.
+func reserveError(ctx context.Context, err, closed error) error {
+	busy := errors.Is(err, proxy.ErrPortInUse) || errors.Is(err, syscall.EADDRINUSE)
+	if busy && closed == nil && ctx.Err() == nil {
+		return errors.Join(ErrStatusPortBusy, err)
+	}
+	return errors.Join(err, closed)
 }
 
 // statusOffer admits one request at a time to one exact URL.

@@ -34,6 +34,7 @@ const (
 	commandURL        = `printf '%s\n' "$url"`
 	commandServed     = `printf 'status record verified on two visits\n'`
 	commandUnserved   = `printf 'status record not served\n' >&2`
+	commandPortBusy   = `printf 'status port is busy\n' >&2`
 
 	commandPath = "0123456789abcdef0123456789abcdef"
 )
@@ -374,6 +375,7 @@ func TestStatusCommandTranscript(t *testing.T) {
 		{"refused twice", commandRefused + "; " + commandRefused + "; exit 1", ErrStatusUnknown},
 		{"read answer", commandVerified, ErrStatusUnknown},
 		{"read refusal", commandUnverified + "; exit 1", ErrStatusUnknown},
+		{"busy port", commandPortBusy + "; exit 1", ErrStatusUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkTranscript(t, statusCreate, tc.script, tc.want) })
 	}
@@ -415,6 +417,7 @@ func TestStatusCommandReadTranscript(t *testing.T) {
 		{"create answer", commandStored, ErrStatusUnknown},
 		{"create refusal", commandRefused + "; exit 1", ErrStatusUnknown},
 		{"create failure", commandFailed + "; exit 1", ErrStatusUnknown},
+		{"busy port", commandPortBusy + "; exit 1", ErrStatusUnknown},
 		{"create and read answers", commandStored + "; " + commandVerified, ErrStatusUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkTranscript(t, statusRead, tc.script, tc.want) })
@@ -479,8 +482,19 @@ func TestStatusCommandServeTranscript(t *testing.T) {
 		{"served", commandURL + "; " + commandServed, nil, true},
 		{"not served", commandUnserved + "; exit 1", errStatusRefused, false},
 		{"not served after the URL", commandURL + "; " + commandUnserved + "; exit 1", ErrStatusUnknown, true},
+		{"busy port", commandPortBusy + "; exit 1", ErrStatusPortBusy, false},
+		{"busy port after the URL", commandURL + "; " + commandPortBusy + "; exit 1", ErrStatusUnknown, true},
+		{"busy port with output", "printf x; " + commandPortBusy + "; exit 1", ErrStatusUnknown, false},
+		{"busy port with success", commandPortBusy, ErrStatusUnknown, false},
+		{"busy port as usage", commandPortBusy + "; exit 2", ErrStatusUnknown, false},
+		{"busy port then killed", commandPortBusy + "; kill -KILL $$", ErrStatusUnknown, false},
+		{"busy port twice", commandPortBusy + "; " + commandPortBusy + "; exit 1", ErrStatusUnknown, false},
+		{"busy port without newline", "printf 'status port is busy' >&2; exit 1", ErrStatusUnknown, false},
+		{"busy port on stdout", "printf 'status port is busy\n'; exit 1", ErrStatusUnknown, false},
+		{"both refusals", commandPortBusy + "; " + commandUnserved + "; exit 1", ErrStatusUnknown, false},
 		{"older helper", `printf 'usage: stackfork-guest check-status-inputs [-boot-inputs DIR]\n' >&2; exit 2`, ErrStatusUnknown, false},
 		{"silent", "exit 0", ErrStatusUnknown, false},
+		{"silent failure", "exit 1", ErrStatusUnknown, false},
 		{"only the URL", commandURL, ErrStatusUnknown, true},
 		{"only the result", commandServed, ErrStatusUnknown, false},
 		{"result first", commandServed + "; " + commandURL, ErrStatusUnknown, false},
@@ -674,6 +688,7 @@ func TestStatusCommandInterrupted(t *testing.T) {
 		{"read", statusRead, commandUnverified + stopped + "exit 1", errStatusRefused},
 		{"late read", statusRead, commandVerified + stopped + "exit 0", ErrStatusUnknown},
 		{"serve", statusServe, commandUnserved + stopped + "exit 1", errStatusRefused},
+		{"busy port", statusServe, commandPortBusy + stopped + "exit 1", ErrStatusUnknown},
 		{"late serve", statusServe, commandURL + "; " + commandServed + stopped + "exit 0", ErrStatusUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -747,6 +762,7 @@ func TestStatusCommandCleanup(t *testing.T) {
 		{statusRead, "exit 1", ErrStatusUnknown},
 		{statusServe, commandURL + "; " + commandServed, ErrStatusCleanup},
 		{statusServe, commandUnserved + "; exit 1", errStatusRefused},
+		{statusServe, commandPortBusy + "; exit 1", ErrStatusPortBusy},
 		{statusServe, commandURL + "; exit 1", ErrStatusUnknown},
 	} {
 		s := newCommandTrial(t, tc.op, "/bin/chmod 0500 .\n"+tc.script)
@@ -757,7 +773,7 @@ func TestStatusCommandCleanup(t *testing.T) {
 		if remove := os.RemoveAll(s.staged); remove != nil {
 			t.Fatal(remove)
 		}
-		for _, outcome := range []error{ErrStatusCleanup, errStatusRefused, ErrStatusUnknown} {
+		for _, outcome := range []error{ErrStatusCleanup, errStatusRefused, ErrStatusPortBusy, ErrStatusUnknown} {
 			if errors.Is(err, outcome) != (outcome == tc.want) {
 				t.Errorf("%s: got %v, want %v", tc.op.command, err, tc.want)
 			}

@@ -124,6 +124,8 @@ func serveGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte,
 		return 1, errors.New("guest status record verified on two visits, but the result was not printed")
 	case errors.Is(err, apple.ErrStatusLeftover):
 		return 1, errors.New("guest status record not served, and the private helper copy was not removed")
+	case errors.Is(err, apple.ErrStatusPortBusy) && ctx.Err() == nil:
+		return 1, errors.New("guest status port is busy. Wait for the port or use --guest-status-read")
 	case err != nil:
 		return 1, errors.New("guest status record not served")
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/proxy"
 )
 
 // The complete replies, written out so that any extra detail fails.
@@ -421,6 +422,9 @@ func TestStatusDemandRefusals(t *testing.T) {
 		if err == nil || want != nil && !errors.Is(err, want) {
 			t.Fatal("expected a refusal", name, err)
 		}
+		if errors.Is(err, ErrStatusPortBusy) != (want == ErrStatusPortBusy) {
+			t.Fatal("wrong reason for a refusal", name, err)
+		}
 		r.checkIdle(t, 0)
 		if r.evidence(t) != before {
 			t.Fatal("refusal changed the preparation", name)
@@ -485,13 +489,55 @@ func TestStatusDemandRefusals(t *testing.T) {
 		t.Fatal("refusal changed the preparation")
 	}
 
+	// Only a port in use has a reason of its own.
+	for _, cause := range []error{syscall.EACCES, syscall.EADDRNOTAVAIL, forward.ErrRoute, errors.New("proxy port already in use")} {
+		refuse("failed reservation", t.Context(), r, func(forward.Service, int) (demandPort, error) { return nil, cause }, cause)
+	}
+
+	var refused error
+	reserve := func(service forward.Service, port int) (demandPort, error) {
+		p, err := reserveDemand(service, port)
+		refused = err
+		return p, err
+	}
+	// A bound socket that does not listen makes the bind itself fail.
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syscall.CloseOnExec(fd)
+	err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: r.port, Addr: [4]byte{127, 0, 0, 1}})
+	if err == nil {
+		refuse("bound port", t.Context(), r, reserve, ErrStatusPortBusy)
+	}
+	if err := errors.Join(err, syscall.Close(fd)); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(refused, syscall.EADDRINUSE) || errors.Is(refused, proxy.ErrPortInUse) {
+		t.Fatal("expected a failed bind", refused)
+	}
+
 	held, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", r.port))
 	if err != nil {
 		t.Fatal(err)
 	}
-	refuse("busy port", t.Context(), r, reserveDemand, nil)
+	defer held.Close()
+	refuse("busy port", t.Context(), r, reserve, ErrStatusPortBusy)
+	// forward.Reclaim retries EADDRINUSE, so a listener must not match it.
+	if !errors.Is(refused, proxy.ErrPortInUse) || errors.Is(refused, syscall.EADDRINUSE) || refused.Error() != "proxy port already in use" {
+		t.Fatal("expected an active listener", refused)
+	}
+	ending, end := context.WithCancel(t.Context())
+	defer end()
+	refuse("busy port after a cancellation", ending, r, func(service forward.Service, port int) (demandPort, error) {
+		end()
+		return reserve(service, port)
+	}, proxy.ErrPortInUse)
 	if err := held.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if err := reserveError(t.Context(), refused, os.ErrClosed); errors.Is(err, ErrStatusPortBusy) || !errors.Is(err, os.ErrClosed) || !errors.Is(err, refused) {
+		t.Fatal("a failed close must keep the plain errors", err)
 	}
 }
 
@@ -546,7 +592,8 @@ func TestStatusDemandReserved(t *testing.T) {
 // out completely must stop working, even if somebody already used it.
 func TestStatusDemandPublication(t *testing.T) {
 	bundle, kernel := fakeStatusBundle(t)
-	errSink := errors.New("closed sink")
+	// The same error means a busy port only while the call takes the port.
+	errSink := fmt.Errorf("closed sink: %w", syscall.EADDRINUSE)
 	for _, tc := range []struct {
 		name   string
 		result func(size int) (int, error)
@@ -583,6 +630,9 @@ func TestStatusDemandPublication(t *testing.T) {
 			err := r.demand().serve(t.Context(), r.root, r.base, bundle, kernel, r.entry, sink)
 			if !errors.Is(err, errStatusPublish) || tc.name != "short" && !errors.Is(err, errSink) || writes != 1 {
 				t.Fatal("expected a failed publication", err, writes)
+			}
+			if errors.Is(err, ErrStatusPortBusy) {
+				t.Fatal("reported a busy port after the publication", err)
 			}
 			defer early.Close()
 			if err := early.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {

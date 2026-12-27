@@ -255,6 +255,11 @@ func ServeHost(base, generation string) error {
 	}
 }
 
+// ErrPortInUse reports that a listener already accepts connections on the
+// port. It never matches syscall.EADDRINUSE, because forward.Reclaim retries
+// that error and must not wait for an active listener.
+var ErrPortInUse = errors.New("proxy port already in use")
+
 // ListenLoopback reserves an exclusive IPv4 loopback listener. Port zero
 // asks the kernel to select an available port.
 func ListenLoopback(port int) (net.Listener, error) {
@@ -284,7 +289,7 @@ func listenHost(port int, dial func(string, string, time.Duration) (net.Conn, er
 	addr := HostTarget("host", port)
 	if conn, err := dial("tcp4", addr, 300*time.Millisecond); err == nil {
 		conn.Close()
-		return nil, errors.New("proxy port already in use")
+		return nil, ErrPortInUse
 	}
 	return bindLoopback(addr)
 }
