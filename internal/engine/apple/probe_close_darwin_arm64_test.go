@@ -366,6 +366,46 @@ func (f *closeTrial) finish(t *testing.T, c net.Conn, want string) {
 	closeReceive(t, f, f.served)
 }
 
+// reclaim closes the service port and reserves it again.
+func (f *closeTrial) reclaim(t *testing.T) {
+	t.Helper()
+	addr, err := net.ResolveTCPAddr("tcp4", f.port.Address())
+	closeCheck(t, err)
+	closeCheck(t, f.port.Close(f.ctx))
+	// TIME_WAIT on the service port lasts far longer than this limit.
+	wait, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	again, err := forward.Reclaim(wait, f.port.Service(), addr.Port, func() error { return nil })
+	if err != nil {
+		t.Fatal("the port stayed busy after the clients closed first:", err)
+	}
+	closeCheck(t, again.Close(f.ctx))
+}
+
+// read sends one GET to a renewed trial and checks the whole exchange. The
+// caller must have the turn on offer.
+func (f *closeTrial) read(t *testing.T, turn string) *closeTap {
+	t.Helper()
+	tap := &closeTap{patient: true}
+	ask := "Stackfork-Read: " + turn + "\r\n"
+	header := ask
+	cold := turn == "next-4"
+	if cold {
+		ask += "Prefer: " + continuationPreference + "\r\n"
+		header += "Preference-Applied: " + continuationPreference + "\r\n"
+	}
+	c := f.send(t, tap, "GET", f.reads.readPath, ask+"\r\n")
+	if cold {
+		// The cold GET is the demand that boots the guest.
+		f.start = closeReceive(t, f, f.reads.demand)
+		f.launch(t)
+	}
+	body := closeReceive(t, f, f.answer(2, ":"+closePrevious))
+	f.finish(t, c, closeReply(header, body))
+	closeCheck(t, <-f.reads.results)
+	return tap
+}
+
 func TestCheckpointCloseFirstBoot(t *testing.T) {
 	f := newCloseTrial(t, true, false)
 	for i, method := range []string{"PUT", "GET"} {
@@ -391,17 +431,7 @@ func TestCheckpointCloseFirstBoot(t *testing.T) {
 		}
 		closeCheck(t, <-f.reads.results)
 	}
-	// TIME_WAIT on the service port lasts far longer than this limit.
-	addr, err := net.ResolveTCPAddr("tcp4", f.port.Address())
-	closeCheck(t, err)
-	closeCheck(t, f.port.Close(f.ctx))
-	wait, cancel := context.WithTimeout(f.ctx, 5*time.Second)
-	defer cancel()
-	again, err := forward.Reclaim(wait, f.port.Service(), addr.Port, func() error { return nil })
-	if err != nil {
-		t.Fatal("the port stayed busy after the clients closed first:", err)
-	}
-	closeCheck(t, again.Close(f.ctx))
+	f.reclaim(t)
 }
 
 func TestCheckpointCloseRenewed(t *testing.T) {
@@ -409,24 +439,10 @@ func TestCheckpointCloseRenewed(t *testing.T) {
 		t.Run(fmt.Sprintf("planned=%t", planned), func(t *testing.T) {
 			f := newCloseTrial(t, planned, true)
 			for i, turn := range []string{"next-4", "warm-4-1"} {
-				tap := &closeTap{patient: true}
-				ask := "Stackfork-Read: " + turn + "\r\n"
-				header := ask
-				if i == 0 {
-					ask += "Prefer: " + continuationPreference + "\r\n"
-					header += "Preference-Applied: " + continuationPreference + "\r\n"
-				} else {
+				if i > 0 {
 					f.reads.offer.Store(&readOffer{label: turn, until: time.Now().Add(10 * time.Second)})
 				}
-				c := f.send(t, tap, "GET", f.reads.readPath, ask+"\r\n")
-				if i == 0 {
-					// The cold GET is the demand that boots the guest.
-					f.start = closeReceive(t, f, f.reads.demand)
-					f.launch(t)
-				}
-				body := closeReceive(t, f, f.answer(2, ":"+closePrevious))
-				f.finish(t, c, closeReply(header, body))
-				closeCheck(t, <-f.reads.results)
+				tap := f.read(t, turn)
 				if planned {
 					tap.checkWaited(t, io.EOF)
 				} else {
@@ -467,7 +483,7 @@ func TestCheckpointCloseNoWait(t *testing.T) {
 	}{
 		{name: "no plan", unplanned: true},
 		{name: "more input", whole: true, rest: "\r\nGET / HTTP/1.1\r\n\r\n"},
-		{name: "request body", rest: "Content-Length: 1\r\n\r\nx", refused: true},
+		{name: "request body", whole: true, rest: "Content-Length: 1\r\n\r\nx", refused: true},
 		{name: "wrong method", method: "GET", refused: true},
 		{name: "wrong guest reply", suffix: "x", result: relay.ErrProtocol, cut: -1},
 		{name: "short write", cut: 1, write: func(_ *closeTrial, c net.Conn, p []byte) (int, error) {
@@ -528,6 +544,165 @@ func TestCheckpointCloseNoWait(t *testing.T) {
 			if err := <-f.reads.results; !errors.Is(err, tc.result) {
 				t.Fatalf("got result %v, want %v", err, tc.result)
 			}
+		})
+	}
+}
+
+func closeOffer(turn string) string {
+	return "HTTP/1.1 204 No Content\r\nStackfork-Read: " + turn + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+}
+
+// checkUntouched reports a wake, a result or a cold turn that a request without
+// a read must not cause.
+func (f *closeTrial) checkUntouched(t *testing.T, claimed bool) {
+	t.Helper()
+	if len(f.reads.demand) != 0 || len(f.reads.results) != 0 || f.reads.used[0].Load() != claimed {
+		t.Fatal("changed the trial", len(f.reads.demand), len(f.reads.results), f.reads.used[0].Load())
+	}
+}
+
+// HEAD runs before and after each GET, so every GET proves that the HEAD
+// before it left the turn free.
+func TestCheckpointCloseHeadOffers(t *testing.T) {
+	for _, planned := range []bool{true, false} {
+		t.Run(fmt.Sprintf("planned=%t", planned), func(t *testing.T) {
+			f := newCloseTrial(t, planned, true)
+			head := func(turn string, claimed bool) {
+				t.Helper()
+				tap := &closeTap{patient: true}
+				c := f.send(t, tap, "HEAD", f.reads.readPath, "\r\n")
+				f.finish(t, c, closeOffer(turn))
+				if planned {
+					tap.checkWaited(t, io.EOF)
+				} else {
+					tap.checkNoWait(t)
+				}
+				f.checkUntouched(t, claimed)
+			}
+			head("next-4", false)
+			f.read(t, "next-4")
+			head("busy", true) // the owner has no new offer yet
+			offer := &readOffer{label: "warm-4-1", until: time.Now().Add(30 * time.Second)}
+			f.reads.offer.Store(offer)
+			head("warm-4-1", true)
+			if offer.used.Load() {
+				t.Fatal("HEAD spent the offer")
+			}
+			f.read(t, "warm-4-1")
+			head("busy", true) // the offer is spent
+		})
+	}
+}
+
+// A HEAD that stays open cannot delay the wake or the read of a GET.
+func TestCheckpointCloseHeadOpen(t *testing.T) {
+	f := newCloseTrial(t, true, true)
+	waiting := make(chan struct{})
+	tap := &closeTap{patient: true, atWait: func() { close(waiting) }}
+	c := f.send(t, tap, "HEAD", f.reads.readPath, "\r\n")
+	closeReceive(t, f, waiting)
+	f.checkUntouched(t, false)
+	f.read(t, "next-4")
+	f.finish(t, c, closeOffer("next-4"))
+	tap.checkWaited(t, io.EOF)
+}
+
+func TestCheckpointCloseHeadPort(t *testing.T) {
+	f := newCloseTrial(t, true, true)
+	for _, turn := range []string{"next-4", "busy"} {
+		f.reads.used[0].Store(turn == "busy")
+		tap := &closeTap{patient: true}
+		f.finish(t, f.send(t, tap, "HEAD", f.reads.readPath, "\r\n"), closeOffer(turn))
+		tap.checkWaited(t, io.EOF)
+	}
+	f.reclaim(t)
+}
+
+// Reading until EOF also shows that nothing follows the headers.
+func TestCheckpointCloseHeadEOFClient(t *testing.T) {
+	f := newCloseTrial(t, true, true)
+	for _, turn := range []string{"next-4", "busy"} {
+		f.reads.used[0].Store(turn == "busy")
+		tap := &closeTap{}
+		c := f.send(t, tap, "HEAD", f.reads.readPath, "\r\n")
+		got, err := io.ReadAll(c)
+		if want := closeOffer(turn); err != nil || string(got) != want {
+			t.Fatalf("got reply %q, want %q: %v", got, want, err)
+		}
+		closeReceive(t, f, f.served)
+		tap.checkWaited(t, os.ErrDeadlineExceeded)
+		f.checkUntouched(t, turn == "busy")
+	}
+}
+
+func TestCheckpointCloseHeadNoWait(t *testing.T) {
+	refusal := func(status, header string) string {
+		return "HTTP/1.1 " + status + "\r\n" + header + "Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+	}
+	offer := closeOffer("next-4")
+	for _, tc := range []struct {
+		name         string
+		whole        bool
+		claimed      bool
+		method, path string // HEAD on the shared path if empty
+		rest         string
+		write        func(*closeTrial, net.Conn, []byte) (int, error)
+		want         string
+	}{
+		{name: "more input", whole: true, rest: "\r\nGET / HTTP/1.1\r\n\r\n", want: offer},
+		{name: "short write", want: offer[:len(offer)-1], write: func(_ *closeTrial, c net.Conn, p []byte) (int, error) {
+			return c.Write(p[:len(p)-1])
+		}},
+		{name: "failed write", write: func(*closeTrial, net.Conn, []byte) (int, error) {
+			return 0, errors.New("broken reply")
+		}},
+		{name: "late write error", want: offer, write: func(_ *closeTrial, c net.Conn, p []byte) (int, error) {
+			n, _ := c.Write(p)
+			return n, errors.New("broken reply")
+		}},
+		{name: "retired", want: offer, write: func(f *closeTrial, c net.Conn, p []byte) (int, error) {
+			n, err := c.Write(p)
+			// Retire cancels the handler even if its own wait is over.
+			expired, cancel := context.WithCancel(f.ctx)
+			cancel()
+			_ = f.port.Retire(expired, forward.Route{Service: f.port.Service(), Generation: 4})
+			return n, err
+		}},
+		{name: "request body", whole: true, rest: "Content-Length: 1\r\n\r\nx", want: refusal("404 Not Found", "")},
+		{name: "unknown path", path: "other", want: refusal("404 Not Found", "")},
+		{name: "stale GET", method: "GET", rest: "Stackfork-Read: first\r\n\r\n", want: refusal("409 Conflict", "")},
+		{name: "busy GET", method: "GET", claimed: true,
+			rest: "Stackfork-Read: next-4\r\nPrefer: " + continuationPreference + "\r\n\r\n",
+			want: refusal("503 Service Unavailable", "Stackfork-Read: busy\r\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCloseTrial(t, true, true)
+			f.reads.used[0].Store(tc.claimed)
+			tap := &closeTap{whole: tc.whole}
+			if tc.write != nil {
+				tap.write = func(c net.Conn, p []byte) (int, error) { return tc.write(f, c, p) }
+			}
+			method, path, rest := tc.method, tc.path, tc.rest
+			if method == "" {
+				method = "HEAD"
+			}
+			if path == "" {
+				path = f.reads.readPath
+			}
+			if rest == "" {
+				rest = "\r\n"
+			}
+			c := f.send(t, tap, method, path, rest)
+			got, err := io.ReadAll(c)
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("got reply %q, want %q: %v", got, tc.want, err)
+			}
+			closeReceive(t, f, f.served)
+			if tc.whole && !bytes.Equal(tap.first, tap.sent) {
+				t.Fatalf("the first read got %q, want %q", tap.first, tap.sent)
+			}
+			tap.checkNoWait(t)
+			f.checkUntouched(t, tc.claimed)
 		})
 	}
 }
