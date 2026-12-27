@@ -69,6 +69,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Free** and `stackfork doctor --free-space` remove a volume without a name only when Docker itself marked it so, which it does since version 23. Before, a name of 64 hexadecimal digits was enough, and a person can give a volume such a name too.
 
+- To remove an environment now also removes the images that stackfork built for it, in the dashboard and with `down --volumes --forget`. Before, only `prune` did, and they took space for ever.
+
 - `stackfork doctor` and **Disk** count a GB as Docker does, as 1000 MB. Before, the size of the disk was 2 % too small.
 
 - When Docker Compose does not answer, a page that shows secrets now waits ten seconds at most. Before, it waited without an end, and so did a check. The names that Compose has show when its answer comes.

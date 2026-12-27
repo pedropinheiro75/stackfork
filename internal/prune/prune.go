@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -182,32 +181,6 @@ func ownedContainers(cs []Container, project string) []Container {
 	return out
 }
 
-// snapshotImages returns the exact image refs stackfork built for this
-// instance: services in its snapshot whose image is `<project>-<service>:dev`.
-func snapshotImages(instanceDir, project string) []string {
-	data, err := os.ReadFile(filepath.Join(instanceDir, "compose.json"))
-	if err != nil {
-		return nil
-	}
-	var snap struct {
-		Services map[string]struct {
-			Image string `json:"image"`
-		} `json:"services"`
-	}
-	if json.Unmarshal(data, &snap) != nil {
-		return nil
-	}
-	var out []string
-	for name, svc := range snap.Services {
-		want := fmt.Sprintf("%s-%s:dev", project, name)
-		if svc.Image == want {
-			out = append(out, want)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // Known has what stackfork itself knows of every instance, without a question to Docker. That
 // is enough for Select, and a page counts with it. Images are the ones that a build makes:
 // some of them can be missing.
@@ -226,7 +199,7 @@ func Known(inv inventory.Inventory, newBase, legacyBase string) []Candidate {
 			Project: inst.Project, State: inst.State, Root: inst.Root, Branch: inst.Branch,
 			Legacy: inst.Legacy, Running: inst.Runs, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
 			Orphaned: inst.State == inventory.StateMissingCheckout || inst.State == inventory.StateMissingBranch,
-			StateDir: dir, Images: snapshotImages(dir, inst.Project),
+			StateDir: dir, Images: lifecycle.BuiltImages(dir, inst.Project),
 		})
 	}
 	return out

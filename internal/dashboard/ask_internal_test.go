@@ -110,6 +110,9 @@ func TestAskRemove(t *testing.T) {
 		}
 		return words(v)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(`{"services": {"web": {"image": "sf-a-web:dev"}, "app": {"image": "sf-a-app:dev"}, "db": {"image": "postgres:17"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	want := `Remove fix/login and its data?
 The environment of acme-web leaves the list. A later start prepares it again, with an empty database.
 Goes away:
@@ -117,6 +120,7 @@ Database sf-a_pg-data : its data is lost!
 Volume sf-a_node_modules : its data is lost!
 Containers app, db : removed
 Local apps web, tunnel : stop
+Images app, web : removed
 Variables 3 overrides : removed
 Runs 2 runs with the logs : removed
 Stays:
@@ -135,8 +139,9 @@ macOS |  | To keep the data, use Stop. | Remove`
 		t.Errorf("a stopped branch on Linux:\n%s", got)
 	}
 	in.Services, in.EnvOverrides, info.Secrets = nil, 0, nil
+	os.Remove(filepath.Join(dir, "compose.json"))
 	withVolumes(t, false)
-	if got := ask(); !strings.Contains(got, "leaves the list. A later start prepares it again.\n") || strings.Contains(got, "Secrets") || strings.Contains(got, "Variables") || strings.Contains(got, "Containers") {
+	if got := ask(); !strings.Contains(got, "leaves the list. A later start prepares it again.\n") || strings.Contains(got, "Images") || strings.Contains(got, "Secrets") || strings.Contains(got, "Variables") || strings.Contains(got, "Containers") {
 		t.Errorf("nothing is there:\n%s", got)
 	}
 	withVolumes(t, false, "sf-a_files")

@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/compose"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
@@ -109,8 +111,33 @@ func NoMoreVolumes(ctx context.Context, project string, confirmed []string) erro
 	return nil
 }
 
-// Remove is `down --volumes --forget`: the containers, the volumes and the record of an
-// instance go. No run of it can be in progress, and none can begin before the end. check
+// BuiltImages are the images that stackfork built for an instance: the ones of its snapshot
+// that have the name of a service of it, `<project>-<service>:dev` (compose.Isolate).
+func BuiltImages(instanceDir, project string) []string {
+	data, err := os.ReadFile(filepath.Join(instanceDir, "compose.json"))
+	if err != nil {
+		return nil
+	}
+	var snap struct {
+		Services map[string]struct {
+			Image string `json:"image"`
+		} `json:"services"`
+	}
+	if json.Unmarshal(data, &snap) != nil {
+		return nil
+	}
+	var out []string
+	for name, svc := range snap.Services {
+		if want := project + "-" + name + ":dev"; svc.Image == want {
+			out = append(out, want)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Remove is `down --volumes --forget`: the containers, the volumes, the images that stackfork
+// built and the record of an instance go. No run of it can be in progress, and none can begin before the end. check
 // is the last word before the deletion, nil when nobody was asked.
 func Remove(stdout, stderr io.Writer, root, branch, project, instanceDir, newBase, legacyBase string, check func() error) (int, error) {
 	run, err := runs.Hold(instanceDir) // before the instance lock, as in every run
@@ -128,9 +155,15 @@ func Remove(stdout, stderr io.Writer, root, branch, project, instanceDir, newBas
 			return 0, err
 		}
 	}
+	images := BuiltImages(instanceDir, project)
 	code, err := Execute(stdout, stderr, "down", root, branch, project, instanceDir, newBase, legacyBase, Options{Volumes: true, Locked: true})
 	if err != nil || code != 0 {
 		return code, err
+	}
+	if len(images) > 0 { // one that somebody uses stays, and one that was never built is no trouble
+		cmd := exec.Command("docker", append([]string{"image", "rm"}, images...)...)
+		cmd.Env = compose.DockerEnv(nil)
+		cmd.Run() //nolint:errcheck // see above
 	}
 	if err := ForgetInstance(stderr, instanceDir, newBase, legacyBase, lock, run); err != nil {
 		return 1, err

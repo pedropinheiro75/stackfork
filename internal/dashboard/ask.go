@@ -188,7 +188,15 @@ func askRemove(ctx context.Context, in inventory.Instance, dir string, info *sta
 	v := deleting(in, askView{Title: "Remove " + in.Branch + " and its data?", Do: "Remove", Command: removeCommand(in.Project),
 		Text: "The environment of " + appName(in) + " leaves the list."})
 	data := volumeRows(in, volumes)
-	gone := append(append(data, madeOf(in, "")...), overrideRows(in, "removed")...)
+	gone := append(data, madeOf(in, "")...)
+	var built []string
+	for _, image := range lifecycle.BuiltImages(dir, in.Project) {
+		built = append(built, strings.TrimSuffix(strings.TrimPrefix(image, in.Project+"-"), ":dev"))
+	}
+	if len(built) > 0 {
+		gone = append(gone, askRow{Icon: "layers", Name: "Images", What: strings.Join(built, ", "), Note: "removed"})
+	}
+	gone = append(gone, overrideRows(in, "removed")...)
 	if list, _ := runs.List(dir); len(list) > 0 { //nolint:errcheck // a folder without runs
 		gone = append(gone, askRow{Icon: "history", Name: "Runs", What: plural(len(list), "run") + " with the logs", Note: "removed"})
 	}

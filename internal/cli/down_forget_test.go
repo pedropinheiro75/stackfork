@@ -49,15 +49,27 @@ func TestDownForgetNeedsVolumes(t *testing.T) {
 	}
 }
 
+// What stackfork built for the instance goes after its containers. An image that somebody
+// gave a name of its own is not from here.
 func TestDownVolumesForgetRemovesInstance(t *testing.T) {
-	log, root, stateDir, _, dir := forgetFixture(t)
+	log := installFakeDocker(t)
+	root, stateDir := initRepo(t), filepath.Join(t.TempDir(), "state")
+	files := map[string]string{"Dockerfile": "FROM scratch\n", "compose.yaml": "services:\n  web:\n    build: .\n  app:\n    build: .\n  db:\n    image: postgres:17\n"}
+	for name, text := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := preparedManifest(t, root, stateDir, "", "-f", filepath.Join(root, "compose.yaml")).Project
+	dir := filepath.Join(stateDir, project)
 	os.Truncate(log, 0)
 	_, stderr, code := runCLI(t, "--root", root, "--state-dir", stateDir, "down", "--volumes", "--forget")
 	if code != 0 {
 		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
-	if !strings.Contains(fakeLog(log), "down --remove-orphans --volumes") {
-		t.Fatalf("expected down --volumes:\n%s", fakeLog(log))
+	_, after, ok := strings.Cut(fakeLog(log), "down --remove-orphans --volumes")
+	if !ok || strings.Count(after, "image rm") != 1 || !strings.Contains(after, "image rm "+project+"-app:dev "+project+"-web:dev ") {
+		t.Fatalf("expected down --volumes, and then the images:\n%s", fakeLog(log))
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("instance state must be gone, stat err=%v", err)
