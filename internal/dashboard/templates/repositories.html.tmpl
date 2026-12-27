@@ -12,7 +12,7 @@ the element with that id. As in the other lists, line breaks and indents do not 
 {{if not .Configured}}
 <div class="empty" id="repos-first"><h2>Where are your repositories?</h2>
 <p>Choose the folder that has them. stackfork finds each Git repository in it and shows its branches here.</p>
-<p><button type="button" class="btn btn-primary" data-goto="settings" data-key="repos/choose">Choose a folder</button></p>
+{{template "first-folder" .Likely}}
 <p class="empty-or">Or run this in a terminal:</p>
 <p class="command-row"><code class="mono">stackfork config add-root PATH</code><button type="button" class="btn btn-ghost" data-copy="stackfork config add-root PATH" data-key="repos/copy">Copy</button></p></div>
 {{else if not .Rows}}

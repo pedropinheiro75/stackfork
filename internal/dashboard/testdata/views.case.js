@@ -134,4 +134,21 @@ module.exports = function (ex, t) {
 
   // how long something took, as the page of a run says it (runcard.go)
   assert.deepEqual([320, 41000, 65000].map(ex.fmtDur), ["320 ms", "41 s", "1 m 5 s"]);
+
+  // the count in the sidebar waits for the first scan. The way to the first branch did too, so
+  // the page looks again then, and otherwise leaves it to the next poll
+  let waits = {};
+  doc.querySelector = (sel) => (sel === "#tree-list .first-wait" ? waits : null);
+  ctx.fetch = (url) => { posts.push(url); return Promise.reject(new Error("the test ends here")); };
+  ctx.window.sfRepositories.refresh = () => { posts.push("the scan"); return Promise.resolve(); };
+  posts.length = 0;
+  ex.countRepositories();
+  assert.deepEqual(posts, ["the scan"]);
+  const next = () => new Promise((r) => setImmediate(r));
+  return next().then(() => {
+    assert.deepEqual(posts.splice(0), ["the scan", "/api/instances"]);
+    waits = null;
+    ex.countRepositories();
+    return next();
+  }).then(() => assert.deepEqual(posts, ["the scan"]));
 };

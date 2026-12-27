@@ -5,7 +5,6 @@
   "use strict";
   var filter = "all", order = "at", asking = null, again = false, scanning = false;
   var asked = 0, painted = 0; // the requests, and the one on the page
-  var led = false; // to Settings, when stackfork knows no folder yet
 
   function dash() { return window.sfDash; }
   function $(id) { return document.getElementById(id); }
@@ -71,13 +70,6 @@
     all("[data-repos-sort]").forEach(function (b) { b.setAttribute("aria-checked", String(b.dataset.reposSort === order)); });
   }
 
-  function written() {
-    paint();
-    if (led || !$("repos-first")) return;
-    led = true;
-    dash().setView("settings");
-  }
-
   // rescan reads the folders and every repository again. The answer comes at once, and the
   // list says when it is done.
   function rescan(btn) {
@@ -124,8 +116,8 @@
     });
   }
 
-  window.sfRepositories = { refresh: refresh, written: written };
-  if (typeof window.__sfRepositoriesExport === "function") window.__sfRepositoriesExport({ refresh: refresh, written: written, paint: paint, onClick: onClick, wire: wire });
+  window.sfRepositories = { refresh: refresh, written: paint };
+  if (typeof window.__sfRepositoriesExport === "function") window.__sfRepositoriesExport({ refresh: refresh, paint: paint, onClick: onClick, wire: wire });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wire);
   else wire();
 })();

@@ -334,7 +334,29 @@ Nothing scrolls sideways at 390 px, except the filters.
 
 **Filters.** One pill per state that a branch has, with its count, then `Problems`. `Find a branch` matches the repository, the branch, the path, the project and the address. The trunk ends at the last row that shows.
 
-**Loading, empty, no match.** While the first inventory is read, static blocks stand in for the rows, the engine says `Checking Docker` and nothing is red. Without branches the page shows the logo, one sentence, `Open Repositories` and the command to run. A search without a match says so and offers `Show all`.
+**Loading, empty, no match.** While the first inventory is read, static blocks stand in for the rows, the engine says `Checking Docker` and nothing is red. Without branches the page shows the way to the first one. A search without a match says so and offers `Show all`.
+
+**The way to the first branch.** Three steps on the line of a repository, one for each branch of the mark:
+
+```
+[mark]
+Run every branch at once
+One stack, forked into as many isolated copies as you need.
+ |
+ |-(v)  Pick the folder that holds your code
+ |      5 repositories in ~/code   Change
+ |-o    Set up a project with your agent
+ |      Claude Code, Codex or Copilot CLI reads it once and saves how it starts.
+ |      [Set up acme-web]   Show all 5
+ '.o    Start a branch
+        Each one runs on its own ports, database and address. As many as your memory allows.
+```
+
+- The step that comes next is the current one, and it has the filled button. One that waits looks like a branch that sleeps. One that is done has a check, and says what came out of it.
+- The field begins with a folder of this machine that has a usual name, such as `~/code` or `~/Projects`. stackfork looks in it only after `Add folder`. What is wrong with a folder shows under the field.
+- A folder without a repository keeps the first step open. When somebody began with the set up of a repository, the second step is about that one, else about the one with the newest commit.
+- The server decides the step from the folders and the last scan (`firstRunOf`), so a poll brings the next one, also when an agent ends its work. The focus goes to its button. While the first scan is on its way the step says so.
+- When the last environment goes, the page is at the third step again.
 
 **Remembered in the browser:** the open rows (`stackfork:open:PROJECT`), the open folds (`stackfork:fold:PATH`), the order (`stackfork:sort`).
 
@@ -582,7 +604,7 @@ One row (56 px) for each repository that the scan finds in the folders of Settin
 - **Filters**: `All`, `Running`, `Live` and `Not set up`, when they have something to show. `Find a repository` looks in the names, the folders and the branches. A row that is there for a branch has that branch as a tag.
 - **Order**: what runs first, then the newest commit. The sort menu also has `Name`, and `Folder` with a heading for each folder. The browser remembers it (`stackfork:repos-sort`).
 - **Rescan** reads the folders and every repository again. The button is busy until the scan ends, and a toast says how many repositories there are. Without it the list is some seconds old at most.
-- **Nothing to show**: no folder yet, with `Choose a folder` and the command. No repository in the folders, with `Change the folders`. No match, with `Show all`. Who has no folder lands in Settings when the dashboard opens, once.
+- **Nothing to show**: no folder yet, with the field of the first step of Environments and the command. No repository in the folders, with `Change the folders`. No match, with `Show all`.
 
 **Up to 1100 px** the other branches and the last commit go away, and **up to 940 px** the worktrees. With names in the sidebar that comes earlier. **Up to 720 px** a row has the state under the name, then the switch or `Set up`, and an arrow. The rest is on its page.
 

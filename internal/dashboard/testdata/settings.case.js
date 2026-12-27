@@ -19,6 +19,8 @@ module.exports = function (ex, t) {
   const control = (r, part, more) => Object.assign({ attrs: {}, dataset: {}, getAttribute(k) { return this.attrs[k] || null; }, matches: () => false, closest(sel) { return { ".set": r, "[id^=settings-]": part && { id: part } }[sel] || (sel === more.is ? this : null); } }, more);
   const page = { listeners: {}, addEventListener(type, f) { this.listeners[type] = f; }, querySelector: (sel) => lists[/^select\[data-config-op="(.+)"\]$/.exec(sel)[1]] };
   doc.getElementById = (id) => (id === "view-settings" ? page : null);
+  const anywhere = {};
+  doc.addEventListener = (type, f) => { anywhere[type] = f; };
   ex.wire();
   const fire = (type, target) => { let stopped = false; page.listeners[type]({ target, preventDefault() { stopped = true; } }); return stopped; };
   const settle = () => next().then(next).then(() => { gets.splice(0).forEach((g) => { assert.equal(g.url, "/fragments/settings"); g.ok("what is set"); }); return next(); }).then(next);
@@ -177,5 +179,31 @@ module.exports = function (ex, t) {
       enter("nowhere", field);
       return settle();
     }).then(() => assert.deepEqual([field.value, doc.activeElement === field, r.error.textContent, said, forgot], ["nowhere", true, "The dashboard does not answer, and nothing was saved", [], []]));
+  }).then(() => {
+    // --- the first folder, in Environments and in Repositories. A refusal stays in the form
+    [posts, busy, wrote].forEach(take);
+    const button = control(null, "", { is: "" }), field = { value: "~/nowhere", focus() { doc.activeElement = this; } }, error = { textContent: "from before" };
+    const form = { matches: (sel) => sel === "[data-first-folder]", elements: { value: field }, nextElementSibling: error, querySelector: (sel) => (sel === "button" ? button : null) };
+    const enter = (target) => { let stopped = false; anywhere.submit({ target, preventDefault() { stopped = true; } }); return stopped; };
+    assert.equal(enter({ matches: () => false }), false, "the forms of the page have their own");
+    answer = { ok: false, body: { message: "~/nowhere does not exist" } };
+    doc.activeElement = button;
+    assert.equal(enter(form), true, "a form that sends itself loads the page again");
+    enter(form);
+    assert.deepEqual([take(posts), take(busy), error.textContent], [["add-root ~/nowhere"], [true], ""], "one time");
+    let scanned = null;
+    ctx.window.sfRepositories = { refresh: () => { said.push("the list again"); return new Promise((ok) => { scanned = ok; }); } };
+    return next().then(next).then(() => {
+      assert.deepEqual([error.textContent, field.value, doc.activeElement === field, take(busy), take(said)], ["~/nowhere does not exist", "~/nowhere", true, [false], []]);
+      // a yes: the button waits for the scan, and the poll after it brings the next step
+      answer = { ok: true, body: { message: "added ~/code" } };
+      field.value = "~/code";
+      enter(form);
+      return next().then(next);
+    }).then(() => {
+      assert.deepEqual([take(posts), take(busy), error.textContent, take(said)], [["add-root ~/code"], [true], "", ["ok settings: added ~/code", "the list again"]]);
+      scanned();
+      return next();
+    }).then(() => assert.deepEqual([take(said), take(busy), gets], [["poll"], [], []]));
   });
 };

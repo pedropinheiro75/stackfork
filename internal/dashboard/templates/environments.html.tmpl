@@ -28,15 +28,7 @@ of this file do not reach the page (parseIndexTemplate). */}}
 
 {{define "tree-list"}}
 {{if .Loading}}{{template "tree-skeleton" .}}
-{{else if eq .Total 0}}
-<div class="empty" id="tree-empty">
-<svg class="empty-mark" aria-hidden="true" focusable="false"><use href="#i-mark"/></svg>
-<h2>Run every branch at once</h2>
-<p>One stack, forked into as many isolated copies as you need.</p>
-<p><button type="button" class="btn" data-goto="repos" data-key="empty/repos">Open Repositories</button></p>
-<p class="empty-or">Or run this in a project folder:</p>
-<p class="command-row"><code class="mono">stackfork prepare &amp;&amp; stackfork up</code><button type="button" class="btn btn-ghost" data-copy="stackfork prepare &amp;&amp; stackfork up" data-key="empty/copy">Copy</button></p>
-</div>
+{{else if eq .Total 0}}{{template "first-run" .First}}
 {{else}}{{range .Repos}}{{template "repo-tree" .}}{{end}}{{end}}
 {{end}}
 

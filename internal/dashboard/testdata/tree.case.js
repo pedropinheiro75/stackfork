@@ -60,7 +60,8 @@ module.exports = function (ex, t) {
   const fill = (id) => ({ writes: 0, contains: (e) => controls.indexOf(e) >= 0, querySelector: () => null, set innerHTML(h) { this.writes++; this.html = h; controls = h.split(" ").map(control); } });
   const part = fill("tree-pills"), engine = fill("engine-body"), content = { scrollTop: 120, getBoundingClientRect: () => ({ top: 100, bottom: 800 }) }, pill = control("filter/running"), popover = control("the popover");
   doc.getElementById = (id) => ({ "tree-pills": part, "engine-body": engine, content })[id] || null;
-  doc.querySelector = (sel) => ({ '#tree-pills .pill[aria-pressed="true"]': pill, "#engine-pop": popover })[sel] || null;
+  const TREE = '#tree-pills .pill[aria-pressed="true"], #tree-list [aria-current="step"] :is(.btn-primary, .first-wait)'; // with no branch left the next step has it
+  doc.querySelector = (sel) => ({ [TREE]: pill, "#engine-pop": popover })[sel] || null;
   doc.querySelectorAll = (sel) => (/^#(tree-pills .*|engine-body )\[data-key\]$/.test(sel) ? controls : []);
   assert.equal(ex.writePart("tree-pills", "p/down p/menu"), true);
   assert.equal(ex.writePart("tree-pills", "p/down p/menu"), false);

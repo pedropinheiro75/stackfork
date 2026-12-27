@@ -73,6 +73,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A folder in **Settings** can now be a repository itself. Before, the dashboard had it in the list and then refused every action on it, such as **Start** and **Fetch**, and Settings did not count it.
 
+- A dashboard without an environment now leads to the first branch in three steps: pick the folder that holds your code, set up a project with your agent, and start a branch. The next step opens by itself, also when your agent is done. Before, the dashboard opened Settings, and nothing said what came after the folder.
+
+- **Repositories** now asks for the first folder itself, in place of a way into Settings.
+
+- On a narrow page, a screen reader now says the names of the columns of the secrets in **Settings**. Before, they were gone there.
+
 - `Escape` in a dialog that waits for the dashboard now closes it for good. Before, an answer at that moment could open it again without its text, or begin an action that has no question.
 
 - **Preview** in **Disk** now asks in the page. It names each environment of the group, with the data that is lost. Then a window of the system names them once more, and only those go, one after the other. One that changed since the question stays. Before, that window had the text of `stackfork prune`, cut after 1500 characters, and the environments of that moment went.

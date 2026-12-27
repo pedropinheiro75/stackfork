@@ -208,7 +208,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .tree-tile { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--tile); }
 .tree-stack { width: 16px; height: 16px; fill: var(--fg-muted); }
 /* the trunk leaves the tile and runs behind every node of the repository */
-.tree-head::after, .twig::before, .fold[data-open="1"]::before { content: ""; position: absolute; left: 13px; width: 2px; background: var(--branch-main); }
+.tree-head::after, .twig::before, .first-step::before, .fold[data-open="1"]::before { content: ""; position: absolute; left: 13px; width: 2px; background: var(--branch-main); }
 .tree-head::after { top: 40px; bottom: 0; }
 .tree-name { min-width: 0; margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: -0.008em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .view .tree-name { margin: 0; }
@@ -322,6 +322,30 @@ a.port-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .view .empty h2 { margin: var(--space-4) 0 var(--space-2); font-size: 28px; line-height: 36px; letter-spacing: -0.02em; }
 .empty p { margin: 0 0 var(--space-4); color: var(--fg-muted); }
 .empty .empty-or { margin: var(--space-6) 0 var(--space-2); font-size: 12px; line-height: 16px; }
+
+/* The way to the first branch: a step for each branch of the mark. The line is the one of a
+   repository, and a step that waits looks like a branch that sleeps. */
+.first { max-width: 530px; margin-top: max(var(--space-5), calc(50vh - 348px)); }
+.first .empty-mark { width: 72px; height: 72px; }
+.view .first h2 { margin: var(--space-5) 0 10px; }
+.first-steps { margin: 30px 0 0; padding: 8px 0 0; list-style: none; }
+.first-step { position: relative; min-height: 90px; padding: 18px 0 2px 60px; }
+.first-step:nth-child(1) { --fork: var(--branch-1); } .first-step:nth-child(2) { --fork: var(--branch-2); } .first-step:nth-child(3) { --fork: var(--dot-ok); }
+.first-step::before { top: 0; bottom: 0; }
+.first-step:first-child::before { top: -8px; }
+.first-step:last-child::before { bottom: auto; height: 5px; }
+.fork-check { stroke: var(--canvas); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.first-step h3 { margin: 0 0 6px; font-size: 15px; line-height: 20px; font-weight: 600; letter-spacing: -0.008em; overflow-wrap: anywhere; }
+.first-step p { margin: 0 0 var(--space-4); overflow-wrap: anywhere; }
+.first-step p:not(.first-do) > .btn { margin: -4px 0 -4px 6px; }
+.first-step:not([aria-current]) h3 { color: var(--fg-muted); }
+.first-step:not([aria-current]) p { color: var(--fg-subtle); }
+.empty .form-error { margin: var(--space-2) 0 var(--space-4); min-height: 0; color: var(--failed); }
+.empty .form-error:empty { display: none; }
+.first-do { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.first-do .btn { min-width: 0; }
+.first-do .btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.first-wait .g { margin-right: 6px; vertical-align: -1px; }
 
 .skeleton { padding-top: var(--space-1); }
 .skel-head, .skel-row { display: flex; align-items: center; }
