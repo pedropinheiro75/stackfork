@@ -32,6 +32,9 @@ type View struct {
 	// Blocked says why nothing that needs Docker can work now: Docker is away, or a person
 	// agreed to a removal or a reset. Only an open and a look at the run still do.
 	Blocked string `json:"blocked,omitempty"`
+	// Locked says that Blocked is about a removal or a reset. Then nothing else can change
+	// the branch, also what needs no Docker: a local app, auto sleep, another reset.
+	Locked bool `json:"-"`
 	// Actions are what a person can do, the first one first.
 	Actions []Action `json:"actions,omitempty"`
 }
@@ -207,7 +210,7 @@ func Decide(i Instance, f Facts) View {
 		v.act(Action{ID: ActUp, Label: "Start"})
 	}
 	if f.Doing != "" {
-		v.Blocked = f.Doing + " Wait for its end."
+		v.Blocked, v.Locked = f.Doing+" Wait for its end.", true
 	}
 	if f.Docker.Silent() {
 		v.Blocked = dockerSilent

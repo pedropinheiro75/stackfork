@@ -425,7 +425,7 @@ type serviceRow struct {
 	Files   []string
 	Use     bool   // the page of a branch has a place for the CPU and the memory
 	Address string // of the branch
-	Can     bool   // it can start and stop now: a container needs Docker, a local app does not
+	Can     bool   // it can start and stop now: a container needs Docker, and nothing can while its branch goes
 	Word    bool   // its Start has the word: the row waits for it
 	Gone    bool   // the folder or the branch is gone: the app can stop, and never start again
 }
@@ -442,7 +442,7 @@ func (s serviceRow) Ports() []inventory.Endpoint {
 func (s serviceRow) Down() bool { return s.Service.State != "running" && s.Service.State != "starting" }
 
 func serviceOf(b branchRow, s inventory.Service) serviceRow {
-	return serviceRow{Project: b.Project, Service: s, Files: b.Files, Address: b.Address().Text, Can: s.Kind == "host" || b.View.Blocked == ""}
+	return serviceRow{Project: b.Project, Service: s, Files: b.Files, Address: b.Address().Text, Can: b.View.Blocked == "" || s.Kind == "host" && !b.View.Locked}
 }
 
 // menuLink is one more address of a branch. Off says why it does not open now.

@@ -170,14 +170,14 @@ func TestDecide(t *testing.T) {
 	}
 
 	// Nothing else can begin while it goes: a retry of its seed, for example.
-	if v := Decide(Instance{State: StateRunning, SeedCommand: "stackfork seed"}, with(up, func(f *Facts) { f.Doing = "Removing…" })); v.Blocked != "Removing… Wait for its end." || v.Problem != "Seed failed" {
+	if v := Decide(Instance{State: StateRunning, SeedCommand: "stackfork seed"}, with(up, func(f *Facts) { f.Doing = "Removing…" })); v.Blocked != "Removing… Wait for its end." || !v.Locked || v.Problem != "Seed failed" {
 		t.Errorf("%+v", v)
 	}
 
 	// A silent Docker blocks what needs it on a branch that is stopped for sure.
 	for _, i := range []Instance{{State: StateStopped}, {State: StateStopped, Sleeping: true, WakeURL: wake}, {State: StateStopped, Sleeping: true}} {
 		v := Decide(i, silent)
-		if v.Blocked != "Docker does not answer" || v.Reason != "" || v.Action(ActUp) == nil {
+		if v.Blocked != "Docker does not answer" || v.Locked || v.Reason != "" || v.Action(ActUp) == nil {
 			t.Errorf("silent Docker: %+v", v)
 		}
 	}
