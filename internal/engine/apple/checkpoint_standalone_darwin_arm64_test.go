@@ -38,9 +38,10 @@ var idleCheckpointFlags = []string{"--read-url", "--checkpoint-after", "2"}
 // TestStandaloneCheckpointCLI writes one value through the ordinary CLI's idle
 // trial and reads it in two renewed sessions on the same private URL. The CLI
 // then exits with a checkpoint. A later CLI verifies it and reads the value
-// once on a new URL. Four other preparations cover an interrupt before the
-// checkpoint, one after it, a receipt that nobody reads and three sessions with
-// warm reads. It needs the guest inputs, but no Docker client or daemon.
+// once on a new URL. Six other preparations cover an interrupt before the
+// checkpoint, one after it, a receipt that nobody reads, a reader that closes
+// before the receipt, an explicit finish and three sessions with warm reads. It
+// needs the guest inputs, but no Docker client or daemon.
 func TestStandaloneCheckpointCLI(t *testing.T) {
 	// This one needs no guest. Start none if the test cannot read its output.
 	if !t.Run("output sequences", testCheckpointOutput) {
@@ -55,6 +56,8 @@ func TestStandaloneCheckpointCLI(t *testing.T) {
 	h.onFreshState(t, "interrupt before the checkpoint", testCheckpointInterrupt)
 	h.onFreshState(t, "interrupt after the checkpoint", testCheckpointLateInterrupt)
 	h.onFreshState(t, "full pipe at the checkpoint", testCheckpointFullPipe)
+	h.onFreshState(t, "closed reader at the checkpoint", testCheckpointClosedReader)
+	h.onFreshState(t, "explicit finish at the checkpoint", testCheckpointFinish)
 	h.onFreshState(t, "three sessions with warm reads", testCheckpointSessions)
 
 	h.prepare(t)
@@ -131,7 +134,7 @@ func testCheckpointInterrupt(t *testing.T, h *idleTrial) {
 // fail, but the receipt must still come out and work.
 func testCheckpointLateInterrupt(t *testing.T, h *idleTrial) {
 	o, value := h.blockCheckpoint(t)
-	h.awaitUnlocked(t, o)
+	h.awaitUnlocked(t, o, restOutputLimit)
 	if o.p.cmd.Process.Signal(os.Interrupt) != nil {
 		t.Fatal("cannot interrupt the CLI")
 	}
@@ -153,13 +156,12 @@ func testCheckpointLateInterrupt(t *testing.T, h *idleTrial) {
 }
 
 // testCheckpointFullPipe leaves no room for the receipt. The CLI must fail in
-// time and keep the checkpoint as it is. Only this test can still work out the
-// code, because it knows the saved value. It uses the code to verify and cancel.
+// time and keep the checkpoint as it is.
 func testCheckpointFullPipe(t *testing.T, h *idleTrial) {
 	o, value := h.blockCheckpoint(t)
 	began := time.Now()
 	// From here on only the receipt is left to print.
-	h.awaitUnlocked(t, o)
+	h.awaitUnlocked(t, o, restOutputLimit)
 	files := savedFiles(t, h.base)
 	if !o.exited(restOutputLimit) {
 		h.abandon(t, o, "the helper did not give up its receipt on a full pipe")
@@ -172,14 +174,68 @@ func testCheckpointFullPipe(t *testing.T, h *idleTrial) {
 	saved := h.checkpointed(t, idleCheckpointSleep, value)
 	h.settled(t, idleCheckpointSleep, recovery.Sleeping, files)
 	t.Log("the CLI failed without a receipt and left the checkpoint unchanged")
+	h.retireUnprinted(t, value, saved, files)
+}
 
-	disk := &cycleDisk{path: filepath.Join(h.journal, idleDisk), file: h.disk, expected: saved}
-	code, err := boundReceipt(h.journal, h.prepared.manifestHash, disk, digest([]byte(value)), idleCheckpointSleep)
-	if err != nil {
-		t.Fatal("cannot work out the receipt of the saved checkpoint")
+// testCheckpointClosedReader closes the only reader while the receipt has no
+// room. The checkpoint is complete by then. The CLI must fail before the time
+// limit of the receipt could end it, and keep the checkpoint as it is.
+func testCheckpointClosedReader(t *testing.T, h *idleTrial) {
+	o, value := h.blockSession(t)
+	// The guest must still idle, so the helper holds the journal now. Watch the
+	// lock from here on. After the sleep is saved it can be too late to see it.
+	held := h.awaitUnlocked(t, o, idleURLLimit+restOutputLimit)
+	h.await(t, o, idleURLLimit, idleCheckpointSleep, recovery.Sleeping, "the second session did not sleep")
+	if held.IsZero() {
+		h.abandon(t, o, "the test never saw the journal locked, so it cannot time the exit")
 	}
-	h.verifyCheckpoint(t, idleCheckpointSleep, code, files)
-	h.cancelCheckpoint(t, code, saved)
+	// The helper closes its port just after the journal. Once the time limit of
+	// the receipt can have passed, the exit proves nothing, so wait no longer.
+	for until := held.Add(serveOutputLimit); ports.Listening(h.port); {
+		if time.Now().After(until) || o.exited(10*time.Millisecond) {
+			h.abandon(t, o, "the helper did not close its port in time before its receipt")
+		}
+	}
+	saved := h.checkpointed(t, idleCheckpointSleep, value)
+	files := savedFiles(t, h.base)
+	if o.exited(10 * time.Millisecond) {
+		t.Fatal("the CLI exited before the test closed its reader")
+	}
+	if o.r.Close() != nil {
+		t.Fatal("cannot close the reader of the CLI")
+	}
+	if !o.exited(restOutputLimit) {
+		h.abandon(t, o, "the CLI did not exit after its reader closed")
+	}
+	elapsed := time.Since(held)
+	o.p.wait(t, 1, idleFailed)
+	// The limit of the receipt starts after held, so it cannot cause an exit
+	// before this. A later exit proves nothing, for example on a busy Mac.
+	if elapsed >= serveOutputLimit {
+		t.Fatal("cannot tell the closed reader from the time limit of the receipt", elapsed)
+	}
+	h.settled(t, idleCheckpointSleep, recovery.Sleeping, files)
+	t.Log("the CLI failed on a closed reader before its time limit and left the checkpoint unchanged")
+	h.retireUnprinted(t, value, saved, files)
+}
+
+// testCheckpointFinish ends the second session with an explicit finish, where a
+// renewal would save the checkpoint. The CLI must succeed, print only a stop and
+// leave no checkpoint.
+func testCheckpointFinish(t *testing.T, h *idleTrial) {
+	p, r := h.guest(t, "--guest-idle", idleCheckpointFlags...)
+	reads, earlier := h.renewedSleep(t, r)
+	reads.preference = finishPreference
+	reads.read(t.Context(), t, "next-4")
+	h.stopped(t, p, r)
+	h.spentCheckpoint(t)
+	if h.detached(t) == earlier {
+		t.Fatal("the second session did not update the disk")
+	}
+	if h.prepared.current(h.root, h.base) != nil {
+		t.Fatal("the checkout or its preparation changed")
+	}
+	t.Log("the CLI confirmed an explicit finish with only a stop and kept no checkpoint")
 }
 
 // testCheckpointSessions renews three sessions on one URL and takes two warm
@@ -251,13 +307,21 @@ func testCheckpointSessions(t *testing.T, h *idleTrial) {
 // session.
 func (h *idleTrial) blockCheckpoint(t *testing.T) (*idleOutput, string) {
 	t.Helper()
+	o, value := h.blockSession(t)
+	h.await(t, o, idleURLLimit, idleCheckpointSleep, recovery.Sleeping, "the second session did not sleep")
+	return o, value
+}
+
+// blockSession is blockCheckpoint without the last sleep. It returns right after
+// the reply to next-4, while the guest still has to idle.
+func (h *idleTrial) blockSession(t *testing.T) (*idleOutput, string) {
+	t.Helper()
 	o := h.hold(t, false, idleCheckpointFlags...)
 	reads, _ := h.renewedSleep(t, o.r)
 	// The guest sleeps, so the helper prints nothing before the next read. Fill
 	// the pipe now, because a session gives no such guarantee once it runs.
 	o.fillExcept(t, len(warmLine))
 	h.renewedRead(t, reads, "next-4")
-	h.await(t, o, idleURLLimit, idleCheckpointSleep, recovery.Sleeping, "the second session did not sleep")
 	return o, reads.value
 }
 
@@ -298,21 +362,42 @@ func (o *idleOutput) unprinted(t *testing.T) {
 	}
 }
 
-// awaitUnlocked returns once the helper has released the journal. By then it has
-// saved the checkpoint, and an interrupt can no longer withdraw it.
-func (h *idleTrial) awaitUnlocked(t *testing.T, o *idleOutput) {
+// awaitUnlocked returns once the helper has released the journal. If the second
+// session slept, the checkpoint is saved by then, and an interrupt can no longer
+// withdraw it. The result is a time just before the test last saw the lock, so
+// the helper cannot have tried to print the receipt before it. It is zero if the
+// test never saw the lock.
+func (h *idleTrial) awaitUnlocked(t *testing.T, o *idleOutput, limit time.Duration) (held time.Time) {
 	t.Helper()
-	for until := time.Now().Add(restOutputLimit); ; {
-		if store, err := recovery.OpenCommitted(h.journal); err == nil {
+	for until := time.Now().Add(limit); ; {
+		now := time.Now()
+		store, err := recovery.OpenCommitted(h.journal)
+		if err == nil {
 			if store.Close() != nil {
 				t.Fatal("cannot release the guest journal")
 			}
-			return
+			return held
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			held = now
 		}
 		if time.Now().After(until) || o.exited(10*time.Millisecond) {
 			h.abandon(t, o, "the helper did not release the journal before its receipt")
 		}
 	}
+}
+
+// retireUnprinted verifies and cancels a checkpoint whose receipt never came out.
+// Only the test can work out the code, because it knows the saved value.
+func (h *idleTrial) retireUnprinted(t *testing.T, value string, saved recovery.Disk, files map[string]string) {
+	t.Helper()
+	disk := &cycleDisk{path: filepath.Join(h.journal, idleDisk), file: h.disk, expected: saved}
+	code, err := boundReceipt(h.journal, h.prepared.manifestHash, disk, digest([]byte(value)), idleCheckpointSleep)
+	if err != nil {
+		t.Fatal("cannot work out the receipt of the saved checkpoint")
+	}
+	h.verifyCheckpoint(t, idleCheckpointSleep, code, files)
+	h.cancelCheckpoint(t, code, saved)
 }
 
 // verifyCheckpoint requires that the CLI accepts the receipt of this sleeping
