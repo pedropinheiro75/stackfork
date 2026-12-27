@@ -99,7 +99,9 @@ type guestTrial struct {
 func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	trial := guestTrial{mode: mode}
 	usage := mode
-	if mode == "--guest-handoff" {
+	if mode == "--guest-idle" {
+		usage += " [--read-url]"
+	} else if mode == "--guest-handoff" {
 		usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
 	} else if mode == "--guest-recover" {
 		usage += " [verify | cancel]"
@@ -116,6 +118,11 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	}
 	args = args[2:]
 	switch mode {
+	case "--guest-idle":
+		if len(args) > 0 && args[0] == "--read-url" {
+			trial.readURL = true
+			args = args[1:]
+		}
 	case "--guest-recover":
 		// ROOT must be absolute, so it can never be one of these words.
 		if len(args) > 0 && (args[0] == "verify" || args[0] == "cancel") {

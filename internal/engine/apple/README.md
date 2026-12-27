@@ -910,13 +910,15 @@ other checkout or Stackfork state.
 
 ### Check the CLI trials together
 
-One opt-in project check runs these five tests and no others:
+One opt-in project check runs these six tests and no others:
 
 - `TestStandaloneBuildIsolation` checks that the private builds ignore your
   settings and shell startup files.
 - `TestStandaloneStatusCLI` is the [build status cycle](#run-the-whole-cycle-without-docker).
 - `TestStandaloneIdleCleanup` checks the cleanup rules on synthetic files.
 - `TestStandaloneIdleCLI` is the [idle trial](#check-both-idle-wakes-without-docker).
+- `TestStandaloneIdleReadURLCLI` is the
+  [idle trial with one read URL](#check-the-shared-read-url-without-docker).
 - `TestStandaloneRecoveryCLI` is the [recovery trial](#check-the-recovery-without-docker).
 
 You need the [prerequisites of the build status cycle](#run-the-whole-cycle-without-docker)
@@ -929,16 +931,16 @@ root.
 .harness/check.sh --engine-standalone
 ```
 
-Expect exit status zero and a `--- PASS` line for each of the five tests. A
+Expect exit status zero and a `--- PASS` line for each of the six tests. A
 missing input, a failed test or a missing or skipped test fails the check. The
-test output appears only after all five tests end.
+test output appears only after all six tests end.
 
 Know the limits:
 
-- The five tests share one limit of 15 minutes.
+- The six tests share one limit of 15 minutes.
 - The check does not run the [live Docker handoff](#live-docker-handoff), and it
   ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the
-  three CLI trials.
+  four CLI trials.
 - The trials run only the fixed build status program and the pinned API from
   this source tree. A pass does not cover your own project. In regular use,
   `stackfork up` starts your Compose services with Docker, and the CLI never
@@ -1394,7 +1396,8 @@ Expect the original PUT value at the end of both wake replies. The
 command exits after the second wake. It leaves the disk and journal
 in `guest-cycle` under this disposable preparation. A new run needs a
 fresh preparation. This command has no recovery option and cannot
-change how Docker environments sleep or wake.
+change how Docker environments sleep or wake. To use one address for both wakes,
+[add `--read-url`](#keep-one-read-url-in-the-idle-trial).
 
 #### Check both idle wakes without Docker
 
@@ -1510,6 +1513,159 @@ go test -race -count=1 -tags enginevm,enginecli,enginehandoff \
 
 There is nothing else to roll back. The tests install nothing and change no
 other checkout or Stackfork state.
+
+#### Keep one read URL in the idle trial
+
+Add `--read-url` to read the sample on the same private loopback URL after both
+shutdowns. This needs no handoff record, standard input or Docker.
+
+You need the same trusted disk build, digest and fresh preparation as the
+[idle trial](#allow-an-unused-warm-url-to-expire). Build the CLI and the bundle
+from the same revision. An older bundle refuses the option before it uses the
+preparation.
+
+Put the option directly after `--guest-idle`. The command accepts no other
+option. The standalone equivalent is `repeat -auto-idle -read-url`, which
+refuses `-recoverable`. Run this in Bash.
+
+```bash
+set -eo pipefail
+stackfork doctor --guest-idle --read-url "$root" "$state" "$bundle" "$pin" "$inputs" |
+  {
+    for method in PUT GET; do
+      read -r url
+      /usr/bin/curl -q --noproxy '*' -fsS -X "$method" "$url"
+      echo
+    done
+    read -r shared
+    /usr/bin/curl -q --noproxy '*' -fsS -H 'Stackfork-Read: first' "$shared"
+    echo
+    for event in warm sleeping; do
+      read -r result
+      test "$result" = "$event"
+    done
+    /usr/bin/curl -q --noproxy '*' -fsS -H 'Stackfork-Read: final' "$shared"
+    echo
+    read -r result
+    test "$result" = stopped
+  }
+```
+
+The command prints these lines in order:
+
+1. A one-use URL for the PUT and another for the confirmation GET. The trial
+   saves the token of the PUT URL as its value.
+2. The shared URL, after the first shutdown. This is the only line with that URL.
+3. `warm`, after the first wake. One more read is available, but you can skip it.
+4. `sleeping`, after the second shutdown. The last read is available.
+5. `stopped`, after the last read. The helper has then closed the URL.
+
+The trial is complete only if `stopped` is the last line and the command exits
+with status zero. The example checks both. After any other ending,
+[clean up the failed trial](#clean-up-a-failed-read-url-trial).
+
+Each reply on the shared URL is `api:<challenge>:<value>`, with a new challenge
+and the value of the PUT. The [turn labels, HEAD and refusals](#keep-one-read-url-across-two-idle-shutdowns)
+are the ones of the handoff. HEAD never wakes the VM. Send `Stackfork-Read` on
+each GET, so that a late request for `warm` gets a 409 and cannot use the last
+wake. [Extra reads](#request-more-reads-before-shutdown) and
+[renewed sessions](#renew-a-session-after-shutdown) follow the same rules as in
+the handoff, but must fit in the time limit below. A renewed session can print
+`warm` and `sleeping` again.
+
+Know the limits:
+
+- Send the PUT and the confirmation GET as soon as their URLs appear. You have up
+  to eight seconds for both, and less if the VM starts slowly.
+- The VM sleeps after one second without an accepted read. HEAD does not extend
+  this time.
+- Use the first and the last read within 12 seconds of their offer. A missed
+  offer ends the trial with an error.
+- The helper has 70 seconds for the whole trial. The CLI interrupts it after 80.
+- Read stdout until the command exits. The helper sets no time limit for a line
+  that a full pipe blocks. The CLI can then kill the helper without a confirmed
+  stop.
+- The URL is private but not encrypted or stored. Keep it out of logs. Any local
+  process that knows it can take a read. It works until the helper closes its
+  listener, which can be after the CLI has exited.
+- A busy port, a changed checkout or an interruption also ends the trial. The
+  CLI then prints only `guest API idle trial failed`.
+- There is no receipt or checkpoint. If you lose the command, you cannot recover
+  the trial, but the helper can still be running.
+- This runs only the pinned API sample from a source tree that you trust. It does
+  not isolate an untrusted project or replace Docker. `stackfork up` still uses
+  Docker.
+
+To go back to one-use URLs, make a fresh preparation and leave out `--read-url`.
+You cannot use the same preparation for two trials. After `stopped` and exit
+status zero, remove the old state directory when you no longer need it.
+
+#### Clean up a failed read URL trial
+
+Follow these steps if the command did not print `stopped`, exited with another
+status, or was lost or killed. The helper owns the listener and the disk, and it
+can outlive the CLI. Until it exits, a GET on the shared URL can still wake the
+VM and change the disk.
+
+1. Keep the URL private and send it no more requests.
+2. Check that the CLI, the helper (`stackfork-guest`) and the launcher
+   (`launcher`) of this trial have exited. A closed port alone does not show
+   that. If the helper still runs, wait for it. Its time limit normally ends it.
+   If a full pipe blocks its output, read or close that pipe first.
+3. Remove the state directory of this trial when you no longer need it as
+   evidence. Then look in `/private/tmp` for a `sf-probe-*` directory with the
+   copy of the build and a `sf-guest-*` directory with boot files. Remove only
+   those that you know are from this trial. A matching name alone does not show
+   that.
+
+Then make a fresh preparation for the next trial.
+
+#### Check the shared read URL without Docker
+
+`TestStandaloneIdleReadURLCLI` runs that sequence once with the ordinary CLI. It
+is opt-in and needs no Docker client or daemon. It has the same prerequisites,
+builds and isolation as the [idle trial](#check-both-idle-wakes-without-docker).
+Run it with the [project check](#check-the-cli-trials-together), or alone from
+the repository root:
+
+```sh
+go test -race -count=1 -timeout 15m -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandaloneIdleReadURLCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass.
+
+The test does each step once:
+
+1. Prepare and check a disposable state directory with the CLI, as in the idle
+   trial. The new helper must refuse `-read-url` without `-auto-idle`, with
+   `-recoverable` and on `cycle`, and create no journal.
+2. Start `--guest-idle --read-url`. Send the only valid PUT and the confirmation
+   GET. Then wait for the shared URL.
+3. Require a journal asleep at generation 2 and a detached disk. The two earlier
+   URLs must get a 404. HEAD must offer `first`. HEAD, invalid requests and a GET
+   for another turn must leave the disk and the journal unchanged.
+4. Send one GET for `first`. The reply must have a new challenge and the value of
+   the PUT.
+5. Require the `warm` offer, but do not use it. Wait for `sleeping`, which must
+   take at least a second.
+6. Repeat the checks of step 3 at generation 3, with the same disk file. HEAD
+   must now offer `final`. A late GET for `warm` must get a 409.
+7. Send one GET for `final` on the same URL. The reply must have another new
+   challenge and the same value.
+8. Require `stopped` as the last output, exit status zero and no listener on the
+   port. The journal must be unlocked and stopped at generation 4.
+
+Expect `--- PASS: TestStandaloneIdleReadURLCLI`. The `-v` output never shows a
+URL, the value or the state directory.
+
+The test does not use the warm read, extra reads or a renewed session. The
+[prepared checkouts](#prepared-checkouts) cover them for the handoff. The time
+limits and the [cleanup rules](#check-both-idle-wakes-without-docker) are the
+ones of the idle trial. If the test keeps the state or is killed, follow the
+numbered cleanup steps there. The temporary directory of this test is
+`TestStandaloneIdleReadURLCLI*`.
 
 ### Recover after losing the sleeping owner
 
@@ -1878,7 +2034,8 @@ Both wake replies must end with the original sample value.
 
 Use `doctor --guest-handoff --read-url` on a fresh trial with the same
 sample input and trusted disk build. The standalone equivalent is
-`handoff -read-url`.
+`handoff -read-url`. Without a handoff record, use
+[the idle trial with one read URL](#keep-one-read-url-in-the-idle-trial).
 The initial PUT and confirmation GET each have a single-use URL. After
 the first shutdown the command prints one private loopback URL. Keep
 it out of logs. Use a GET with the exact address and path and no body
@@ -1998,6 +2155,8 @@ Start with
 `Stackfork-Read: first` and `Prefer: stackfork-reads-v2`. Require a
 200 response with `Preference-Applied: stackfork-reads-v2` before using
 this sequence. Recoverable trials still use the earlier protocol.
+`doctor --guest-idle --read-url` takes the same requests within its own
+70-second limit.
 
 1. Check HEAD for each offer. Within the first session, the extra reads
    are labelled `warm-3-1`, `warm-3-2` and so on. Send one GET with the

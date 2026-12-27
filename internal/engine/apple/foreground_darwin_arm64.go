@@ -24,6 +24,7 @@ type GuestTrial uint8
 const (
 	ProbeTrial GuestTrial = iota + 1
 	IdleTrial
+	IdleReadURLTrial
 	RecoverableTrial
 	RecoveryTrial
 	VerifyRecoveryTrial
@@ -52,9 +53,12 @@ func (trial GuestTrial) command(checkpointAfter uint32) (trialCommand, error) {
 	switch trial {
 	case ProbeTrial:
 		return trialCommand{args: []string{"probe"}, limit: 30 * time.Second}, nil
-	case IdleTrial, RecoverableTrial:
+	case IdleTrial, IdleReadURLTrial, RecoverableTrial:
 		args := []string{"repeat", "-auto-idle"}
-		if trial == RecoverableTrial {
+		switch trial {
+		case IdleReadURLTrial:
+			args = append(args, "-read-url")
+		case RecoverableTrial:
 			args = append(args, "-recoverable")
 		}
 		return trialCommand{args: args, limit: 80 * time.Second, template: true}, nil

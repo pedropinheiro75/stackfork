@@ -173,6 +173,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-idle` can save a sample value on a disposable disk and read it back after two automatic VM shutdowns and wakes. This requires a trusted local build of the experimental API trial. Docker remains the default.
 
+- On Apple silicon, add `--read-url` directly after `doctor --guest-idle` to keep one private read address across both idle shutdowns of that trial. It needs no handoff record and no Docker. Without the option the trial still prints one-use URLs. An older helper bundle refuses the option.
+
 - On Apple silicon, `stackfork doctor --guest-recoverable` issues a single-use receipt at the second sleep of the experimental API. If the helper dies then, `doctor --guest-recover` can serve the saved value on a fresh URL.
 
 - On Apple silicon, `stackfork doctor --guest-recover verify` checks that receipt without using it. It does not contact the saved port or start a VM. The later recovery makes every check again. An older helper bundle refuses the option.
