@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
 func TestConcurrentBeginNamesOwner(t *testing.T) {
@@ -73,6 +76,9 @@ func TestBeginTakesTheLockOfItsCaller(t *testing.T) {
 	if _, err := Begin(dir, Meta{Command: "up", NoWait: true}); !errors.Is(err, ErrBusy) {
 		t.Fatalf("somebody has the lock: %v", err)
 	}
+	if _, err := os.Stat(runsDir(dir)); !os.IsNotExist(err) {
+		t.Errorf("runs is there before a run has the lock: %v", err)
+	}
 	r, err := Begin(dir, Meta{Command: "env", Held: held})
 	if err != nil || r.ID != 1 || !Busy(dir) {
 		t.Fatalf("%+v %v", r, err)
@@ -90,6 +96,144 @@ func TestBeginTakesTheLockOfItsCaller(t *testing.T) {
 	}
 	if Busy(dir) {
 		t.Error("nobody has a run, and the lock stays")
+	}
+}
+
+// A removal takes what is in the directory first, then the file of the lock and the directory.
+// Who waits puts nothing back meanwhile, goes on, and begins with a new instance.
+func TestAcquireOutlastsARemoval(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "instance")
+	old, err := Begin(dir, Meta{Command: "up"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Finish(nil)
+	held, err := Hold(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(runsDir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	tries := 0
+	var failed []error
+	lock, err := acquire(dir, time.Now().Add(time.Minute), func(path string) (*state.Lock, error) {
+		tries++
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) > 1 || len(entries) == 1 && entries[0].Name() != ".run.lock" {
+			t.Errorf("try %d: %v %v, want at most the file of the lock", tries, entries, err)
+		}
+		if tries == 2 {
+			held.Release() // first: Windows does not delete an open file
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		l, err := state.TryLock(path)
+		if err != nil {
+			failed = append(failed, err)
+		}
+		return l, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tries != 3 || len(failed) != 2 || !errors.Is(failed[0], state.ErrLocked) || !errors.Is(failed[1], os.ErrNotExist) {
+		t.Errorf("%d tries, failed with %v", tries, failed)
+	}
+
+	r, err := Begin(dir, Meta{Command: "start-env", Held: lock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ID != 1 {
+		t.Errorf("id = %d, want 1 in a new instance", r.ID)
+	}
+	if _, err := Begin(dir, Meta{Command: "up", NoWait: true}); !errors.Is(err, ErrBusy) {
+		t.Errorf("a second run got in: %v", err)
+	}
+	r.Finish(nil)
+	if Busy(dir) {
+		t.Error("the run is over, and the lock stays")
+	}
+}
+
+// A file has the place of the directory: no try can change that.
+func TestAcquireNeedsADirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "instance")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	_, err := acquire(path, deadline, func(string) (*state.Lock, error) {
+		t.Error("it tried the lock without a directory")
+		return nil, state.ErrLocked
+	})
+	if !errors.Is(err, syscall.ENOTDIR) || time.Now().After(deadline) {
+		t.Errorf("err = %v, want ENOTDIR at once", err)
+	}
+}
+
+// Only a missing directory or a held lock is worth another try, and only until the deadline.
+func TestAcquireGivesUp(t *testing.T) {
+	gone := &os.PathError{Op: "open", Path: ".run.lock", Err: os.ErrNotExist}
+	later := func() time.Time { return time.Now().Add(time.Minute) }
+	soon := func() time.Time { return time.Now().Add(120 * time.Millisecond) }
+	never := func() time.Time { return time.Time{} } // NoWait
+	for _, c := range []struct {
+		name       string
+		deadline   func() time.Time
+		lock, want error
+		once       bool
+	}{
+		{"another error", later, syscall.EINVAL, syscall.EINVAL, true},
+		{"no directory, no wait", never, gone, gone, true},
+		{"busy, no wait", never, state.ErrLocked, ErrBusy, true},
+		{"no directory until the end", soon, gone, gone, false},
+		{"busy until the end", soon, state.ErrLocked, ErrBusy, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tries, deadline := 0, c.deadline()
+			lock, err := acquire(t.TempDir(), deadline, func(string) (*state.Lock, error) {
+				tries++
+				return nil, c.lock
+			})
+			if lock != nil || !errors.Is(err, c.want) {
+				t.Fatalf("lock %v, err = %v, want %v", lock, err, c.want)
+			}
+			if c.once && tries != 1 {
+				t.Errorf("%d tries, want 1", tries)
+			}
+			if !c.once && !time.Now().After(deadline) {
+				t.Error("it gave up before the deadline")
+			}
+		})
+	}
+}
+
+// The file of the lock can never open here. Begin says so, after its wait or at once.
+func TestBeginNamesALastingError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "gone", "lock"), lockPath(dir)); err != nil {
+		t.Skip("no symbolic links:", err)
+	}
+	wait := lockWait
+	t.Cleanup(func() { lockWait = wait })
+	for _, noWait := range []bool{false, true} {
+		lockWait = 100 * time.Millisecond
+		if noWait {
+			lockWait = time.Minute
+		}
+		start := time.Now()
+		_, err := Begin(dir, Meta{Command: "up", NoWait: noWait})
+		if !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrBusy) {
+			t.Errorf("no wait %v: err = %v, want the missing directory", noWait, err)
+		}
+		if waited := time.Since(start) >= lockWait; waited == noWait {
+			t.Errorf("no wait %v: it took %s", noWait, time.Since(start))
+		}
+	}
+	if _, err := os.Stat(runsDir(dir)); !os.IsNotExist(err) {
+		t.Errorf("a Begin without the lock made runs: %v", err)
 	}
 }
 
