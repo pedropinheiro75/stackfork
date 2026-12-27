@@ -119,7 +119,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-status-prepare ROOT` prepares the pinned build status sample without Docker or Git. `stackfork doctor --guest-status-check ROOT STATE_DIR` checks the prepared files. Neither command starts a VM, and the API trial commands refuse this state.
 
-- On Apple silicon, `stackfork doctor --guest-status-create` can store one build record from standard input in the experimental build status sample and read it back. It requires a trusted local build and its SHA-256 digest. Each preparation gets one attempt. Docker remains the default.
+- On Apple silicon, `stackfork doctor --guest-status-create` can store one build record from standard input in the experimental build status sample and read it back. It requires a trusted local build and its SHA-256 digest. Each preparation gets one attempt. If the CLI cannot confirm the write, it now suggests checking the original record with `--guest-status-read`. Docker remains the default.
 
 - On Apple silicon, `stackfork doctor --guest-status-read` can verify that stored build record in a new VM after the writer exits. It uses the same trusted build and digest, works on a private copy of the disk and leaves the original as it was. You can repeat it.
 

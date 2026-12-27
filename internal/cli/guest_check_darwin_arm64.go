@@ -76,7 +76,7 @@ func createGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte
 	stop()
 	switch {
 	case errors.Is(err, apple.ErrStatusUnknown):
-		return 1, errors.New("guest status create has an unknown outcome, do not retry this preparation")
+		return 1, errors.New("guest status create has an unknown outcome. Do not repeat --guest-status-create on this preparation. Check the original record with --guest-status-read")
 	case errors.Is(err, apple.ErrStatusCleanup):
 		return 1, errors.New("guest status record stored, but the private helper copy was not removed")
 	case err != nil:
