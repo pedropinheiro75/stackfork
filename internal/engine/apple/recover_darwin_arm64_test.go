@@ -3,6 +3,8 @@
 package apple
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -207,4 +209,120 @@ func checkReceipt(t *testing.T) {
 	if !r.matches([]byte(body), "api:fresh") || r.matches([]byte(body), "api:old") || r.matches([]byte(body[:len(body)-1]+"0"), "api:fresh") {
 		t.Fatal("wrong recovery response binding")
 	}
+	checkRecoveryStop(t)
+}
+
+// A lost owner had already armed generation 4. Its receipt must stay usable
+// until the stop is saved and never work again after that.
+func checkRecoveryStop(t *testing.T) {
+	sleep := finalSleep()
+	stopped := sleep
+	stopped.Generation, stopped.Phase = 4, recovery.Stopped
+	hash := digest([]byte("0123456789abcdef0123456789abcdef"))
+	fixture := func() (*recovery.Store, string) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		store, err := recovery.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := store.Create(sleep.Key)
+		for err == nil && r.Generation < sleep.Generation {
+			if r, err = store.Update(r, recovery.Starting); err == nil {
+				r, err = store.Update(r, recovery.Sleeping)
+			}
+		}
+		if err != nil || r != sleep {
+			t.Fatal("cannot reach the final sleep", r, err)
+		}
+		proof := filepath.Join(dir, "wake-proof")
+		if err := os.WriteFile(proof, []byte(hash), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return store, proof
+	}
+	requireProof := func(proof string) {
+		t.Helper()
+		if b, err := os.ReadFile(proof); err != nil || string(b) != hash {
+			t.Fatal("expected an intact proof", err)
+		}
+	}
+	// A new process reads only what reached the disk.
+	requireStopped := func(store *recovery.Store, proof string) {
+		t.Helper()
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		store, err := recovery.OpenCommitted(filepath.Dir(proof))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		if _, err := store.Wake(sleep); !errors.Is(err, recovery.ErrStale) {
+			t.Fatal("woke a cancelled sleep", err)
+		}
+		if err := stopRecovery(t.Context(), store, sleep, proof); !errors.Is(err, recovery.ErrStale) {
+			t.Fatal("cancelled twice", err)
+		}
+		if got, err := store.Recover(sleep.Key); err != nil || got != stopped {
+			t.Fatal("unexpected stop record", got, err)
+		}
+	}
+
+	store, proof := fixture()
+	requireIntact := func() {
+		t.Helper()
+		if got, err := store.Load(sleep.Key); err != nil || got != sleep {
+			t.Fatal("changed sleeping record", got, err)
+		}
+		requireProof(proof)
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := stopRecovery(ended, store, sleep, proof); !errors.Is(err, context.Canceled) {
+		t.Fatal("ignored an ended command", err)
+	}
+	requireIntact()
+	stale := sleep
+	stale.Generation--
+	if err := stopRecovery(t.Context(), store, stale, proof); !errors.Is(err, recovery.ErrStale) {
+		t.Fatal("accepted stale stop", err)
+	}
+	requireIntact()
+	pending := filepath.Join(filepath.Dir(proof), "pending")
+	if err := os.Mkdir(pending, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopRecovery(t.Context(), store, sleep, proof); !errors.Is(err, os.ErrExist) {
+		t.Fatal("lost save error", err)
+	}
+	requireIntact()
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopRecovery(t.Context(), store, sleep, proof); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(proof); !os.IsNotExist(err) {
+		t.Fatal("cancelled proof still exists", err)
+	}
+	requireStopped(store, proof)
+
+	// The user immutable flag blocks only the removal. The journal can
+	// still save the stop, so the complete proof must be worthless.
+	store, proof = fixture()
+	const immutable = 0x2 // UF_IMMUTABLE
+	if err := syscall.Chflags(proof, immutable); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Chflags(proof, 0)
+	if err := stopRecovery(t.Context(), store, sleep, proof); !errors.Is(err, os.ErrPermission) {
+		t.Fatal("lost removal error", err)
+	}
+	requireProof(proof)
+	requireStopped(store, proof)
+	requireProof(proof)
 }

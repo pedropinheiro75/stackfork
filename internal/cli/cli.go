@@ -90,9 +90,9 @@ type guestTrial struct {
 	readURL, recoverable bool
 	checkpointAfter      uint32
 	checkpointAction     string
-	verifyRecovery       bool // check the receipt without recovering
-	visits               int  // reads of a status serve
-	waitPort             bool // a status serve waits for a busy port
+	recoveryAction       string // verify or cancel. Empty recovers.
+	visits               int    // reads of a status serve
+	waitPort             bool   // a status serve waits for a busy port
 }
 
 // Parse only the fixed CLI forms. Never pass caller-supplied flags to the helper.
@@ -102,7 +102,7 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	if mode == "--guest-handoff" {
 		usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
 	} else if mode == "--guest-recover" {
-		usage += " [verify]"
+		usage += " [verify | cancel]"
 	} else if mode == "--guest-checkpoint" {
 		usage += " verify|resume|cancel"
 	} else if mode == "--guest-status-serve" {
@@ -117,9 +117,9 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	args = args[2:]
 	switch mode {
 	case "--guest-recover":
-		// ROOT must be absolute, so it can never be this word.
-		if len(args) > 0 && args[0] == "verify" {
-			trial.verifyRecovery = true
+		// ROOT must be absolute, so it can never be one of these words.
+		if len(args) > 0 && (args[0] == "verify" || args[0] == "cancel") {
+			trial.recoveryAction = args[0]
 			args = args[1:]
 		}
 	case "--guest-checkpoint":

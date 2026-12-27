@@ -175,6 +175,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-recover verify` checks that receipt without using it. It does not contact the saved port or start a VM. The later recovery makes every check again. An older helper bundle refuses the option.
 
+- On Apple silicon, `stackfork doctor --guest-recover cancel` gives up an unused recovery receipt before you return to Docker. It saves a permanent stop, keeps the sample disk and does not contact the saved port or start a VM. An older helper bundle refuses the option.
+
 - On Apple silicon, `stackfork doctor --guest-handoff` can take one synthetic value on standard input and serve it after the experimental API wakes. The caller supplies the value and controls the return to Docker.
 
 - On Apple silicon, `stackfork doctor --guest-handoff --read-url` keeps one private read address across idle shutdowns of the experimental API. Add `--recoverable` for a single-use receipt at the second sleep.

@@ -105,11 +105,33 @@ func VerifyRecovery(ctx context.Context, root, base, bundle, kernel, entry strin
 	return reopenPrepared(ctx, root, base, bundle, kernel, io.Discard, entry, verifyRecovery)
 }
 
+// CancelRecovery retires the unused receipt of a lost sleeping owner. It
+// makes no claim about the service port, starts no guest and leaves the
+// detached disk in place.
+func CancelRecovery(ctx context.Context, root, base, bundle, kernel, entry string) error {
+	return reopenPrepared(ctx, root, base, bundle, kernel, io.Discard, entry, cancelRecovery)
+}
+
+// The lost owner issued the receipt while arming the next generation, so
+// consume that generation like a manual stop does. Save the stop first. If
+// the removal then fails, even a complete proof can no longer authorize a
+// wake. A failed save must leave the proof alone.
+func stopRecovery(ctx context.Context, store *recovery.Store, sleep recovery.Record, proof string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := store.StopArmed(sleep); err != nil {
+		return err
+	}
+	return os.Remove(proof)
+}
+
 type reopenAction uint8
 
 const (
 	recoverSleep reopenAction = iota
 	verifyRecovery
+	cancelRecovery
 	resumeCheckpoint
 	verifyCheckpoint
 	cancelCheckpoint
@@ -189,11 +211,14 @@ func reopenPrepared(ctx context.Context, root, base, bundle, kernel string, out 
 		hash = string(data)
 		return nil
 	}
-	if action == verifyRecovery || action == verifyCheckpoint || action == cancelCheckpoint {
+	if action != recoverSleep && action != resumeCheckpoint {
 		if err := validate(); err != nil {
 			return err
 		}
-		if action == cancelCheckpoint {
+		switch action {
+		case cancelRecovery:
+			return stopRecovery(ctx, store, sleep, proof)
+		case cancelCheckpoint:
 			return stopCheckpoint(ctx, store, sleep, proof)
 		}
 		return ctx.Err()
