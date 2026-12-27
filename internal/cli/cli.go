@@ -90,6 +90,7 @@ type guestTrial struct {
 	readURL, recoverable bool
 	checkpointAfter      uint32
 	checkpointAction     string
+	visits               int // reads of a status serve
 }
 
 // Parse only the fixed CLI forms. Never pass caller-supplied flags to the helper.
@@ -100,6 +101,8 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 		usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
 	} else if mode == "--guest-checkpoint" {
 		usage += " verify|resume|cancel"
+	} else if mode == "--guest-status-serve" {
+		usage += " [--visits 1-8]"
 	}
 	invalid := func() (int, error) {
 		return 2, fmt.Errorf("usage: stackfork doctor %s ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS", usage)
@@ -136,6 +139,15 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 			trial.checkpointAfter = uint32(n)
 			args = args[2:]
 		}
+	case "--guest-status-serve":
+		trial.visits = 2
+		if len(args) > 0 && args[0] == "--visits" {
+			if len(args) < 2 || len(args[1]) != 1 || args[1] < "1" || args[1] > "8" {
+				return invalid()
+			}
+			trial.visits = int(args[1][0] - '0')
+			args = args[2:]
+		}
 	}
 	if len(args) != 5 || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[1]) ||
 		!filepath.IsAbs(args[2]) || len(args[3]) != 64 || !filepath.IsAbs(args[4]) {
@@ -151,7 +163,7 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	case "--guest-status-read":
 		return readGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4])
 	case "--guest-status-serve":
-		return serveGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4])
+		return serveGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial.visits)
 	}
 	return probeGuestAPI(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial)
 }

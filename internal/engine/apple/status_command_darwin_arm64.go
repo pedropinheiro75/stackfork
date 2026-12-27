@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,7 +31,7 @@ var (
 	// helper copy is still on disk. It never confirms a visit.
 	ErrStatusLeftover = errors.New("build status helper copy left after a failed serve")
 
-	// ErrStatusUnprinted reports a serve with two verified visits and no
+	// ErrStatusUnprinted reports a serve with all visits verified and no
 	// private copy left, but without a confirmed write of its last line.
 	ErrStatusUnprinted = errors.New("build status result not printed")
 
@@ -39,7 +40,47 @@ var (
 	ErrStatusPortBusy = errors.New("build status port is busy")
 
 	errStatusRefused = errors.New("build status helper refused")
+	errStatusVisits  = errors.New("invalid number of build status visits")
 )
+
+const (
+	// statusVisits is the number of visits when the caller chooses none.
+	statusVisits = 2
+
+	// statusVisitsMax bounds the boots of one session. All of them share
+	// one minute, so it does not promise that this many fit.
+	statusVisitsMax = 8
+)
+
+// ParseStatusVisits accepts only one ASCII digit in the range of a serve.
+func ParseStatusVisits(value string) (int, error) {
+	if len(value) != 1 {
+		return 0, errStatusVisits
+	}
+	visits := int(value[0]) - '0'
+	if err := checkStatusVisits(visits); err != nil {
+		return 0, err
+	}
+	return visits, nil
+}
+
+func checkStatusVisits(visits int) error {
+	if visits < 1 || visits > statusVisitsMax {
+		return errStatusVisits
+	}
+	return nil
+}
+
+// StatusVisits names a valid number of visits the way every result does.
+func StatusVisits(visits int) string {
+	switch visits {
+	case 1:
+		return "one visit"
+	case 2:
+		return "two visits"
+	}
+	return strconv.Itoa(visits) + " visits"
+}
 
 // The helper prints one of these lines when it knows the outcome.
 const (
@@ -55,13 +96,43 @@ const (
 // statusOperation is one fixed helper command with its success and
 // refusal lines. A serve prints its URL line before done and has
 // statusPortBusyLine as a second refusal.
-type statusOperation struct{ command, done, refused string }
+type statusOperation struct {
+	command, done, refused string
+
+	// visits goes to the helper as a flag. It is empty for the default, so
+	// that an older helper still accepts that call.
+	visits string
+}
 
 var (
-	statusCreate = statusOperation{"create-status", statusStoredLine, statusRefusedLine}
-	statusRead   = statusOperation{"read-status", statusVerifiedLine, statusUnverifiedLine}
-	statusServe  = statusOperation{"serve-status-owned", statusServedLine, statusUnservedLine}
+	statusCreate = statusOperation{command: "create-status", done: statusStoredLine, refused: statusRefusedLine}
+	statusRead   = statusOperation{command: "read-status", done: statusVerifiedLine, refused: statusUnverifiedLine}
+	statusServe  = statusOperation{command: "serve-status-owned", done: statusServedLine, refused: statusUnservedLine}
 )
+
+// serveStatusOn is statusServe for this number of visits. A helper that
+// ends with the result for another number fails the call.
+func serveStatusOn(visits int) (statusOperation, error) {
+	if err := checkStatusVisits(visits); err != nil {
+		return statusOperation{}, err
+	}
+	op := statusServe
+	if visits != statusVisits {
+		op.visits = strconv.Itoa(visits)
+		op.done = "status record verified on " + StatusVisits(visits) + "\n"
+	}
+	return op, nil
+}
+
+func (op statusOperation) serves() bool { return op.command == statusServe.command }
+
+func (op statusOperation) args(inputs, root, base string) []string {
+	args := []string{op.command}
+	if op.visits != "" {
+		args = append(args, "-visits", op.visits)
+	}
+	return append(args, "-boot-inputs", inputs, root, base)
+}
 
 const (
 	statusInputLimit = 5 * time.Second
@@ -95,20 +166,21 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 }
 
 // RunStatusServe reads one record from in and asks a private copy of the
-// pinned helper to verify it once for each of two visits to one private URL
-// on the saved port. The rules of RunStatusRead apply, but the port must be
-// free.
+// pinned helper to verify it once for each visit to one private URL on the
+// saved port. The number of visits is one to eight. The rules of
+// RunStatusRead apply, but the port must be free.
 //
 // It writes the URL line to out while the helper waits for the visits. It
-// writes the last line only after the helper reported both visits, exited
-// and its copy was removed. The URL is the only credential, so the caller
-// must trust out. A write can block. The call gives up on it after three
-// seconds or when ctx ends, and the line can still come out later. Never
-// write to out again after an error. A closed reader shows up only on the
-// next write. To withdraw a published URL, end ctx and wait for the return.
+// writes the last line only after the helper reported exactly these visits,
+// exited and its copy was removed. The URL is the only credential, so the
+// caller must trust out. A write can block. The call gives up on it after
+// three seconds or when ctx ends, and the line can still come out later.
+// Never write to out again after an error. A closed reader shows up only on
+// the next write. To withdraw a published URL, end ctx and wait for the
+// return.
 //
 // A nil error means that out got both lines. ErrStatusCleanup and
-// ErrStatusUnprinted mean that both visits were verified. Any other error
+// ErrStatusUnprinted mean that all visits were verified. Any other error
 // leaves the visits unconfirmed. If out got the URL, a client may already
 // have a verified reply. ErrStatusPortBusy means that out got nothing because
 // the port was in use. ErrStatusLeftover adds to any of these errors that a
@@ -116,11 +188,15 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 //
 // If this process dies, the helper withdraws the URL and exits on its own.
 // Its private copy then stays on disk.
-func RunStatusServe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, in io.Reader, out io.Writer) error {
-	if err := runStatusHelper(ctx, statusServe, root, base, bundle, pin, inputs, in, out); err != nil {
+func RunStatusServe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, visits int, in io.Reader, out io.Writer) error {
+	op, err := serveStatusOn(visits)
+	if err != nil {
 		return err
 	}
-	if err := printStatus(ctx, out, statusServedLine, statusPrintLimit); err != nil {
+	if err := runStatusHelper(ctx, op, root, base, bundle, pin, inputs, in, out); err != nil {
+		return err
+	}
+	if err := printStatus(ctx, out, op.done, statusPrintLimit); err != nil {
 		return ErrStatusUnprinted
 	}
 	return nil
@@ -189,7 +265,7 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 		if err := os.RemoveAll(dir); err != nil {
 			if result == nil {
 				result = ErrStatusCleanup
-			} else if c.op == statusServe {
+			} else if c.op.serves() {
 				result = errors.Join(result, ErrStatusLeftover)
 			}
 			result = errors.Join(result, err)
@@ -207,7 +283,7 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 	ctx, cancel := context.WithTimeout(ctx, c.limit)
 	defer cancel()
 	var stdout, stderr statusOutput
-	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), c.op.command, "-boot-inputs", inputs, root, base)
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), c.op.args(inputs, root, base)...)
 	cmd.Dir, cmd.Env = dir, []string{}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(entry), &stdout, &stderr
 	done := func() bool { return stdout.is(c.op.done) }
@@ -249,7 +325,7 @@ func (c statusCommand) run(ctx context.Context, root, base, bundle string, pin [
 		return errStatusRefused
 	}
 	// An ended call may have interrupted the helper, so it gives no reason.
-	if c.op == statusServe && ctx.Err() == nil && cmd.ProcessState.ExitCode() == 1 && stdout.is("") && stderr.is(statusPortBusyLine) {
+	if c.op.serves() && ctx.Err() == nil && cmd.ProcessState.ExitCode() == 1 && stdout.is("") && stderr.is(statusPortBusyLine) {
 		return ErrStatusPortBusy
 	}
 	return ErrStatusUnknown

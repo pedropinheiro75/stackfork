@@ -38,6 +38,7 @@ func main() {
 	if len(os.Args) > 1 {
 		command = os.Args[1]
 	}
+	var visits int
 	var run func(root, base, kernel string) int
 	switch command {
 	case "create-status":
@@ -47,11 +48,28 @@ func main() {
 	case "serve-status":
 		run = serveStatus
 	case "serve-status-owned":
-		run = serveOwnedStatus
+		check.Func("visits", "number of reads before the URL closes", func(value string) error {
+			n, err := apple.ParseStatusVisits(value)
+			if err != nil || visits != 0 {
+				return flag.ErrHelp
+			}
+			visits = n
+			return nil
+		})
+		run = func(root, base, kernel string) int {
+			if visits == 0 {
+				visits = defaultVisits
+			}
+			return serveOwnedStatus(root, base, kernel, visits)
+		}
 	}
 	if workload == "status" && run != nil {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
-			usage := fmt.Sprintf("usage: stackfork-guest %s -boot-inputs DIR ROOT STATE_DIR\n", command)
+			form := command
+			if command == "serve-status-owned" {
+				form += " [-visits N]"
+			}
+			usage := fmt.Sprintf("usage: stackfork-guest %s -boot-inputs DIR ROOT STATE_DIR\n", form)
 			if command == "serve-status" || command == "serve-status-owned" {
 				_ = writeBounded(context.Background(), os.Stderr, usage)
 			} else {
@@ -237,9 +255,13 @@ func readStatus(root, base, kernel string) int {
 	return 0
 }
 
+// defaultVisits is the only number for serve-status. Only the owned command
+// accepts another one.
+const defaultVisits = 2
+
 // serveStatus serves until the visits, a signal or the time limit end it.
 func serveStatus(root, base, kernel string) int {
-	return serveStatusFor(context.Background(), root, base, kernel, false)
+	return serveStatusFor(context.Background(), root, base, kernel, defaultVisits, false)
 }
 
 // ownerPipe is the inherited read end of a pipe. The process that started
@@ -249,7 +271,7 @@ const ownerPipe = 3
 // serveOwnedStatus is serveStatus for a caller that may die. The system then
 // closes the write end, which cancels the work like a signal does. Only this
 // command names a busy port.
-func serveOwnedStatus(root, base, kernel string) int {
+func serveOwnedStatus(root, base, kernel string, visits int) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Check this before any other file can get the number.
@@ -265,16 +287,16 @@ func serveOwnedStatus(root, base, kernel string) int {
 			cancel()
 		}()
 	}
-	return serveStatusFor(ctx, root, base, kernel, true)
+	return serveStatusFor(ctx, root, base, kernel, visits, true)
 }
 
 // serveStatusFor returns the exit code. The URL on stdout is private, so no
-// message includes it. The last line comes only after both verified visits,
-// with the port and the journal released.
-func serveStatusFor(ctx context.Context, root, base, kernel string, owned bool) int {
+// message includes it. The last line comes only after the last verified
+// visit, with the port and the journal released.
+func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, owned bool) int {
 	refusal := "status record not served\n"
 	serve := func(ctx context.Context, root, base, bundle, kernel, entry string) error {
-		err := apple.ServeStatus(ctx, root, base, bundle, kernel, entry, boundedOutput{ctx, os.Stdout})
+		err := apple.ServeStatus(ctx, root, base, bundle, kernel, entry, visits, boundedOutput{ctx, os.Stdout})
 		// The withdrawal ignores ctx, so it can succeed after a cancellation.
 		ended := ctx.Err()
 		if owned && ended == nil && errors.Is(err, apple.ErrStatusPortBusy) {
@@ -286,8 +308,9 @@ func serveStatusFor(ctx context.Context, root, base, kernel string, owned bool) 
 		_ = writeBounded(context.Background(), os.Stderr, refusal)
 		return 1
 	}
-	if err := writeBounded(context.Background(), os.Stdout, "status record verified on two visits\n"); err != nil {
-		_ = writeBounded(context.Background(), os.Stderr, "status record verified on two visits, but the result was not printed\n")
+	served := "status record verified on " + apple.StatusVisits(visits)
+	if err := writeBounded(context.Background(), os.Stdout, served+"\n"); err != nil {
+		_ = writeBounded(context.Background(), os.Stderr, served+", but the result was not printed\n")
 		return 1
 	}
 	return 0

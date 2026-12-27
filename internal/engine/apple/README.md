@@ -43,7 +43,7 @@ boots this program in the VM test and in the local
 Three explicit options run the helper. They can
 [store a record](#store-a-record-with-the-normal-cli),
 [read it again](#read-a-record-with-the-normal-cli) and
-[serve two reads of it](#serve-a-record-with-the-normal-cli).
+[serve a few reads of it](#serve-a-record-with-the-normal-cli).
 
 On Apple silicon with Go 1.26.10, run these checks from the repository
 root. They need no kernel, disk image or Docker daemon.
@@ -508,11 +508,12 @@ No other command starts this read, and Stackfork never does it on its own.
 behind the `enginevm` tag. Only the
 [serve-status trial](#serve-a-stored-record-with-the-helper) calls it. The
 normal CLI can run that helper, but does not contain this code. It repeats the
-[read trial](#read-a-stored-build-status-record) for two GET requests to
-one private URL, with a new VM and a new copy of the disk each time.
+[read trial](#read-a-stored-build-status-record) for one to eight GET requests
+to one private URL, with a new VM and a new copy of the disk each time.
 
-The caller supplies the record, the same paths as `ReadStatus` and a writer
-for the URL. The call runs in the foreground.
+The caller supplies the record, the same paths as `ReadStatus`, the number of
+visits and a writer for the URL. The call runs in the foreground. It refuses
+any other number before it looks at the files.
 
 1. It makes every check of the read trial and locks `guest-status`.
 2. It takes the saved port on 127.0.0.1, then compares the original files
@@ -525,7 +526,7 @@ for the URL. The call runs in the foreground.
    the guest gets its challenge and after the VM exits. It removes the copy
    and checks for a cancellation. Only then does it reply
    `status record verified`.
-6. After the second reply it closes the port and then releases the lock.
+6. After the last reply it closes the port and then releases the lock.
 
 A valid request is an HTTP/1.1 GET with the exact numeric host, port and
 path. It has no query, body, upgrade or prefetch header. Other complete
@@ -542,9 +543,10 @@ with the read trial, a verified record does not show that a build ran.
 
 Know these limits before you build on it:
 
-- The whole call has one minute, including the checks, both waits and both
-  boots. The limit also cuts off a boot that is already running. Time during
-  which the Mac sleeps may not count while the call waits.
+- The whole call has one minute, including the checks, every wait and every
+  boot. More visits do not extend it. The limit also cuts off a boot that is
+  already running. Time during which the Mac sleeps may not count while the
+  call waits.
 - Any local process can connect. The URL is the only credential, so keep it
   out of logs. The writer must be trusted and must not block, because a
   cancellation cannot interrupt it.
@@ -604,6 +606,9 @@ covers usage and error lines, so a full pipe cannot keep the port or the lock.
 It does not change the flags of an inherited pipe. Stopping a VM and removing
 its copy can add a short time.
 
+The number of visits is always two here. A `-visits` flag is a wrong command
+line.
+
 - `status record not served` with exit status 1 covers a refused input, a
   busy port, a failed visit, the time limit, a signal and a URL that was not
   printed. The helper has withdrawn any URL. Correct the cause and run it
@@ -645,13 +650,28 @@ port must be free.
      stackfork doctor --guest-status-serve "$root" "$state" "$status" "$pin" "$inputs"
    ```
 
+   The URL closes after two visits. For another number, put `--visits N`
+   directly after `--guest-status-serve`. `N` is one digit from 1 to 8.
+
+   ```sh
+   printf '%s' "$record" |
+     stackfork doctor --guest-status-serve --visits 3 "$root" "$state" "$status" "$pin" "$inputs"
+   ```
+
 3. Expect one line, `http://127.0.0.1:PORT/PATH`, while the command keeps
    running. `PORT` is the saved port. Any local process with this URL can use
    up a visit. Do not log standard output or share it.
-4. Send two GET requests to that URL from the same Mac, one after the other.
-   Each boots a new VM and gets `status record verified`.
+4. Send that number of GET requests to the URL from the same Mac, one after
+   the other. Each boots a new VM and gets `status record verified`.
 5. Expect the last line `status record verified on two visits` and exit
-   status zero.
+   status zero. For one visit the line ends with `on one visit`. For three or
+   more it ends with the digit, such as `on 3 visits`.
+
+If you know how many reads you need, choose that number instead of starting
+another session after two. A new session needs the saved port again, and macOS
+can refuse it while old connections expire. All visits still share one
+minute. Eight is a limit on the work of one session. It does not promise that
+eight boots fit.
 
 Require the URL, the exact last line and exit status zero together. The URL
 alone proves no visit. After an error, treat the URL as withdrawn, even if it
@@ -660,14 +680,15 @@ arrives late. A verified record does not show that a build ran.
 The CLI checks the input and the preparation, and stages and starts the
 helper, in the same way as for a new record. It passes the URL on as soon as
 the line is complete and has the exact address of this preparation. It prints
-the last line only after the helper reported both visits, wrote nothing to
-standard error and exited with status zero, and its private copy is gone. Any
-other output from the helper makes the session fail. The CLI never repeats it.
+the last line only after the helper reported exactly that number of visits,
+wrote nothing to standard error and exited with status zero, and its private
+copy is gone. Any other output from the helper makes the session fail. The CLI
+never repeats it.
 
 To withdraw the URL, interrupt the CLI and wait for it to exit. The helper
 then closes the port and releases the lock. Closing the reader of standard
 output is not enough. The CLI notices a closed reader only when it writes
-there again, which is after both visits. Until then the URL can still work.
+there again, which is after the last visit. Until then the URL can still work.
 
 The CLI waits up to three seconds for each write of its two lines. If the
 write of the URL line fails or does not finish, it interrupts the helper. A
@@ -688,7 +709,7 @@ a path.
   not name it and does not retry. Run the command again when the port is
   free, or use the [read option](#read-a-record-with-the-normal-cli) now. It
   does not need the port.
-- `guest status record not served`: the CLI has no confirmation of both
+- `guest status record not served`: the CLI has no confirmation of all
   visits. A client may already have a verified reply. The cause can be the
   input, a changed checkout or bundle, a failed visit, the time limit, an
   interrupt or a URL that was not printed. Correct the cause and run it
@@ -698,15 +719,15 @@ a path.
   that the helper and the launcher have exited, then remove it yourself.
 - `guest status record verified on two visits, but the result was not printed`:
   standard output was closed or full, or a signal arrived before the last
-  line.
+  line. With another number of visits, this message and the next one name it.
 - `guest status record verified on two visits, but the private helper copy was not removed`:
   remove the copy yourself. The last line is not printed in this case.
 
 A wrong command line also gives exit status 1. The message is the usage line
 or `invalid guest trial SHA-256`.
 
-The helper has one minute for the input, the checks, both waits and both
-boots. The CLI interrupts it after 70 seconds or on a signal, and kills it
+The helper has one minute for the input, the checks, every wait and every
+boot. The CLI interrupts it after 70 seconds or on a signal, and kills it
 eight seconds later.
 
 If the CLI dies, even from a forced kill, the helper withdraws the URL, closes
@@ -725,6 +746,12 @@ port is in use, it prints only `status port is busy` to standard error and
 exits with status 1. The CLI accepts that answer only as the whole output and
 without an interrupt. With a helper that lacks the command or the new
 answer, the CLI reports `guest status record not served`.
+
+For two visits the CLI starts this command as before. For another number it
+adds `-visits N`. The helper then confirms that number in its last line. The
+CLI accepts no other number. An older helper refuses the flag, so the
+session fails before it prints a URL. The CLI never falls back to two visits.
+
 Build the CLI and the bundle from the same revision. The direct commands never
 look at descriptor 3.
 
