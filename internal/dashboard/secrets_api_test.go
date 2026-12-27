@@ -146,6 +146,49 @@ func TestSecretsCheckUpdatesStatuses(t *testing.T) {
 	}
 }
 
+// Settings checks everything that this machine maps, and reads each reference one time.
+func TestSecretsCheckOfTheMachine(t *testing.T) {
+	e, repo, opCalls := secretsEnv(t)
+	items := fakeKeychain(t, map[string]string{"acme-npm-token": canaryKeychain})
+	secretstore.Default.OpPaths = []string{filepath.Join(filepath.Dir(opCalls), "op")}
+	mapTestSecret(t, filepath.Dir(repo), "SHARED_KEY", "op://Dev/acme-stripe/test-key") // of STRIPE_KEY too
+	mapTestSecret(t, filepath.Dir(repo), "SHARED_TOKEN", "keychain:acme-npm-token")     // of NPM_TOKEN too
+	looked := filepath.Join(items, "args.rec")
+	if err := os.WriteFile(looked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]bool{"all": true}
+	for _, o := range []reqOpts{{noToken: true}, {origin: "http://evil.example"}} {
+		if rec := e.post("/api/secrets/check", all, o); rec.Code != 403 {
+			t.Errorf("%+v: %d", o, rec.Code)
+		}
+	}
+	if n := countLines(t, opCalls); n != 0 {
+		t.Fatalf("a refused check ran op %d times", n)
+	}
+	rec := e.post("/api/secrets/check", all, reqOpts{})
+	rows := decodeSecrets(t, rec)
+	noValues(t, "the check", rec.Body.String())
+	want := map[string]string{"NPM_TOKEN": "resolves", "NEW_TOKEN": "missing", "STRIPE_KEY": "resolves", "SHARED_KEY": "resolves", "SHARED_TOKEN": "resolves", "SHELL_TOKEN": "shell only"}
+	for name, st := range want {
+		if rows[name].Status != st {
+			t.Errorf("%s: status %q, want %q", name, rows[name].Status, st)
+		}
+	}
+	if op, keychain := countLines(t, opCalls), countLines(t, looked); len(rows) != len(want) || op != 1 || keychain != 2 {
+		t.Errorf("%d rows, op ran %d times, and the keychain %d times for two items", len(rows), op, keychain)
+	}
+	if rows["NEW_TOKEN"].Detail != "keychain item acme-new-token not found" || rows["NPM_TOKEN"].Detail != "" {
+		t.Errorf("why: %+v", rows)
+	}
+	// Settings shows it, and reads nothing again
+	page := settingsSecrets(t, e)
+	noValues(t, "Settings", page)
+	if n := countLines(t, opCalls); n != 1 || strings.Contains(page, "Not checked") || strings.Count(page, ">Resolves<") != 4 {
+		t.Errorf("op ran %d times:\n%s", n, page)
+	}
+}
+
 func TestSecretsSetValidation(t *testing.T) {
 	e, repo, _ := secretsEnv(t)
 	post := func(body map[string]string, o reqOpts) int { return e.post("/api/secrets/set", body, o).Code }

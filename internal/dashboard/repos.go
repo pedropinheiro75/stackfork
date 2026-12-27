@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"net/http"
 	"os"
@@ -22,7 +20,6 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/config"
-	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
@@ -30,11 +27,6 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/runs"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
-
-//go:embed templates/settings.html.tmpl
-var settingsTemplateSrc embed.FS
-
-var settingsTemplate = template.Must(template.ParseFS(settingsTemplateSrc, "templates/settings.html.tmpl"))
 
 // relPath is a worktree's path as a row shows it: the main checkout
 // says so, a path inside the repo is relative to it (.worktrees/x), anything
@@ -338,80 +330,6 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Stackfork-Scanning", strconv.FormatBool(scanning))
 	cfg, _ := config.Load()
 	w.Write(s.reposJSON(res, cfg)) //nolint:errcheck // client gone
-}
-
-func (s *Server) handleSettingsFragment(w http.ResponseWriter, r *http.Request) {
-	res, _ := s.currentRepos()
-	path, _ := config.Path()
-	cfg, err := config.Load()
-	if err != nil {
-		cfg = &config.Config{}
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := settingsTemplate.Execute(w, struct {
-		Roots      []repos.RootInfo
-		Exclude    []string
-		MaxDepth   int
-		ConfigPath string
-		Secrets    []mappingView
-		Resume     bool
-		Addresses  []addressOption
-	}{foldersOf(cfg, res), cfg.Exclude, cfg.Depth(), path, s.secretMappings(cfg), cfg.ResumeEnabled(), addressOptions(cfg)}); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
-}
-
-// foldersOf are the folders that somebody chose, with how many repositories the last scan
-// found in each: -1 for one where it did not look yet.
-func foldersOf(cfg *config.Config, res repos.Result) []repos.RootInfo {
-	var out []repos.RootInfo
-	for _, root := range cfg.ResolvedRoots() {
-		f := repos.RootInfo{Path: root, Repos: -1}
-		if i := slices.IndexFunc(res.Roots, func(r repos.RootInfo) bool { return r.Path == root }); i >= 0 {
-			f = res.Roots[i]
-		}
-		out = append(out, f)
-	}
-	return out
-}
-
-// addressOption is one entry of the Settings "Addresses" select.
-type addressOption struct {
-	Value, Text string
-	Selected    bool
-}
-
-// addressPresets are the address patterns the Settings select offers, in
-// order; the first is the default.
-var addressPresets = []struct{ Template, Label string }{
-	{identity.DefaultHostnameTemplate, "App and worktree (default)"},
-	{"{app}-{worktree}-{hash}", "App and worktree, with a random suffix"},
-	{"stackfork-{app}-{worktree}", "With a stackfork prefix"},
-	{"{worktree}", "Worktree only"},
-	{"{worktree}-{hash}", "Worktree with a random suffix (the format used before this setting)"},
-}
-
-// addressOptions lists the presets with an example each, rendered for the
-// worktree feature-invoices of acme-web. A template in config.json that is
-// not a preset is added as a selected last option.
-func addressOptions(cfg *config.Config) []addressOption {
-	cur := identity.DefaultHostnameTemplate
-	if cfg != nil {
-		cur = cfg.HostnameTemplate()
-	}
-	example := func(t string) string {
-		return identity.RenderHostname(t, "acme-web", "feature-invoices", "977bbb347841")
-	}
-	var out []addressOption
-	found := false
-	for _, p := range addressPresets {
-		found = found || p.Template == cur
-		out = append(out, addressOption{p.Template, p.Label + ": " + example(p.Template), p.Template == cur})
-	}
-	if !found {
-		out = append(out, addressOption{cur, cur + ": " + example(cur), true})
-	}
-	return out
 }
 
 // --- POST /api/config ------------------------------------------------------

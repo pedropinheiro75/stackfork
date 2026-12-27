@@ -29,6 +29,7 @@
     if (theme === "system") document.documentElement.removeAttribute("data-theme");
     else document.documentElement.dataset.theme = theme;
     remember(THEME_KEY, theme === "system" ? null : theme);
+    document.querySelectorAll('input[name="theme"]').forEach(function (r) { r.checked = r.value === theme; }); // Appearance in Settings
     var btn = document.getElementById("theme-toggle");
     if (!btn) return;
     btn.dataset.themeMode = theme;
@@ -69,9 +70,9 @@
   }
 
   // view is the one on the page; inventory is the last answer of /api/instances; find and
-  // filter narrow the tree; misses counts the polls in a row without an answer. starts and
-  // secrets have what is on its way, by the data-key of its button.
-  var state = { view: "environments", inventory: null, find: "", filter: "all", sort: "rank", misses: 0, starts: {}, secrets: {} };
+  // filter narrow the tree; misses counts the polls in a row without an answer. starts has
+  // what is on its way, by the data-key of its button.
+  var state = { view: "environments", inventory: null, find: "", filter: "all", sort: "rank", misses: 0, starts: {} };
   var openServices = {}; // services whose details are open, by data-key
 
   function escapeHtml(s) {
@@ -186,10 +187,11 @@
   // One that differs writes, and puts the focus, the open menu and the scroll
   // position back, because the elements are replaced wholesale.
   var parts = {};
-  // Where the focus goes when what had it is gone, by the first word of a part: the filter
-  // that hides the row, the popover that the button was in, or the name of the page.
+  // Where the focus goes when what had it is gone, by a part or by its first word: the filter
+  // that hides the row, the popover that the button was in, the name of the page, or the field
+  // that adds another one.
   var PRESSED = ' .pill[aria-pressed="true"]';
-  var HOMES = { tree: "#tree-pills" + PRESSED, proc: "#proc-pills" + PRESSED, repos: "#repos-pills" + PRESSED, engine: "#engine-pop", branch: "#view-environment .bp-name", rp: "#view-project .bp-name" };
+  var HOMES = { tree: "#tree-pills" + PRESSED, proc: "#proc-pills" + PRESSED, repos: "#repos-pills" + PRESSED, engine: "#engine-pop", branch: "#view-environment .bp-name", rp: "#view-project .bp-name", "settings-folders": "#set-folder", "settings-skip": "#set-skip", "settings-secrets": "#settings-secrets [data-secret-add]" };
 
   function writePart(id, html) {
     var el = document.getElementById(id);
@@ -207,14 +209,15 @@
     if (id.indexOf("branch-") === 0) { paintShared(el); window.sfBranch.written(id); }
     if (id.indexOf("proc-") === 0) { paintPending(); window.sfProcesses.written(); }
     if (id.indexOf("repos-") === 0) { paintShared(el); window.sfRepositories.written(); }
-    if (id.indexOf("rp-") === 0) { paintShared(el); paintSecrets(); }
+    if (id.indexOf("rp-") === 0) paintShared(el);
+    if (id === "rp-config" || id === "settings-secrets") window.sfSecrets.paint();
     if (menuKey) {
       var trigger = keyedIn("#" + id, menuKey);
       if (inSight(trigger)) openMenu(trigger, false); // its row can be in a closed group now, or far away
     }
     if (focusKey) {
       // last, the name of the view: its last row went
-      var home = document.querySelector(HOMES[id.split("-")[0]] || "#view-title");
+      var home = document.querySelector(HOMES[id] || HOMES[id.split("-")[0]] || "#view-title");
       var again = [keyedIn("#" + id, focusKey), besideKey(id, focusKey), home, document.getElementById("view-title")].filter(seen)[0];
       if (again && again !== document.activeElement) again.focus({ preventScroll: true });
     }
@@ -245,7 +248,7 @@
     var cut = key.lastIndexOf("/") + 1, row = key.slice(0, cut), pair = { start: "stop", stop: "start" }[key.slice(cut)];
     var other = pair && keyedIn("#" + id, row + pair);
     if (seen(other)) return other;
-    return Array.prototype.filter.call(document.querySelectorAll("#" + id + " :is(.twig-actions, .bp-actions, .svc-actions, .repo-actions) > [data-key]"), function (el) {
+    return Array.prototype.filter.call(document.querySelectorAll("#" + id + " :is(.twig-actions, .bp-actions, .svc-actions, .repo-actions, .set-acts, .set-acts > .menu-anchor) > [data-key]"), function (el) {
       return el.dataset.key.indexOf(row) === 0 && seen(el);
     })[0] || null;
   }
@@ -402,7 +405,7 @@
 
   // refreshPage reads again the page that shows, when it has a script of its own.
   function refreshPage() {
-    var page = { environment: window.sfBranch, repos: window.sfRepositories, project: window.sfRepository }[state.view];
+    var page = { environment: window.sfBranch, repos: window.sfRepositories, project: window.sfRepository, settings: window.sfSettings }[state.view];
     return page ? page.refresh() : null;
   }
 
@@ -576,7 +579,7 @@
       }
       var act = e.target.closest(".banners [data-action], #engine-pop [data-action]");
       if (act) { if (act.dataset.ask && !isBusy(act)) window.sfAsk.open(act); else clickAction(act); return; }
-      var resume = e.target.closest("[data-resume]");
+      var resume = e.target.closest("#engine-pop [data-resume]"); // Settings has one too (settings.js)
       if (resume && !isBusy(resume)) {
         setBusy(resume, true);
         post("/api/config", { op: "set-resume-on-start", value: resume.dataset.resume })
@@ -586,7 +589,7 @@
             if (!res.ok) toast("failed", res.body.message || "refused");
           })
           .catch(function (err) { toast("failed", err.message); })
-          .then(function () { setBusy(resume, false); return loadTree(); })
+          .then(function () { setBusy(resume, false); refreshPage(); return loadTree(); })
           .catch(function () { /* the next poll shows it */ });
       }
     });
@@ -736,7 +739,7 @@
   }
 
   function wireActions() {
-    BRANCHES.forEach(function (v) { document.getElementById("view-" + v).addEventListener("click", onAction); });
+    BRANCHES.map(function (v) { return "view-" + v; }).concat("view-settings", "settings-file").forEach(function (id) { document.getElementById(id).addEventListener("click", onAction); });
     function onAction(e) {
       function on(sel) { return e.target.closest(sel); }
       var el;
@@ -950,7 +953,7 @@
     }
     if (view === "repos") window.sfRepositories.refresh();
     if (view === "disk") { loadCleanup(); loadDisk(); }
-    if (view === "settings") loadSettings();
+    if (view === "settings") window.sfSettings.refresh();
     var pages = { project: window.sfRepository, environment: window.sfBranch }, at = document.activeElement;
     Object.keys(pages).forEach(function (p) { if (p !== view && pages[p]) pages[p].leave(); });
     if (pages[view]) pages[view].enter();
@@ -965,249 +968,6 @@
     if (asks) try { history.replaceState(null, "", "#environments"); } catch (e) { /* ignore */ }
     setView(viewFromHash(), first);
     if (asks) window.sfStart.open();
-  }
-
-  function readSettings() {
-    return fetch("/fragments/settings", { credentials: "same-origin" })
-      .then(function (r) { if (!r.ok) throw new Error("status " + r.status); return r.text(); });
-  }
-
-  function loadSettings(keepFocus) {
-    readSettings().then(function (html) {
-      var body = document.getElementById("settings-body");
-      var hadFocus = body.contains(document.activeElement);
-      body.innerHTML = html;
-      // the form was replaced: put focus on the field to add the next folder
-      if (hadFocus && !keepFocus) { var f = body.querySelector('form[data-config-op="add-root"] input'); if (f) f.focus(); }
-      countFolders(500);
-    }).catch(function () { /* the last page stays, and the banner says when nobody answers */ });
-  }
-
-  // countFolders waits for the scan that has the number of a new folder. A person can be in a
-  // field by then, so it writes only the numbers. It asks until each folder has one, also when
-  // an answer fails.
-  function countFolders(wait) {
-    if (!document.querySelector("#settings-body [data-scanning]")) return;
-    setTimeout(function () {
-      readSettings().then(function (html) {
-        var news = document.createElement("template");
-        news.innerHTML = html;
-        news.content.querySelectorAll(".folder-count").forEach(function (n) {
-          var el = keyedIn("#settings-body", n.dataset.key);
-          if (el) el.replaceWith(n);
-        });
-        countFolders(500);
-      }).catch(function () { countFolders(3000); });
-    }, wait);
-  }
-
-  function postConfig(op, value) {
-    var err = document.getElementById("settings-error");
-    err.textContent = "";
-    return post("/api/config", { op: op, value: value })
-      .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
-      .then(function (res) {
-        if (!res.ok) { err.textContent = res.body.message || "refused"; return; }
-        log("settings: " + res.body.message);
-        loadSettings();
-        window.sfRepositories.refresh(); // other folders, other repositories
-      })
-      .catch(function (e) { err.textContent = e.message; });
-  }
-
-  // --- Secrets table (design D14) ---------------------------------------------
-  // Names, references and statuses only: the server never sends a value and
-  // the page has no field for one. Set value... opens a native dialog on this
-  // Mac; the page only learns whether it stored. state.secrets holds the
-  // Check and Set value calls in flight by the button's data-key, and
-  // paintSecrets puts their busy state back on the new button after a render.
-
-  function postSecretCheck(repo) {
-    return post("/api/secrets/check", { repo: repo })
-      .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }, function () { return { ok: r.ok, body: {} }; }); })
-      .then(function (res) {
-        if (!res.ok) return { ok: false, message: (res.body && res.body.message) || "refused" };
-        return { ok: true, rows: res.body.secrets || [] };
-      })
-      .catch(function (e) { return { ok: false, message: e.message }; });
-  }
-
-  function paintSecrets() {
-    Object.keys(state.secrets).forEach(function (key) {
-      var b = keyedIn("#rp-config", key);
-      if (!b) return;
-      b.setAttribute("aria-disabled", "true"); // not disabled: a disabled button loses the focus a render would restore
-      var want = state.secrets[key];
-      if (!b.classList.contains("menu-item") && b.textContent !== want) b.textContent = want;
-    });
-  }
-
-  function finishSecretCall(key, label) {
-    delete state.secrets[key];
-    var b = keyedIn("#rp-config", key);
-    if (b) { b.removeAttribute("aria-disabled"); if (!b.classList.contains("menu-item")) b.textContent = label; }
-    refreshPage();
-  }
-
-  function checkSecrets(btn) {
-    var key = btn.dataset.key, repo = btn.dataset.repo, name = repo.split("/").pop();
-    if (state.secrets[key]) return;
-    state.secrets[key] = "Checking\u2026";
-    paintSecrets();
-    log("secrets: checking " + name);
-    postSecretCheck(repo).then(function (res) {
-      if (!res.ok) { log("secrets: " + name + ": " + res.message, "failed"); toast("failed", name + ": " + res.message); }
-      else {
-        var bad = res.rows.filter(function (r) { return r.status !== "resolves" && r.status !== "shell only"; }).length;
-        var msg = bad ? name + ": " + bad + " of " + plural(res.rows.length, "secret") + " need attention" : name + ": " + (res.rows.length === 1 ? "the secret resolves" : "all " + res.rows.length + " secrets resolve");
-        log("secrets: " + msg, bad ? "attention" : "ok");
-        toast(bad ? "attention" : "ok", msg);
-      }
-      finishSecretCall(key, "Check");
-    });
-  }
-
-  function setSecretValue(btn) {
-    var key = btn.dataset.key, name = btn.dataset.name, repo = btn.dataset.repo;
-    if (state.secrets[key]) return;
-    state.secrets[key] = "Set value\u2026";
-    btn.setAttribute("aria-disabled", "true");
-    paintSecrets();
-    log("secrets: waiting for the dialog for " + name + " on this Mac");
-    post("/api/secrets/set", { repo: repo, name: name })
-      .then(function (r) { return r.json().then(function (b) { return b; }, function () { return { message: "status " + r.status }; }); })
-      .then(function (b) {
-        log("secrets: " + name + ": " + b.message, b.ok ? "ok" : "failed");
-        toast(b.ok ? "ok" : "failed", name + ": " + b.message);
-      })
-      .catch(function (e) { log("secrets: " + name + ": " + e.message, "failed"); toast("failed", name + ": " + e.message); })
-      .then(function () { finishSecretCall(key, "Set value\u2026"); loadSettings(true); });
-  }
-
-
-  // --- Add secret and Unmap dialogs ---------------------------------------------
-  // The page sends a name, a reference and a scope, never a value. The server
-  // applies the rules (name, reference, folder) and a refusal shows inline. A
-  // keychain: item with no value offers Set value..., the same native dialog
-  // as a row's.
-  var sd = { opener: null, repo: "", path: "", name: "" };
-
-  function parentDir(p) { return p.replace(/[\\/][^\\/]*$/, "") || p; }
-
-  function sdScope() { return document.getElementById("sd-form").elements.scope.value; }
-
-  function sdShowFolder() { document.getElementById("sd-folder-field").hidden = sdScope() !== "folder"; }
-
-  function openAddSecret(btn) {
-    var repo = btn.dataset.repo || "", $ = function (id) { return document.getElementById(id); };
-    sd.opener = openerOf(btn);
-    sd.repo = repo;
-    $("sd-form").reset();
-    $("sd-error").textContent = "";
-    $("sd-fields").hidden = false;
-    $("sd-next").hidden = true;
-    $("sd-set").hidden = true;
-    $("sd-save").hidden = false;
-    $("sd-save").disabled = false;
-    $("sd-cancel").textContent = "Cancel";
-    $("sd-repo-opt").hidden = !repo;
-    $("sd-repo-label").textContent = repo ? "This repository (" + btn.dataset.name + ")" : "This repository";
-    $("sd-form").elements.scope.value = repo ? "repo" : "folder";
-    $("sd-folder").value = repo ? parentDir(repo) : "";
-    sdShowFolder();
-    $("secret-dialog").showModal();
-    $("sd-name").focus();
-  }
-
-  function sdRefresh(msg) {
-    toast("ok", msg);
-    log("secrets: " + msg, "ok");
-    refreshPage();
-    loadSettings(true);
-  }
-
-  function saveSecret() {
-    var $ = function (id) { return document.getElementById(id); };
-    var f = $("sd-form").elements, err = $("sd-error"), save = $("sd-save"), scope = sdScope();
-    var body = { scope: scope, path: scope === "repo" ? sd.repo : f.folder.value.trim(), name: f.name.value.trim(), reference: f.reference.value.trim() };
-    err.textContent = "";
-    save.disabled = true;
-    post("/api/secrets/map", body)
-      .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }, function () { return { ok: false, body: { message: "status " + r.status } }; }); })
-      .then(function (res) {
-        if (!res.ok) { err.textContent = res.body.message || "refused"; save.disabled = false; return; }
-        sd.path = res.body.path; sd.name = res.body.name;
-        sdRefresh("mapped " + sd.name);
-        if (res.body.missing && res.body.can_set) {
-          $("sd-fields").hidden = true;
-          save.hidden = true;
-          $("sd-set").hidden = false;
-          $("sd-set").disabled = false;
-          $("sd-next").hidden = false;
-          $("sd-next-text").textContent = body.reference.replace(/^keychain:/, "") + " has no value in the keychain yet. Set it now? A dialog on this Mac asks for it; the value does not pass through this page.";
-          $("sd-cancel").textContent = "Not now";
-          $("sd-set").focus();
-        } else $("secret-dialog").close();
-      })
-      .catch(function (e) { err.textContent = e.message; save.disabled = false; });
-  }
-
-  function setNewSecretValue() {
-    var set = document.getElementById("sd-set"), text = document.getElementById("sd-next-text");
-    set.disabled = true;
-    text.textContent = "Waiting for the dialog on this Mac…";
-    post("/api/secrets/set", { repo: sd.path, name: sd.name })
-      .then(function (r) { return r.json().then(function (b) { return b; }, function () { return { message: "status " + r.status }; }); })
-      .then(function (b) {
-        log("secrets: " + sd.name + ": " + b.message, b.ok ? "ok" : "failed");
-        toast(b.ok ? "ok" : "failed", sd.name + ": " + b.message);
-        if (b.ok) { document.getElementById("secret-dialog").close(); refreshPage(); loadSettings(true); }
-        else { text.textContent = b.message; set.disabled = false; }
-      })
-      .catch(function (e) { text.textContent = e.message; set.disabled = false; });
-  }
-
-  var ud = { opener: null, path: "", name: "" };
-
-  function openUnmap(btn) {
-    ud.opener = openerOf(btn); ud.path = btn.dataset.path; ud.name = btn.dataset.name;
-    document.getElementById("ud-title").textContent = "Unmap " + ud.name + "?";
-    document.getElementById("ud-text").textContent = "Removes the mapping of " + ud.name + " for " + btn.dataset.scope + " from this machine. The value stays in the keychain or 1Password.";
-    document.getElementById("ud-confirm").disabled = false;
-    document.getElementById("unmap-dialog").showModal();
-    document.getElementById("ud-cancel").focus();
-  }
-
-  function wireSecretDialogs() {
-    var dlg = document.getElementById("secret-dialog"), und = document.getElementById("unmap-dialog");
-    document.addEventListener("click", function (e) {
-      var add = e.target.closest("[data-secret-add]");
-      if (add) { openAddSecret(add); return; }
-      var un = e.target.closest("[data-secret-unmap]");
-      if (un) { openUnmap(un); return; }
-      var set = e.target.closest("#view-settings [data-secret-set]");
-      if (set) setSecretValue(set);
-    });
-    document.getElementById("sd-close").addEventListener("click", function () { dlg.close(); });
-    document.getElementById("sd-cancel").addEventListener("click", function () { dlg.close(); });
-    document.getElementById("sd-set").addEventListener("click", setNewSecretValue);
-    document.getElementById("sd-form").addEventListener("submit", function (e) { e.preventDefault(); saveSecret(); });
-    document.getElementById("sd-form").addEventListener("change", function (e) { if (e.target.name === "scope") sdShowFolder(); });
-    dlg.addEventListener("close", function () { focusBack(sd.opener); sd.opener = null; });
-    document.getElementById("ud-cancel").addEventListener("click", function () { und.close(); });
-    und.addEventListener("close", function () { focusBack(ud.opener); ud.opener = null; });
-    document.getElementById("ud-confirm").addEventListener("click", function () {
-      this.disabled = true;
-      post("/api/secrets/unmap", { path: ud.path, name: ud.name })
-        .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }, function () { return { ok: false, body: { message: "status " + r.status } }; }); })
-        .then(function (res) {
-          log("secrets: " + (res.body.message || "refused"), res.ok ? "ok" : "failed");
-          toast(res.ok ? "ok" : "failed", res.body.message || "refused");
-          und.close();
-          refreshPage(); loadSettings(true);
-        })
-        .catch(function (e) { toast("failed", e.message); und.close(); });
-    });
   }
 
   // fmtDur must match dashboard/runcard.go durText: 320 ms, 41 s, 1 m 5 s (the CLI formats durations on its own).
@@ -1383,18 +1143,6 @@
       items[(i + step + items.length) % items.length].focus();
     });
     window.addEventListener("hashchange", function () { showAddress(); });
-    var panel = document.getElementById("view-settings");
-    panel.addEventListener("click", function (e) {
-      var rm = e.target.closest("button[data-config-op]");
-      if (rm) { postConfig(rm.dataset.configOp, rm.dataset.value); return; }
-      var copy = e.target.closest(".copyable");
-      if (copy) copyText(copy.dataset.copy, copy.textContent.trim(), copy);
-    });
-    panel.addEventListener("submit", function (e) {
-      e.preventDefault();
-      var form = e.target.closest("form[data-config-op]");
-      if (form) postConfig(form.dataset.configOp, form.elements.value.value);
-    });
     showAddress(true);
     if (state.view !== "repos") window.sfRepositories.refresh(); // for the count in the sidebar
   }
@@ -1605,7 +1353,6 @@
     wireCleanup();
     wireShell();
     wireViews();
-    wireSecretDialogs();
     wireLive();
     loadDisk();
     poll();
@@ -1618,14 +1365,14 @@
   }
 
   // The pages with a script of their own use these helpers instead of posting themselves.
-  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, postSecretCheck: postSecretCheck, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
-    checkSecrets: checkSecrets, setSecretValue: setSecretValue, postCleanup: postCleanup };
+  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
+    working: working, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they
   // exercise; a browser never defines __sfExport.
   if (typeof window.__sfExport === "function") {
-    window.__sfExport({ state: state, fmtDur: fmtDur, paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp, paintSecrets: paintSecrets,
-      runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, loadSettings: loadSettings, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
+    window.__sfExport({ state: state, fmtDur: fmtDur, paintStarts: paintStarts, noteLiveRuns: noteLiveRuns, liveOp: liveOp,
+      runRepoAction: runRepoAction, removeBranch: removeBranch, twigShown: twigShown, narrowTree: narrowTree, sortTree: sortTree, writePart: writePart, forgetPart: forgetPart, wireActions: wireActions, clickAction: clickAction, runCommand: runCommand, poll: poll, showAddress: showAddress, setView: setView, leaveEngine: leaveEngine, openerOf: openerOf, focusBack: focusBack });
   }
 
   if (document.readyState === "loading") {

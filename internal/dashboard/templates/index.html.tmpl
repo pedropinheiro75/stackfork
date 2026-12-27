@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/static/branch.css">
 <link rel="stylesheet" href="/static/processes.css">
 <link rel="stylesheet" href="/static/repositories.css">
+<link rel="stylesheet" href="/static/settings.css">
 <link rel="stylesheet" href="/static/repository.css">
 <link rel="stylesheet" href="/static/project-workflow.css">
 <link rel="stylesheet" href="/static/project-resources.css">
@@ -87,6 +88,7 @@
     </div></div>
     <button type="button" id="rescan" class="btn" data-rescan data-key="repos/rescan" aria-label="Rescan" title="Read the folders and every repository again">{{icon "refresh"}}<span class="btn-word">Rescan</span></button>
   </div>
+  <div class="page-tools" data-for="settings" hidden><span class="page-gap"></span><div id="settings-file"></div></div>
 </header>
 
 <div class="banners">
@@ -192,9 +194,23 @@
   <div id="rp-gone" class="empty" hidden><h1 id="rp-gone-title" tabindex="-1"></h1><p id="rp-gone-text"></p><p><a class="btn" href="#repos">Show Repositories</a></p></div>
 </main>
 
-<main id="view-settings" class="view" hidden>
-  <div id="settings-body"></div>
-  <p id="settings-error" class="form-error" role="alert"></p>
+<main id="view-settings" class="view view-wide" hidden>
+  <section class="set" aria-labelledby="set-folders-h"><div><h2 id="set-folders-h">Folders</h2><p>stackfork looks for repositories in these. To remove one only stops that, and changes nothing on the disk.</p></div>
+    <div class="set-now set-col"><div id="settings-folders" class="set-col"></div>
+      <form class="set-add" data-config-op="add-root"><input type="text" id="set-folder" name="value" class="mono" placeholder="~/work" aria-label="Folder to scan" autocomplete="off" autocapitalize="off" spellcheck="false" required><button type="submit" class="btn btn-primary" data-key="settings/folders/add">Add folder</button></form>
+      <p class="form-error" role="alert"></p></div></section>
+  <section class="set" aria-labelledby="set-scan-h"><div><h2 id="set-scan-h">Scan</h2><p>It always skips node_modules, vendor, .worktrees and hidden folders.</p></div>
+    <div class="set-now"><span class="bp-note">Skip folders named</span><div id="settings-skip" class="set-tags"></div>
+      <form class="set-skip" data-config-op="add-exclude"><input type="text" id="set-skip" name="value" placeholder="archive" pattern="[^\/\\]+" title="The name of one folder, without a slash" aria-label="Name of a folder to skip" autocomplete="off" autocapitalize="off" spellcheck="false" required><button type="submit" class="icon-btn icon-btn-line" data-key="settings/skip-add" aria-label="Skip folders with this name" title="Skip it">{{icon "plus"}}</button></form>
+      <div id="settings-depth"></div><p class="form-error" role="alert"></p></div></section>
+  <section class="set" aria-labelledby="set-resume-h"><div><h2 id="set-resume-h">Resume after a restart</h2><p>When the dashboard starts, or Docker comes back, start what was running. What you stopped stays stopped.</p></div>
+    <div class="set-now"><div id="settings-resume"></div><p class="form-error" role="alert"></p></div></section>
+  <section class="set" aria-labelledby="set-address-h"><div><h2 id="set-address-h">Addresses</h2><p>How a new environment is named in the browser. The ones that you have keep their address.</p></div>
+    <div class="set-now"><div id="settings-address"></div><p class="form-error" role="alert"></p></div></section>
+  <section class="set" aria-labelledby="set-secrets-h"><div><h2 id="set-secrets-h">Secrets</h2><p>Names, and where the value of each is. stackfork never stores or shows a value.</p></div>
+    <div id="settings-secrets" class="set-now set-col set-secrets"></div></section>
+  <section class="set" aria-labelledby="set-theme-h"><div><h2 id="set-theme-h">Appearance</h2><p>Follows the system, unless you choose. This browser remembers it.</p></div>
+    <div class="set-now"><fieldset class="segmented"><legend class="sr-only">Appearance</legend><label><input type="radio" name="theme" value="system" checked><span>System</span></label><label><input type="radio" name="theme" value="light"><span>Light</span></label><label><input type="radio" name="theme" value="dark"><span>Dark</span></label></fieldset></div></section>
 </main>
 </div>
 
@@ -229,32 +245,28 @@
   <div class="modal-foot"><button type="button" id="learn-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="learn-start" class="btn btn-primary" disabled>Start setup</button></div>
 </dialog>
 
-<dialog id="secret-dialog" class="modal" aria-labelledby="sd-title">
-  <form id="sd-form" autocomplete="off">
-    <div class="modal-head"><h2 id="sd-title">Add secret</h2><button type="button" id="sd-close" class="btn btn-ghost btn-icon" aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
-    <p class="muted modal-lede">Map a name to where its value lives. The value itself never goes through this page.</p>
-    <div id="sd-fields">
-      <div class="field"><label for="sd-name">Name</label><input type="text" id="sd-name" name="name" placeholder="NPM_TOKEN" spellcheck="false" autocapitalize="off" required></div>
-      <div class="field"><label for="sd-ref">Reference</label><input type="text" id="sd-ref" name="reference" placeholder="keychain:acme-npm-token or op://Vault/Item/field" spellcheck="false" autocapitalize="off" aria-describedby="sd-ref-hint" required><p class="small muted" id="sd-ref-hint">A pointer to the value, not the value. Never paste a secret here.</p></div>
-      <fieldset>
-        <legend class="micro modal-label">Applies to</legend>
-        <label class="scope-opt" id="sd-repo-opt"><input type="radio" name="scope" value="repo"><span id="sd-repo-label">This repository</span></label>
-        <label class="scope-opt"><input type="radio" name="scope" value="folder"><span>A folder, and every repository under it</span></label>
-        <div class="field" id="sd-folder-field"><label for="sd-folder" class="sr-only">Folder</label><input type="text" id="sd-folder" name="folder" placeholder="~/clients/acme" spellcheck="false" autocapitalize="off"></div>
-      </fieldset>
-    </div>
-    <p id="sd-error" class="form-error" role="alert"></p>
-    <div id="sd-next" class="modal-note" hidden>
-      <p id="sd-next-text" role="status"></p>
-    </div>
-    <div class="modal-foot"><button type="button" id="sd-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="sd-set" class="btn" hidden>Set value&hellip;</button><button type="submit" id="sd-save" class="btn btn-primary">Save</button></div>
-  </form>
+<dialog id="secret-dialog" class="modal ask" aria-labelledby="sd-title" aria-describedby="sd-text sd-value">
+<form id="sd-form" autocomplete="off">
+<div class="ask-head"><div><h2 id="sd-title"></h2><p id="sd-text"></p></div><button type="button" class="icon-btn" data-sd-cancel aria-label="Close" title="Close">{{icon "close"}}</button></div>
+<div class="ask-body" id="sd-fields">
+<div class="field"><label for="sd-name">Name</label><input type="text" id="sd-name" name="name" class="mono" placeholder="SENTRY_TOKEN" pattern="[A-Za-z_][A-Za-z0-9_]*" title="Letters, digits and _, and no digit first" autocapitalize="off" spellcheck="false" aria-describedby="sd-name-hint" required><span id="sd-name-hint" class="field-hint">The variable that your Compose file uses.</span></div>
+<div class="field"><div class="field-head"><span id="sd-store-h">Where the value is</span><fieldset class="segmented"><legend class="sr-only">Where the value is</legend><label><input type="radio" name="store" value="new" checked><span>New keychain item</span></label><label><input type="radio" name="store" value="ref"><span>1Password or other</span></label></fieldset></div>
+<input type="text" id="sd-ref" name="reference" class="mono" placeholder="op://Vault/Item/field" autocapitalize="off" spellcheck="false" aria-labelledby="sd-store-h" aria-describedby="sd-ref-hint"><span id="sd-ref-hint" class="field-hint"></span></div>
+<div id="sd-where" class="field" role="radiogroup" aria-labelledby="sd-where-h"><span id="sd-where-h">Use it in</span>
+<label class="pick"><input type="radio" name="scope" value="repo"><span class="pick-dot" aria-hidden="true"></span><span class="pick-name">This repository</span><span id="sd-repo" class="pick-when mono"></span></label>
+<label class="pick"><input type="radio" name="scope" value="folder"><span class="pick-dot" aria-hidden="true"></span><span class="pick-name">Every repository in a folder</span></label></div>
+<div id="sd-folder-field" class="field"><label for="sd-folder" id="sd-folder-h"></label><input type="text" id="sd-folder" name="folder" class="mono" placeholder="~/clients/acme" autocapitalize="off" spellcheck="false"></div>
+</div>
+<div class="ask-body" id="sd-value" hidden></div>
+<div class="ask-foot"><p id="sd-status" role="status"></p><p id="sd-error" class="form-error" role="alert"></p>
+<button type="button" id="sd-cancel" class="btn btn-ghost" data-sd-cancel>Cancel</button><button type="submit" id="sd-do" class="btn btn-primary"></button></div>
+</form>
 </dialog>
 
-<dialog id="unmap-dialog" class="modal" aria-labelledby="ud-title">
-  <div class="modal-head"><h2 id="ud-title">Unmap secret</h2></div>
-  <p class="muted modal-lede" id="ud-text"></p>
-  <div class="modal-foot"><button type="button" id="ud-cancel" class="btn btn-ghost">Cancel</button><button type="button" id="ud-confirm" class="btn btn-danger">Unmap</button></div>
+<dialog id="unmap-dialog" class="modal ask" aria-labelledby="ud-title" aria-describedby="ud-text">
+<div class="ask-head"><div><h2 id="ud-title"></h2><p id="ud-text">This machine stops using it. The value stays where it is.</p></div><button type="button" class="icon-btn" data-ud-cancel aria-label="Close" title="Close">{{icon "close"}}</button></div>
+<div class="ask-body"><section class="ask-part"><ul><li><span class="ask-name">Name</span><span id="ud-name" class="ask-what mono"></span></li><li><span class="ask-name">Points to</span><span id="ud-ref" class="ask-what mono"></span></li><li><span class="ask-name">Used in</span><span id="ud-where" class="ask-what"></span></li></ul></section></div>
+<div class="ask-foot"><p id="ud-error" class="form-error" role="alert"></p><button type="button" id="ud-cancel" class="btn btn-ghost" data-ud-cancel>Cancel</button><button type="button" id="ud-do" class="btn btn-danger">Unmap</button></div>
 </dialog>
 
 <dialog id="start" class="modal ask start" aria-labelledby="start-title" aria-describedby="start-text" tabindex="-1"></dialog>
@@ -268,6 +280,8 @@
 <script src="/static/project-resources.js"></script>
 <script src="/static/repositories.js"></script>
 <script src="/static/repository.js"></script>
+<script src="/static/settings.js"></script>
+<script src="/static/secrets.js"></script>
 <script src="/static/logs.js"></script>
 <script src="/static/variables.js"></script>
 <script src="/static/branch.js"></script>

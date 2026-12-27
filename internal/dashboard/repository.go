@@ -98,7 +98,7 @@ func (s *Server) handleRepository(w http.ResponseWriter, r *http.Request) {
 	case "branches":
 		p.Rows = s.repoRows(*repo, envs, inv.Docker, p.Live)
 	case "configuration":
-		p.Secrets = s.repoSecrets(*repo, cfg)
+		p.Secrets = s.repoSecrets(*repo)
 		p.Reload, p.SetUp = repoSetUp(*repo, envs)
 		p.CleanupModes = []cleanupMode{{config.CleanupOff, "do nothing"}, {config.CleanupSuggest, "suggest a cleanup"}, {config.CleanupAuto, "clean up by itself"}}
 	}
@@ -302,6 +302,9 @@ func (p repositoryPage) N(filter string) int {
 
 // Total is every branch of the repository, for the name of the tab.
 func (p repositoryPage) Total() int { return len(p.Worktrees) + len(p.Branches) }
+
+// Folder is where the repository is, without its own name.
+func (p repositoryPage) Folder() string { return tildePath(filepath.Dir(p.Path)) }
 
 // Href is the address of one of its tabs.
 func (p repositoryPage) Href(tab string) template.URL { return repoHref(p.Name, p.Path, tab) }

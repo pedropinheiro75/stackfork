@@ -1,97 +1,33 @@
-<h2 class="sr-only">Settings</h2>
-<div class="set-card">
-<section class="set-row" aria-labelledby="set-folders">
-  <div class="set-label"><h3 id="set-folders">Folders</h3><p class="muted">stackfork scans these for git repositories. Removing a folder only stops scanning it; nothing on disk is changed.</p></div>
-  <div class="set-control">
-    <ul class="folder-list">
-      {{range .Roots}}
-      <li class="folder-row"><svg class="folder-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></svg><code class="folder-path mono" title="{{.Path}}">{{.Path}}</code><span class="muted folder-count" data-key="settings/folder/{{.Path}}"{{if lt .Repos 0}} data-scanning{{end}}>{{if lt .Repos 0}}scanning&hellip;{{else}}{{.Repos}} {{if eq .Repos 1}}repo{{else}}repos{{end}}{{end}}</span>
-        <button type="button" class="btn btn-ghost" data-config-op="remove-root" data-value="{{.Path}}" aria-label="Remove {{.Path}}">Remove</button></li>
-      {{else}}
-      <li class="muted">None yet.</li>
-      {{end}}
-    </ul>
-    <form class="settings-form" data-config-op="add-root">
-      <input type="text" name="value" placeholder="/path/to/folder or ~/folder" aria-label="Folder to scan" autocomplete="off">
-      <button type="submit" class="btn btn-primary">Add folder</button>
-    </form>
-    <p class="muted">Or in a terminal: <code class="copyable" data-copy="stackfork config add-root PATH" title="click to copy">stackfork config add-root PATH</code></p>
-  </div>
-</section>
-<section class="set-row" aria-labelledby="set-exclude">
-  <div class="set-label"><h3 id="set-exclude">Skip folders named</h3><p class="muted">node_modules, vendor, .worktrees and hidden folders are always skipped.</p></div>
-  <div class="set-control">
-    <ul class="folder-list">
-      {{range .Exclude}}
-      <li class="folder-row"><code class="folder-path mono">{{.}}</code>
-        <button type="button" class="btn btn-ghost" data-config-op="remove-exclude" data-value="{{.}}" aria-label="Remove {{.}}">Remove</button></li>
-      {{else}}
-      <li class="muted">None.</li>
-      {{end}}
-    </ul>
-    <form class="settings-form" data-config-op="add-exclude">
-      <input type="text" name="value" placeholder="folder name, e.g. Backup" aria-label="Folder name to skip" autocomplete="off">
-      <button type="submit" class="btn">Add</button>
-    </form>
-  </div>
-</section>
-<section class="set-row" aria-labelledby="set-depth">
-  <div class="set-label"><h3 id="set-depth">Max depth</h3><p class="muted">How many folder levels down the scan looks.</p></div>
-  <div class="set-control">
-    <form class="settings-form" data-config-op="set-max-depth">
-      <input type="number" name="value" min="1" max="12" value="{{.MaxDepth}}" aria-label="Maximum folder depth">
-      <button type="submit" class="btn">Save</button>
-    </form>
-  </div>
-</section>
-<section class="set-row" aria-labelledby="set-resume">
-  <div class="set-label"><h3 id="set-resume">Resume on start</h3><p class="muted">When the dashboard starts, or Docker comes back, start the environments that were running before. One you stopped stays stopped.</p></div>
-  <div class="set-control">
-    <form class="settings-form" data-config-op="set-resume-on-start">
-      <select name="value" aria-label="Resume on start">
-        <option value="on"{{if .Resume}} selected{{end}}>On</option>
-        <option value="off"{{if not .Resume}} selected{{end}}>Off</option>
-      </select>
-      <button type="submit" class="btn">Save</button>
-    </form>
-  </div>
-</section>
-<section class="set-row" aria-labelledby="set-addresses">
-  <div class="set-label"><h3 id="set-addresses">Addresses</h3><p class="muted">How a new environment is named in the browser, for example acme-web-feature-invoices.localhost. The choice applies to new environments; existing ones keep their address.</p></div>
-  <div class="set-control">
-    <form class="settings-form" data-config-op="set-hostname">
-      <select name="value" aria-label="Address pattern">
-        {{range .Addresses}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>
-        {{end}}
-      </select>
-      <button type="submit" class="btn">Save</button>
-    </form>
-  </div>
-</section>
-<section class="set-row" aria-labelledby="set-secrets">
-  <div class="set-label"><h3 id="set-secrets">Secrets</h3><p class="muted">References to credentials, per repository or folder. stackfork never stores or shows a value here.</p></div>
-  <div class="set-control">
-    {{if .Secrets}}
-    <div class="smap-list" role="table" aria-label="Mapped secrets">
-      <div class="smap-head micro" role="row"><span role="columnheader">Scope</span><span role="columnheader">Name</span><span role="columnheader">Reference</span><span role="columnheader">Status</span><span role="columnheader"><span class="sr-only">Actions</span></span></div>
-      {{range .Secrets}}
-      <div class="smap-row" role="row" data-key="settings/secret/{{.Path}}/{{.Name}}">
-        <span class="smap-scope" role="cell">{{if .Folder}}<span class="scope-chip">folder</span><code class="mono" title="{{.Path}}">{{.Path}}</code>{{else}}<span title="{{.Path}}">{{.Scope}}</span>{{end}}</span>
-        <span class="smap-name mono" role="cell">{{.Name}}</span>
-        <span class="smap-ref" role="cell"><code class="mono">{{.Reference}}</code></span>
-        <span class="smap-state" role="cell"><span class="chip chip-{{.Chip.Class}}"{{if .Chip.Title}} title="{{.Chip.Title}}"{{end}}><span class="chip-glyph" aria-hidden="true">{{.Chip.Glyph}}</span>{{.Chip.Label}}</span></span>
-        <span class="smap-actions" role="cell">
-          {{if .CanSet}}<button type="button" class="btn btn-ghost" data-key="settings/secret/{{.Path}}/{{.Name}}/set" data-secret-set data-repo="{{.Path}}" data-name="{{.Name}}" aria-label="Set value of {{.Name}}" title="Opens a hidden-answer dialog on this Mac; the value does not pass through this page">Set value&hellip;</button>{{end}}
-          <button type="button" class="btn btn-danger" data-key="settings/secret/{{.Path}}/{{.Name}}/unmap" data-secret-unmap data-path="{{.Path}}" data-name="{{.Name}}" data-scope="{{if .Folder}}the folder {{.Path}}{{else}}{{.Scope}}{{end}}" aria-label="Unmap {{.Name}}">Unmap</button>
-        </span>
-      </div>
-      {{end}}
-    </div>
-    {{else}}
-    <p class="muted secrets-empty">No secrets mapped. A secret is a named credential, such as an API token, that a project reads when it starts.</p>
-    {{end}}
-    <p><button type="button" class="btn" data-secret-add data-key="settings/secrets/add">Add secret</button></p>
-  </div>
-</section>
-</div>
-<p class="muted set-config">Config file: <code class="mono">{{.ConfigPath}}</code></p>
+{{/* Settings, in parts (settings.go). app.js puts the ones that changed in the element with that
+id. The fields to type in are in index.html.tmpl. As in the lists, line breaks and indents do
+not reach the page. */}}
+
+{{define "settings-parts"}}
+<div data-part="settings-file"><span class="mono" title="{{.File}}">{{tilde .File}}</span><button type="button" class="icon-btn" data-key="settings/file" data-copy="{{.File}}" aria-label="Copy the path of the configuration" title="Copy the path">{{icon "copy"}}</button></div>
+<div data-part="settings-folders">{{range .Folders}}
+<div class="set-folder">{{icon "folder"}}<span class="mono" title="{{.Path}}">{{tilde .Path}}</span>
+{{if .Gone}}<span class="state state-failed"><svg class="g g-failed" aria-hidden="true" focusable="false"><use href="#g-slash"/></svg>Not on the disk</span>{{else}}<span class="bp-note">{{if lt .Repos 0}}Scanning&hellip;{{else if eq .Repos 1}}1 repository{{else}}{{.Repos}} repositories{{end}}</span>{{end}}
+<button type="button" class="btn btn-small btn-ghost" data-key="settings/folder/{{.Path}}" data-config-op="remove-root" data-value="{{.Path}}" aria-label="Remove {{.Path}}">Remove</button></div>{{else}}<p class="muted">No folder yet. Add the one that has your repositories.</p>{{end}}</div>
+<div data-part="settings-skip">{{range .Skip}}<span class="tag mono">{{.}}<button type="button" data-key="settings/skip/{{.}}" data-config-op="remove-exclude" data-value="{{.}}" aria-label="Do not skip {{.}}" title="Do not skip it">{{icon "close"}}</button></span>{{end}}</div>
+<div data-part="settings-depth"><label><span class="bp-note">Levels deep</span> <span class="select"><select data-key="settings/depth" data-config-op="set-max-depth">{{range .Depths}}<option value="{{.N}}"{{if .Selected}} selected{{end}}>{{.N}}</option>{{end}}</select>{{icon "right"}}</span></label></div>
+<div data-part="settings-resume"><button type="button" class="switch" role="switch" aria-checked="{{.Resume}}" aria-labelledby="set-resume-h" data-key="settings/resume" data-resume="{{if .Resume}}off{{else}}on{{end}}"><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="bp-note">{{if .Resume}}On{{else}}Off{{end}}</span></button></div>
+<div data-part="settings-address"><span class="select"><select data-key="settings/address" data-config-op="set-hostname" aria-labelledby="set-address-h">{{range .Addresses}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Text}}</option>{{end}}</select>{{icon "right"}}</span><code class="mono">{{.Example}}</code></div>
+<div data-part="settings-secrets">{{if .Secrets}}{{template "secret-table" .Secrets}}{{else}}<p class="muted">No secrets. One maps a name that a project needs, such as an API token, to a keychain item or a 1Password reference.</p>{{end}}
+<p><button type="button" class="btn" data-key="settings/secrets/add" data-secret-add>{{icon "key"}}Add secret</button>{{if .Secrets}}<button type="button" class="btn btn-ghost" data-key="settings/secrets/check" data-secrets-check title="Reads each reference once. 1Password may ask you to unlock it">Check all</button>{{end}}</p></div>
+{{end}}
+
+{{/* The secrets of a repository, or of this machine (secretView). The button is what a row waits
+for: a reference, or a value. */}}
+{{define "secret-table"}}<table><caption class="sr-only">Secrets</caption><thead class="sr-only"><tr><th scope="col">Name</th><th scope="col">Reference</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody>
+{{range .}}{{$key := .Key}}{{$c := .Chip}}<tr><th scope="row"><span class="mono">{{.Name}}</span>{{with .Note}}<span class="bp-note">{{.}}</span>{{end}}</th>
+<td>{{if .Reference}}<code class="mono"{{with .Origin}} title="{{.}}"{{end}}>{{.Reference}}</code>{{else}}<span class="bp-note">not mapped on this machine</span>{{end}}</td>
+<td><span class="state state-{{$c.Class}}"{{with $c.Title}} title="{{.}}"{{end}}>{{glyph $c}}{{$c.Label}}</span></td>
+<td><div class="set-acts">
+{{if not .Reference}}<button type="button" class="btn btn-small" data-key="{{$key}}/map" data-secret-add data-secret="{{.Name}}" data-repo="{{.Repo}}" data-name="{{.App}}" data-folder="{{.Folder}}" aria-label="Map {{.Name}}">Map&hellip;</button>
+{{else if .NoValue}}<button type="button" class="btn btn-small" data-key="{{$key}}/set" data-secret-set data-repo="{{.Repo}}" data-name="{{.Name}}" aria-label="Set the value of {{.Name}}" title="Opens a dialog of this machine. The value does not pass through this page">Set value&hellip;</button>{{end}}
+<div class="menu-anchor"><button type="button" class="icon-btn" data-key="{{$key}}/menu" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for {{.Name}}" title="More actions">{{icon "more"}}</button><div class="menu" role="menu" hidden>
+{{if .CanSet}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/set" data-secret-set data-repo="{{.Repo}}" data-name="{{.Name}}" title="Opens a dialog of this machine. The value does not pass through this page">{{icon "key"}}<span class="menu-label">Set value&hellip;</span></button>{{end}}
+{{with .SetCmd}}<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/setcmd" data-copy="{{.}}" title="{{.}}">{{icon "copy"}}<span class="menu-label">Copy the command that sets it</span></button>{{end}}
+<button type="button" role="menuitem" class="menu-item" tabindex="-1" data-key="{{$key}}/menu/map" data-copy="{{.MapCmd}}" title="{{.MapCmd}}">{{icon "copy"}}<span class="menu-label">Copy the command that maps it</span></button>
+{{if .At}}<button type="button" role="menuitem" class="menu-item menu-item-danger" tabindex="-1" data-key="{{$key}}/menu/unmap" data-secret-unmap data-path="{{.At}}" data-name="{{.Name}}" data-ref="{{.Reference}}" data-where="{{.Where}}">{{icon "trash"}}<span class="menu-label">Unmap&hellip;</span></button>{{end}}
+</div></div></div></td></tr>{{end}}</tbody></table>{{end}}

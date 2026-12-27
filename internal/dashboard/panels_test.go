@@ -1,7 +1,6 @@
 package dashboard_test
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -34,17 +33,20 @@ func TestDiskViewShowsDiskBarAndOnePrimary(t *testing.T) {
 	}
 }
 
-func TestSettingsFragmentOnePrimaryAndGhostRemove(t *testing.T) {
-	e := newBrowserEnv(t)
-	s := e.get("/fragments/settings").Body.String()
-	if n := strings.Count(s, "btn-primary"); n != 1 || !regexp.MustCompile(`btn-primary[^>]*>Add folder<`).MatchString(s) {
-		t.Fatalf("Settings has one primary, Add folder (got %d):\n%s", n, s)
+// The fields of Settings are on the page all the time, each with a place for what the server
+// says about it, and Add folder is the one filled button.
+func TestSettingsHasOneFilledButton(t *testing.T) {
+	view := section(t, doRequest(newTestServer(t), "GET", "/", "127.0.0.1:55123", nil).Body.String(), `<main id="view-settings"`, "</main>")
+	if strings.Count(view, "btn-primary") != 1 || !strings.Contains(view, `data-key="settings/folders/add">Add folder</button>`) {
+		t.Errorf("Add folder is the one filled button:\n%s", view)
 	}
-	if !regexp.MustCompile(`class="btn btn-ghost"[^>]*data-config-op="remove-root"`).MatchString(s) {
-		t.Errorf("folder rows use a ghost Remove:\n%s", s)
+	for _, part := range []string{"folders", "skip", "depth", "resume", "address", "secrets"} {
+		if strings.Count(view, `<div id="settings-`+part+`"`) != 1 {
+			t.Errorf("no place for %s:\n%s", part, view)
+		}
 	}
-	if strings.Contains(s, "repo-btn") {
-		t.Errorf("legacy repo-btn left in settings:\n%s", s)
+	if rows, says := strings.Count(view, `<section class="set"`), strings.Count(view, `<p class="form-error" role="alert"></p>`); rows != 6 || says != 4 {
+		t.Errorf("%d rows, %d places for a refusal", rows, says)
 	}
 }
 

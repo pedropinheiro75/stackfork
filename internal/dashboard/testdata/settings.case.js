@@ -1,72 +1,181 @@
-// A folder that the scan did not reach yet gets its number later. By then a person can be in
-// a field of the page, so nothing else of it is written.
+// Settings: a change is saved at once, its row says why when the server refuses, the last choice
+// of a list stays, and nothing that comes late takes something away from a person.
 module.exports = function (ex, t) {
-  const { el, doc, assert, ctx } = t, next = () => new Promise((r) => setImmediate(() => setImmediate(r)));
-  const written = [], timers = [], reads = [];
-  // the server sends the rows as "PATH=TEXT", and a "?" for one that it did not scan yet
-  const rows = (html) => html.split(",").filter(Boolean).map((x) => el({ dataset: { key: "settings/folder/" + x.split("=")[0] }, textContent: x.split("=")[1] }));
-  let page = [], answer = "", inside = false, focus = 0;
-  const show = (list) => { page = list; page.forEach((r) => { r.replaceWith = (n) => { page[page.indexOf(r)] = n; }; }); };
-  const text = () => page.map((r) => r.dataset.key.split("/").pop() + " " + r.textContent).join(", ");
-  doc.getElementById = (id) => (id === "settings-body" ? { contains: () => inside, set innerHTML(html) { written.push(html); show(rows(html)); inside = false; }, querySelector: (sel) => (sel === 'form[data-config-op="add-root"] input' ? { focus() { focus++; } } : null) } : null);
-  doc.querySelector = (sel) => (sel === "#settings-body [data-scanning]" && page.find((r) => r.textContent === "?") || null);
-  doc.querySelectorAll = (sel) => (sel === "#settings-body [data-key]" ? page : []);
-  doc.createElement = (tag) => { assert.equal(tag, "template"); let html = ""; return { set innerHTML(v) { html = v; }, content: { querySelectorAll: (sel) => (sel === ".folder-count" ? rows(html) : []) } }; };
-  const waits = [];
-  ctx.setTimeout = (f, ms) => { timers.push(f); waits.push(ms); };
-  ctx.fetch = (url) => { reads.push(url); return answer === null ? Promise.reject(new Error("no answer")) : Promise.resolve({ ok: answer !== "broken", status: 500, text: () => Promise.resolve(answer) }); };
+  const { doc, assert, ctx } = t;
+  const next = () => new Promise((r) => setImmediate(() => setImmediate(r))), take = (l) => l.splice(0);
+  const wrote = [], posts = [], said = [], busy = [], forgot = [], gets = [], lists = {};
+  let writes = () => {}; // what an answer puts on the page
+  let held = null; // the answers wait here when a test wants to give them
+  ctx.fetch = (url) => new Promise((ok, no) => gets.push({ url, ok: (html) => ok({ ok: true, text: () => Promise.resolve(html) }), status: (n) => ok({ ok: false, status: n }), no: () => no(new Error("gone")) }));
+  let answer = { ok: true, body: { ok: true, message: "saved" } };
+  const reply = (a) => (a ? Promise.resolve({ ok: a.ok, json: () => Promise.resolve(a.body) }) : Promise.reject(new Error("no answer")));
+  ctx.window.sfDash = { writeParts: (html) => { wrote.push(html); writes(); }, log: (m, tone) => said.push(tone + " " + m), forgetPart: (id) => forgot.push(id), sentence: (s) => s.charAt(0).toUpperCase() + s.slice(1), setBusy(el, on) { busy.push(on); el.attrs["aria-busy"] = on ? "true" : null; }, poll: () => said.push("poll"),
+    post: (url, body) => { assert.equal(url, "/api/config"); posts.push(body.op + " " + body.value); return held ? new Promise((ok, no) => held.push((a) => reply(a).then(ok, no))) : reply(answer); } };
+  ctx.window.sfRepositories = { refresh: () => said.push("the list again") };
+  ctx.window.setTheme = (theme) => said.push("theme " + theme);
 
-  answer = "a=3 repos,b=?";
-  ex.loadSettings();
-  return next().then(() => {
-    assert.deepEqual([text(), written.length, timers.length, reads.splice(0)], ["a 3 repos, b ?", 1, 1, ["/fragments/settings"]]);
-    show(page); // the ones on the page can be written over
-    timers.shift()(); // the scan did not end yet
-    return next();
-  }).then(() => {
-    assert.deepEqual([text(), written.length, timers.length], ["a 3 repos, b ?", 1, 1], "it asks again");
-    show(page);
-    answer = "a=4 repos,b=2 repos,c=1 repo"; // c is another change: it writes the page itself
-    timers.shift()();
-    return next();
-  }).then(() => {
-    assert.deepEqual([text(), written.length, timers.length], ["a 4 repos, b 2 repos", 1, 0], "every number is there, and nothing else changed");
-    answer = "a=?";
-    ex.loadSettings();
-    return next();
-  }).then(() => {
-    assert.deepEqual(waits.splice(0), [500, 500, 500]);
-    answer = null; // the dashboard does not answer
-    timers.shift()();
-    return next();
-  }).then(() => {
-    show(page);
-    answer = "broken";
-    timers.shift()();
-    return next();
-  }).then(() => {
-    assert.deepEqual([text(), waits.splice(0)], ["a ?", [3000, 3000]], "it asks again, but not so often");
-    show(page);
-    answer = "a=5 repos";
-    timers.shift()();
-    return next();
-  }).then(() => {
-    assert.deepEqual([text(), timers.length, written.length, focus], ["a 5 repos", 0, 2, 0]);
-    answer = "broken";
-    ex.loadSettings();
-    return next();
-  }).then(() => {
-    assert.deepEqual([text(), timers.length, written.length], ["a 5 repos", 0, 2], "the page is not written over with an error");
+  // a control in a row of the page, and in a part when the server wrote it
+  const row = () => { const error = { textContent: "from before" }; return { error, querySelector: (sel) => (sel === ".form-error" ? error : null) }; };
+  const control = (r, part, more) => Object.assign({ attrs: {}, dataset: {}, getAttribute(k) { return this.attrs[k] || null; }, matches: () => false, closest(sel) { return { ".set": r, "[id^=settings-]": part && { id: part } }[sel] || (sel === more.is ? this : null); } }, more);
+  const page = { listeners: {}, addEventListener(type, f) { this.listeners[type] = f; }, querySelector: (sel) => lists[/^select\[data-config-op="(.+)"\]$/.exec(sel)[1]] };
+  doc.getElementById = (id) => (id === "view-settings" ? page : null);
+  ex.wire();
+  const fire = (type, target) => { let stopped = false; page.listeners[type]({ target, preventDefault() { stopped = true; } }); return stopped; };
+  const settle = () => next().then(next).then(() => { gets.splice(0).forEach((g) => { assert.equal(g.url, "/fragments/settings"); g.ok("what is set"); }); return next(); }).then(next);
 
-    // who added a folder goes on with the next one, and who changed a secret stays with it
-    answer = "a=3 repos";
-    inside = true;
-    ex.loadSettings();
+  // one answer after the other
+  ex.refresh();
+  ex.refresh();
+  gets[1].ok("the new one");
+  return next().then(() => { gets[0].ok("the old one"); return next(); }).then(() => {
+    assert.deepEqual(take(wrote), ["the new one"]);
+    ex.refresh();
+    ex.refresh();
+    gets[2].no();
+    gets[3].status(500);
     return next();
   }).then(() => {
-    assert.equal(focus, 1);
-    inside = true;
-    ex.loadSettings(true);
-    return next();
-  }).then(() => assert.equal(focus, 1));
+    assert.deepEqual([take(wrote), take(gets).length], [[], 4], "the last page stays");
+
+    // Remove a folder: other folders, other repositories
+    const r = row(), remove = control(r, "settings-folders", { is: "button[data-config-op]", dataset: { configOp: "remove-root", value: "/src" } });
+    fire("click", remove);
+    fire("click", remove);
+    assert.deepEqual([take(posts), take(busy), r.error.textContent], [["remove-root /src"], [true], ""], "one time");
+    return settle().then(() => assert.deepEqual([take(said), take(busy), take(forgot), take(wrote)], [["ok settings: saved", "the list again"], [false], ["settings-folders"], ["what is set"]]));
+  }).then(() => {
+    fire("click", control(row(), "", { is: "nothing of this page" }));
+    assert.deepEqual(posts, []);
+
+    // the switch: the engine card has it too. Its refusal is in its row
+    const r = row(), resume = control(r, "settings-resume", { is: "[data-resume]", dataset: { resume: "off" } });
+    fire("click", resume);
+    return settle().then(() => {
+      assert.deepEqual([take(posts), take(said), take(forgot)], [["set-resume-on-start off"], ["ok settings: saved", "poll"], ["settings-resume"]]);
+      answer = { ok: false, body: { message: "cannot write" } };
+      fire("click", resume);
+      return settle();
+    }).then(() => { assert.equal(r.error.textContent, "Cannot write"); [posts, said, forgot, wrote, busy].forEach(take); });
+  }).then(() => {
+    // --- a list. The server refuses: the row says why, and the list has what is set
+    const list = (r, op, part, set) => (lists[op] = control(r, part, { is: "", value: set, dataset: { configOp: op }, matches: (sel) => sel === "select[data-config-op]", options: ["1", "2", "3", "4"].map((value) => ({ value, defaultSelected: value === set })) }));
+    const choose = (l, value) => { l.value = value; fire("change", l); };
+    let r = row(), depth = list(r, "set-max-depth", "settings-depth", "2");
+    answer = { ok: false, body: { message: "max depth must be a number" } };
+    choose(depth, "4");
+    return settle().then(() => {
+      assert.deepEqual([take(posts), r.error.textContent, depth.value, take(said), take(forgot), take(wrote), take(busy)], [["set-max-depth 4"], "Max depth must be a number", "2", [], ["settings-depth"], ["what is set"], [true, false]]);
+      answer = { ok: false, body: {} };
+      choose(depth, "3");
+      return settle();
+    }).then(() => {
+      assert.deepEqual([r.error.textContent, depth.value], ["Refused", "2"]);
+      [posts, busy, forgot, wrote].forEach(take);
+      answer = { ok: true, body: { message: "saved" } };
+      choose(depth, "3");
+      return settle();
+    }).then(() => {
+      assert.deepEqual([r.error.textContent, depth.value, take(posts), take(said)], ["", "3", ["set-max-depth 3"], ["ok settings: saved", "the list again"]]);
+      // the dashboard is gone: nobody writes the list again, and it has the last one that was saved
+      answer = null;
+      choose(depth, "1");
+      return next().then(next).then(() => { take(gets).forEach((g) => g.no()); return next(); });
+    }).then(() => {
+      assert.deepEqual([r.error.textContent, depth.value], ["The dashboard does not answer, and nothing was saved", "3"]);
+      [posts, busy, forgot, wrote].forEach(take);
+
+      // choices that come faster than the answers: one at a time, and the last one stays
+      held = [];
+      choose(depth, "1");
+      choose(depth, "2");
+      choose(depth, "4");
+      assert.deepEqual([posts, busy], [["set-max-depth 1"], [true]]);
+      held.shift()({ ok: true, body: { message: "saved" } });
+      return next().then(next);
+    }).then(() => {
+      assert.deepEqual([take(posts), depth.value, busy, gets.length, take(said)], [["set-max-depth 1", "set-max-depth 4"], "4", [true], 0, ["ok settings: saved"]], "the one in between was for nobody");
+      // a poll writes the list again. It has what is on its way, and nothing is around the old one
+      depth.closest = () => null;
+      writes = () => { depth = list(r, "set-max-depth", "settings-depth", "1"); };
+      ex.refresh();
+      return settle();
+    }).then(() => {
+      assert.equal(depth.value, "4");
+      held.shift()({ ok: false, body: { message: "no" } });
+      return next().then(next);
+    }).then(() => {
+      // nobody has to write it again for that: it has what is set, and one of them was saved
+      assert.deepEqual([r.error.textContent, depth.value, take(busy), take(forgot), take(said)], ["No", "1", [true, false], ["settings-depth"], ["the list again"]]);
+      return settle();
+    }).then(() => {
+      assert.equal(depth.value, "1");
+      writes = () => {};
+
+      // the other way round: the first one is refused, and the last one is what is set
+      choose(depth, "2");
+      choose(depth, "3");
+      held.shift()({ ok: false, body: { message: "no" } });
+      return next().then(next);
+    }).then(() => {
+      assert.equal(depth.value, "3");
+      held.shift()({ ok: true, body: { message: "saved" } });
+      return settle();
+    }).then(() => {
+      assert.deepEqual([r.error.textContent, depth.value, take(said)], ["", "3", ["ok settings: saved", "the list again"]]);
+      choose(depth, "4");
+      held.shift()({ ok: false, body: { message: "no" } });
+      return settle();
+    }).then(() => {
+      assert.deepEqual([depth.value, take(said)], ["3", []]);
+      // the page has a list by now that does not offer what the person went back to
+      choose(depth, "4");
+      depth = list(r, "set-max-depth", "settings-depth", "3");
+      depth.options.pop();
+      held.shift()({ ok: true, body: { message: "saved" } });
+      return settle();
+    }).then(() => {
+      assert.deepEqual([depth.value, take(said)], ["4", ["ok settings: saved", "the list again"]]);
+      take(posts);
+      held = null;
+      answer = { ok: true, body: { message: "saved" } };
+      choose(list(row(), "set-hostname", "settings-address", "1"), "2");
+      return settle();
+    }).then(() => assert.deepEqual([take(said), take(posts).length], [["ok settings: saved"], 1], "the list of repositories is the same"));
+  }).then(() => {
+    fire("change", { name: "theme", value: "light" });
+    fire("change", { name: "a field", matches: () => false });
+    assert.deepEqual([take(said), posts], [["theme light"], []]);
+
+    // --- a field: what was saved goes, what was refused stays, and the focus is there again
+    const r = row(), add = control(r, "", { is: "" }), field = { value: "~/work", focus() { doc.activeElement = this; } }, elsewhere = {};
+    doc.body = {};
+    const form = { dataset: { configOp: "add-root" }, elements: { value: field }, querySelector: (sel) => (sel === "button" ? add : null), contains: (e) => e === field || e === add };
+    const target = { closest: (sel) => (sel === "form[data-config-op]" ? form : null) };
+    const enter = (value, at) => { field.value = value; doc.activeElement = at; assert.equal(fire("submit", target), true); };
+    assert.equal(fire("submit", { closest: () => null }), false);
+    enter("~/work", add);
+    fire("submit", target);
+    assert.deepEqual(take(posts), ["add-root ~/work"]);
+    return settle().then(() => {
+      assert.deepEqual([field.value, doc.activeElement === field, take(said)], ["", true, ["ok settings: saved", "the list again"]]);
+      enter("~/work", doc.body); // Safari gives a button that somebody clicks no focus
+      return settle();
+    }).then(() => {
+      assert.equal(doc.activeElement === field, true);
+      // a person who is faster keeps the next one, and the place where they are
+      held = [];
+      enter("~/one", field);
+      field.value = "~/two";
+      doc.activeElement = elsewhere;
+      held.shift()({ ok: true, body: { message: "saved" } });
+      return settle();
+    }).then(() => {
+      assert.deepEqual([field.value, doc.activeElement === elsewhere], ["~/two", true]);
+      held = null;
+      answer = null;
+      [said, forgot].forEach(take);
+      enter("nowhere", field);
+      return settle();
+    }).then(() => assert.deepEqual([field.value, doc.activeElement === field, r.error.textContent, said, forgot], ["nowhere", true, "The dashboard does not answer, and nothing was saved", [], []]));
+  });
 };

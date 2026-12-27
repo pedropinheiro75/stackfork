@@ -77,14 +77,14 @@ func (s *Server) repoPlan(repo repos.Repo, cfg *config.Config) *planView {
 		return &planView{LoadError: err.Error()}
 	}
 	if k == nil || len(k.Plan.Steps) == 0 {
-		return s.derivedPlan(repo, cfg)
+		return s.derivedPlan(repo)
 	}
 	mode := knowledge.ModeContainer
 	if cfg != nil {
 		mode, _ = cfg.ModeForPlan(repo.Path, k.Plan)
 	}
 	out := lifecycle.PlanView(s.NewStateBase, repo.Path, k, mode)
-	v := &planView{Mode: out.Mode, Unsupported: !k.Plan.SupportsMode(mode), Steps: len(out.Steps) + secretsStep(repo, cfg), NeedsTrust: out.TrustNeeded, Diff: out.Diff}
+	v := &planView{Mode: out.Mode, Unsupported: !k.Plan.SupportsMode(mode), Steps: len(out.Steps) + s.secretsStep(repo), NeedsTrust: out.TrustNeeded, Diff: out.Diff}
 	if from != repo.Path { // borrowed, read-only
 		v.From = "from worktree " + filepath.Base(from) + " (verified)"
 	}
@@ -101,8 +101,8 @@ func (s *Server) repoPlan(repo repos.Repo, cfg *config.Config) *planView {
 }
 
 // secretsStep is 1 when a Start resolves secrets before its first step.
-func secretsStep(repo repos.Repo, cfg *config.Config) int {
-	if hasSecretNames(repo.Path, cfg) {
+func (s *Server) secretsStep(repo repos.Repo) int {
+	if s.hasSecrets(repo.Path) {
 		return 1
 	}
 	return 0
@@ -123,7 +123,7 @@ func startable(repo repos.Repo) bool {
 	return false
 }
 
-func (s *Server) derivedPlan(repo repos.Repo, cfg *config.Config) *planView {
+func (s *Server) derivedPlan(repo repos.Repo) *planView {
 	d, ok, err := s.derivedSteps(repo)
 	if err != nil {
 		return &planView{LoadError: err.Error()}
@@ -134,7 +134,7 @@ func (s *Server) derivedPlan(repo repos.Repo, cfg *config.Config) *planView {
 	v := &planView{Mode: d.Mode, Modes: []string{knowledge.ModeContainer}, Unsupported: d.Mode != knowledge.ModeContainer, Steps: len(d.Steps), Refusal: d.Refusal, Gap: d.Gap,
 		From: "read from the files. Nobody recorded them"}
 	if v.Steps > 0 {
-		v.Steps += secretsStep(repo, cfg)
+		v.Steps += s.secretsStep(repo)
 	}
 	return v
 }

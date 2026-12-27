@@ -145,7 +145,7 @@ func (s *Server) projectFor(repo repos.Repo, cfg *config.Config, checkout string
 	}
 
 	opts := lifecycle.GraphOpts{Root: repo.Path, Main: repo.Path, K: k, Derived: derived, Sources: sources, StateBase: s.NewStateBase,
-		HasSecrets: hasSecretNames(repo.Path, cfg), EntryURL: opensAt}
+		HasSecrets: s.hasSecrets(repo.Path), EntryURL: opensAt}
 	if e := repoEntry(repo); e != nil {
 		opts.EntryTarget = e.Target
 	}

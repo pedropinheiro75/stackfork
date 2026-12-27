@@ -347,7 +347,7 @@
     btn.setAttribute("aria-disabled", "true");
     $("log-gate-note").textContent = "Checking\u2026";
     dash().log("secrets: checking for the logs of " + v.project);
-    dash().postSecretCheck(btn.dataset.repo).then(function (res) {
+    window.sfSecrets.check(btn.dataset.repo).then(function (res) {
       if (v !== view || v.state !== "locked") return;
       if (res.ok) { v.checked = true; start(); return; } // the card stays until the logs are there
       btn.removeAttribute("aria-disabled");

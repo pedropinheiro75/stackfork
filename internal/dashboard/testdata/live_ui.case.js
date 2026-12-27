@@ -47,6 +47,7 @@ module.exports = function (ex, t) {
   const again = button({ key, liveOp: "on", repo: "/src/acme-web" });
   fakes["branch-head"] = Object.assign(el({}), { contains: () => false });
   ctx.window.sfBranch = { written() {} };
+  ctx.window.sfSecrets = { paint() {} };
   ex.writePart("branch-head", "written again");
   ex.liveOp(again);
   ex.liveOp(twin);

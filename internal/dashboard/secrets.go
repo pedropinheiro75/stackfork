@@ -1,11 +1,16 @@
 package dashboard
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -14,6 +19,7 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
 	"github.com/pedropinheiro75/stackfork/internal/config"
+	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/repos"
 	"github.com/pedropinheiro75/stackfork/internal/secretstore"
@@ -43,6 +49,7 @@ type secretsState struct {
 	known  map[string]knownRef
 	exists map[string]knownRef // keychain existence checks, kept for existsTTL: a page poll must not run a tool every 3 s
 	dialog sync.Mutex          // one value dialog at a time
+	check  sync.Mutex          // one check at a time: two could ask 1Password for the same item
 }
 
 type knownRef struct {
@@ -180,6 +187,7 @@ func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request) {
 type secretsRequest struct {
 	Repo string `json:"repo"`
 	Name string `json:"name,omitempty"`
+	All  bool   `json:"all,omitempty"` // of a check: every reference of this machine
 }
 
 func decodeSecretsRequest(w http.ResponseWriter, r *http.Request) (secretsRequest, bool) {
@@ -191,8 +199,44 @@ func decodeSecretsRequest(w http.ResponseWriter, r *http.Request) (secretsReques
 	return req, true
 }
 
-// handleSecretsCheck is POST /api/secrets/check {repo}: the one place a page
-// load's worth of references is read in full (a 1Password prompt is
+// checkRef reads one reference in full, and remembers only how that went.
+func (s *Server) checkRef(ref string) lifecycle.RefStatus {
+	_, st, err := compose.CheckSecret(ref)
+	out := lifecycle.RefStatus{Status: st}
+	if err != nil && st != secretstore.Resolves {
+		out.Detail, _, _ = strings.Cut(err.Error(), "\n")
+	}
+	s.secrets.remember(ref, out)
+	return out
+}
+
+// checkMapped is the check of everything that this machine maps, for Settings.
+func (s *Server) checkMapped(w http.ResponseWriter) {
+	cfg, err := config.Load()
+	if err != nil {
+		writeActionResult(w, http.StatusInternalServerError, actionResponse{Message: err.Error()})
+		return
+	}
+	read, rows := map[string]lifecycle.RefStatus{}, []secretJSON{}
+	for _, m := range mappedSecrets(cfg) {
+		row := m.secretJSON
+		if strings.HasPrefix(m.Reference, "env:") {
+			row.Status, row.Detail = StatusShellOnly, shellOnlyNote
+		} else {
+			st, had := read[m.Reference]
+			if !had {
+				st = s.checkRef(m.Reference)
+				read[m.Reference] = st
+			}
+			row.Status, row.Detail = string(st.Status), st.Detail
+		}
+		rows = append(rows, row)
+	}
+	writeSecrets(w, "", rows)
+}
+
+// handleSecretsCheck is POST /api/secrets/check {repo} or {all}: the one place a
+// page load's worth of references is read in full (a 1Password prompt is
 // possible), on a person's click. It checks every instance of the repository,
 // which also remembers their values for the log view's redaction (D11).
 func (s *Server) handleSecretsCheck(w http.ResponseWriter, r *http.Request) {
@@ -203,16 +247,21 @@ func (s *Server) handleSecretsCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	repo := s.secretsRepo(w, req.Repo)
-	if repo == nil {
+	var repo *repos.Repo
+	if !req.All {
+		if repo = s.secretsRepo(w, req.Repo); repo == nil {
+			return
+		}
+	}
+	if !s.secrets.check.TryLock() {
+		writeActionResult(w, http.StatusConflict, actionResponse{Message: "a check is already running"})
 		return
 	}
-	key := "secrets|" + repo.Path
-	if !s.tryLockProject(key) {
-		writeActionResult(w, http.StatusConflict, actionResponse{Message: "a check is already running for this repo"})
+	defer s.secrets.check.Unlock()
+	if req.All {
+		s.checkMapped(w)
 		return
 	}
-	defer s.unlockProject(key)
 
 	seen := map[string]bool{}
 	for _, wt := range repo.Worktrees {
@@ -241,12 +290,7 @@ func (s *Server) handleSecretsCheck(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[ref] = true
-		_, st, serr := compose.CheckSecret(ref)
-		rs := lifecycle.RefStatus{Status: st}
-		if serr != nil && st != secretstore.Resolves {
-			rs.Detail, _, _ = strings.Cut(serr.Error(), "\n")
-		}
-		s.secrets.remember(ref, rs)
+		s.checkRef(ref)
 	}
 	if rows, err = s.secretRows(repo.Path); err != nil {
 		writeActionResult(w, http.StatusInternalServerError, actionResponse{Message: err.Error()})
@@ -327,19 +371,23 @@ func (s *Server) secretTarget(w http.ResponseWriter, req secretsRequest) (label,
 
 // secretMapRequest is the body of the map and unmap endpoints. Scope is
 // "repo" (a repository the scan found) or "folder" (any folder config.Map
-// accepts). Reference is a reference, never a value.
+// accepts). Reference is a reference, never a value: the one to map, or the one
+// that a person saw before Unmap. NewItem maps the name to a keychain item that
+// it alone has, and then the server names it.
 type secretMapRequest struct {
 	Scope     string `json:"scope"`
 	Path      string `json:"path"`
 	Name      string `json:"name"`
 	Reference string `json:"reference"`
+	NewItem   bool   `json:"new_item"`
 }
 
 type secretMapResponse struct {
-	OK      bool   `json:"ok"`
-	Message string `json:"message"`
-	Path    string `json:"path"`
-	Name    string `json:"name"`
+	OK        bool   `json:"ok"`
+	Message   string `json:"message"`
+	Path      string `json:"path"`
+	Name      string `json:"name"`
+	Reference string `json:"reference"`
 	// Missing: a keychain: item that has no value yet. CanSet: this system can
 	// ask for it in a native dialog. Together they make the page offer Set value.
 	Missing bool `json:"missing"`
@@ -358,6 +406,57 @@ func decodeSecretMapRequest(w http.ResponseWriter, r *http.Request) (secretMapRe
 		}
 	}
 	return req, true
+}
+
+// newItem is a reference to an item of the keychain that only one secret has: the one that it
+// has by now, or a name that no other mapping and no item uses. The name has the folder and the
+// secret, and a random end when somebody has that one. When the keychain does not say if it has
+// an item there is no name: two repositories with one name never share a value unless somebody
+// says so.
+func newItem(cfg *config.Config, path, name string) (string, error) {
+	others := map[string]bool{}
+	for p, names := range cfg.Secrets {
+		for n, ref := range names {
+			others[ref] = others[ref] || p != path || n != name
+		}
+	}
+	first := "keychain:" + itemName(filepath.Base(path), name)
+	if end, own := strings.CutPrefix(cfg.Secrets[path][name], first); own && itemEnd.MatchString(end) && !others[first+end] {
+		return first + end, nil
+	}
+	ref := first
+	for range 5 {
+		st := secretstore.Resolves // somebody has it
+		if !others[ref] {
+			st = secretstore.Exists(ref)
+		}
+		switch st {
+		case secretstore.Missing:
+			return ref, nil
+		case secretstore.Resolves:
+			ref = fmt.Sprintf("%s-%06x", first, rand.IntN(1<<24))
+		default:
+			return "", fmt.Errorf("the keychain does not say if it has %s already (%s), so nothing was mapped. Try again, or give a reference", strings.TrimPrefix(ref, "keychain:"), st)
+		}
+	}
+	return "", errors.New("the keychain says that it has every new item, so nothing was mapped. Give a reference")
+}
+
+var (
+	itemEnd   = regexp.MustCompile(`^(-[0-9a-f]{6})?$`)
+	notInItem = regexp.MustCompile(`[^a-z0-9]+`)
+)
+
+// itemName has the letters and digits of its parts, 48 of each at most.
+func itemName(parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		p = strings.Trim(notInItem.ReplaceAllString(strings.ToLower(p), "-"), "-")
+		if p = strings.TrimRight(p[:min(len(p), 48)], "-"); p != "" {
+			out = append(out, p)
+		}
+	}
+	return cmp.Or(strings.Join(out, "-"), "secret")
 }
 
 // handleSecretsMap is POST /api/secrets/map: the dashboard's map command. It
@@ -389,6 +488,12 @@ func (s *Server) handleSecretsMap(w http.ResponseWriter, r *http.Request) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	cfg, err := config.Load()
+	if err == nil && req.NewItem {
+		var at string
+		if at, err = identity.ResolvePath(req.Path); err == nil {
+			req.Reference, err = newItem(cfg, at, req.Name)
+		}
+	}
 	if err == nil {
 		if err = cfg.Map(req.Path, req.Name, req.Reference); err == nil {
 			err = cfg.Save()
@@ -399,7 +504,7 @@ func (s *Server) handleSecretsMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.secrets.forget(req.Reference)
-	resp := secretMapResponse{OK: true, Message: "mapped " + req.Name, Path: req.Path, Name: req.Name}
+	resp := secretMapResponse{OK: true, Message: "mapped " + req.Name, Path: req.Path, Name: req.Name, Reference: req.Reference}
 	if strings.HasPrefix(req.Reference, "keychain:") {
 		resp.Missing = secretstore.Exists(req.Reference) == secretstore.Missing
 		resp.CanSet = SecretDialogAvailable()
@@ -408,8 +513,10 @@ func (s *Server) handleSecretsMap(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp) //nolint:errcheck // client gone
 }
 
-// handleSecretsUnmap is POST /api/secrets/unmap {path, name}: the dashboard's
-// unmap command. It removes a map entry only; a stored value stays where it is.
+// handleSecretsUnmap is POST /api/secrets/unmap {path, name, reference}: the
+// dashboard's unmap command. It removes a map entry only; a stored value stays
+// where it is. When the name points to another reference by now, nobody agreed to
+// remove that one.
 func (s *Server) handleSecretsUnmap(w http.ResponseWriter, r *http.Request) {
 	if !s.secretsAuthorized(w, r) {
 		return
@@ -422,6 +529,11 @@ func (s *Server) handleSecretsUnmap(w http.ResponseWriter, r *http.Request) {
 	defer s.configMu.Unlock()
 	cfg, err := config.Load()
 	if err == nil {
+		at, _ := identity.ResolvePath(req.Path)
+		if now := cfg.Secrets[at][req.Name]; now != "" && now != req.Reference {
+			writeActionResult(w, http.StatusConflict, actionResponse{Message: req.Name + " points to something else by now. Close this and look at it again"})
+			return
+		}
 		if err = cfg.Unmap(req.Path, req.Name); err != nil {
 			writeActionResult(w, http.StatusNotFound, actionResponse{Message: err.Error()})
 			return
@@ -444,15 +556,53 @@ func scrub(msg, value string) string {
 	return line
 }
 
-// secretView is a row of the Repos panel's Secrets table.
+// secretView is a secret on a page: one that a repository needs, in its Configuration, or one
+// that this machine maps, in Settings. It never has the value.
 type secretView struct {
 	secretJSON
-	Chip   chipView
-	Item   string // the keychain item, "" for any other reference
-	Repo   string
-	SetCmd string // copy-only: printenv VAR | stackfork secret set ITEM
-	MapCmd string // copy-only: stackfork secret map REPO NAME=REF
-	Unmap  string // copy-only, only for a name the machine map holds, on the repository or a folder
+	Key         string // of its controls
+	Note        string // what it is for, or who uses it
+	Chip        chipView
+	Repo        string // the repository or the folder that a new reference is for
+	App, Folder string // the name of that repository and where it is, in Configuration
+	At          string // what maps it on this machine: the repository, a folder over it, or ""
+}
+
+// Origin says where its reference comes from.
+func (v secretView) Origin() string {
+	if v.From != "" {
+		return v.Source + ": " + v.From
+	}
+	return v.Source
+}
+
+// NoValue says that its item is not in the keychain yet, and that this system can ask for it.
+func (v secretView) NoValue() bool {
+	return v.CanSet && v.Status == string(secretstore.Missing)
+}
+
+// SetCmd and MapCmd do it in a terminal.
+func (v secretView) SetCmd() string {
+	if item, ok := strings.CutPrefix(v.Reference, "keychain:"); ok {
+		return "printenv VAR | stackfork secret set " + item
+	}
+	return ""
+}
+
+func (v secretView) MapCmd() string {
+	return "stackfork secret map " + shq(cmp.Or(v.At, v.Repo)) + " " + shq(v.Name+"="+cmp.Or(v.Reference, "REF"))
+}
+
+// Where is who uses the mapping, for a person.
+func (v secretView) Where() string { return mappedFor(v.At) }
+
+// mappedFor is a repository, or every one in a folder. Two repositories can have one name, so
+// it has the path.
+func mappedFor(path string) string {
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+		return "Every repository in " + tildePath(path)
+	}
+	return tildePath(path)
 }
 
 // secretChip is the StatusChip of a row: glyph and word, never colour alone.
@@ -479,66 +629,44 @@ func secretChip(r secretJSON) chipView {
 	return chipView{Class: "failed", Glyph: glyphFailed, Label: "Error", Title: detail}
 }
 
-// repoSecrets are the rows of the Secrets table, or nil when the repository
-// has no declared or mapped name (the section is then not shown). It starts
-// no store prompt.
-func (s *Server) repoSecrets(repo repos.Repo, cfg *config.Config) []secretView {
-	if !hasSecretNames(repo.Path, cfg) {
-		return nil
-	}
+// repoSecrets are the rows of the secrets of a repository. It starts no store
+// prompt.
+func (s *Server) repoSecrets(repo repos.Repo) []secretView {
 	rows, err := s.secretRows(repo.Path)
 	if err != nil {
 		return nil
 	}
 	out := make([]secretView, 0, len(rows))
 	for _, r := range rows {
-		v := secretView{secretJSON: r, Chip: secretChip(r), Repo: repo.Path}
-		v.MapCmd = "stackfork secret map " + shq(repo.Path) + " " + r.Name + "=REF"
-		if strings.HasPrefix(r.Reference, "keychain:") {
-			v.Item = strings.TrimPrefix(r.Reference, "keychain:")
-			v.SetCmd = "printenv VAR | stackfork secret set " + v.Item
-		}
+		v := secretView{secretJSON: r, Key: "rp/" + repo.Path + "/secret/" + r.Name, Note: r.Hint, Chip: secretChip(r),
+			Repo: repo.Path, App: repo.Name, Folder: tildePath(filepath.Dir(repo.Path))}
 		switch r.Source {
 		case lifecycle.SourceMap:
-			v.Unmap = "stackfork secret unmap " + shq(repo.Path) + " " + r.Name
+			v.At = repo.Path
 		case lifecycle.SourceFolder:
-			v.Unmap = "stackfork secret unmap " + shq(r.From) + " " + r.Name
+			v.At = r.From
 		}
 		out = append(out, v)
 	}
 	return out
 }
 
-// hasSecretNames reports whether the repository has a declared or mapped
-// secret name.
-func hasSecretNames(repo string, cfg *config.Config) bool {
-	return cfg != nil && (len(cfg.SecretsFor(repo)) > 0 || len(lifecycle.DeclaredSecrets(repo, repo)) > 0)
+// hasSecrets says that a Start of the repository has a secret to resolve.
+func (s *Server) hasSecrets(repo string) bool {
+	rows, err := s.secretRows(repo)
+	return err == nil && len(rows) > 0
 }
 
-// mappingView is a row of the Settings Secrets table: one entry of the
-// machine map, a repository or a folder.
-type mappingView struct {
-	Path, Scope, Name, Reference string
-	Folder                       bool
-	Chip                         chipView
-	CanSet                       bool
-}
-
-// secretMappings lists every entry of the machine map by scope and name. A
-// status never needs a prompt: the same existence check as a repo row.
-func (s *Server) secretMappings(cfg *config.Config) []mappingView {
-	if cfg == nil {
-		return nil
-	}
-	known := s.secrets.snapshot()
+// mappedSecrets are the entries of the map of this machine, for a repository or for every
+// repository in a folder. It reads none of them.
+func mappedSecrets(cfg *config.Config) []secretView {
 	paths := make([]string, 0, len(cfg.Secrets))
 	for p := range cfg.Secrets {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	var out []mappingView
+	var out []secretView
 	for _, p := range paths {
-		_, gitErr := os.Lstat(filepath.Join(p, ".git"))
 		names := make([]string, 0, len(cfg.Secrets[p]))
 		for n := range cfg.Secrets[p] {
 			names = append(names, n)
@@ -546,25 +674,36 @@ func (s *Server) secretMappings(cfg *config.Config) []mappingView {
 		sort.Strings(names)
 		for _, n := range names {
 			ref := cfg.Secrets[p][n]
-			row := lifecycle.SecretRow{Name: n, Reference: ref}
-			switch k, had := known[ref]; {
-			case strings.HasPrefix(ref, "env:"):
-				row.Status, row.Detail = StatusShellOnly, shellOnlyNote
-			case had:
-				row.Status, row.Detail = string(k.Status), k.Detail
-			default:
-				st, err := compose.ExistsSecret(ref)
-				row.Status = string(st)
-				if err != nil && st != secretstore.Resolves {
-					row.Detail, _, _ = strings.Cut(err.Error(), "\n")
+			out = append(out, secretView{secretJSON: secretJSON{SecretRow: lifecycle.SecretRow{Name: n, Reference: ref}, CanSet: strings.HasPrefix(ref, "keychain:") && SecretDialogAvailable()},
+				Key: "settings/secret/" + p + "/" + n, Note: mappedFor(p), Repo: p, At: p})
+		}
+	}
+	return out
+}
+
+// secretMappings are the rows of Settings. A status never needs a prompt: the same existence
+// check as a row of a repository.
+func (s *Server) secretMappings(cfg *config.Config) []secretView {
+	known, out := s.secrets.snapshot(), mappedSecrets(cfg)
+	for i := range out {
+		row := &out[i]
+		if ref := row.Reference; strings.HasPrefix(ref, "env:") {
+			row.Status, row.Detail = StatusShellOnly, shellOnlyNote
+		} else {
+			st, had := known[ref]
+			if !had {
+				var err error
+				if st.Status, err = compose.ExistsSecret(ref); err != nil && st.Status != secretstore.Resolves {
+					st.Detail, _, _ = strings.Cut(err.Error(), "\n")
 				}
+				known[ref] = st
 				if strings.HasPrefix(ref, "keychain:") {
-					s.secrets.rememberExists(ref, lifecycle.RefStatus{Status: st, Detail: row.Detail})
+					s.secrets.rememberExists(ref, st)
 				}
 			}
-			out = append(out, mappingView{Path: p, Scope: filepath.Base(p), Name: n, Reference: ref, Folder: gitErr != nil,
-				Chip: secretChip(secretJSON{SecretRow: row}), CanSet: strings.HasPrefix(ref, "keychain:") && SecretDialogAvailable()})
+			row.Status, row.Detail = string(st.Status), st.Detail
 		}
+		row.Chip = secretChip(row.secretJSON)
 	}
 	return out
 }

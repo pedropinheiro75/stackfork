@@ -193,7 +193,7 @@ Berth is the design system of the stackfork dashboard: the place where the branc
 | `fg-muted` | `#A8ADBC` | `#535A6B` | Secondary text: addresses, states, hints. |
 | `fg-subtle` | `#8E94A6` | `#5F6678` | Headers, counts, paths. The floor for text (4.67:1 in the worst case). |
 
-`surface-1` to `surface-3` are aliases for the pages that still have their first layout (Disk, Settings).
+`surface-1` to `surface-3` are aliases for what still has its first layout (Disk, and the dialog that sets up with an agent).
 
 ### Accent
 
@@ -525,7 +525,7 @@ Branches 6   Startup   Resources   Configuration
 
 **A cleanup** is for a worktree whose pull request merged. The setting says if stackfork does nothing, suggests it or does it after some hours. The notice under the branch, here and in Environments, has `Clean up` and `Keep`. It counts the ignored files that go too, and macOS asks with the names of all of it. A worktree that is not ready says why.
 
-**Secrets** are names, references and a status: `Resolves`, `Missing`, `Locked`, `Unavailable`, `Error`, `Not checked`, or `Shell only` for one that only a terminal can see. No page has a field for a value. `Set value…` opens a dialog of the system.
+**Secrets** are names, references and a status: `Resolves`, `Missing`, `Locked`, `Unavailable`, `Error`, `Not checked`, or `Shell only` for one that only a terminal can see. No page has a field for a value. `Set value…` opens a dialog of the system. The button of a row is what it waits for: `Map…` for a name that the repository needs and nobody mapped here, and `Set value…` for an item that has no value.
 
 **Steps that nobody recorded**: stackfork reads them from the files. Startup draws them, and the panel of a step says where it comes from.
 
@@ -557,9 +557,34 @@ One row (56 px) for each repository that the scan finds in the folders of Settin
 
 **Up to 1100 px** the other branches and the last commit go away, and **up to 940 px** the worktrees. With names in the sidebar that comes earlier. **Up to 720 px** a row has the state under the name, then the switch or `Set up`, and an arrow. The rest is on its page.
 
-### Disk and Settings
+### Settings
 
-Both are views of the sidebar. **Disk**: a gauge row with the text `53% used, 16.0 GB free of 34.0 GB`, `Free space` as the primary button, then the list of what `stackfork prune` can remove (WHICH, ENVIRONMENTS, COMMAND) with `Preview` on each row and the confirmation of the dry run. **Settings**: a two-column form, lists of folders as rows with a ghost `Remove`, `Add folder` as the primary button.
+```
+Settings                                       ~/.config/stackfork/config.json [copy]
+Folders                    [=] ~/code   4 repositories                         Remove
+What it is for             [ ~/work                ][Add folder]
+-------------------------------------------------------------------------------------
+Scan                       Skip folders named (archive x) [       ][+]  Levels deep [6]
+-------------------------------------------------------------------------------------
+Resume after a restart     [switch] On
+```
+
+A row for each thing that a person decides for this machine, as Configuration has for a repository: what it is on the left, what it is set to on the right. A change is saved at once. When the server refuses it, its row says why, and the control goes back to what is set. The fields to type in are no part of what a poll writes.
+
+- **Folders**: one line for each, with how many repositories it has. It says `Scanning…` until the scan was there, and `Not on the disk` when the folder went away. `Add folder` is the filled button.
+- **Scan**: the names that it skips, as tags with a cross, and how many levels deep it looks.
+- **Resume after a restart** is the switch of the engine card.
+- **Addresses**: how a new environment is named, with an example beside it.
+- **Secrets**: every one that this machine maps, with the path of the repository or of the folder that uses it. `Check all` reads each reference one time, and only one check runs at a time.
+- **Appearance**: the theme, as the button in the title bar.
+
+**To add a secret** has the look of a question. Its value goes to a new item of the keychain, or it is where a reference says, such as 1Password. stackfork names the new item after the repository and the secret, and no other secret has it: two repositories with one name never share a value by accident. When the keychain does not say if it has an item with that name, nothing is mapped. It gets its value in a second step, `Set value…` or `Not now`. The field of a reference is empty at first and wants the whole reference, so the server refuses a value that somebody pastes there by mistake. **Unmap** shows the name, the reference and who uses it, and removes only that one.
+
+**Up to 720 px** the left is over the right.
+
+### Disk
+
+Still the first layout: a gauge row with the text `53% used, 16.0 GB free of 34.0 GB`, `Free space` as the primary button, then the list of what `stackfork prune` can remove (WHICH, ENVIRONMENTS, COMMAND) with `Preview` on each row and the confirmation of the dry run.
 
 ### The menu of the Mac
 
@@ -614,11 +639,12 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. A ro
 | **Log line** | `ln` in `logs-box` | A box in `well` that scrolls by itself and takes the height that is left. |
 | **Tabs** | `tabs` | Links under the head of a page, with a count. `aria-current` marks the one that shows. |
 | **Step** | `run-dot` in `run-line`, `run-dots` and `run-steps` | A node of a run: `data-node` is `done`, `failed`, `stopped`, `busy` or `open`. |
-| **Dialog** | `modal` | `<dialog>`: set up with an agent, secrets. |
-| **Question** | `ask` in `modal` | Lists of lines, then what comes next, and a foot in `raised` with a hint and the buttons. The body scrolls, the foot stays. |
-| **Choice** | `pick` in `picks` | A branch in the dialog that starts one: its node, name, state and age. A radio button that takes the whole row. |
-| **Switch** | `switch` | `role="switch"`, for what is on or off at once: the proxy, live mode. |
-| **Status chip** | `chip` | Shape, word and tint. Only in Settings, which still has its first layout. |
+| **Setting** | `set`, `set-now` | A row of Settings and of Configuration. |
+| **Segments** | `segmented` | Radio buttons side by side: the mode, the theme, the store of a secret. |
+| **Dialog** | `modal` | `<dialog>`. The one that sets up with an agent still has its first layout. |
+| **Question** | `ask` in `modal` | Before an action, and for a secret. Lists of lines, then what comes next, and a foot in `raised` with a hint and the buttons. The body scrolls, the foot stays. |
+| **Choice** | `pick` | A radio button that takes the whole row: a branch in the dialog that starts one, with its node, state and age, or where to use a secret. |
+| **Switch** | `switch` | `role="switch"`, for what is on or off at once: the proxy, live mode, resume after a restart. |
 
 ## Motion
 
