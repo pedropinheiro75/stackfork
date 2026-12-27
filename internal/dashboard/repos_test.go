@@ -387,12 +387,47 @@ func TestRepositoryActions(t *testing.T) {
 func TestRepositoriesWithoutAny(t *testing.T) {
 	installFakeDocker(t)
 	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
+	if err := os.Mkdir(filepath.Join(home, "Projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	srv, _ := dashboard.New(t.TempDir(), t.TempDir(), "test", reposPort)
 	t.Cleanup(srv.Wait)
 	e := &browserEnv{srv: srv, t: t}
-	has(t, "no folder", e.list(), []string{`<div class="empty" id="repos-first">`, `data-goto="settings" data-key="repos/choose"`, `data-copy="stackfork config add-root PATH" data-key="repos/copy"`, `<div data-part="repos-pills"></div>`, `<div data-part="count-repos"></div>`}, []string{"repo-rows"})
+	has(t, "no folder", e.list(), []string{`<div class="empty" id="repos-first">`, `<form class="set-add" data-first-folder><input type="text" name="value" class="mono" value="~/Projects"`, `data-copy="stackfork config add-root PATH" data-key="repos/copy"`, `<div data-part="repos-pills"></div>`, `<div data-part="count-repos"></div>`}, []string{"repo-rows"})
 	has(t, "settings", e.get("/fragments/settings").Body.String(), []string{"No folder yet."}, nil)
 	has(t, "an empty folder", newBrowserEnv(t).list(), []string{`<div class="empty">`, "No repository in your folders", `data-goto="settings" data-key="repos/change"`}, []string{"repos-first", "repo-rows"})
+}
+
+// Environments leads from an empty machine to the first branch. Each answer is there at once, also
+// while the scan is on its way, and the next poll brings the next step.
+func TestTheWayToTheFirstBranch(t *testing.T) {
+	e := newBrowserEnv(t)
+	e.srv.RescanAfter = time.Nanosecond
+	list := func() string {
+		body := e.get("/fragments/environments").Body.String()
+		e.srv.Wait()
+		_, body, _ = strings.Cut(body, `<div data-part="tree-list">`)
+		body, _, _ = strings.Cut(body, `<div data-part=`)
+		return body
+	}
+	// The folder is set, and nobody looked in it before the first answer.
+	has(t, "looking", list(), []string{"Looking for repositories in"}, []string{"<form"})
+	has(t, "an empty folder", list(), []string{"No Git repository in", "data-first-folder"}, []string{"Looking"})
+	repo := e.needsLearnRepo("svc")
+	list()
+	has(t, "a repository", list(), []string{"1 repository in", `data-setup="` + repo + `"`, "Set up svc"}, []string{"data-first-folder", "data-start-branch"})
+	if err := verifiedFixture(&knowledge.Knowledge{Status: knowledge.StatusVerified}).Save(filepath.Join(repo, ".stackfork", "knowledge.json")); err != nil {
+		t.Fatal(err)
+	}
+	list()
+	has(t, "its agent is done", list(), []string{"svc is ready", "data-start-branch"}, []string{"data-setup"})
+	if rec := e.post("/api/config", map[string]string{"op": "remove-root", "value": e.root}, reqOpts{}); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	has(t, "no folder any more", list(), []string{"stackfork looks for Git repositories in it", "data-first-folder"}, []string{"svc"})
 }
 
 // A folder that somebody adds or removes is there at the next look, with what is in it.

@@ -40,7 +40,8 @@ type pageView struct {
 	Pills    []filterPill
 	Problems int
 	Repos    []repoTree
-	Resume   bool // start what was running when Docker comes back
+	First    firstRun // while there is no branch
+	Resume   bool     // start what was running when Docker comes back
 	Procs    procPage
 	Disk     diskView // of the banner and the sidebar
 }
@@ -534,7 +535,14 @@ func (s *Server) page(inv inventory.Inventory) pageView {
 	p := pageOf(inv, s.liveTags())
 	p.Version, p.Token = s.Version, s.Token
 	cfg, err := config.Load()
+	if err != nil {
+		cfg = &config.Config{}
+	}
 	p.Resume = err != nil || cfg.ResumeEnabled()
+	if p.Total == 0 {
+		roots := cfg.ResolvedRoots()
+		p.First = firstRunOf(cfg, roots, s.foundIn(roots))
+	}
 	p.Disk = s.disk.known()
 	p.Disk.Away = inv.Docker.Silent()
 	return p

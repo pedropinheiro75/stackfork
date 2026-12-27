@@ -23,7 +23,7 @@ module.exports = function (ex, t) {
       return { dataset: { at: String(at), name, folder, in: "all " + filters, search: (name + " " + folder).toLowerCase(), branches: branches.join("\n") }, hidden: false, hit, querySelector: (sel) => (sel === ".repo-hit" ? hit : null) };
     }), appendChild(c) { this.children.splice(this.children.indexOf(c), 1); this.children.push(c); this.moved = true; }, insertBefore(c, at) { this.children.splice(this.children.indexOf(at), 0, c); } };
     pills = ["all", "running", "live", "setup"].filter((f) => list.some((r) => ("all " + r[2]).includes(f))).map((f) => control({ reposFilter: f }));
-    ex.written();
+    ex.paint();
   };
   const shows = () => box.children.filter((c) => !c.hidden).map((c) => (c.dataset ? c.dataset.name + (c.hit.textContent ? " (" + c.hit.textContent + ")" : "") : c.textContent + ":")).join(" ");
   const pressed = () => pills.filter((p) => p.attrs["aria-pressed"] === "true").map((p) => p.dataset.reposFilter).join() + "/" + sorts.filter((s) => s.attrs["aria-checked"] === "true").map((s) => s.dataset.reposSort).join();
@@ -88,18 +88,13 @@ module.exports = function (ex, t) {
   click("the text elsewhere");
   assert.equal(went, 1);
 
-  // nobody chose a folder yet: the page goes to Settings, once
+  // nobody chose a folder yet: there is no row
   delete page["repo-rows"];
   delete page["repos-none"];
   box = null;
   pills = [];
-  ex.written();
+  ex.paint();
   assert.deepEqual(said, []);
-  page["repos-first"] = {};
-  ex.written();
-  ex.written();
-  assert.deepEqual(said.splice(0), ["view settings"]);
-  delete page["repos-first"];
 
   // what a browser remembers is the order of the next visit
   kept["stackfork:repos-sort"] = "name";

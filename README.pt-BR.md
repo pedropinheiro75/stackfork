@@ -152,7 +152,7 @@ O app de barra de menus do macOS é o `.dmg` da página de Releases. Veja [docs/
 
 ## Como você usa
 
-1. **Aponte o stackfork para a pasta do seu código.** Rode `stackfork dashboard --open`. Em **Settings**, adicione a pasta que guarda todos os seus projetos, por exemplo `~/code`.
+1. **Aponte o stackfork para a pasta do seu código.** Rode `stackfork dashboard --open` e adicione a pasta que guarda todos os seus projetos, por exemplo `~/code`. Depois você pode mudar isso em **Settings**.
 
 <a href="docs/screenshots/settings-folders-dark.png">
 <picture>

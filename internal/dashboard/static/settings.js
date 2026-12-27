@@ -49,6 +49,30 @@
     return during(control, op, function (error) { return send(error, op, value).then(function (saved) { if (then) then(saved); return saved; }); });
   }
 
+  // addFirst adds the first folder, from Environments or from Repositories. No poll writes the
+  // form while it is sent (writePart). The list of the repositories waits for the scan, so the
+  // poll after it brings the next step.
+  function addFirst(form) {
+    var button = form.querySelector("button"), field = form.elements.value;
+    if (form.dataset.sent) return null;
+    form.dataset.sent = "1";
+    dash().setBusy(button, true);
+    return send(form.nextElementSibling, "add-root", field.value).then(function (saved) {
+      if (saved) {
+        return window.sfRepositories.refresh().then(function () {
+          form.reset(); // nothing in it is worth to keep
+          delete form.dataset.sent;
+          dash().forgetPart(form.closest("#tree-list, #repos-list").id);
+          return dash().poll();
+        }).then(function () { dash().setBusy(button, false); }); // it is still there when the dashboard went away
+      }
+      delete form.dataset.sent;
+      dash().setBusy(button, false);
+      var at = document.activeElement;
+      if (form.contains(at) || at === document.body) field.focus(); // or a person is elsewhere by now
+    });
+  }
+
   // listOf is the list on the page: a poll can write it again while a choice is on its way.
   function listOf(op) { return document.getElementById("view-settings").querySelector('select[data-config-op="' + op + '"]'); }
 
@@ -74,6 +98,11 @@
 
   function wire() {
     var page = document.getElementById("view-settings");
+    document.addEventListener("submit", function (e) {
+      if (!e.target.matches("[data-first-folder]")) return;
+      e.preventDefault();
+      addFirst(e.target);
+    });
     page.addEventListener("click", function (e) {
       var b;
       if ((b = e.target.closest("button[data-config-op]"))) save(b, b.dataset.configOp, b.dataset.value);

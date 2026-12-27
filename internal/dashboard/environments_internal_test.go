@@ -443,7 +443,7 @@ func TestEngineParts(t *testing.T) {
 			[]string{"Not answering", "Docker does not answer", "last known state", "data-docker-retry", `data-state="failed"`}, []string{"Docker running"}},
 		"loading": {pageView{Loading: true, Docker: inventory.DockerStatus{Reachable: true}},
 			[]string{"Checking Docker", "Checking the proxy", "Reading Docker", `class="skeleton"`, " disabled"}, []string{"none yet", "Docker running", "Run every branch"}},
-		"empty": {pageOf(inventory.Inventory{Docker: inventory.DockerStatus{Reachable: true}}, nil), []string{"none yet", "Run every branch at once", `data-goto="repos"`}, []string{`class="pill"`, "skeleton"}},
+		"empty": {pageOf(inventory.Inventory{Docker: inventory.DockerStatus{Reachable: true}}, nil), []string{"none yet", "Run every branch at once", "data-first-folder"}, []string{`class="pill"`, "skeleton"}},
 	} {
 		var buf bytes.Buffer
 		if err := indexTemplate.ExecuteTemplate(&buf, "parts", c.p); err != nil {
