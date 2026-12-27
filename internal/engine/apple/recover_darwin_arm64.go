@@ -98,10 +98,18 @@ func RecoverPrepared(ctx context.Context, root, base, bundle, kernel string, out
 	return reopenPrepared(ctx, root, base, bundle, kernel, out, entry, recoverSleep)
 }
 
+// VerifyRecovery checks the receipt of a lost sleeping owner under the
+// journal lock. It leaves the proof intact, makes no claim about the
+// service port and starts no guest. RecoverPrepared checks everything again.
+func VerifyRecovery(ctx context.Context, root, base, bundle, kernel, entry string) error {
+	return reopenPrepared(ctx, root, base, bundle, kernel, io.Discard, entry, verifyRecovery)
+}
+
 type reopenAction uint8
 
 const (
 	recoverSleep reopenAction = iota
+	verifyRecovery
 	resumeCheckpoint
 	verifyCheckpoint
 	cancelCheckpoint
@@ -181,14 +189,14 @@ func reopenPrepared(ctx context.Context, root, base, bundle, kernel string, out 
 		hash = string(data)
 		return nil
 	}
-	if action == verifyCheckpoint || action == cancelCheckpoint {
+	if action == verifyRecovery || action == verifyCheckpoint || action == cancelCheckpoint {
 		if err := validate(); err != nil {
 			return err
 		}
-		if action == verifyCheckpoint {
-			return ctx.Err()
+		if action == cancelCheckpoint {
+			return stopCheckpoint(ctx, store, sleep, proof)
 		}
-		return stopCheckpoint(ctx, store, sleep, proof)
+		return ctx.Err()
 	}
 	wait, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()

@@ -1565,6 +1565,37 @@ never replayed. A second owner loss after consumption ends the trial.
 The whole command has a 140-second limit. This cannot recover a running
 VM, an interrupted write or a host power failure.
 
+### Check an unused recovery receipt
+
+Recovery spends the receipt before it prints a URL. To check the receipt
+first, run this in Bash with the same build, preparation and private variables.
+
+```bash
+printf '%s\n' "$receipt" |
+  stackfork doctor --guest-recover verify "$root" "$state" "$bundle" "$pin" "$inputs"
+```
+
+Expect exit status zero and only `recovery receipt verified` on stdout.
+The standalone equivalent is
+`"$bundle/stackfork-guest" verify-recovery -boot-inputs "$inputs" "$root" "$state"`.
+Build the CLI and the bundle from the same revision. An older bundle
+refuses this check and does not start a recovery in its place.
+
+The command holds the journal lock while it checks the boot files,
+checkout, sleeping record, disk and receipt. It changes none of them and
+the receipt stays unused. It never contacts the service port, needs no
+blank disk and starts no VM. Send the code and EOF within five seconds.
+
+A successful check applies only at that moment. It does not show that the
+port is free or that the API will start. Another process can still use the
+receipt or change the files. Recovery makes every check again.
+
+If the check fails, the CLI prints `guest API recovery receipt not verified`
+and no reason. The first owner or another command may hold the journal, the
+files may have changed, or the receipt may be wrong, spent or revoked by a
+manual stop. A checkpoint code also fails here. Use
+[`--guest-checkpoint verify`](#check-an-unused-checkpoint) for that one.
+
 ### Rehearse a lost launcher
 
 Use the same fresh disposable checkout, disk build and three requests as
@@ -1872,7 +1903,9 @@ root, run `.harness/check.sh --engine-checkout`. Expect `main`, `stable`,
 stops the standalone command before traffic and then runs it again to
 check both URLs on the same port. The ordinary `cycle` run uses two disk boots
 for a write, idle shutdown and a read on demand. Its `repeat` cases also
-exercise another shutdown and wake, with and without a warm read. The `shared-wake`, `stopped-retry`
+exercise another shutdown and wake, with and without a warm read. The
+`repeat-recover` case first checks the receipt while another listener holds
+the port, then recovers with it. The `shared-wake`, `stopped-retry`
 and `in-place-retry` cases use one boot each. The `interrupted-wake` case
 uses two.
 

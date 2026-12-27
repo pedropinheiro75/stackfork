@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -477,8 +478,13 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	reopen := "recover"
 	recoverCmd := func(code string) *exec.Cmd {
 		var c *exec.Cmd
-		if recoverCLI && reopen == "recover" {
-			c = exec.CommandContext(ctx, f.cli, "doctor", "--guest-recover", f.root, base, bundle, helperPin, inputs)
+		if recoverCLI && (reopen == "recover" || reopen == "verify-recovery") {
+			args := []string{"doctor", "--guest-recover"}
+			if reopen == "verify-recovery" {
+				args = append(args, "verify")
+			}
+			args = append(args, f.root, base, bundle, helperPin, inputs)
+			c = exec.CommandContext(ctx, f.cli, args...)
 			c.Dir = f.root
 		} else if checkpoint {
 			action := strings.TrimSuffix(reopen, "-checkpoint")
@@ -498,12 +504,25 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		want := "guest probe failed\n"
 		if recoverCLI && reopen == "recover" {
 			want = "stackfork: guest API recovery failed\n"
+		} else if recoverCLI && reopen == "verify-recovery" {
+			want = "stackfork: guest API recovery receipt not verified\n"
 		} else if checkpoint {
 			want = "stackfork: guest API checkpoint failed\n"
 		}
 		if out, err := c.CombinedOutput(); err == nil || c.ProcessState.ExitCode() != 1 || string(out) != want {
 			t.Fatalf("unexpected recovery result %v", err)
 		}
+	}
+	// A check must refuse whatever recovery refuses. The repeat cases cover
+	// this without adding commands to every handoff.
+	refuseRecovery := func(code string) {
+		t.Helper()
+		if strings.HasPrefix(mode, "repeat-") {
+			reopen = "verify-recovery"
+			refuse(code)
+			reopen = "recover"
+		}
+		refuse(code)
 	}
 	// Each replacement process gets a new URL and exactly one GET.
 	freshOwner := func(code string, asleep uint64, proof string, old ...string) string {
@@ -581,6 +600,8 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				t.Fatal("invalid checkpoint proof", err)
 			}
 			refuse(receipt) // A checkpoint is not a lost-owner receipt.
+			reopen = "verify-recovery"
+			refuse(receipt)
 			verify := func() {
 				t.Helper()
 				reopen = "verify-checkpoint"
@@ -790,7 +811,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 				if err != nil || string(proof) != digest([]byte(value)) {
 					t.Fatal("wrong saved value verifier", err)
 				}
-				refuse(receipt) // The first owner still holds the journal.
+				refuseRecovery(receipt) // The first owner still holds the journal.
 				if mode == "repeat-manual" || mode == "foreground-manual" || mode == "handoff-reads-stop" || failedStop {
 					gen, phase := uint64(4), recovery.Stopped
 					if failedStop {
@@ -816,7 +837,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					if proof, err := os.ReadFile(filepath.Join(journal, "wake-proof")); err != nil || len(proof) != 0 {
 						t.Fatal("recovery proof survived stop", err)
 					}
-					refuse(receipt)
+					refuseRecovery(receipt)
 					checkRecord(gen, phase)
 					if ports.Listening(port) || ports.Bound(port) || inspect() != saved {
 						t.Fatal("changed after manual stop")
@@ -824,13 +845,51 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					t.Log("refused recovery after manual stop and released the original port")
 					return
 				}
-				loseSleepingOwner(t, cmd, disk, port, saved, receipt, refuse)
+				loseSleepingOwner(t, cmd, disk, port, saved, receipt, refuseRecovery)
 				reopen = "cancel-checkpoint"
 				refuse(receipt) // A recovery receipt cannot cancel a checkpoint.
 				reopen = "recover"
 				checkRecord(3, recovery.Sleeping)
 				if inspect() != saved {
 					t.Fatal("changed after refusal")
+				}
+				if mode == "repeat-recover" {
+					// Only recovery may claim the port. A check must work beside
+					// another listener and leave it and the saved trial alone.
+					ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer ln.Close()
+					files := savedFiles(t, base)
+					reopen = "verify-recovery"
+					refuse(strings.Repeat("0", 64))
+					for range 2 {
+						c := recoverCmd(receipt)
+						var diagnostic bytes.Buffer
+						c.Stderr = &diagnostic
+						out, err := c.Output()
+						if err != nil || diagnostic.Len() != 0 || string(out) != "recovery receipt verified\n" {
+							t.Fatal("verify recovery receipt", err)
+						}
+					}
+					reopen = "recover"
+					if !maps.Equal(files, savedFiles(t, base)) || p.current(f.root, base) != nil {
+						t.Fatal("verification changed the saved trial")
+					}
+					if err := ln.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+						t.Fatal(err)
+					}
+					if conn, err := ln.Accept(); err == nil {
+						conn.Close()
+						t.Fatal("verification contacted the listener")
+					} else if !errors.Is(err, os.ErrDeadlineExceeded) {
+						t.Fatal(err)
+					}
+					if err := ln.Close(); err != nil {
+						t.Fatal(err)
+					}
+					t.Log("verified the receipt twice beside another listener without changing the trial")
 				}
 				next = freshOwner(receipt, 3, "wake-proof", write, read, firstWake, active, again)
 			}
@@ -915,7 +974,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	}
 	checkRecord(generation, recovery.Stopped)
 	if recoverable || checkpoint {
-		refuse(receipt)
+		refuseRecovery(receipt)
 		reopen = "verify-checkpoint"
 		refuse(receipt)
 	}
