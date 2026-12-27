@@ -340,8 +340,13 @@ func TestPruneEstimatesWhatAnImageHasAlone(t *testing.T) {
 	if out, _, err := runPrune(t, m.base, m.legacy, "--stopped"); err != nil || !strings.Contains(out, "\nestimated disk to reclaim: 2.5 GB (best effort)\n") {
 		t.Errorf("%v\n%s", err, out)
 	}
+	// `image ls` has a size too, but all of its layers can be shared
+	m.f.set(t, "df", fmt.Sprintf(`{"Images":[{"Repository":%q,"Tag":"dev","Size":"3GB","SharedSize":"N/A","UniqueSize":"N/A"}],"Volumes":[{"Name":%q,"Size":"1.5GB"}]}`, m.stopped+"-web", m.stopped+"_pgdata"))
+	if out, _, err := runPrune(t, m.base, m.legacy, "--stopped"); err != nil || !strings.Contains(out, "\nestimated disk to reclaim: at least 1.5 GB (best effort)\n") {
+		t.Errorf("an image without a size of its own: %v\n%s", err, out)
+	}
 	m.f.set(t, "df")
-	if out, _, err := runPrune(t, m.base, m.legacy, "--stopped"); err != nil || !strings.Contains(out, "\nestimated disk to reclaim: at least 20.0 MB (best effort)\n") {
+	if out, _, err := runPrune(t, m.base, m.legacy, "--stopped"); err != nil || !strings.Contains(out, "\nestimated disk to reclaim: unknown (best effort)\n") {
 		t.Errorf("without an answer: %v\n%s", err, out)
 	}
 }

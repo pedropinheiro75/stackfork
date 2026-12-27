@@ -360,7 +360,7 @@ func str(m map[string]interface{}, k string) string { s, _ := m[k].(string); ret
 // the rest (and sizes/activity) degrade to empty on failure. The size of a
 // volume, and what an image has alone, need the slow `docker system df -v`, so
 // they are read only when withVolumeSizes is set (a dry run), with a timeout.
-// Without an answer an image has the size of `image ls`, with all its layers.
+// Without an answer they are unknown: `image ls` counts layers that stay.
 func List(withVolumeSizes bool) (Listings, error) {
 	l := Listings{VolumeSize: map[string]int64{}, ImageSize: map[string]int64{}}
 	out, err := Run("ps", "--all", "--no-trunc", "--format", "json")
@@ -387,9 +387,6 @@ func List(withVolumeSizes bool) (Listings, error) {
 		jsonLines(out, func(m map[string]interface{}) {
 			if repo, tag := str(m, "Repository"), str(m, "Tag"); repo != "" && tag != "" {
 				l.Images = append(l.Images, Image{Ref: repo + ":" + tag})
-				if n, ok := dockerdisk.ParseSize(str(m, "Size")); ok {
-					l.ImageSize[repo+":"+tag] = n
-				}
 			}
 		})
 	}
