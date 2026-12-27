@@ -47,7 +47,7 @@ type trialCommand struct {
 }
 
 func (trial GuestTrial) command(checkpointAfter uint32) (trialCommand, error) {
-	if checkpointAfter != 0 && (trial != ReadURLTrial || checkpointAfter < 2) {
+	if checkpointAfter != 0 && (trial != ReadURLTrial && trial != IdleReadURLTrial || checkpointAfter < 2) {
 		return trialCommand{}, errProbeBundle
 	}
 	// Leave ten seconds beyond each owner's deadline.
@@ -63,6 +63,9 @@ func (trial GuestTrial) command(checkpointAfter uint32) (trialCommand, error) {
 			args = append(args, "-recoverable")
 		case RecoverableIdleReadURLTrial:
 			args = append(args, "-read-url", "-recoverable")
+		}
+		if checkpointAfter != 0 {
+			args = append(args, "-checkpoint-after", strconv.FormatUint(uint64(checkpointAfter), 10))
 		}
 		return trialCommand{args: args, limit: 80 * time.Second, template: true}, nil
 	case HandoffTrial, RecoverableHandoffTrial, ReadURLTrial, RecoverableReadURLTrial:

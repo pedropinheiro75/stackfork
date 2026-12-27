@@ -179,6 +179,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, add `--read-url` directly after `doctor --guest-idle` to keep one private read address across both idle shutdowns of that trial. It needs no handoff record and no Docker. Without the option the trial still prints one-use URLs. An older helper bundle refuses the option.
 
+- On Apple silicon, add `--checkpoint-after N` directly after `doctor --guest-idle --read-url` to end that trial after N renewed sessions and keep the sample disk. It needs no handoff record and no Docker. The command closes the port, prints a one-use receipt as its last line and exits. Use `doctor --guest-checkpoint` to check the receipt, resume for one read on a new address or cancel. The trial keeps its time limit. If it ends earlier, it prints `stopped` or fails and gives no receipt. Without the option nothing changes. An older helper bundle refuses the option.
+
 - On Apple silicon, `stackfork doctor --guest-recoverable` issues a single-use receipt at the second sleep of the experimental API. If the helper dies then, `doctor --guest-recover` can serve the saved value on a fresh URL.
 
 - On Apple silicon, add `--read-url` directly after `doctor --guest-recoverable` to keep one private read address across both idle shutdowns and still get the receipt at the second one. If the helper dies then, `doctor --guest-recover` serves the saved value once on a new address and refuses the old one. If a full pipe blocks one of its lines for three seconds, the helper withdraws the receipt, stops the trial and fails. Without the option nothing changes. An older helper bundle refuses the option.

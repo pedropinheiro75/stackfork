@@ -223,7 +223,11 @@ func checkReadURLOption(t *testing.T, mode string) {
 	if out, stderr, code := runCLI(t, args(mode, "--read-url")...); code == 0 || out != "" || stderr != want {
 		t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
 	}
-	usage := "stackfork: usage: stackfork doctor " + mode + " [--read-url] ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	options := " [--read-url]"
+	if mode == "--guest-idle" {
+		options = " [--read-url [--checkpoint-after N]]"
+	}
+	usage := "stackfork: usage: stackfork doctor " + mode + options + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 	for _, invocation := range [][]string{
 		{"doctor", mode, "--read-url"},
 		args(mode, "--read-url")[:7],
@@ -231,7 +235,9 @@ func checkReadURLOption(t *testing.T, mode string) {
 		args(mode, "--read-url", "--recoverable"),
 		args(mode, "--recoverable", "--read-url"),
 		args(mode, "--recoverable"),
-		args(mode, "--read-url", "--checkpoint-after", "2"),
+		args(mode, "--checkpoint-after", "2"),
+		args(mode, "--read-url", "--checkpoint-after", "2", "--recoverable"),
+		args(mode, "--read-url", "--recoverable", "--checkpoint-after", "2"),
 		args(mode, "--read-url", "--guest-handoff"),
 		args(mode, "--read-url", "verify"),
 		args(mode, "--read-url=1"),
@@ -250,6 +256,11 @@ func checkReadURLOption(t *testing.T, mode string) {
 	} {
 		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || stderr != usage {
 			t.Errorf("unexpected idle read URL syntax result: %d %q %q", code, out, stderr)
+		}
+	}
+	if mode != "--guest-idle" {
+		if out, stderr, code := runCLI(t, args(mode, "--read-url", "--checkpoint-after", "2")...); code == 0 || out != "" || stderr != usage {
+			t.Errorf("%s accepted a checkpoint: %d %q %q", mode, code, out, stderr)
 		}
 	}
 	// Without a handoff only the idle and recoverable trials take the option.
@@ -418,6 +429,8 @@ func TestGuestCheckpointOptions(t *testing.T) {
 	for _, invocation := range [][]string{
 		args("--guest-handoff", "--read-url", "--checkpoint-after", "2"),
 		args("--guest-handoff", "--read-url", "--checkpoint-after", "4294967295"),
+		args("--guest-idle", "--read-url", "--checkpoint-after", "2"),
+		args("--guest-idle", "--read-url", "--checkpoint-after", "4294967295"),
 		args("--guest-checkpoint", "verify"),
 		args("--guest-checkpoint", "resume"),
 		args("--guest-checkpoint", "cancel"),
@@ -425,8 +438,11 @@ func TestGuestCheckpointOptions(t *testing.T) {
 		want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
 		if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 			want = "stackfork: guest API checkpoint failed\n"
-			if invocation[1] == "--guest-handoff" {
+			switch invocation[1] {
+			case "--guest-handoff":
 				want = "stackfork: guest API handoff failed\n"
+			case "--guest-idle":
+				want = "stackfork: guest API idle trial failed\n"
 			}
 		}
 		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || stderr != want {
@@ -434,11 +450,6 @@ func TestGuestCheckpointOptions(t *testing.T) {
 		}
 	}
 	invalid := [][]string{
-		args("--guest-handoff", "--checkpoint-after", "2"),
-		args("--guest-handoff", "--read-url", "--checkpoint-after"),
-		args("--guest-handoff", "--read-url", "--checkpoint-after", "2", "--recoverable"),
-		args("--guest-handoff", "--read-url", "--recoverable", "--checkpoint-after", "2"),
-		args("--guest-handoff", "--read-url", "--checkpoint-after", "2", "--checkpoint-after", "3"),
 		args("--guest-checkpoint"),
 		args("--guest-checkpoint", "private-input"),
 		args("--guest-checkpoint", "recover"),
@@ -447,8 +458,24 @@ func TestGuestCheckpointOptions(t *testing.T) {
 		append(args("--guest-checkpoint", "cancel"), "private-input"),
 		args("--guest-recover", "resume"),
 	}
-	for _, n := range []string{"", "-1", "0", "1", "2.5", "4294967296", "--read-url"} {
-		invalid = append(invalid, args("--guest-handoff", "--read-url", "--checkpoint-after", n))
+	for _, mode := range []string{"--guest-handoff", "--guest-idle"} {
+		invalid = append(invalid,
+			args(mode, "--checkpoint-after", "2"),
+			args(mode, "--checkpoint-after", "2", "--read-url"),
+			args("--checkpoint-after", "2", mode, "--read-url"),
+			append(args(mode, "--read-url"), "--checkpoint-after", "2"),
+			[]string{"doctor", mode, "--read-url", "--checkpoint-after"},
+			args(mode, "--read-url", "--checkpoint-after"),
+			args(mode, "--read-url", "--checkpoint-after=2"),
+			args(mode, "--read-url", "--checkpoint-after", "2")[:9],
+			args(mode, "--read-url", "--checkpoint-after", "2", "--recoverable"),
+			args(mode, "--read-url", "--recoverable", "--checkpoint-after", "2"),
+			args(mode, "--read-url", "--checkpoint-after", "2", "--checkpoint-after", "3"),
+			args(mode, "--read-url", "--checkpoint-after", "2", "private-input"),
+		)
+		for _, n := range []string{"", "-1", "+2", "0", "1", "2.5", "4294967296", "--read-url", "private-input"} {
+			invalid = append(invalid, args(mode, "--read-url", "--checkpoint-after", n))
+		}
 	}
 	for _, invocation := range invalid {
 		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor --guest-") || strings.Contains(stderr, "private-input") {

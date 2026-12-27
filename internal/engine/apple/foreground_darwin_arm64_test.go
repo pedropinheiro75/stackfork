@@ -170,7 +170,7 @@ func TestGuestRecoveryCommands(t *testing.T) {
 			op.template != tc.template || op.stdin != tc.stdin {
 			t.Fatalf("unexpected command for trial %d", tc.mode)
 		}
-		if tc.mode != ReadURLTrial {
+		if tc.mode != ReadURLTrial && tc.mode != IdleReadURLTrial {
 			if _, err := tc.mode.command(2); err == nil {
 				t.Fatalf("trial %d accepted a checkpoint count", tc.mode)
 			}
@@ -182,12 +182,24 @@ func TestGuestRecoveryCommands(t *testing.T) {
 }
 
 func TestGuestCheckpointCommand(t *testing.T) {
-	if _, err := ReadURLTrial.command(1); err == nil {
-		t.Fatal("accepted a single session")
-	}
-	op, err := ReadURLTrial.command(3)
-	if err != nil || !slices.Equal(op.args, []string{"handoff", "-read-url", "-checkpoint-after", "3"}) ||
-		op.limit != 175*time.Second || !op.template || op.stdin != os.Stdin {
-		t.Fatal("unexpected checkpoint handoff")
+	for _, tc := range []struct {
+		mode    GuestTrial
+		args    []string
+		seconds time.Duration
+		stdin   *os.File
+	}{
+		{ReadURLTrial, []string{"handoff", "-read-url", "-checkpoint-after"}, 175, os.Stdin},
+		{IdleReadURLTrial, []string{"repeat", "-auto-idle", "-read-url", "-checkpoint-after"}, 80, nil},
+	} {
+		if _, err := tc.mode.command(1); err == nil {
+			t.Fatalf("trial %d accepted a single session", tc.mode)
+		}
+		for after, count := range map[uint32]string{2: "2", 3: "3", 4294967295: "4294967295"} {
+			op, err := tc.mode.command(after)
+			if err != nil || !slices.Equal(op.args, append(slices.Clone(tc.args), count)) ||
+				op.limit != tc.seconds*time.Second || !op.template || op.stdin != tc.stdin {
+				t.Fatalf("unexpected checkpoint command for trial %d after %s", tc.mode, count)
+			}
+		}
 	}
 }

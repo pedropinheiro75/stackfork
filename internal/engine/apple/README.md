@@ -910,7 +910,7 @@ other checkout or Stackfork state.
 
 ### Check the CLI trials together
 
-One opt-in project check runs these seven tests and no others:
+One opt-in project check runs these eight tests and no others:
 
 - `TestStandaloneBuildIsolation` checks that the private builds ignore your
   settings and shell startup files.
@@ -919,6 +919,8 @@ One opt-in project check runs these seven tests and no others:
 - `TestStandaloneIdleCLI` is the [idle trial](#check-both-idle-wakes-without-docker).
 - `TestStandaloneIdleReadURLCLI` is the
   [idle trial with one read URL](#check-the-shared-read-url-without-docker).
+- `TestStandaloneCheckpointCLI` is the
+  [idle trial with a checkpoint](#check-the-idle-checkpoint-without-docker).
 - `TestStandaloneRecoveryCLI` is the [recovery trial](#check-the-recovery-without-docker).
 - `TestStandaloneRecoveryReadURLCLI` is the
   [recovery trial with one read URL](#check-the-shared-read-url-and-its-receipt-without-docker).
@@ -933,20 +935,20 @@ root.
 .harness/check.sh --engine-standalone
 ```
 
-Expect exit status zero and a `--- PASS` line for each of the seven tests. A
+Expect exit status zero and a `--- PASS` line for each of the eight tests. A
 missing input, a failed test or a missing or skipped test fails the check. The
-test output appears only after all seven tests end.
+test output appears only after all eight tests end.
 
 Know the limits:
 
-- The seven tests share one limit of 15 minutes. The limits of their builds,
+- The eight tests share one limit of 15 minutes. The limits of their builds,
   boots, blocked lines and port waits add up to more than that. Each of the two
-  recoveries alone can wait up to 90 seconds for its port. So a slow run can reach
-  the shared limit without a fault in one step. No cleanup runs then. Never count
+  recoveries and the resume alone can wait up to 90 seconds for its port. So a
+  slow run can reach the shared limit without a fault in one step. No cleanup runs then. Never count
   such a run as a pass.
 - The check does not run the [live Docker handoff](#live-docker-handoff), and it
   ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the
-  five CLI trials.
+  six CLI trials.
 - The trials run only the fixed build status program and the pinned API from
   this source tree. A pass does not cover your own project. In regular use,
   `stackfork up` starts your Compose services with Docker, and the CLI never
@@ -956,7 +958,7 @@ The check adds no cleanup of its own. If a trial fails or the check is killed,
 follow the cleanup steps of the [build status cycle](#run-the-whole-cycle-without-docker),
 of the [idle trial](#check-both-idle-wakes-without-docker) and of the
 [recovery trial](#check-the-recovery-without-docker). The recovery trial with one
-read URL has the same steps.
+read URL and the idle trial with a checkpoint have the same steps.
 
 ## Live Docker handoff
 
@@ -1423,17 +1425,23 @@ limits how long it waits for stdout:
 - Each later URL, event or receipt has its own three seconds.
 - The final `stopped` also has its own three seconds. They start after the
   cleanup, even if the 70 seconds of the trial are over.
+- With [`--checkpoint-after`](#keep-a-checkpoint-in-the-idle-trial), the final
+  `checkpoint` line has the same limit in place of `stopped`.
 
 The end of the 70-second trial or a signal can end the wait for a URL, an event or
 a receipt earlier. The time of the trial does not limit the wait for `stopped`. A
-signal during that wait can end the helper at once.
+signal during that wait can end the helper at once. The wait for the `checkpoint`
+line is different: a signal does not end it, and a closed pipe gives exit status 1.
 
-If one of those lines times out or its write returns an error, the helper ends the
-trial. It withdraws an issued receipt, saves a stop, shuts down a running VM,
-closes the port and releases the journal lock. A storage or shutdown error can still prevent a clean stop. The
-helper then exits with status 1 and prints nothing more, not even a reason on
-stderr. The disk stays in the state directory, but no command can continue the
-trial.
+If the final `checkpoint` line fails, the checkpoint stays on disk
+[without its receipt](#keep-a-checkpoint-in-the-idle-trial). If another line times
+out or its write returns an error, the helper ends the trial. It withdraws an
+issued receipt, saves a stop, shuts down a running VM, closes the port and releases
+the journal lock. A storage or shutdown error can still prevent a clean stop.
+
+In both cases the helper then exits with status 1 and prints nothing more, not even
+a reason on stderr. The disk stays in the state directory, but no command can
+continue the trial.
 
 The CLI discards the stderr of the helper. For every failure of the trial it
 prints only `guest API idle trial failed` on its own stderr.
@@ -1641,9 +1649,10 @@ You need the same trusted disk build, digest and fresh preparation as the
 from the same revision. An older bundle refuses the option before it uses the
 preparation.
 
-Put the option directly after `--guest-idle`. The command accepts no other
-option. The standalone equivalent is `repeat -auto-idle -read-url`. For a receipt
-at the second shutdown, use
+Put the option directly after `--guest-idle`. Only
+[`--checkpoint-after N`](#keep-a-checkpoint-in-the-idle-trial) can follow it. The
+standalone equivalent is `repeat -auto-idle -read-url`. For a receipt at the second
+shutdown, use
 [`--guest-recoverable --read-url`](#keep-one-read-url-with-a-recovery-receipt).
 Run this in Bash.
 
@@ -1710,8 +1719,8 @@ Know the limits:
   listener, which can be after the CLI has exited.
 - A busy port, a changed checkout or an interruption also ends the trial. The
   CLI then prints only `guest API idle trial failed`.
-- There is no receipt or checkpoint. If you lose the command, you cannot recover
-  the trial, but the helper can still be running.
+- Without `--checkpoint-after` there is no receipt or checkpoint. If you lose the
+  command, you cannot recover the trial, but the helper can still be running.
 - This runs only the pinned API sample from a source tree that you trust. It does
   not isolate an untrusted project or replace Docker. `stackfork up` still uses
   Docker.
@@ -1723,9 +1732,11 @@ status zero, remove the old state directory when you no longer need it.
 #### Clean up a failed read URL trial
 
 Follow these steps if the command did not print `stopped`, exited with another
-status, or was lost or killed. The helper owns the listener and the disk, and it
-can outlive the CLI. Until it exits, a request to one of its URLs can still wake
-the VM and change the disk. This includes a URL that arrived late.
+status, or was lost or killed. If it printed a complete `checkpoint` line,
+[verify that receipt](#keep-a-checkpoint-in-the-idle-trial) first. The helper owns
+the listener and the disk, and it can outlive the CLI. Until it exits, a request to
+one of its URLs can still wake the VM and change the disk. This includes a URL that
+arrived late.
 
 1. Keep every URL of the trial private and send no more requests.
 2. Check that the CLI, the helper (`stackfork-guest`) and the launcher
@@ -1762,7 +1773,7 @@ The test does each step once:
 1. Prepare and check a disposable state directory with the CLI, as in the idle
    trial. The new helper must refuse `-read-url` without `-auto-idle`, also when
    `-recoverable` is present, and on `cycle`. It must also refuse
-   `-checkpoint-after` here. No refusal may create a journal.
+   `-checkpoint-after` together with `-recoverable`. No refusal may create a journal.
 2. Start `--guest-idle --read-url`. Send the only valid PUT and the confirmation
    GET. Then wait for the shared URL.
 3. Require a journal asleep at generation 2 and a detached disk. The two earlier
@@ -1794,6 +1805,240 @@ limits and the [cleanup rules](#check-both-idle-wakes-without-docker) are the
 ones of the idle trial. If the test keeps the state or is killed, follow the
 numbered cleanup steps there. The temporary directory of this test is
 `TestStandaloneIdleReadURLCLI*`.
+
+#### Keep a checkpoint in the idle trial
+
+Add `--checkpoint-after N` to end the command on purpose and read the sample once
+more later. The helper exits after `N` renewed sessions and leaves the detached
+disk and a one-use receipt. This needs no handoff record, standard input or
+Docker.
+
+You need a fresh preparation and the same trusted disk build and digest as the
+[idle trial with one read URL](#keep-one-read-url-in-the-idle-trial). Build the
+CLI and the bundle from the same revision. An older bundle refuses the option
+before it uses the preparation.
+
+Put the option directly after `--guest-idle --read-url`. `N` is a whole number
+from 2 to 4294967295. The command refuses a second count and `--recoverable`.
+`--guest-recoverable` does not take the option. The standalone equivalent is
+`repeat -auto-idle -read-url -checkpoint-after N`.
+
+Only [renewed sessions](#renew-a-session-after-shutdown) count, starting with the
+first wake. Send `Prefer: stackfork-reads-v2` on the first read of each session,
+and require the same value in `Preference-Applied`. Extra reads in a session do
+not count. No request can change `N`.
+
+Set `receipt_file` to a path in a private directory outside the checkout and the
+state directory. The file must not exist yet. Write the path down outside this
+shell too. Keep shell tracing off and run this in Bash. The outer parentheses
+keep your shell and its variables if a step fails.
+
+```bash
+(
+  set -eo pipefail
+  test ! -e "$receipt_file"
+  stackfork doctor --guest-idle --read-url --checkpoint-after 2 \
+    "$root" "$state" "$bundle" "$pin" "$inputs" |
+    {
+      for method in PUT GET; do
+        read -r url
+        /usr/bin/curl -q --noproxy '*' -fsS -X "$method" "$url"
+        echo
+      done
+      read -r shared
+      for turn in first next-4; do
+        reply=$(/usr/bin/curl -q --noproxy '*' -fsS -i -H "Stackfork-Read: $turn" \
+          -H 'Prefer: stackfork-reads-v2' "$shared")
+        case "$reply" in
+          *'Preference-Applied: stackfork-reads-v2'*) ;;
+          *) exit 1 ;;
+        esac
+        printf 'api:%s\n' "${reply##*api:}"
+        read -r result code
+        if test "$result" = warm; then read -r result code; fi
+        if test "$turn" = first; then test "$result" = sleeping; fi
+      done
+      test "$result" = checkpoint
+      (umask 077 && set -C && printf '%s\n' "$code" >"$receipt_file") || exit 1
+      if read -r extra || test -n "$extra"; then exit 1; fi
+    }
+)
+```
+
+Check the exit status of the whole block. It is zero only if every step
+succeeded, nothing followed the receipt and the command itself exited with zero.
+Each read prints `api:<challenge>:<value>`. The value is the token of the PUT
+URL, which the first reply also shows. Note it privately for the last read.
+
+The command prints these lines in order:
+
+1. The PUT URL, the confirmation GET URL and the shared URL, as without the
+   option.
+2. `warm` and `sleeping` for each session before the last one. `warm` can be
+   absent if the owner has no time for an extra read.
+3. `warm` for the last session, with the same exception.
+4. `checkpoint`, a space and 64 lowercase hex characters. This is always the last
+   line. The helper prints it only after it has closed the port, detached the
+   disk and released the journal. There is no `stopped`.
+
+To use the checkpoint later:
+
+1. Keep the checkout, the state directory and the bundle unchanged. Keep Docker
+   down for this sample.
+2. Read the saved code into `checkpoint`. In a new shell, first set
+   `receipt_file` and the other private variables again.
+
+   ```bash
+   IFS= read -r checkpoint <"$receipt_file" && test "${#checkpoint}" -eq 64
+   ```
+
+   If this fails, the file holds no complete code. Do not guess the rest.
+3. [Verify the checkpoint](#check-an-unused-checkpoint). Expect only
+   `checkpoint verified` and exit status zero. This does not spend the receipt.
+4. Run the `resume` command from
+   [step 3 of the handoff checkpoint](#keep-a-checkpoint-for-one-later-read). It
+   prints a new URL for one GET. Keep the `curl` options of that example. The
+   shared URL gets a 404 from the new helper.
+5. Require the original value, then `stopped` and exit status zero. The receipt
+   no longer works.
+
+If you do not want the last read,
+[cancel the checkpoint](#cancel-a-checkpoint-before-returning-to-docker) in place of
+step 4. Cancel or resume before you prepare Docker for this checkout.
+Then delete the receipt file and remove the old state directory when you no longer
+need them.
+
+The trial can also end without a checkpoint:
+
+- If you finish early with `Prefer: stackfork-finish-v2`, or read without a
+  renewal, the last line is `stopped`. This is a normal stop with exit status
+  zero, so always check the last line.
+- The helper still has 70 seconds for the whole trial, and the CLI interrupts it
+  after 80. It starts no new session with less than 32 seconds left. It then
+  prints `stopped`. A high `N` therefore never gets a checkpoint. Start with 2.
+- A missed offer, an interrupt or another failure before the checkpoint saves a
+  stop, if storage allows it. The command fails, and nothing can continue the
+  trial.
+
+Once the checkpoint is saved, an interrupt can no longer withdraw it. The helper
+still tries to print the receipt for up to three seconds. The CLI then exits with
+status 1, even if the receipt came out. So after any failure:
+
+- If you have a complete `checkpoint` line, wait until the helper and the launcher
+  have exited. Then verify the code. If this succeeds, you can resume or cancel.
+- If you have no complete line, the helper may have saved a checkpoint that it
+  could not print. No command can show the receipt again or use that disk without
+  it. Do not repeat a request or edit the files. Follow the
+  [cleanup steps](#clean-up-a-failed-read-url-trial). They also apply here.
+
+Know the limits:
+
+- The URLs, the replies and the receipt are sensitive. Keep all of them out of
+  logs. The command prints none of them on stderr.
+- Read stdout and stderr separately until the command exits. The receipt has its
+  own [three seconds](#if-the-idle-trial-cannot-print-a-line).
+- The receipt works once, on the same Mac, with the same build, checkout and
+  state. It does not cover a power loss or a remount.
+- The sample stays on the guest disk. Nothing copies it to a Docker volume.
+- This runs only the pinned API sample from a source tree that you trust.
+  `stackfork up` still uses Docker.
+
+To stop using checkpoints, first resume or cancel each one that you still have,
+with the build that made it. Then make a fresh preparation and leave out
+`--checkpoint-after`. To remove the option itself, do the same, revert the change
+and build the CLI, the bundle and its digest again. The saved files have the same
+format as a handoff checkpoint, so there is nothing to convert.
+
+#### Check the idle checkpoint without Docker
+
+`TestStandaloneCheckpointCLI` runs that sequence once with the ordinary CLI. It is
+opt-in and needs no Docker client or daemon. It has the same prerequisites, builds
+and isolation as the [idle trial](#check-both-idle-wakes-without-docker). Run it
+with the [project check](#check-the-cli-trials-together), or alone from the
+repository root:
+
+```sh
+go test -race -count=1 -timeout 15m -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandaloneCheckpointCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass.
+
+The test does each step once:
+
+1. Prepare and check a disposable state directory with the CLI, as in the idle
+   trial. The new helper must refuse `-checkpoint-after` without `-auto-idle` or
+   `-read-url`, with `-recoverable`, with a count of 1 or 4294967296, twice, and on
+   `cycle`. No refusal may create a journal.
+2. Start `--guest-idle --read-url --checkpoint-after 2`. Send the only valid PUT
+   and the confirmation GET.
+3. Renew the first session on the shared URL and let the guest sleep. Only one
+   optional `warm` may come before `sleeping`. The journal must be asleep at
+   generation 3. HEAD must offer `next-4`. Earlier turns and a GET without a choice
+   must get a 409 and leave the disk unchanged.
+4. Renew the second session on the same URL. Each reply must have a new challenge
+   and the value of the PUT.
+5. Require exit status zero and one `checkpoint` line at the end of the output.
+   Only one optional `warm` may come before it, and nothing may follow it. The
+   port must be closed, the journal unlocked and asleep at generation 4, and the
+   same disk file detached.
+6. Send a wrong code to `verify`, `resume` and `cancel`. All must refuse it. Then
+   verify the correct code. None of these commands may change a file.
+7. Resume with the correct code. Require a new URL on the same port, no proof on
+   disk and an unchanged disk. The earlier URLs must get a 404. One GET to the new
+   URL must return the value from step 2.
+8. Require `stopped` as the last output, exit status zero, a closed port and a
+   journal that is stopped at generation 5.
+9. Send the used code to all three actions again. All must refuse it and change
+   nothing.
+
+Before the builds, `output_sequences` checks how the test reads the output. It
+starts no VM. The session code of the helper runs on a fake clock, once with time
+for an extra read and once without. This gives an output with `warm` and one
+without. The test must accept both, take no byte of the next line and refuse
+everything else. The case also checks on a real pipe that `warm` still fits when
+the receipt does not.
+
+Before step 1, the test runs three shorter trials, each with its own preparation
+of the same checkout:
+
+- `interrupt before the checkpoint` interrupts the CLI while the guest sleeps
+  between the two sessions. The CLI must fail and print nothing more. The helper
+  must save a stop and leave no checkpoint.
+- `interrupt after the checkpoint` waits until the helper has released the journal
+  and then interrupts the CLI. After the test empties the pipe, the receipt must
+  still come out, and the CLI must fail.
+- `full pipe at the checkpoint` never empties the pipe. The CLI must fail in time
+  without a receipt and change nothing in the saved checkpoint.
+
+The last two fill the stdout pipe while the guest still sleeps before the second
+session. They leave room for `warm`, but not for the receipt. At the end they
+verify their checkpoint with the CLI, cancel it and require that all three actions
+then refuse the receipt. In the full pipe case the test works out the code from
+the saved value. This is only for the test. No command does it.
+
+Expect `--- PASS: TestStandaloneCheckpointCLI` and a pass for `output_sequences`
+and each of the three trials. The `-v` output never shows a URL, the value, the
+receipt or the state directory.
+
+Know the limits:
+
+- Old connections can hold the port, so the URL in step 7 can take up to two
+  minutes. The test interrupts a resume that still runs after 170 seconds.
+- A real VM usually prints `warm`. The trials accept an output without it, but
+  only `output_sequences` always checks one.
+- The test does not cover extra reads in a session, more than two sessions, a
+  closed pipe at the receipt or a failure to save the checkpoint.
+- The test never repeats a write, a resume or an accepted read. Find the cause of
+  a failure before you run it again.
+
+The [cleanup rules](#check-both-idle-wakes-without-docker) are the ones of the idle
+trial. Once a trial has started, the test removes its state directory only after a
+confirmed stop. After a resume or a cancellation it also requires the refusals of
+the used code. Otherwise it keeps the directory. In that case, or if the test is
+killed, follow the numbered cleanup steps there. The temporary directory of this
+test is `TestStandaloneCheckpointCLI*`.
 
 ### Recover after losing the sleeping owner
 
@@ -2512,6 +2757,8 @@ an error. Only the running owner can renew a session.
 
 ### Keep a checkpoint for one later read
 
+Without a handoff record, use
+[the idle trial with a checkpoint](#keep-a-checkpoint-in-the-idle-trial).
 On a new disposable handoff, add `--checkpoint-after 2` to
 `doctor --guest-handoff --read-url` before `ROOT`. This counts complete
 v2 sessions, starting with the first wake. Choose a count of at least two. The 165-second limit still applies.
@@ -2537,12 +2784,15 @@ printf '%s\n' "$checkpoint" |
   stackfork doctor --guest-checkpoint resume "$root" "$state" "$bundle" "$pin" "$inputs" |
   while IFS= read -r line; do
     case "$line" in
-      http://127.0.0.1:*) curl -fsS --noproxy '*' "$line" || exit 1; echo ;;
+      http://127.0.0.1:*) /usr/bin/curl -q --noproxy '*' -fsS "$line" || exit 1; echo ;;
       stopped) echo stopped ;;
       *) exit 1 ;;
     esac
   done
 ```
+
+Keep `-q` as the first option of `curl`. It ignores your saved `curl`
+settings, which could log the private URL and the value or repeat the GET.
 
 Resume can wait up to 90 seconds for the port. It consumes the
 checkpoint before printing the URL. A URL that
