@@ -87,6 +87,10 @@ These hold for every change:
 
 `README.md` is the source. A change to it updates `README.pt-BR.md` and `README.es.md` in the same commit.
 
+## Pictures
+
+The pictures in the README show example projects, never a real one. When a change alters how a page looks, take them again: [docs/screenshots/README.md](docs/screenshots/README.md).
+
 ## Before opening a PR
 
 - `go vet ./...` and `go test ./...` pass.
