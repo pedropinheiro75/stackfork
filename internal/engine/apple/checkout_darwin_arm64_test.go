@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -37,6 +38,8 @@ type checkoutFixture struct {
 	dir, root, cli string
 	command        checkoutCommand
 	runIn          func(*testing.T, string, string, ...string)
+	// The environment for more builds. Nil inherits the caller's.
+	buildEnv []string
 }
 
 func (f checkoutFixture) stableCommand(ctx context.Context, args ...string) *exec.Cmd {
@@ -46,19 +49,33 @@ func (f checkoutFixture) stableCommand(ctx context.Context, args ...string) *exe
 	return cmd
 }
 
+// newCheckout has the committed API sample on main and topic. Its commands
+// find both Docker clients, but only a socket that does not exist.
 func newCheckout(t *testing.T) checkoutFixture {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
+	f := newLocalCheckout(t, linkDockerClients)
+	run := func(name string, args ...string) { t.Helper(); f.runIn(t, f.root, name, args...) }
+	source, err := os.ReadFile("../composeplan/testdata/compose.yaml")
+	if err != nil || digest(source) != checkoutPin {
+		t.Fatal("unexpected sample source")
+	}
+	if err := os.WriteFile(filepath.Join(f.root, "compose.yaml"), source, 0600); err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Join(dir, "repo")
-	home := filepath.Join(dir, "home")
-	bin := filepath.Join(dir, "bin")
-	base := filepath.Join(dir, "state")
-	for _, path := range []string{root, home, bin, filepath.Join(home, ".docker", "cli-plugins")} {
-		if err := os.MkdirAll(path, 0700); err != nil {
-			t.Fatal(err)
-		}
+	run("/usr/bin/git", "add", "compose.yaml")
+	run("/usr/bin/git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "Add API fixture")
+	run("/usr/bin/git", "branch", "topic")
+	run(f.cli, "--state-dir", filepath.Join(f.dir, "state"), "--legacy-state-dir", filepath.Join(f.dir, "legacy"), "learn")
+	return f
+}
+
+// linkDockerClients requires both clients and returns the Docker settings for
+// the commands of the checkout.
+func linkDockerClients(t *testing.T, dir, home, bin string) []string {
+	t.Helper()
+	config := filepath.Join(home, ".docker")
+	plugins := filepath.Join(config, "cli-plugins")
+	if err := os.MkdirAll(plugins, 0700); err != nil {
+		t.Fatal(err)
 	}
 	for _, tool := range []string{"docker", "docker-compose"} {
 		p, err := exec.LookPath(tool)
@@ -67,52 +84,94 @@ func newCheckout(t *testing.T) checkoutFixture {
 		}
 		dst := filepath.Join(bin, tool)
 		if tool == "docker-compose" {
-			dst = filepath.Join(home, ".docker", "cli-plugins", tool)
+			dst = filepath.Join(plugins, tool)
 		}
 		if err := os.Symlink(p, dst); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return []string{"DOCKER_CONFIG=" + config, "DOCKER_HOST=unix://" + filepath.Join(dir, "absent.sock")}
+}
+
+// newLocalCheckout builds the ordinary CLI and starts an empty repository on
+// main, with an empty home and no Git hooks or user settings. The optional
+// clients function runs before the build. It can add tools to bin and
+// variables to the commands. Without it nothing here refers to Docker, and
+// the builds get none of the caller's environment.
+func newLocalCheckout(t *testing.T, clients func(t *testing.T, dir, home, bin string) []string) checkoutFixture {
+	t.Helper()
+	dir := physicalTemp(t)
+	root := filepath.Join(dir, "repo")
+	home := filepath.Join(dir, "home")
+	bin := filepath.Join(dir, "bin")
+	for _, path := range []string{root, home, bin} {
+		if os.Mkdir(path, 0700) != nil {
+			t.Fatal("cannot create the temporary checkout")
+		}
+	}
+	goTool, limit := "go", time.Minute
+	var extra, buildEnv []string
+	if clients != nil {
+		extra = clients(t, dir, home, bin)
+	} else {
+		goTool, buildEnv = localBuildEnv(t, dir)
+		limit = 2 * time.Minute // the private build cache is empty
+	}
 	cli := filepath.Join(bin, "stackfork")
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
-	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", cli, "../../../cmd/stackfork")
-	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "GOFLAGS=", "GOPROXY=off", "CGO_ENABLED=0")
+	build := exec.CommandContext(ctx, goTool, "build", "-buildvcs=false", "-o", cli, "../../../cmd/stackfork")
+	build.Env = buildEnv
+	if buildEnv == nil {
+		build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "GOFLAGS=", "GOPROXY=off", "CGO_ENABLED=0")
+	}
 	build.WaitDelay = 2 * time.Second
-	if err := build.Run(); err != nil {
-		t.Fatal("build Stackfork", err)
+	// A start error can hold a private path. The status is -1 in that case.
+	if build.Run() != nil {
+		t.Fatal("build Stackfork failed with exit status", build.ProcessState.ExitCode())
 	}
 	command := func(ctx context.Context, cwd, path, name string, args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, name, args...)
 		cmd.Dir = cwd
 		cmd.WaitDelay = time.Second
-		cmd.Env = []string{"PATH=" + path + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + dir,
-			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
-			"DOCKER_CONFIG=" + filepath.Join(home, ".docker"), "DOCKER_HOST=unix://" + filepath.Join(dir, "absent.sock")}
+		cmd.Env = append([]string{"PATH=" + path + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + dir,
+			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}, extra...)
 		return cmd
 	}
 	runIn := func(t *testing.T, cwd, name string, args ...string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
-		if err := command(ctx, cwd, bin, name, args...).Run(); err != nil {
-			t.Fatal(filepath.Base(name), "in temporary checkout", err)
+		cmd := command(ctx, cwd, bin, name, args...)
+		if cmd.Run() != nil {
+			t.Fatal(filepath.Base(name), "in temporary checkout failed with exit status", cmd.ProcessState.ExitCode())
 		}
 	}
-	run := func(name string, args ...string) { t.Helper(); runIn(t, root, name, args...) }
-	source, err := os.ReadFile("../composeplan/testdata/compose.yaml")
-	if err != nil || digest(source) != checkoutPin {
-		t.Fatal("unexpected sample source")
+	runIn(t, root, "/usr/bin/git", "init", "-q", "--template=", "-b", "main")
+	return checkoutFixture{dir, root, cli, command, runIn, buildEnv}
+}
+
+// localBuildEnv returns the Go command of the toolchain that runs this test
+// and a complete environment for offline builds with it. The home, cache and
+// temporary directory are new. No shell hook, Go setting or Docker variable
+// of the caller gets in.
+func localBuildEnv(t *testing.T, dir string) (goTool string, env []string) {
+	t.Helper()
+	bin := filepath.Join(runtime.GOROOT(), "bin")
+	if !filepath.IsAbs(bin) {
+		t.Fatal("cannot find the local Go toolchain")
 	}
-	if err := os.WriteFile(filepath.Join(root, "compose.yaml"), source, 0600); err != nil {
-		t.Fatal(err)
+	home := filepath.Join(dir, "build-home")
+	tmp := filepath.Join(home, "tmp")
+	for _, path := range []string{home, tmp} {
+		if os.Mkdir(path, 0700) != nil {
+			t.Fatal("cannot create the private build home")
+		}
 	}
-	run("/usr/bin/git", "init", "-q", "--template=", "-b", "main")
-	run("/usr/bin/git", "add", "compose.yaml")
-	run("/usr/bin/git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "Add API fixture")
-	run("/usr/bin/git", "branch", "topic")
-	run(cli, "--state-dir", base, "--legacy-state-dir", filepath.Join(dir, "legacy"), "learn")
-	return checkoutFixture{dir, root, cli, command, runIn}
+	return filepath.Join(bin, "go"), []string{
+		"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + tmp, "GOCACHE=" + filepath.Join(home, "cache"),
+		"GOENV=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "CGO_ENABLED=0",
+	}
 }
 
 func TestPreparedCheckouts(t *testing.T) {
