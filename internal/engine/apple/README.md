@@ -910,7 +910,7 @@ other checkout or Stackfork state.
 
 ### Check the CLI trials together
 
-One opt-in project check runs these six tests and no others:
+One opt-in project check runs these seven tests and no others:
 
 - `TestStandaloneBuildIsolation` checks that the private builds ignore your
   settings and shell startup files.
@@ -920,6 +920,8 @@ One opt-in project check runs these six tests and no others:
 - `TestStandaloneIdleReadURLCLI` is the
   [idle trial with one read URL](#check-the-shared-read-url-without-docker).
 - `TestStandaloneRecoveryCLI` is the [recovery trial](#check-the-recovery-without-docker).
+- `TestStandaloneRecoveryReadURLCLI` is the
+  [recovery trial with one read URL](#check-the-shared-read-url-and-its-receipt-without-docker).
 
 You need the [prerequisites of the build status cycle](#run-the-whole-cycle-without-docker)
 and the preflight tools: Node.js, actionlint and Gitleaks. Docker and
@@ -931,16 +933,20 @@ root.
 .harness/check.sh --engine-standalone
 ```
 
-Expect exit status zero and a `--- PASS` line for each of the six tests. A
+Expect exit status zero and a `--- PASS` line for each of the seven tests. A
 missing input, a failed test or a missing or skipped test fails the check. The
-test output appears only after all six tests end.
+test output appears only after all seven tests end.
 
 Know the limits:
 
-- The six tests share one limit of 15 minutes.
+- The seven tests share one limit of 15 minutes. The limits of their builds,
+  boots, blocked lines and port waits add up to more than that. Each of the two
+  recoveries alone can wait up to 90 seconds for its port. So a slow run can reach
+  the shared limit without a fault in one step. No cleanup runs then. Never count
+  such a run as a pass.
 - The check does not run the [live Docker handoff](#live-docker-handoff), and it
   ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the
-  four CLI trials.
+  five CLI trials.
 - The trials run only the fixed build status program and the pinned API from
   this source tree. A pass does not cover your own project. In regular use,
   `stackfork up` starts your Compose services with Docker, and the CLI never
@@ -949,7 +955,8 @@ Know the limits:
 The check adds no cleanup of its own. If a trial fails or the check is killed,
 follow the cleanup steps of the [build status cycle](#run-the-whole-cycle-without-docker),
 of the [idle trial](#check-both-idle-wakes-without-docker) and of the
-[recovery trial](#check-the-recovery-without-docker).
+[recovery trial](#check-the-recovery-without-docker). The recovery trial with one
+read URL has the same steps.
 
 ## Live Docker handoff
 
@@ -1405,24 +1412,25 @@ a line for up to three seconds, the helper
 
 #### If the idle trial cannot print a line
 
-This applies to `--guest-idle`, with or without `--read-url`, and to the
-standalone `repeat -auto-idle` without `-recoverable`. The helper limits how long
-it waits for stdout:
+This applies to `--guest-idle`, with or without `--read-url`, and to
+`--guest-recoverable --read-url`. It also applies to the standalone
+`repeat -auto-idle`, unless you add `-recoverable` without `-read-url`. The helper
+limits how long it waits for stdout:
 
 - The first two URLs, for the PUT and the confirmation GET, share three seconds.
   The time starts when the helper begins to write the first one. A slow first URL
   leaves less time for the second, because the VM is already running.
-- Each later URL or event has its own three seconds.
+- Each later URL, event or receipt has its own three seconds.
 - The final `stopped` also has its own three seconds. They start after the
   cleanup, even if the 70 seconds of the trial are over.
 
-The end of the 70-second trial or a signal can end the wait for a URL or an event
-earlier. The time of the trial does not limit the wait for `stopped`. A signal
-during that wait can end the helper at once.
+The end of the 70-second trial or a signal can end the wait for a URL, an event or
+a receipt earlier. The time of the trial does not limit the wait for `stopped`. A
+signal during that wait can end the helper at once.
 
-If a URL or an event times out or its write returns an error, the helper ends the
-trial. It saves a stop, shuts down a running VM, closes the port and releases the
-journal lock. A storage or shutdown error can still prevent a clean stop. The
+If one of those lines times out or its write returns an error, the helper ends the
+trial. It withdraws an issued receipt, saves a stop, shuts down a running VM,
+closes the port and releases the journal lock. A storage or shutdown error can still prevent a clean stop. The
 helper then exits with status 1 and prints nothing more, not even a reason on
 stderr. The disk stays in the state directory, but no command can continue the
 trial.
@@ -1452,15 +1460,16 @@ Know the limits:
   CLI can wait forever.
 - A line can still arrive late if something reads the pipe before the helper
   exits. A late URL can work until the helper closes its listener. Keep it
-  private and do not use it, even after a timeout. Require `stopped` and exit
+  private and do not use it, even after a timeout. A receipt that arrives late
+  does not work once the helper has withdrawn it. Require `stopped` and exit
   status zero together before you count the trial as complete.
 - The helper does not change the flags of an inherited pipe and never repeats a
   line.
 - The limits are in the helper. The CLI also accepts an older bundle, which can
   wait until the CLI kills it. Build the bundle from the same revision.
-- `--guest-recoverable`, `--guest-handoff`, `--guest-probe` and the other
-  standalone trials have no such limits for their URLs and events. `recover` and
-  `resume` have [their own](#if-a-recovery-url-is-not-printed).
+- `--guest-recoverable` without `--read-url`, `--guest-handoff`, `--guest-probe`
+  and the other standalone trials have no such limits for their lines. `recover`
+  and `resume` have [their own](#if-a-recovery-url-is-not-printed).
 
 After a failure, [clean up the trial](#clean-up-a-failed-read-url-trial). The same
 steps apply without `--read-url`. Then fix the reader and use a fresh
@@ -1633,8 +1642,10 @@ from the same revision. An older bundle refuses the option before it uses the
 preparation.
 
 Put the option directly after `--guest-idle`. The command accepts no other
-option. The standalone equivalent is `repeat -auto-idle -read-url`, which
-refuses `-recoverable`. Run this in Bash.
+option. The standalone equivalent is `repeat -auto-idle -read-url`. For a receipt
+at the second shutdown, use
+[`--guest-recoverable --read-url`](#keep-one-read-url-with-a-recovery-receipt).
+Run this in Bash.
 
 ```bash
 set -eo pipefail
@@ -1749,8 +1760,9 @@ A missing input fails the test. It never skips. Do not accept
 The test does each step once:
 
 1. Prepare and check a disposable state directory with the CLI, as in the idle
-   trial. The new helper must refuse `-read-url` without `-auto-idle`, with
-   `-recoverable` and on `cycle`, and create no journal.
+   trial. The new helper must refuse `-read-url` without `-auto-idle`, also when
+   `-recoverable` is present, and on `cycle`. It must also refuse
+   `-checkpoint-after` here. No refusal may create a journal.
 2. Start `--guest-idle --read-url`. Send the only valid PUT and the confirmation
    GET. Then wait for the shared URL.
 3. Require a journal asleep at generation 2 and a detached disk. The two earlier
@@ -1825,8 +1837,12 @@ printf '%s\n' "$receipt" |
     echo
     read -r result
     test "$result" = stopped
+    if read -r extra || test -n "$extra"; then exit 1; fi
   }
 ```
+
+The last check fails if anything follows `stopped`. With `set -e`, a failure can
+close this shell, so keep the receipt outside it too.
 
 For the standalone equivalent, replace the `stackfork doctor` line with
 `"$bundle/stackfork-guest" recover -boot-inputs "$inputs" "$root" "$state" |`.
@@ -1850,6 +1866,131 @@ If the command cannot print the URL within three seconds, it
 [gives up the last read](#if-a-recovery-url-is-not-printed).
 The whole command has a 140-second limit. This cannot recover a running
 VM, an interrupted write or a host power failure.
+
+#### Keep one read URL with a recovery receipt
+
+Add `--read-url` to read the sample on one private loopback URL after both
+shutdowns and still get a receipt at the second one. This needs no handoff
+record, standard input or Docker.
+
+You need a fresh preparation and the same trusted disk build and digest as above.
+Build the CLI and the bundle from the same revision. An older bundle refuses the
+option before it uses the preparation.
+
+Put the option directly after `--guest-recoverable`. The command accepts no other
+option. The standalone equivalent is `repeat -auto-idle -read-url -recoverable`,
+which refuses `-read-url` without `-auto-idle`.
+
+Set `receipt_file` to a path in a private directory outside the checkout and the
+state directory. The file must not exist yet. Write the path down outside this
+shell too, because you need it if you lose the shell. Keep shell tracing off and
+run this in Bash. The outer parentheses keep your shell and its variables if a
+step fails.
+
+```bash
+(
+  set -eo pipefail
+  test ! -e "$receipt_file"
+  stackfork doctor --guest-recoverable --read-url "$root" "$state" "$bundle" "$pin" "$inputs" |
+    {
+      for method in PUT GET; do
+        read -r url
+        /usr/bin/curl -q --noproxy '*' -fsS -X "$method" "$url"
+        echo
+      done
+      read -r shared
+      /usr/bin/curl -q --noproxy '*' -fsS -H 'Stackfork-Read: first' "$shared"
+      echo
+      read -r result
+      test "$result" = warm
+      read -r result code
+      test "$result" = receipt
+      (umask 077 && set -C && printf '%s\n' "$code" >"$receipt_file")
+      read -r result
+      test "$result" = sleeping
+      /usr/bin/curl -q --noproxy '*' -fsS -H 'Stackfork-Read: final' "$shared"
+      echo
+      read -r result
+      test "$result" = stopped
+      if read -r extra || test -n "$extra"; then exit 1; fi
+    }
+)
+```
+
+Check the exit status of the whole block. It is zero only if every step
+succeeded, nothing followed `stopped` and the command itself exited with zero.
+
+The command prints these lines in order:
+
+1. A one-use URL for the PUT and another for the confirmation GET. The trial
+   saves the token of the PUT URL as its value.
+2. The shared URL, after the first shutdown. This is the only line with that URL.
+3. `warm`, after the first wake. One more read is available, but you can skip it.
+4. `receipt`, a space and 64 lowercase hex characters, after the second shutdown.
+   Save the code before you read on. If the write fails, do not count on the
+   file, even if it exists.
+5. `sleeping`. The last read is available on the shared URL.
+6. `stopped`, after the last read. The helper has then closed the URL, and the
+   receipt no longer works.
+
+The trial is complete only if `stopped` is the last line and the command exits
+with status zero. The replies, turn labels and HEAD requests are the ones of
+[the idle trial with one read URL](#keep-one-read-url-in-the-idle-trial), and so
+are the time limits. The helper has 70 seconds for the whole trial, and the CLI
+interrupts it after 80. [Extra reads](#request-more-reads-before-shutdown) also
+work.
+
+If the helper dies after it printed the receipt and before the last read wakes
+the VM, recover the value once:
+
+1. Send no more requests to the shared URL. Make sure that the helper and the
+   launcher of this trial have exited. The death of the CLI does not show that.
+2. Keep the checkout, the state directory and the bundle unchanged.
+3. Read the saved code into `receipt`. The commands below use that variable, and
+   the command above never sets it. In a new shell, first set `receipt_file` and
+   the other private variables again. Keep shell tracing off.
+
+   ```bash
+   IFS= read -r receipt <"$receipt_file" && test "${#receipt}" -eq 64
+   ```
+
+   If this fails, the file holds no complete code. Do not guess the rest. You
+   cannot recover this trial.
+4. [Verify the receipt](#check-an-unused-recovery-receipt). This does not spend
+   it. The file alone does not show that the receipt still works.
+5. Run `--guest-recover` as in the
+   [example above](#recover-after-losing-the-sleeping-owner). It prints a new URL
+   for one GET. The shared URL gets a 404 from the new helper.
+6. Require the original value, then `stopped` and exit status zero. Do not send
+   the PUT or a failed GET again.
+
+Know the limits:
+
+- The two one-use URLs, the shared URL, the replies and the receipt are
+  sensitive. Keep all of them out of logs. Any local process that knows the
+  shared URL can take a read.
+- Read stdout and stderr separately until the command exits. If a full pipe
+  blocks a line for up to three seconds, the helper
+  [ends the trial](#if-the-idle-trial-cannot-print-a-line) and withdraws the
+  receipt. The first two URLs share that time. The receipt, `sleeping` and
+  `stopped` each have their own. Without `--read-url`, `--guest-recoverable`
+  still has no such limits.
+- You cannot [renew a session](#renew-a-session-after-shutdown) or keep a
+  checkpoint, before or after a recovery. A request for a renewal gets an ordinary
+  read without `Preference-Applied`.
+- A normal end, an interrupt or a missed offer withdraws the receipt. The
+  receipt works once, and only for a helper that died while the VM was shut down.
+- This runs only the pinned API sample from a source tree that you trust.
+  `stackfork up` still uses Docker.
+
+If the command failed and you cannot recover, follow the
+[cleanup steps](#clean-up-a-failed-read-url-trial). Delete the receipt file when
+you no longer need it.
+
+To go back to one-use URLs, make a fresh preparation and leave out `--read-url`.
+To remove the option itself, revert the change and build the CLI, the bundle and
+its digest again. The saved files have the same format, so there is nothing to
+convert.
 
 ### Check an unused recovery receipt
 
@@ -1948,6 +2089,82 @@ steps there. The temporary directory of this test is
 The message `left a process that did not stop` means that the helper or the CLI
 ignored an interrupt. The test does not force it. Wait until it exits before you
 remove anything.
+
+#### Check the shared read URL and its receipt without Docker
+
+`TestStandaloneRecoveryReadURLCLI` checks the
+[shared URL with a receipt](#keep-one-read-url-with-a-recovery-receipt). It is
+opt-in and needs no Docker client or daemon. It has the same prerequisites,
+builds and isolation as the [idle trial](#check-both-idle-wakes-without-docker).
+Run it with the [project check](#check-the-cli-trials-together), or alone from
+the repository root:
+
+```sh
+go test -race -count=1 -timeout 15m -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandaloneRecoveryReadURLCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass.
+
+Two parts run first, without a guest. If one of them fails, no guest starts.
+
+- `proof_cleanup` checks on synthetic files when the test may remove an empty
+  proof. A missing, replaced, linked or full proof, an unexpected file, another
+  preparation or a stop that is not confirmed must leave every file in place.
+- `drain_before_signal` ends a case early. The cleanup must empty the pipe of the
+  process before it interrupts it, so that a blocked helper can stop its guest.
+
+The test then uses four preparations of one checkout, one after the other. Each
+has its own PUT, and the test never repeats a write, a recovery or an accepted
+read.
+
+1. `full_pipe_at_receipt` fills the stdout pipe before the receipt. The test waits
+   up to 12 seconds for the proof of its own value on disk. The helper must then
+   give up the line, save a stop at generation 3 and empty its proof. The CLI
+   must exit with status 1 and print only its usual failure.
+2. `full_pipe_at_last_line` does the same before `stopped`, after the last read.
+   The stop is at generation 4.
+3. `normal_stop` runs `--guest-recoverable --read-url` to the end:
+   - Both cold reads use the same URL and return the value of the PUT, each with a
+     new challenge. The first one asks for a renewal and must get an ordinary read.
+   - HEAD, invalid requests and a GET for another turn must leave each sleeping
+     disk and the journal unchanged. Nobody takes the warm read.
+   - The receipt must come after `warm` and before `sleeping`.
+   - After `stopped` and exit status zero, verify and recover must both refuse the
+     receipt and change nothing.
+4. The last preparation starts the helper itself with
+   `repeat -auto-idle -read-url -recoverable` and repeats these checks up to
+   `sleeping`. The test then kills that helper. It continues with steps 4 to 8 of
+   the [recovery trial](#check-the-recovery-without-docker). The recovery must
+   print a new URL, and the shared URL must get a 404.
+
+Expect `--- PASS: TestStandaloneRecoveryReadURLCLI` and a pass for each of the
+five named parts. The `-v` output never shows a URL, the value, the receipt or
+the state directory.
+
+The limits, cleanup rules and messages are the ones of the recovery trial, with
+one addition. A controlled stop leaves an empty `wake-proof` file in the journal
+directory. The test removes that file only if all of this is true:
+
+- It is the same file that held the proof of this value while the guest slept.
+- It is now empty and private, belongs to you and has no other link.
+- The stop is confirmed, and the state directory and its preparation are still
+  the ones of this case.
+- The directories hold exactly the expected files.
+
+If one of the first three cases fails at any point after its guest has started,
+the test keeps the state, even after a confirmed stop. The message is then also
+`kept guest state without a confirmed stop`. Follow the numbered cleanup steps of
+the [idle trial](#check-both-idle-wakes-without-docker).
+
+The time that the test measures for a full pipe includes the end of the helper.
+It is not an exact measurement of the three seconds. The 15 minutes cover the
+builds and all cases. The limits of the single steps add up to more, so they do
+not show that a slow run ends in time. If the run reaches the 15 minutes, no
+cleanup runs.
+
+The temporary directory of this test is `TestStandaloneRecoveryReadURLCLI*`.
 
 ### Cancel a recovery receipt before returning to Docker
 

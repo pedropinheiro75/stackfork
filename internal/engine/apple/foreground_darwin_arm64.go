@@ -26,6 +26,7 @@ const (
 	IdleTrial
 	IdleReadURLTrial
 	RecoverableTrial
+	RecoverableIdleReadURLTrial
 	RecoveryTrial
 	VerifyRecoveryTrial
 	CancelRecoveryTrial
@@ -53,13 +54,15 @@ func (trial GuestTrial) command(checkpointAfter uint32) (trialCommand, error) {
 	switch trial {
 	case ProbeTrial:
 		return trialCommand{args: []string{"probe"}, limit: 30 * time.Second}, nil
-	case IdleTrial, IdleReadURLTrial, RecoverableTrial:
+	case IdleTrial, IdleReadURLTrial, RecoverableTrial, RecoverableIdleReadURLTrial:
 		args := []string{"repeat", "-auto-idle"}
 		switch trial {
 		case IdleReadURLTrial:
 			args = append(args, "-read-url")
 		case RecoverableTrial:
 			args = append(args, "-recoverable")
+		case RecoverableIdleReadURLTrial:
+			args = append(args, "-read-url", "-recoverable")
 		}
 		return trialCommand{args: args, limit: 80 * time.Second, template: true}, nil
 	case HandoffTrial, RecoverableHandoffTrial, ReadURLTrial, RecoverableReadURLTrial:

@@ -196,6 +196,15 @@ func TestGuestIdleArguments(t *testing.T) {
 }
 
 func TestGuestIdleReadURLArguments(t *testing.T) {
+	checkReadURLOption(t, "--guest-idle")
+}
+
+func TestGuestRecoverableReadURLArguments(t *testing.T) {
+	checkReadURLOption(t, "--guest-recoverable")
+}
+
+func checkReadURLOption(t *testing.T, mode string) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("PATH", "")
@@ -207,39 +216,40 @@ func TestGuestIdleReadURLArguments(t *testing.T) {
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 		want = "stackfork: guest API idle trial failed\n"
 	}
-	if out, stderr, code := runCLI(t, args("--guest-idle", "--read-url")...); code == 0 || out != "" || stderr != want {
+	if out, stderr, code := runCLI(t, args(mode, "--read-url")...); code == 0 || out != "" || stderr != want {
 		t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
 	}
-	const usage = "stackfork: usage: stackfork doctor --guest-idle [--read-url] ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	usage := "stackfork: usage: stackfork doctor " + mode + " [--read-url] ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 	for _, invocation := range [][]string{
-		{"doctor", "--guest-idle", "--read-url"},
-		args("--guest-idle", "--read-url")[:7],
-		args("--guest-idle", "--read-url", "--read-url"),
-		args("--guest-idle", "--read-url", "--recoverable"),
-		args("--guest-idle", "--recoverable", "--read-url"),
-		args("--guest-idle", "--recoverable"),
-		args("--guest-idle", "--read-url", "--checkpoint-after", "2"),
-		args("--guest-idle", "--read-url", "--guest-handoff"),
-		args("--guest-idle", "--read-url=1"),
-		args("--guest-idle", "--read-url="),
-		args("--guest-idle", "-read-url"),
-		args("--guest-idle", "private-input"),
-		args("--read-url", "--guest-idle"),
-		append(args("--guest-idle"), "--read-url"),
-		append(args("--guest-idle", "--read-url"), "private-input"),
-		append([]string{"--root", dir}, args("--guest-idle", "--read-url")...),
-		{"doctor", "--guest-idle", "--read-url", ".", dir, dir, pin, dir},
-		{"doctor", "--guest-idle", "--read-url", dir, ".", dir, pin, dir},
-		{"doctor", "--guest-idle", "--read-url", dir, dir, ".", pin, dir},
-		{"doctor", "--guest-idle", "--read-url", dir, dir, dir, "bad", dir},
-		{"doctor", "--guest-idle", "--read-url", dir, dir, dir, pin, "."},
+		{"doctor", mode, "--read-url"},
+		args(mode, "--read-url")[:7],
+		args(mode, "--read-url", "--read-url"),
+		args(mode, "--read-url", "--recoverable"),
+		args(mode, "--recoverable", "--read-url"),
+		args(mode, "--recoverable"),
+		args(mode, "--read-url", "--checkpoint-after", "2"),
+		args(mode, "--read-url", "--guest-handoff"),
+		args(mode, "--read-url", "verify"),
+		args(mode, "--read-url=1"),
+		args(mode, "--read-url="),
+		args(mode, "-read-url"),
+		args(mode, "private-input"),
+		args("--read-url", mode),
+		append(args(mode), "--read-url"),
+		append(args(mode, "--read-url"), "private-input"),
+		append([]string{"--root", dir}, args(mode, "--read-url")...),
+		{"doctor", mode, "--read-url", ".", dir, dir, pin, dir},
+		{"doctor", mode, "--read-url", dir, ".", dir, pin, dir},
+		{"doctor", mode, "--read-url", dir, dir, ".", pin, dir},
+		{"doctor", mode, "--read-url", dir, dir, dir, "bad", dir},
+		{"doctor", mode, "--read-url", dir, dir, dir, pin, "."},
 	} {
 		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || stderr != usage {
 			t.Errorf("unexpected idle read URL syntax result: %d %q %q", code, out, stderr)
 		}
 	}
-	// The other trials without a handoff never take the option.
-	for _, mode := range []string{"--guest-probe", "--guest-recoverable", "--guest-recover", "--guest-checkpoint"} {
+	// Without a handoff only the idle and recoverable trials take the option.
+	for _, mode := range []string{"--guest-probe", "--guest-recover", "--guest-checkpoint"} {
 		if out, stderr, code := runCLI(t, args(mode, "--read-url")...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor "+mode+" ") {
 			t.Errorf("%s accepted a read URL: %d %q %q", mode, code, out, stderr)
 		}
@@ -267,6 +277,8 @@ func TestGuestRecoveryAndHandoffArguments(t *testing.T) {
 					usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
 				} else if flag == "--guest-recover" {
 					usage += " [verify | cancel]"
+				} else {
+					usage += " [--read-url]"
 				}
 				want := "stackfork: usage: stackfork doctor " + usage + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
 				if code == 0 || out != "" || stderr != want {

@@ -129,9 +129,9 @@ func main() {
 			check.BoolVar(&autoIdle, "auto-idle", false, "expire an unused warm read after a second")
 		}
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 || (after != 0 && (!readURL || recoverable)) ||
-			(command == "repeat" && readURL && (!autoIdle || recoverable)) {
+			(command == "repeat" && readURL && !autoIdle) {
 			if command == "repeat" {
-				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle -read-url | [-auto-idle] [-recoverable]] -boot-inputs DIR ROOT STATE_DIR")
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle -read-url [-recoverable] | [-auto-idle] [-recoverable]] -boot-inputs DIR ROOT STATE_DIR")
 			} else if command == "handoff" {
 				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] [-read-url [-checkpoint-after N]] -boot-inputs DIR ROOT STATE_DIR")
 			} else {
@@ -147,7 +147,9 @@ func main() {
 			run, limit = apple.CyclePrepared, 45*time.Second
 		case "repeat":
 			run, limit = apple.RepeatPrepared, 70*time.Second
-			if recoverable {
+			if recoverable && readURL {
+				run = apple.RecoverableReadURLPrepared
+			} else if recoverable {
 				run = func(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
 					return apple.RecoverablePrepared(ctx, root, base, bundle, kernel, out, autoIdle)
 				}
@@ -192,10 +194,11 @@ func main() {
 			}
 		}
 		ctx, cancel := context.WithTimeout(ctx, limit)
-		// An idle trial without a receipt limits the wait for all its output.
-		plainIdle := autoIdle && !recoverable
+		// An idle trial limits the wait for all its output, unless it has
+		// one-use URLs and a receipt.
+		boundedIdle := autoIdle && (readURL || !recoverable)
 		var out io.Writer = os.Stdout
-		if plainIdle {
+		if boundedIdle {
 			out = &idleOutput{ctx: ctx, file: os.Stdout}
 		}
 		if err == nil {
@@ -204,10 +207,10 @@ func main() {
 		cancel()
 		stop()
 		if errors.Is(err, errOutput) {
-			// Only recover, resume and an idle trial without a receipt get
-			// here. Any code is spent, and the owner has already tried its
-			// normal cleanup. Print no reason, because stderr may be the same
-			// full pipe.
+			// Only recover, resume and a boundedIdle trial get here. Any code
+			// is spent or revoked, and the owner has already tried its normal
+			// cleanup. Print no reason, because stderr may be the same full
+			// pipe.
 			os.Exit(1)
 		}
 		if errors.Is(err, apple.ErrHandoff) {
@@ -229,7 +232,7 @@ func main() {
 		case "cancel-checkpoint", "recover", "resume":
 			confirmed = "stopped\n"
 		case "repeat":
-			if plainIdle {
+			if boundedIdle {
 				confirmed = "stopped\n"
 			}
 		}
@@ -367,7 +370,7 @@ func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, 
 }
 
 // outputLimit applies to each line that a serve, a recover, a resume or an idle
-// trial without a receipt prints, and to the final line of a receipt check or
+// trial with idleOutput prints, and to the final line of a receipt check or
 // cancellation. The first two lines of the idle trial share one limit.
 const outputLimit = 3 * time.Second
 
@@ -409,10 +412,11 @@ func (o boundedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// idleOutput is boundedOutput for an idle trial without a receipt. The first
-// two lines are the PUT and GET URLs of the first boot. The owner can start
-// them 11 seconds after the launch, and the launcher exits after 15. Two full
-// limits do not fit, so both lines share one that starts with the first line.
+// idleOutput is boundedOutput for an idle trial, except the one with one-use
+// URLs and a receipt. The first two lines are the PUT and GET URLs of the first
+// boot. The owner can start them 11 seconds after the launch, and the launcher
+// exits after 15. Two full limits do not fit, so both lines share one that
+// starts with the first line. Each later line, such as a receipt, has its own.
 type idleOutput struct {
 	ctx   context.Context
 	file  io.StringWriter

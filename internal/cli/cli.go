@@ -99,7 +99,7 @@ type guestTrial struct {
 func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	trial := guestTrial{mode: mode}
 	usage := mode
-	if mode == "--guest-idle" {
+	if mode == "--guest-idle" || mode == "--guest-recoverable" {
 		usage += " [--read-url]"
 	} else if mode == "--guest-handoff" {
 		usage += " [--recoverable | --read-url [--recoverable | --checkpoint-after N]]"
@@ -118,7 +118,7 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	}
 	args = args[2:]
 	switch mode {
-	case "--guest-idle":
+	case "--guest-idle", "--guest-recoverable":
 		if len(args) > 0 && args[0] == "--read-url" {
 			trial.readURL = true
 			args = args[1:]

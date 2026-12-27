@@ -179,6 +179,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `stackfork doctor --guest-recoverable` issues a single-use receipt at the second sleep of the experimental API. If the helper dies then, `doctor --guest-recover` can serve the saved value on a fresh URL.
 
+- On Apple silicon, add `--read-url` directly after `doctor --guest-recoverable` to keep one private read address across both idle shutdowns and still get the receipt at the second one. If the helper dies then, `doctor --guest-recover` serves the saved value once on a new address and refuses the old one. If a full pipe blocks one of its lines for three seconds, the helper withdraws the receipt, stops the trial and fails. Without the option nothing changes. An older helper bundle refuses the option.
+
 - On Apple silicon, `stackfork doctor --guest-recover verify` checks that receipt without using it. It does not contact the saved port or start a VM. The later recovery makes every check again. An older helper bundle refuses the option.
 
 - On Apple silicon, `stackfork doctor --guest-recover cancel` gives up an unused recovery receipt before you return to Docker. It saves a permanent stop, keeps the sample disk and does not contact the saved port or start a VM. An older helper bundle refuses the option.
