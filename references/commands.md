@@ -605,7 +605,7 @@ Check the local environment the proxy/tool depend on (Docker context, Compose ve
 
 The `host apps` check warns about a host app whose supervisor is gone but whose port still answers. Find the process on that port (macOS/Linux: `lsof -i :PORT`; Windows: `netstat -ano | findstr :PORT`), stop it, then run `stackfork host start`. A stopped app that shows as an exited row is normal and is not reported.
 
-`--free-space` removes the Docker build cache, dangling images and anonymous volumes that no container uses, then runs the checks. It never removes a named volume, so databases are kept. The dashboard's "Free Docker space" button (in the disk banner and the "…" panel) runs the same steps.
+`--free-space` removes the Docker build cache, dangling images and anonymous volumes that no container uses, then runs the checks. It never removes a named volume, so databases are kept. A volume is anonymous when Docker itself marked it so (the label `com.docker.volume.anonymous`, since Docker 23). The dashboard's "Free Docker space" button (in the disk banner and the "…" panel) runs the same steps.
 ```sh
 stackfork doctor
 stackfork doctor --free-space

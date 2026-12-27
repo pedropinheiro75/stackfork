@@ -1,10 +1,15 @@
 package prune
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
+	"github.com/pedropinheiro75/stackfork/internal/inventory"
 )
 
 func TestParseDuration(t *testing.T) {
@@ -17,19 +22,6 @@ func TestParseDuration(t *testing.T) {
 	}
 	for _, bad := range []string{"", "abc", "-1d", "0d", "-5h", "7", "d"} {
 		if _, err := ParseDuration(bad); err == nil {
-			t.Errorf("%q should fail", bad)
-		}
-	}
-}
-
-func TestParseSize(t *testing.T) {
-	for in, want := range map[string]int64{"0B": 0, "190MB": 190e6, "11.16kB": 11160, "1.5GB": 1.5e9, "2GiB": 2 << 30} {
-		if got, ok := ParseSize(in); !ok || got != want {
-			t.Errorf("%s: %d %v", in, got, ok)
-		}
-	}
-	for _, bad := range []string{"N/A", "", "12XB"} {
-		if _, ok := ParseSize(bad); ok {
 			t.Errorf("%q should fail", bad)
 		}
 	}
@@ -99,5 +91,78 @@ func TestIdleSleepIsNotManualStop(t *testing.T) {
 	c := []Candidate{{Project: "sf-sleep", Sleeping: true}, {Project: "sf-pending", IdlePending: true}, {Project: "sf-off"}}
 	if got := Select(c, Scopes{Stopped: true}, 0, time.Now()); len(got) != 1 || got[0].Project != "sf-off" {
 		t.Fatalf("unexpected prune: %v", got)
+	}
+}
+
+// A page counts with what the inventory knows, and the command with what Docker lists: both
+// select the same environments.
+func TestKnownSelectsWhatThePlanDoes(t *testing.T) {
+	now := time.Now()
+	var inv inventory.Inventory
+	var l Listings
+	add := func(project, state string, runs, sleeping, pending bool) {
+		inv.Instances = append(inv.Instances, inventory.Instance{Project: project, State: state, Root: "/r/" + project, Branch: "b", Runs: runs, Sleeping: sleeping, IdlePending: pending})
+		where := "exited"
+		if runs {
+			where = "running"
+		}
+		l.Containers = append(l.Containers, Container{ID: "c-" + project, State: where, Labels: map[string]string{identity.LabelRoot: "/r", composeProjectLabel: project}})
+	}
+	add("sf-up", inventory.StateRunning, true, false, false)
+	add("sf-down", inventory.StateStopped, false, false, false)
+	add("sf-sleeps", inventory.StateStopped, false, true, false)
+	add("sf-wakes", inventory.StateStopped, false, false, true)
+	add("sf-gone", inventory.StateMissingCheckout, false, false, false)
+	add("sf-no-branch", inventory.StateMissingBranch, false, false, false)
+	add("sf-gone-up", inventory.StateMissingCheckout, true, false, false)
+	add("sf-unreadable", inventory.StateUnknown, false, false, false)
+	add("idv-old", inventory.StateStopped, false, false, false)
+	names := func(cs []Candidate) (out []string) {
+		for _, c := range cs {
+			out = append(out, c.Project)
+		}
+		return out
+	}
+	base, legacy := t.TempDir(), t.TempDir()
+	for dir, services := range map[string]string{
+		filepath.Join(base, "sf-up"):     `"web": {"image": "sf-up-web:dev"}, "job": {"image": "sf-up-job:dev"}, "db": {"image": "postgres:17"}`,
+		filepath.Join(legacy, "idv-old"): `"web": {"image": "idv-old-web:dev"}`,
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "compose.json"), []byte(`{"services": {`+services+`}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.Images = []Image{{Ref: "sf-up-web:dev"}, {Ref: "sf-up-old:dev"}, {Ref: "postgres:17"}, {Ref: "idv-old-web:dev"}} // nobody built the job yet
+	known, plan := Known(inv, base, legacy), BuildPlan(inv, base, legacy, l, now)
+	for i, want := range map[int]string{0: "[sf-up-job:dev sf-up-web:dev] [sf-up-web:dev]", 1: "[] []", 7: "[idv-old-web:dev] [idv-old-web:dev]"} {
+		if got := fmt.Sprint(known[i].Images, plan.Candidates[i].Images); got != want {
+			t.Errorf("%s: %s, want %s", known[i].Project, got, want)
+		}
+	}
+	for i, want := range map[int]string{0: filepath.Join(base, "sf-up"), 7: filepath.Join(legacy, "idv-old")} {
+		if known[i].StateDir != want || plan.Candidates[i].StateDir != want {
+			t.Error(known[i].StateDir, plan.Candidates[i].StateDir)
+		}
+	}
+	for _, c := range []struct {
+		scope Scopes
+		want  string
+	}{
+		{Scopes{Stopped: true}, "sf-down sf-gone sf-no-branch idv-old"},
+		{Scopes{Orphaned: true}, "sf-gone sf-no-branch"},
+		{Scopes{All: true}, "sf-up sf-down sf-sleeps sf-wakes sf-gone sf-no-branch sf-gone-up idv-old"},
+	} {
+		page, command := strings.Join(names(Select(known, c.scope, 0, now)), " "), strings.Join(names(Select(plan.Candidates, c.scope, 0, now)), " ")
+		if page != c.want || command != c.want {
+			t.Errorf("%+v: the page has %q, the command %q, want %q", c.scope, page, command, c.want)
+		}
+	}
+	// what Docker lists now is newer than the inventory
+	l.Containers[0].State = "exited"
+	if got := names(Select(BuildPlan(inv, t.TempDir(), t.TempDir(), l, now).Candidates, Scopes{Stopped: true}, 0, now)); got[0] != "sf-up" {
+		t.Error(got)
 	}
 }

@@ -32,9 +32,9 @@ type doctorCheck struct {
 
 func cmdDoctor(stdout io.Writer, subArgs []string, newStateBase string) (int, error) {
 	if len(subArgs) == 1 && subArgs[0] == "--free-space" {
-		report, err := dockerdisk.Free(context.Background())
-		for _, l := range report {
-			fmt.Fprintln(stdout, l)
+		report, err := dockerdisk.Free(context.Background(), nil)
+		for _, f := range report {
+			fmt.Fprintln(stdout, f.Text)
 		}
 		if err != nil {
 			return 1, err

@@ -71,8 +71,12 @@ func (s *Server) handleDisk(w http.ResponseWriter, r *http.Request) {
 // freeSpace runs the same steps as `stackfork doctor --free-space` (no
 // named volume, so no database, is touched) and re-measures.
 func (s *Server) freeSpace() actionResponse {
-	report, err := dockerdisk.Free(context.Background())
+	freed, err := dockerdisk.Free(context.Background(), nil)
 	s.disk.refresh()
+	var report []string
+	for _, f := range freed {
+		report = append(report, f.Text)
+	}
 	msg := strings.Join(report, "; ")
 	if err != nil {
 		return actionResponse{Message: strings.TrimPrefix(msg+"; ", "; ") + err.Error()}

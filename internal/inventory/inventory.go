@@ -239,6 +239,9 @@ type Instance struct {
 	// the manifest and a seed to run): the dashboard shows a warning with the
 	// copyable retry commands. A successful or absent seed shows nothing.
 	SeedCommand string `json:"seed_command,omitempty"`
+	// Runs says that a container of it runs, also one that is in no service: of `compose
+	// run`, or of a checkout that is gone.
+	Runs bool `json:"-"`
 	// OneOffRunning counts `compose run` containers still running;
 	// OneOffLeftover those created or exited and never removed, with the
 	// `docker rm` that clears them.
@@ -465,6 +468,7 @@ func buildInstance(manifestPath string, legacy bool, rows []containerRow, docker
 		Project: info.Project, Root: info.Root, RelRoot: relRoot(info.Root), App: appName(info.Root), Repo: mainCheckout(info.Root), Branch: info.Branch,
 		Hostname: hostname, Legacy: legacy, Files: info.Files,
 		Secrets: info.ResolvedSecrets(),
+		Runs:    slices.ContainsFunc(rows, func(r containerRow) bool { return strings.EqualFold(r.State, "running") }),
 	}
 	if info.EnvFile != nil {
 		inst.EnvFile = *info.EnvFile
