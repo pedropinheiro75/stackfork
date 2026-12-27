@@ -795,6 +795,7 @@
       if (!e.target.closest('[role="menu"]')) closeMenus(false);
     });
     document.addEventListener("keydown", function (e) {
+      if (document.querySelector("dialog[open]")) return; // the keys are for the dialog
       var open = document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]');
       var onTrigger = e.target.closest && e.target.closest('[aria-haspopup="menu"]');
       if (!open) {
@@ -1277,7 +1278,7 @@
   }
 
   // The pages with a script of their own use these helpers instead of posting themselves.
-  window.sfDash = { post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, removeMany: removeMany, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
+  window.sfDash = { closeMenus: closeMenus, post: post, toast: toast, log: log, poll: poll, recall: recall, remember: remember, setBusy: setBusy, setView: setView, postLines: postLines, progressText: progressText, sentence: sentence, copyText: copyText, runRepoAction: runRepoAction, removeBranch: removeBranch, removeMany: removeMany, runAction: runAction, clickAction: clickAction, branchName: branchName, keyed: keyed, openerOf: openerOf, focusBack: focusBack, runAddress: runAddress, writePart: writePart, writeParts: writeParts, forgetPart: forgetPart, fmtDur: fmtDur, agoText: agoText,
     working: working, postCleanup: postCleanup };
 
   // The script tests load this file in Node and ask for the functions they

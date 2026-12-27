@@ -2,13 +2,15 @@
 // last text, the arrows, and a choice that waits for the answer that it is about.
 module.exports = function (ex, t) {
   const { doc, assert, ctx } = t;
-  const said = [], gets = [], page = {}, on = {};
+  const said = [], gets = [], page = {}, on = {}, timers = [];
+  ctx.setTimeout = (f, ms) => { timers.push({ f, ms }); return timers.length; };
+  ctx.clearTimeout = (n) => { if (n) timers[n - 1] = null; };
   let list = [], other = null, slow = false; // slow: a browser sends the close event later
   const next = () => new Promise((r) => setImmediate(() => setImmediate(r))), take = (l) => l.splice(0);
   // a row is an option, and a click on it runs its action. One that is off runs nothing
   const row = (id, more) => Object.assign({ id, attrs: { "aria-selected": "false" }, dataset: {}, setAttribute(k, v) { this.attrs[k] = v; }, scrollIntoView: (how) => said.push(id + " " + how.block), closest(sel) { return sel === '[role="option"]' ? this : null; },
-    click() { if (!this.off) { said.push("click " + id); on.palette.click({ target: this }); } } }, more);
-  const node = (id, more) => (page[id] = Object.assign({ id, attrs: {}, listeners: {}, textContent: "", setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; }, addEventListener(type, f) { (on[id] = on[id] || {})[type] = f; }, focus() { doc.activeElement = this; } }, more));
+    click() { if (this.off) return; let goes = true, follows = true; on.palette["click first"]({ target: this, preventDefault() { follows = false; }, stopPropagation() { goes = false; } }); assert.equal(goes, follows, "a link follows its address without any listener"); if (goes) { said.push("click " + id); on.palette.click({ target: this }); } } }, more);
+  const node = (id, more) => (page[id] = Object.assign({ id, attrs: {}, listeners: {}, textContent: "", setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; }, removeAttribute(k) { delete this.attrs[k]; }, addEventListener(type, f, first) { (on[id] = on[id] || {})[first ? type + " first" : type] = f; }, focus() { doc.activeElement = this; } }, more));
   const box = node("palette", { open: false, showModal() { this.open = true; }, close() { this.open = false; if (!slow) on.palette.close(); } });
   const text = node("palette-text", { value: "" }), field = node("palette-open"), count = node("palette-count");
   const found = node("palette-list", { scrollTop: 0, querySelectorAll: () => list, querySelector: () => list.find((r) => r.attrs["aria-selected"] === "true") || null });
@@ -17,7 +19,8 @@ module.exports = function (ex, t) {
   doc.querySelector = (sel) => (sel === "dialog[open]" ? other : null);
   doc.addEventListener = (type, f) => { (on.page = on.page || {})[type] = f; };
   ctx.fetch = (url) => new Promise((ok, no) => gets.push({ url, ok: (rows) => ok({ ok: true, text: () => Promise.resolve(typeof rows === "string" ? rows : JSON.stringify(rows)) }), status: (n) => ok({ ok: false, status: n }), no: () => no(new Error("gone")) }));
-  ctx.window.sfDash = { openerOf: () => "what had it", focusBack: (o) => said.push("focus " + o) };
+  let menus = 0;
+  ctx.window.sfDash = { openerOf: () => "what had it", focusBack: (o) => said.push("focus " + o), closeMenus: (focus) => { assert.equal(focus, false); menus++; } };
   ctx.window.open = (url, where, how) => said.push(["opens", url, where, how].join(" "));
   ctx.window.setTheme = (theme) => said.push("theme " + theme);
   const wired = (keys) => { field.attrs["aria-keyshortcuts"] = keys; ex.wire(); };
@@ -62,6 +65,9 @@ module.exports = function (ex, t) {
     on.palette.mousemove({ target: list[1] });
     on.palette.mousemove({ target: { closest: () => null } });
     assert.deepEqual([chosen(), take(said)], ["b", []]);
+    // and a click leaves the focus in the field
+    const down = (target) => { let stopped = false; on.palette.mousedown({ target, preventDefault() { stopped = true; } }); return stopped; };
+    assert.deepEqual([down(list[1]), down({ closest: () => null })], [true, false]);
 
     // one request at a time. The texts in between are for nobody
     type("i");
@@ -70,13 +76,19 @@ module.exports = function (ex, t) {
     assert.equal(gets.length, 1);
     return answer([{ id: "old" }]);
   }).then(() => {
-    assert.deepEqual([chosen(), gets.map((g) => g.url)], ["b", ["/fragments/palette?q=a%20%26%20b"]], "the list of an older text does not show");
+    assert.deepEqual([list.map((r) => r.id), chosen(), gets.map((g) => g.url)], [["a", "b", "c"], "none", ["/fragments/palette?q=a%20%26%20b"]], "the list of an older text does not show");
+    // what is in sight is about the older text: nobody can choose there
+    assert.equal(found.attrs["aria-busy"], "true");
+    list[1].click();
+    on.palette.mousemove({ target: list[1] });
+    on.palette["click first"]({ target: { closest: () => null }, preventDefault() { assert.fail("it is beside the rows"); } });
+    assert.deepEqual([box.open, chosen(), take(said)], [true, "none", []]);
     // Enter now: it is for what the last text finds
     assert.equal(press("Enter"), true);
     assert.deepEqual([box.open, take(said)], [true, []]);
     return answer([{ id: "new" }]);
   }).then(() => {
-    assert.deepEqual([box.open, take(said), found.html, count.textContent], [false, ["click new"], "", ""], "what was chosen says where the focus goes");
+    assert.deepEqual([box.open, take(said), found.html, count.textContent, found.attrs["aria-busy"]], [false, ["click new"], "", "", undefined], "what was chosen says where the focus goes");
 
     // closed without a choice: the focus goes back, and an answer that is late writes nothing
     on["palette-open"].click();
@@ -116,6 +128,65 @@ module.exports = function (ex, t) {
   }).then(() => {
     assert.deepEqual([box.open, take(said)], [false, ["opens http://a.localhost _blank noopener"]]);
 
+    // Enter, and one more letter: the key was for the text before
+    on["palette-open"].click();
+    return answer(ROWS);
+  }).then(() => {
+    type("pro");
+    press("Enter");
+    type("prox");
+    return answer(ROWS).then(() => answer(ROWS));
+  }).then(() => {
+    assert.deepEqual([box.open, chosen(), take(said)], [true, "a", []]);
+    // an arrow too early, with or without Enter around it: nobody saw where it goes
+    type("y");
+    assert.equal(press("ArrowDown"), true);
+    press("Enter");
+    return answer(ROWS);
+  }).then(() => {
+    type("ya");
+    press("Enter");
+    press("ArrowUp");
+    return answer(ROWS);
+  }).then(() => {
+    assert.deepEqual([box.open, chosen(), take(said)], [true, "a", []]);
+    type("yam");
+    press("ArrowDown");
+    type("yams");
+    press("Enter");
+    return answer(ROWS).then(() => answer(ROWS));
+  }).then(() => {
+    assert.deepEqual([box.open, take(said)], [false, ["click a"]], "the next text is a new start");
+
+    // an answer that takes long: the dialog says that it looks, and one that is there does not
+    on["palette-open"].click();
+    assert.equal(timers[timers.length - 1].ms, 400);
+    timers[timers.length - 1].f();
+    assert.match(found.html, /Looking at what is there/);
+    return answer(ROWS);
+  }).then(() => {
+    assert.deepEqual([count.textContent, timers.filter(Boolean)], ["3 results", []]);
+    type("slow");
+    timers[timers.length - 1].f();
+    assert.deepEqual([/Looking/.test(found.html), press("Enter"), box.open], [true, true, true], "nobody can choose what an older text found");
+    return answer([]);
+  }).then(() => {
+    assert.deepEqual([chosen(), box.open, timers.filter(Boolean)], ["none", true, []]);
+    box.close();
+    on["palette-open"].click();
+    box.close();
+    assert.deepEqual([timers.filter(Boolean), take(said).length], [[], 2], "nothing writes in a dialog that is closed");
+    // open again, with that answer still on its way: it says that it looks here too, one time
+    on["palette-open"].click();
+    type("again");
+    assert.equal(timers.filter(Boolean).length, 1);
+    timers.filter(Boolean)[0].f();
+    assert.match(found.html, /Looking at what is there/);
+    return answer(ROWS).then(() => answer(ROWS));
+  }).then(() => {
+    assert.deepEqual([count.textContent, box.open, timers.filter(Boolean)], ["3 results", true, []]);
+    box.close();
+    take(said);
     // a row that is off runs nothing, and the dialog stays. A theme is the only thing that this
     // script does itself
     on["palette-open"].click();
@@ -175,5 +246,8 @@ module.exports = function (ex, t) {
     on["palette-open"].click();
     on.palette.close();
     return answer(ROWS);
-  }).then(() => assert.deepEqual([chosen(), take(said)], ["a", []]));
+  }).then(() => {
+    assert.deepEqual([chosen(), take(said)], ["a", []]);
+    assert.ok(menus > 10, "a menu that is open behind it would take its keys");
+  });
 };

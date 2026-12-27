@@ -27,7 +27,7 @@ A row is an option of the list, and at the same time the control of its action. 
 {{if .Env}}<span class="palette-node{{if .Env.Trunk}} node-trunk{{else}} fork-{{.Env.Lane}}{{end}} node-{{.Env.Node}}" aria-hidden="true"></span>
 {{else if .Node}}<span class="palette-node node-none" aria-hidden="true"></span>
 {{else}}{{icon .Icon}}{{end}}
-<span class="palette-name{{if .Mono}} mono{{end}}">{{.Name}}</span>{{with (or .Off .Note)}} <span class="palette-note">{{.}}</span>{{end}}<span class="palette-gap"></span>
+<span class="palette-name{{if .Mono}} mono{{end}}"{{if .Mono}} title="{{.Name}}"{{end}}>{{.Name}}</span>{{with (or .Off .Note)}} <span class="palette-note">{{.}}</span>{{end}}<span class="palette-gap"></span>
 {{with .Env}}{{$c := viewChip .View}}<span class="state state-{{if eq .View.State "unknown"}}unknown{{else}}{{$c.Class}}{{end}}">{{glyph $c}}{{$c.Label}}</span>{{end}}
 {{with .Word}}<span class="palette-word">{{.}}</span>{{end}}<kbd class="palette-enter" aria-hidden="true">enter</kbd>
 {{end}}

@@ -4,9 +4,12 @@
 // the page runs it. The field keeps the focus, and the arrows move the choice in the list.
 (function () {
   "use strict";
+  var LATE = 400; // ms until the dialog says that it looks: most answers are faster
   var asking = false, again = false; // a request is on its way, and a person typed since
-  var enter = null; // a key that waits for the answer: it is for what a person sees then
-  var opener = null, chose = false;
+  // While it is, the rows are about an older text. They run nothing, and the arrows do not
+  // move in them. An Enter right after the text waits: it is for the best row of that text.
+  var enter = null, lost = false; // lost: an arrow came too early, so nobody knows what Enter means
+  var opener = null, chose = false, late = 0;
 
   function $(id) { return document.getElementById(id); }
   function dash() { return window.sfDash; }
@@ -24,6 +27,7 @@
     else row.scrollIntoView({ block: "nearest" });
   }
   function move(by) {
+    if (asking) { enter = null; lost = true; return; }
     var all = rows(), at = all.indexOf(chosen());
     if (all.length) choose(all[(at + by + all.length) % all.length]);
   }
@@ -37,25 +41,36 @@
 
   // find asks for what the text finds, one request at a time: the last text has the last word.
   function find() {
+    // also when the answer on its way is for a dialog that was closed since then
+    late = late || setTimeout(function () { $("palette-list").innerHTML = '<p class="palette-none">Looking at what is there\u2026</p>'; }, LATE);
     if (asking) { again = true; return; }
     asking = true;
+    $("palette-list").setAttribute("aria-busy", "true");
     fetch("/fragments/palette?q=" + encodeURIComponent($("palette-text").value), { credentials: "same-origin" })
       .then(function (r) { if (!r.ok) throw new Error("status " + r.status); return r.text(); })
       .catch(function () { return '<p class="palette-none">The dashboard does not answer.</p>'; })
       .then(function (html) {
+        disarm();
         asking = false;
+        $("palette-list").removeAttribute("aria-busy");
         if (!$("palette").open) { again = false; return; }
         if (again) { again = false; find(); return; }
         write(html);
         if (enter) run(enter.app);
       });
   }
-
-  // run clicks the chosen row, or opens the app of the branch in it. While an answer is on its
-  // way the list is about an older text, so the key waits.
-  function run(app) {
-    if (asking) { enter = { app: app }; return; }
+  function disarm() { clearTimeout(late); late = 0; }
+  // typed is for a text that changed: what a person pressed was for the one before.
+  function typed() {
     enter = null;
+    lost = false;
+    choose(null);
+    find();
+  }
+
+  // run clicks the chosen row, or opens the app of the branch in it.
+  function run(app) {
+    if (asking) { enter = lost ? null : { app: app }; return; }
     var row = chosen();
     if (!row) return;
     if (!app || row.target === "_blank") { row.click(); return; }
@@ -66,12 +81,12 @@
 
   function open() {
     opener = dash().openerOf();
+    dash().closeMenus(false); // one that is open behind the dialog would take its keys
     chose = again = false;
-    enter = null;
     $("palette-text").value = "";
     $("palette").showModal();
     $("palette-text").focus();
-    find();
+    typed();
   }
   // leave closes it after a choice: what was chosen says where the focus goes.
   function leave() {
@@ -90,7 +105,7 @@
       else return; // a question comes first
       e.preventDefault();
     });
-    $("palette-text").addEventListener("input", find);
+    $("palette-text").addEventListener("input", typed);
     $("palette-text").addEventListener("keydown", function (e) {
       if (e.isComposing) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") move(e.key === "ArrowDown" ? 1 : -1);
@@ -98,11 +113,19 @@
       else return;
       e.preventDefault();
     });
-    // a list that a poll writes under a pointer that rests chooses nothing
+    // a list that comes under a pointer that rests chooses nothing
     box.addEventListener("mousemove", function (e) {
       var row = e.target.closest('[role="option"]');
-      if (row && row !== chosen()) choose(row, true);
+      if (row && !asking && row !== chosen()) choose(row, true);
     });
+    // a click would take the focus out of the field
+    box.addEventListener("mousedown", function (e) { if (e.target.closest('[role="option"]')) e.preventDefault(); });
+    // before every other one that listens (app.js): what an older text found is no choice
+    box.addEventListener("click", function (e) {
+      if (!asking || !e.target.closest('[role="option"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
     // app.js ran the action of the row by now, or does it next (a view, the start of a branch)
     box.addEventListener("click", function (e) {
       if (e.target === box) { box.close(); return; } // beside it
@@ -113,6 +136,7 @@
     });
     box.addEventListener("close", function () {
       if (box.open) return; // it is about the one before
+      disarm();
       if (!chose) dash().focusBack(opener);
       $("palette-list").innerHTML = $("palette-count").textContent = "";
     });

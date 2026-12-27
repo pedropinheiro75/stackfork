@@ -117,6 +117,17 @@ module.exports = function (ex, t) {
     press("#ask-do");
     assert.deepEqual([box.open, take(ran), take(said)], [false, ['click k/new ["api","host:web"]'], ["focus k/proxy"]], "and here what goes along");
 
+    // a row of the search is gone by now, and its key is the field that opens the search: the
+    // action is the one of the row
+    const found = button("proxy", { project: undefined });
+    ex.open(found);
+    found.isConnected = false;
+    live["k/proxy"] = button("", { ask: undefined, key: "the field" });
+    return answer(200, QUESTION);
+  }).then(() => {
+    press("#ask-do");
+    assert.deepEqual([take(ran), take(said)], [["click k/proxy []"], ["focus k/proxy"]]);
+
     // so has space that is freed: it is about no branch, and says which volumes go
     ex.open(button("free", { project: undefined, service: "volumes" }));
     assert.equal(gets[0].url, "/fragments/ask?what=free&project=&service=volumes");

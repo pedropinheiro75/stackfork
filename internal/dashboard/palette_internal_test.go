@@ -17,14 +17,15 @@ import (
 func paletteEnv() []branchRow {
 	now := time.Now()
 	port := func(name, kind string, n int) inventory.Service {
-		return inventory.Service{Name: name, Kind: kind, State: "running", Endpoints: []inventory.Endpoint{{Scheme: "http", URL: fmt.Sprintf("http://web.localhost:%d", n), Known: true}}}
+		return inventory.Service{Name: name, Kind: kind, State: "running", Endpoints: []inventory.Endpoint{{Scheme: "http", URL: fmt.Sprintf("http://web.localhost:%d", n), Known: true}, {Scheme: "http", URL: "http://web.localhost:26607", Known: true, Proxied: true}, {Scheme: "tcp", URL: ""}}}
 	}
 	in := func(app, project, branch, state string, main bool, ago time.Duration, services ...inventory.Service) inventory.Instance {
 		return with(inst(app, project, branch, state, main, now.Add(-ago)), func(i *inventory.Instance) { i.Services = services })
 	}
 	db, cache := port("db", "postgres", 27452), port("cache", "redis", 27453)
 	db.ConnectionURL, cache.ConnectionURL = "postgres://app:<password>@127.0.0.1:27452/app", "redis://127.0.0.1:27453"
-	invoices := in("web", "sf-inv", "feature/invoices", "running", false, time.Hour, port("app", "node", 27451), db, cache)
+	db.Endpoints = append([]inventory.Endpoint{{Scheme: "tcp", URL: "127.0.0.1:27499", Known: true}}, db.Endpoints...) // a port beside the one of the database
+	invoices := in("web", "sf-inv", "feature/invoices", "running", false, time.Hour, port("app", "node", 27451), db, cache, inventory.Service{Name: "migrate", State: "stopped", Finished: true})
 	invoices.Apps = []inventory.AppLink{{Label: "App", Source: "entry", Running: true, URL: "http://web-invoices.localhost"}}
 	all := []inventory.Instance{
 		in("web", "sf-web", "main", "running", true, 2*time.Hour),
@@ -45,9 +46,10 @@ func paletteScan() []repos.Repo {
 	return []repos.Repo{
 		{Name: "web", Path: "/src/web", Readiness: repos.Ready, LastCommit: now.Add(-time.Hour), Worktrees: []repos.Worktree{
 			{Path: "/src/web", Branch: "main", Main: true, Instance: &inventory.InstanceRef{Project: "sf-web"}},
+			{Path: "/src/web/.worktrees/gone", Branch: "chore/gone", Instance: &inventory.InstanceRef{Project: "sf-gone"}}, // somebody removed its environment since then
 			{Path: "/src/web/.worktrees/pdf", Branch: "chore/invoice-pdf", LastCommit: now.Add(-73 * time.Hour)},
 			{Path: "/src/web/.worktrees/x", Branch: "detached-1a2b3c4d"},
-		}, Branches: []repos.Branch{{Name: "invoice-tax", LastCommit: now.Add(-24 * time.Hour * 6)}}},
+		}, Branches: []repos.Branch{{Name: "invoice-tax", LastCommit: now.Add(-24 * time.Hour * 6)}, {Name: "feature/invoices"}}}, // and somebody started this one
 		{Name: "docs", Path: "/src/docs", Readiness: repos.Unknown, LastCommit: now.Add(-9 * time.Hour), Branches: []repos.Branch{{Name: "invoices", LastCommit: now.Add(-2 * time.Hour)}}},
 	}
 }
@@ -96,6 +98,9 @@ func TestPaletteOf(t *testing.T) {
 		"feat api": "",
 		// a port, and the service that has it
 		"27452": "Environments: feature/invoices <web, db on :27452>\n" + on,
+		"26607":    "", // the port of the proxy is the one of every branch
+		"27499": "Environments: feature/invoices <web, db on :27499>\n" + on,
+		"gone":  "Branches without an environment: chore/gone <web> [Start]",
 		":2745": "Environments: feature/invoices <web, app on :27451, db on :27452, cache on :27453>\n" + on,
 		// a repository, also by its folder. The name of an environment that only its repository has
 		// means none of them
@@ -206,7 +211,7 @@ func TestPaletteMarkup(t *testing.T) {
 		want []string
 	}{
 		"an environment": {paletteRow{Env: &env, Name: "<b>", Mono: true, Note: "web", Href: "#environment/sf-inv", App: "http://web-invoices.localhost"},
-			[]string{`<a class="palette-row"` + open + ` href="#environment/sf-inv" data-app="http://web-invoices.localhost">`, `<span class="palette-node fork-1 node-on" aria-hidden="true"></span>`, `<span class="palette-name mono">&lt;b&gt;</span> <span class="palette-note">web</span>`, `<span class="state state-ok">Running</span>`, `<kbd class="palette-enter" aria-hidden="true">enter</kbd></a>`}},
+			[]string{`<a class="palette-row"` + open + ` href="#environment/sf-inv" data-app="http://web-invoices.localhost">`, `<span class="palette-node fork-1 node-on" aria-hidden="true"></span>`, `<span class="palette-name mono" title="&lt;b&gt;">&lt;b&gt;</span> <span class="palette-note">web</span>`, `<span class="state state-ok">Running</span>`, `<kbd class="palette-enter" aria-hidden="true">enter</kbd></a>`}},
 		"a branch without one": {paletteRow{Node: true, Name: "x", Word: "Start", Start: &paletteStart{Repo: "/a b", Branch: "x", Path: "/a b/x", Name: "x"}},
 			[]string{`<button type="button" class="palette-row"` + open + ` data-start-branch="/a b" data-branch="x" data-path="/a b/x" data-name="x">`, `<span class="palette-node node-none" aria-hidden="true"></span>`, `<span class="palette-word">Start</span>`}},
 		"no branch chosen":   {paletteRow{Icon: "plus", Name: "Start a branch\u2026", Start: &paletteStart{}}, []string{open + ` data-start-branch="">`}},
@@ -286,6 +291,9 @@ func TestPaletteDoesNotWait(t *testing.T) {
 	if !ok {
 		t.Fatal("it waits")
 	}
+	if strings.Contains(html, "Looking") || strings.Count(html, `role="option"`) < 4 {
+		t.Error(html)
+	}
 	lacks(t, "what it knows", html, `href="#environment/sf-inv"`, `data-start-branch="/src/web" data-branch="invoice-tax"`)
 	s.cache.mu.Lock()
 	s.cache.readAt = time.Now().Add(-time.Minute)
@@ -304,5 +312,20 @@ func TestPaletteDoesNotWait(t *testing.T) {
 	close(pending)
 	if !<-got {
 		t.Error("the next look is there, and it still waits")
+	}
+}
+
+// The port in the row is the one of the copied address.
+func TestURLPort(t *testing.T) {
+	for url, want := range map[string]string{
+		"postgres://app:<password>@127.0.0.1:27452/app": ":27452", "redis://127.0.0.1:27453": ":27453", "mongodb://root:a:1@[::1]:9/x": ":9", "mysql://root:<password>@db": "", "mysql://db/x:80": "", "": "",
+	} {
+		got := ""
+		if m := urlPort.FindStringSubmatch(url); m != nil {
+			got = m[1]
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", url, got, want)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -88,7 +89,7 @@ func paletteOf(text string, envs []branchRow, list []repos.Repo, proxy inventory
 		add("On "+cmp.Or(map[bool]string{true: b.Name()}[b.Trunk()], b.Branch), 20, actionRows(b))
 	}
 	if len(words) > 0 {
-		add("Branches without an environment", paletteBranches, idleBranches(words, list))
+		add("Branches without an environment", paletteBranches, idleBranches(words, list, envs))
 		rows = nil
 		for _, r := range bestFirst(words, list, func(r repos.Repo) (string, string) { return r.Name, strings.ToLower(r.Name + " " + r.Path) },
 			func(a, b repos.Repo) int {
@@ -199,6 +200,9 @@ func portsWith(words []string, b branchRow) []string {
 	return out
 }
 
+// urlPort is the port of a connection string. A service can have others beside it.
+var urlPort = regexp.MustCompile(`^[a-z0-9+]+://(?:[^/]*@)?[^/@]*(:[0-9]+)(?:/|$)`)
+
 // actionRows are what a person can do to a branch: what it waits for comes first, and Stop
 // comes last, so that nobody gets there by one key too many.
 func actionRows(b branchRow) []paletteRow {
@@ -214,7 +218,8 @@ func actionRows(b branchRow) []paletteRow {
 			case a.ID == inventory.ActWake && r.Off == "":
 				r.Action, r.App = "", a.URL // a visit wakes it
 			case a.ID == inventory.ActRestart && a.Service == "":
-				r.Note = plural(len(b.Services), "service")
+				services, apps := b.RestartTargets()
+				r.Note = plural(len(services)+len(apps), "service")
 			case a.ID == inventory.ActDown:
 				r.Note = "Keeps its data"
 			}
@@ -233,8 +238,8 @@ func actionRows(b branchRow) []paletteRow {
 			continue
 		}
 		note := s.Name
-		if at := slices.IndexFunc(s.Endpoints, func(e inventory.Endpoint) bool { return e.Known && !e.Proxied }); at >= 0 {
-			note += " on " + portText(s.Endpoints[at])
+		if m := urlPort.FindStringSubmatch(s.ConnectionURL); m != nil {
+			note += " on " + m[1]
 		}
 		what := "database"
 		if s.Kind == "redis" {
@@ -246,9 +251,15 @@ func actionRows(b branchRow) []paletteRow {
 	return append(out, action(inventory.ActDown)...)
 }
 
-// idleBranches are the branches that no environment has. A repository that nobody set up
-// cannot start one, and the row offers that first.
-func idleBranches(words []string, list []repos.Repo) []paletteRow {
+// idleBranches are the branches of the last scan that no environment has now: a start or a
+// removal can be newer than the scan. A repository that nobody set up cannot start one, and
+// the row offers that first.
+func idleBranches(words []string, list []repos.Repo, envs []branchRow) []paletteRow {
+	type place struct{ path, branch string } // of a checkout, or of a repository
+	busy := map[place]bool{}
+	for _, e := range envs {
+		busy[place{e.Root, e.Branch}], busy[place{e.Main(), e.Branch}] = true, true
+	}
 	type idle struct {
 		repo       repos.Repo
 		name, path string // the checkout, "" without one
@@ -258,12 +269,14 @@ func idleBranches(words []string, list []repos.Repo) []paletteRow {
 	var all []idle
 	for _, r := range list {
 		for _, w := range r.Worktrees {
-			if w.Instance == nil {
+			if !busy[place{w.Path, w.Branch}] {
 				all = append(all, idle{r, branchLabel(w.Branch), w.Path, w.Branch, w.LastCommit})
 			}
 		}
 		for _, b := range r.Branches {
-			all = append(all, idle{r, b.Name, "", b.Name, b.LastCommit})
+			if !busy[place{r.Path, b.Name}] {
+				all = append(all, idle{r, b.Name, "", b.Name, b.LastCommit})
+			}
 		}
 	}
 	var out []paletteRow
@@ -329,18 +342,18 @@ func commandsOf(words []string, all []command) []paletteRow {
 // handlePalette serves GET /fragments/palette?q=TEXT. A person types, so it takes what the
 // dashboard knows, and waits neither for Docker nor for a scan.
 func (s *Server) handlePalette(w http.ResponseWriter, r *http.Request) {
-	inv, err := s.decided(s.cache.known(s.inventoryOptions()))
+	inv, err := s.cache.known(s.inventoryOptions())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	var envs []branchRow
-	for _, t := range buildTrees(inv.Instances, nil) {
+	for _, t := range buildTrees(s.decide(inv, time.Now()), nil) { // collect asks the disk about each repository
 		envs = append(append(envs, t.Rows...), t.Folded...)
 	}
 	var list []repos.Repo
 	if res := s.knownRepos(); res != nil {
-		list = s.withDoing(*res).Repos
+		list = res.Repos
 	}
 	text := strings.TrimSpace(r.URL.Query().Get("q"))
 	var b bytes.Buffer

@@ -550,7 +550,8 @@ One field for what a person knows by name: a branch, a repository, a port, a pla
 - **On BRANCH** has the actions of the row, the logs, the variables and the addresses of the databases. It shows when the text means one branch: the only one that it finds, or the one whose name fits better than the others. What the branch waits for comes first, and `Stop` comes last.
 - **What takes data away is not there.** Reset, remove and free stay behind their menus.
 - **A choice is a click on the button of that action**, so it asks the same question first, and the same toast says how it went. A branch without an environment opens `Start a branch` with that one chosen, because a start has a mode and a sleep. A repository that nobody set up offers `Set up`.
-- **The keys**: the arrows go round, `Enter` does what the row says, and `⌘ Enter` opens the app of a branch. An `Enter` that comes before the answer waits for it. The keys open the dialog from every view, but not over another dialog.
+- **The keys**: the arrows go round, `Enter` does what the row says, and `⌘ Enter` opens the app of a branch. The keys open the dialog from every view, but not over another dialog.
+- **An older list runs nothing.** While the answer for a text is on its way, the rows of the text before are faint, and neither a click nor an arrow works in them. An `Enter` right after the text waits for its answer and runs the best row at once. One more letter takes that back.
 
 The server finds and writes the rows (`GET /fragments/palette`). It takes the last look at Docker when that is ten seconds old at most, and the last scan, so that typing waits for neither. There is one request at a time, and the last text has the last word.
 

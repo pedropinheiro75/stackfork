@@ -263,10 +263,7 @@ func (s *Server) inventoryOptions() inventory.Options {
 // collect returns the cached inventory (2 s TTL, one collection in flight
 // at a time - design.md D2), scoped to this server's state directories.
 func (s *Server) collect() (inventory.Inventory, error) {
-	return s.decided(s.cache.get(s.inventoryOptions()))
-}
-
-func (s *Server) decided(inv inventory.Inventory, err error) (inventory.Inventory, error) {
+	inv, err := s.cache.get(s.inventoryOptions())
 	inv.Instances = s.decorateCleanup(s.decide(inv, time.Now()))
 	return inv, err
 }
