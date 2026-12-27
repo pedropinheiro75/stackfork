@@ -150,7 +150,7 @@ The macOS menu bar app is the `.dmg` on the Releases page. See [docs/macos-app.m
 
 ## How you use it
 
-1. **Point stackfork at your code folder.** Run `stackfork dashboard --open`. In **Settings**, add the folder that holds all your projects, for example `~/code`.
+1. **Point stackfork at your code folder.** Run `stackfork dashboard --open` and add the folder that holds all your projects, for example `~/code`. You can change it later in **Settings**.
 
 <a href="docs/screenshots/settings-folders-dark.png">
 <picture>
