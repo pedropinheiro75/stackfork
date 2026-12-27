@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,9 +38,9 @@ var idleCheckpointFlags = []string{"--read-url", "--checkpoint-after", "2"}
 // TestStandaloneCheckpointCLI writes one value through the ordinary CLI's idle
 // trial and reads it in two renewed sessions on the same private URL. The CLI
 // then exits with a checkpoint. A later CLI verifies it and reads the value
-// once on a new URL. Three other preparations cover an interrupt before the
-// checkpoint, one after it and a receipt that nobody reads. It needs the guest
-// inputs, but no Docker client or daemon.
+// once on a new URL. Four other preparations cover an interrupt before the
+// checkpoint, one after it, a receipt that nobody reads and three sessions with
+// warm reads. It needs the guest inputs, but no Docker client or daemon.
 func TestStandaloneCheckpointCLI(t *testing.T) {
 	// This one needs no guest. Start none if the test cannot read its output.
 	if !t.Run("output sequences", testCheckpointOutput) {
@@ -53,6 +55,7 @@ func TestStandaloneCheckpointCLI(t *testing.T) {
 	h.onFreshState(t, "interrupt before the checkpoint", testCheckpointInterrupt)
 	h.onFreshState(t, "interrupt after the checkpoint", testCheckpointLateInterrupt)
 	h.onFreshState(t, "full pipe at the checkpoint", testCheckpointFullPipe)
+	h.onFreshState(t, "three sessions with warm reads", testCheckpointSessions)
 
 	h.prepare(t)
 	for _, args := range [][]string{
@@ -80,7 +83,7 @@ func TestStandaloneCheckpointCLI(t *testing.T) {
 	// printed only after the cleanup.
 	h.succeeded(t, p)
 	code := readCheckpoint(t, r)
-	saved := h.checkpointed(t, reads.value)
+	saved := h.checkpointed(t, idleCheckpointSleep, reads.value)
 	if saved == earlier {
 		t.Fatal("the second session did not update the disk")
 	}
@@ -95,39 +98,8 @@ func TestStandaloneCheckpointCLI(t *testing.T) {
 	h.settled(t, idleCheckpointSleep, recovery.Sleeping, files)
 	t.Log("the CLI refused a wrong code and changed nothing")
 
-	h.verifyCheckpoint(t, code, files)
-
-	// The earlier URLs include the shared one.
-	stale := h.tokens
-	p, r = h.launch(t, recoveryLimit, h.entry, h.cli,
-		"doctor", "--guest-checkpoint", "resume", h.root, h.base, h.bundle, h.pin, h.kernel)
-	fresh := h.nextWithin(t, r, recoveryURLLimit)
-	h.spentCheckpoint(t)
-	if h.asleep(t, idleCheckpointSleep, fresh, stale...) != saved {
-		t.Fatal("the resume changed the disk before its read")
-	}
-	h.request(t, "GET", fresh, idleReply("200 OK", "api:"+fresh+":"+reads.value))
-	t.Log("the CLI resumed on the saved port, refused the earlier URLs and returned the original value on a new URL")
-
-	h.succeeded(t, p)
-	checkRest(t, r, "stopped\n")
-	if ports.Listening(h.port) {
-		t.Fatal("guest port still open after the CLI exited")
-	}
-	checkIdleRecord(t, h.journal, idleCheckpointSleep+1, recovery.Stopped)
-	if h.detached(t) == saved {
-		t.Fatal("the resumed read did not update the disk")
-	}
-	t.Log("the CLI stopped the guest, released the journal and closed its port")
-
-	// An accepted replay could start another guest. Until every action has
-	// refused, the cleanup must not rely on the stop above.
-	files = savedFiles(t, h.base)
-	h.refuseCheckpoint(t, code, "verify", "resume", "cancel")
-	h.settled(t, idleCheckpointSleep+1, recovery.Stopped, files)
-	h.spentCheckpoint(t)
-	h.use = idleStopped
-	t.Log("the CLI refused the used receipt and changed nothing")
+	h.verifyCheckpoint(t, idleCheckpointSleep, code, files)
+	h.resumeOnce(t, idleCheckpointSleep, code, reads, saved)
 	if h.prepared.current(h.root, h.base) != nil || treeDigest(t, h.root) != before {
 		t.Fatal("the checkout or its preparation changed")
 	}
@@ -174,9 +146,9 @@ func testCheckpointLateInterrupt(t *testing.T, h *idleTrial) {
 		t.Fatal("cannot close the output of the CLI")
 	}
 	code := readCheckpoint(t, o.r)
-	saved := h.checkpointed(t, value)
+	saved := h.checkpointed(t, idleCheckpointSleep, value)
 	t.Log("the interrupted CLI failed, but still printed the receipt of the saved checkpoint")
-	h.verifyCheckpoint(t, code, savedFiles(t, h.base))
+	h.verifyCheckpoint(t, idleCheckpointSleep, code, savedFiles(t, h.base))
 	h.cancelCheckpoint(t, code, saved)
 }
 
@@ -197,7 +169,7 @@ func testCheckpointFullPipe(t *testing.T, h *idleTrial) {
 	}
 	o.p.wait(t, 1, idleFailed)
 	o.unprinted(t)
-	saved := h.checkpointed(t, value)
+	saved := h.checkpointed(t, idleCheckpointSleep, value)
 	h.settled(t, idleCheckpointSleep, recovery.Sleeping, files)
 	t.Log("the CLI failed without a receipt and left the checkpoint unchanged")
 
@@ -206,8 +178,72 @@ func testCheckpointFullPipe(t *testing.T, h *idleTrial) {
 	if err != nil {
 		t.Fatal("cannot work out the receipt of the saved checkpoint")
 	}
-	h.verifyCheckpoint(t, code, files)
+	h.verifyCheckpoint(t, idleCheckpointSleep, code, files)
 	h.cancelCheckpoint(t, code, saved)
+}
+
+// testCheckpointSessions renews three sessions on one URL and takes two warm
+// reads in each. The guest must sleep once per session, so that no warm read
+// counts as a session. The checkpoint must then work like the one after two.
+func testCheckpointSessions(t *testing.T, h *idleTrial) {
+	// The first wake is generation 3, so the third session sleeps at 5.
+	const last = 5
+	p, r := h.guest(t, "--guest-idle", "--read-url", "--checkpoint-after", "3")
+	value, shared, first := h.writeAndSleep(t, r)
+	write, read := h.tokens[0], h.tokens[1]
+	reads := h.reader(shared, value)
+	h.offered(t, reads, 2, "first", first, "warm", "next-4")
+
+	disks := []recovery.Disk{first}
+	stale := []string{"final", "warm"}
+	turn := "first"
+	for generation := uint64(3); ; generation++ {
+		h.renewedRead(t, reads, turn)
+		stale = append(stale, turn)
+		// A warm turn expires after one second. Do nothing slow before its read.
+		for n := 1; n <= 2; n++ {
+			warm := fmt.Sprintf("warm-%d-%d", generation, n)
+			reads.wait(t.Context(), t, warm)
+			// A late request for the turn before must not use this one.
+			reads.refuse(t.Context(), t, 409, "", stale[len(stale)-1])
+			reads.read(t.Context(), t, warm)
+			stale = append(stale, warm)
+		}
+		if generation == last {
+			break
+		}
+
+		// An early checkpoint would come in place of the second line.
+		h.event(t, r, "warm")
+		h.event(t, r, "sleeping")
+		saved := h.asleep(t, generation, shared, write, read)
+		if slices.Contains(disks, saved) {
+			t.Fatal("a session did not update the disk")
+		}
+		disks = append(disks, saved)
+		turn = fmt.Sprintf("next-%d", generation+1)
+		// Even with a renewal, a used turn must not start the next session.
+		reads.preference = continuationPreference
+		h.offered(t, reads, generation, turn, saved, stale...)
+		reads.preference = ""
+		// The right turn without a choice must not start it either.
+		reads.refuse(t.Context(), t, 409, "", turn)
+		reads.wait(t.Context(), t, turn)
+		t.Logf("the session at generation %d returned the original value three times and slept", generation)
+	}
+
+	h.succeeded(t, p)
+	code := readCheckpoint(t, r)
+	saved := h.checkpointed(t, last, value)
+	if slices.Contains(disks, saved) {
+		t.Fatal("the last session did not update the disk")
+	}
+	h.verifyCheckpoint(t, last, code, savedFiles(t, h.base))
+	h.resumeOnce(t, last, code, reads, saved)
+	if h.prepared.current(h.root, h.base) != nil {
+		t.Fatal("the checkout or its preparation changed")
+	}
+	t.Log("three renewed sessions with two warm reads each kept one checkpoint, and it resumed once")
 }
 
 // blockCheckpoint runs both sessions with a pipe that has no room for the
@@ -279,16 +315,58 @@ func (h *idleTrial) awaitUnlocked(t *testing.T, o *idleOutput) {
 	}
 }
 
-// verifyCheckpoint requires that the CLI accepts the receipt and changes none of
-// these files.
-func (h *idleTrial) verifyCheckpoint(t *testing.T, code string, files map[string]string) {
+// verifyCheckpoint requires that the CLI accepts the receipt of this sleeping
+// generation and changes none of these files.
+func (h *idleTrial) verifyCheckpoint(t *testing.T, generation uint64, code string, files map[string]string) {
 	t.Helper()
 	h.entry = code + "\n"
 	p, r := h.guest(t, "--guest-checkpoint", "verify")
 	h.succeeded(t, p)
 	checkRest(t, r, "checkpoint verified\n")
-	h.settled(t, idleCheckpointSleep, recovery.Sleeping, files)
+	h.settled(t, generation, recovery.Sleeping, files)
 	t.Log("the CLI verified the receipt and changed nothing")
+}
+
+// resumeOnce resumes the checkpoint of this sleeping generation through the CLI
+// and reads the original value once on a new URL. It then requires a stop and
+// that the used receipt no longer works. Only then may the cleanup remove the
+// state.
+func (h *idleTrial) resumeOnce(t *testing.T, generation uint64, code string, reads *trialReader, saved recovery.Disk) {
+	t.Helper()
+	// The earlier URLs include the shared one.
+	stale := h.tokens
+	p, r := h.launch(t, recoveryLimit, code+"\n", h.cli,
+		"doctor", "--guest-checkpoint", "resume", h.root, h.base, h.bundle, h.pin, h.kernel)
+	fresh := h.nextWithin(t, r, recoveryURLLimit)
+	if reads.seen[fresh] {
+		t.Fatal("the new URL repeats the challenge of an earlier read")
+	}
+	h.spentCheckpoint(t)
+	if h.asleep(t, generation, fresh, stale...) != saved {
+		t.Fatal("the resume changed the disk before its read")
+	}
+	h.request(t, "GET", fresh, idleReply("200 OK", "api:"+fresh+":"+reads.value))
+	t.Log("the CLI resumed on the saved port, refused the earlier URLs and returned the original value on a new URL")
+
+	h.succeeded(t, p)
+	checkRest(t, r, "stopped\n")
+	if ports.Listening(h.port) {
+		t.Fatal("guest port still open after the CLI exited")
+	}
+	checkIdleRecord(t, h.journal, generation+1, recovery.Stopped)
+	if h.detached(t) == saved {
+		t.Fatal("the resumed read did not update the disk")
+	}
+	t.Log("the CLI stopped the guest, released the journal and closed its port")
+
+	// An accepted replay could start another guest. Until every action has
+	// refused, the cleanup must not rely on the stop above.
+	files := savedFiles(t, h.base)
+	h.refuseCheckpoint(t, code, "verify", "resume", "cancel")
+	h.settled(t, generation+1, recovery.Stopped, files)
+	h.spentCheckpoint(t)
+	h.use = idleStopped
+	t.Log("the CLI refused the used receipt and changed nothing")
 }
 
 // cancelCheckpoint retires an unused checkpoint through the CLI and requires
@@ -394,14 +472,14 @@ func readCheckpoint(t *testing.T, r *os.File) string {
 }
 
 // checkpointed requires a retained checkpoint of this value without an owner: a
-// closed port, an unlocked journal asleep after the second session, a detached
-// disk and a complete private proof.
-func (h *idleTrial) checkpointed(t *testing.T, value string) recovery.Disk {
+// closed port, an unlocked journal asleep at this generation, a detached disk
+// and a complete private proof.
+func (h *idleTrial) checkpointed(t *testing.T, generation uint64, value string) recovery.Disk {
 	t.Helper()
 	if ports.Listening(h.port) {
 		t.Fatal("guest port still open after the CLI exited")
 	}
-	checkIdleRecord(t, h.journal, idleCheckpointSleep, recovery.Sleeping)
+	checkIdleRecord(t, h.journal, generation, recovery.Sleeping)
 	path := filepath.Join(h.journal, idleCheckpointProof)
 	proof, err := boundedFile(path, true, 64)
 	if err != nil || string(proof) != digest([]byte(value)) {
