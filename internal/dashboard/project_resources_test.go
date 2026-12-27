@@ -17,7 +17,7 @@ func resourcesServer(t *testing.T) *Server {
 	t.Helper()
 	insts := []inventory.Instance{
 		{Project: "sf-a", Branch: "main", State: "running", Services: []inventory.Service{
-			{Name: "app", Image: "acme-app:dev", State: "running", ContainerIDs: []string{"aaaa11112222"}},
+			{Name: "app", Image: "acme-app:dev", Base: "node:22", State: "running", ContainerIDs: []string{"aaaa11112222"}},
 			{Name: "db", Image: "postgres:17", Kind: "postgres", State: "running", ContainerIDs: []string{"bbbb11112222"}},
 		}},
 		{Project: "sf-b", Branch: "feature/x", State: "partial", Lane: 3, View: inventory.View{State: "partial"}, Services: []inventory.Service{
@@ -114,7 +114,7 @@ func TestProjectResourcesShape(t *testing.T) {
 		t.Errorf("web = %+v", web)
 	}
 	// the charts have the colour of each branch, and the tile of each container
-	if body := rec.Body.String(); !strings.Contains(body, `"branches":[{"project":"sf-a","branch":"main","lane":0,"state":"running","tiles":{"app":"","db":"postgres"}},{"project":"sf-b","branch":"feature/x","lane":3,"state":"partial","tiles":{"db":""}}]`) {
+	if body := rec.Body.String(); !strings.Contains(body, `"branches":[{"project":"sf-a","branch":"main","lane":0,"state":"running","tiles":{"app":"node","db":"postgres"}},{"project":"sf-b","branch":"feature/x","lane":3,"state":"partial","tiles":{"db":""}}]`) {
 		t.Errorf("branches: %s", body)
 	}
 }

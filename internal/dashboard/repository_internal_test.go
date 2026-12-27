@@ -447,7 +447,7 @@ func TestRepositoryConfiguration(t *testing.T) {
 
 func TestRepositorySetUp(t *testing.T) {
 	repo := repos.Repo{Path: t.TempDir()}
-	envs := []inventory.Instance{{Services: []inventory.Service{{Name: "app", Kind: "node"}, {Name: "host:web", Label: "web", Host: &inventory.HostInfo{}, Kind: "host"}}}}
+	envs := []inventory.Instance{{Services: []inventory.Service{{Name: "app", Base: "node:22"}, {Name: "host:web", Label: "web", Host: &inventory.HostInfo{}, Kind: "host"}}}}
 	save := func(k *knowledge.Knowledge) {
 		t.Helper()
 		k.Schema = knowledge.CurrentSchema

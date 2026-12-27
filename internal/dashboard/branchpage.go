@@ -143,7 +143,7 @@ func varServices(in inventory.Instance, containers, apps []string) []varService 
 			}
 			for _, s := range in.Services {
 				if envName(s) == name && strings.HasPrefix(s.Name, "host:") == isApp {
-					v.Kind = s.Kind
+					v.Kind = s.Logo()
 					v.Runs = slices.Contains([]string{"running", "starting", "restarting", "paused"}, s.State)
 				}
 			}

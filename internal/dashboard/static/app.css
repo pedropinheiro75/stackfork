@@ -375,6 +375,7 @@ a.port-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .notice-actions { flex: none; display: flex; align-items: center; gap: var(--space-1); margin-left: auto; }
 .notice .mono-log { flex: 1 1 100%; }
 .banners .notice { margin-top: 0; }
+.content:is([data-view="processes"], [data-view="disk"], [data-view="settings"]) .banners .notice { margin-bottom: var(--space-4); } /* their first line has no room of its own */
 .content[data-view="disk"] #disk-banner { display: none; } /* the page says it itself */
 
 /* --- OverflowMenu: fixed, app.js puts it next to its button --- */

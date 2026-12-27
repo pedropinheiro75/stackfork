@@ -224,8 +224,12 @@
   }
 
   // ---------- disk ----------
-  // While Docker is idle nobody asks it for sizes, and a dashboard that just began has none.
-  function noSizes(res) { return res.disk_deferred && !res.totals.disk_bytes; }
+  // noSizes says why there is no size to show, or "". While Docker is idle nobody asks it for
+  // sizes. The first count of a dashboard takes seconds, and it can fail.
+  function noSizes(res) {
+    if (res.totals.disk_bytes) return "";
+    return res.disk_deferred ? "No sizes while Docker is idle." : res.disk_pending ? "Measuring\u2026" : res.disk_failed ? "Docker gave no sizes. The next try is in a minute." : "";
+  }
   // imageShare is what one branch uses of the images: an image that others use too counts in
   // equal parts.
   function imageShare(res, project) {
@@ -244,7 +248,7 @@
   function branchLink(b) { return '<a class="rs-of mono" href="#environment/' + encodeURIComponent(b.project) + '" data-fk="of:' + esc(b.project) + '" title="' + esc(b.label) + '">' + esc(b.label) + "</a>"; }
   function diskCard(st) {
     var res = st.res, volumes = {}, max = 0;
-    if (noSizes(res)) return card(st, "disk", "Disk", "", '<p class="rs-empty">No sizes while Docker is idle.</p>');
+    if (noSizes(res)) return card(st, "disk", "Disk", "", '<p class="rs-empty">' + noSizes(res) + "</p>");
     res.disk.forEach(function (d) { volumes[d.project] = d.volumes_bytes; });
     var rows = st.m.branches.filter(function (b) { return b.project in volumes; }).map(function (b) {
       var row = { b: b, vol: volumes[b.project], img: imageShare(res, b.project) };
@@ -333,7 +337,7 @@
     return '<div class="rs-three">' +
       card(st, "mem", "Memory", note, now("mem_bytes", fmtBytes) + chartBox(st, "mem", "Memory")) +
       card(st, "cpu", "CPU", "of one core", now("cpu_pct", fmtPct) + chartBox(st, "cpu", "CPU")) +
-      card(st, "disk", "Disk", "volumes and its share of images", '<p class="rs-now">' + (sizes ? fmtBytes(vol + img) : "\u2014") + "</p>" + (!sizes ? '<p class="rs-sub">' + (st.res === NONE ? "" : "No sizes while Docker is idle.") + "</p>" :
+      card(st, "disk", "Disk", "volumes and its share of images", '<p class="rs-now">' + (sizes ? fmtBytes(vol + img) : "\u2014") + "</p>" + (!sizes ? '<p class="rs-empty">' + (st.res === NONE ? "" : noSizes(res)) + "</p>" :
         '<div class="rs-split" role="img" aria-label="' + fmtBytes(vol) + " in volumes, " + fmtBytes(img) + ' of images">' +
         (vol ? '<span class="rs-split-vol" data-w="' + (vol / (vol + img) * 100).toFixed(1) + '"></span>' : "") + (img ? '<span class="rs-split-img"></span>' : "") + "</div>" +
         '<ul class="rs-legend">' + part("", "Volumes", vol) + part(" rs-share", "Images", img) + "</ul>")) + "</div>" + stale(res);

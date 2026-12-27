@@ -313,6 +313,56 @@ func TestServicePorts(t *testing.T) {
 	}
 }
 
+// Beside its name a service says what it runs on. The image of a built one has a name that
+// only stackfork needs. On the page of a branch two columns have the memory and the CPU.
+func TestWhatAServiceRunsOn(t *testing.T) {
+	said := regexp.MustCompile(`<span class="svc-image mono"(?: title="([^"]*)")?>([^<]*)</span>`)
+	host := &inventory.HostInfo{PID: 42, Measured: true, RSSBytes: 55 << 20, StartedAt: time.Now().Add(-8 * time.Minute).UTC().Format(time.RFC3339)}
+	for _, c := range []struct {
+		s    inventory.Service
+		want string
+	}{
+		{inventory.Service{Name: "app", State: "running", Image: "sf-web-app:dev", Base: "node:22"}, "node:22 (Built from the Dockerfile, on node:22) | node:22 (Built from the Dockerfile, on node:22)"},
+		{inventory.Service{Name: "app", State: "running", Image: "sf-web-app:dev"}, "sf-web-app:dev (sf-web-app:dev) | sf-web-app:dev (sf-web-app:dev)"},
+		{inventory.Service{Name: "db", State: "running", Kind: "postgres", Image: "postgres:17"}, "postgres:17 (postgres:17) | postgres:17 (postgres:17)"},
+		{inventory.Service{Name: "app", State: inventory.ServiceOptional, Image: "sf-web-app:dev", Base: "node:22"}, "not started (optional) () | not started (optional) ()"},
+		{inventory.Service{Name: "host:app", Label: "app", Kind: "host", State: "running", Host: host, Meta: "pid 42 · 55 MB · 0% CPU · up 8m"}, "pid 42 · 55 MB · 0% CPU · up 8m (pid 42 · 55 MB · 0% CPU · up 8m) | pid 42 · up 8m (pid 42 · up 8m)"},
+		{inventory.Service{Name: "host:app", Label: "app", Kind: "host", State: "exited", Host: &inventory.HostInfo{}, Meta: "exited 1"}, "exited 1 (exited 1) | exited 1 (exited 1)"},
+	} {
+		var got []string
+		for _, use := range []bool{false, true} {
+			var b bytes.Buffer
+			if err := indexTemplate.ExecuteTemplate(&b, "service-row", serviceRow{Project: "p", Service: c.s, Use: use}); err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range said.FindAllStringSubmatch(b.String(), -1) {
+				got = append(got, m[2]+" ("+m[1]+")")
+			}
+			if tile := `<span class="tile" data-kind="` + c.s.Logo() + `">`; !strings.Contains(b.String(), tile) {
+				t.Errorf("%s has no %s", c.s.Name, tile)
+			}
+		}
+		if strings.Join(got, " | ") != c.want {
+			t.Errorf("%s %s: %q, want %q", c.s.Name, c.s.State, got, c.want)
+		}
+	}
+}
+
+// A service that the project builds has the picture of what it runs on wherever one shows,
+// and a database that it builds is still a database.
+func TestABuiltServiceHasItsLogo(t *testing.T) {
+	in := inventory.Instance{Project: "sf-a", Services: []inventory.Service{{Name: "db", State: "running", Image: "sf-a-db:dev", Base: "postgres:17", Volumes: []inventory.VolumeMount{{Name: "pgdata"}}}}}
+	if tiles := (branchRow{Instance: in}).Tiles(); len(tiles) != 1 || tiles[0].Kind != "postgres" {
+		t.Errorf("tiles: %+v", tiles)
+	}
+	if v := varServices(in, []string{"db"}, nil); len(v) != 1 || v[0].Kind != "postgres" {
+		t.Errorf("variables: %+v", v)
+	}
+	if rows := volumeRows(in, []string{"sf-a_uploads", "sf-a_pgdata"}); len(rows) != 2 || rows[0].Name != "Database" || rows[0].What != "sf-a_pgdata" || rows[1].Name != "Volume" {
+		t.Errorf("volumes: %+v", rows)
+	}
+}
+
 // Four services fit in a row. Local apps share one tile. A finished job, a
 // service that this mode leaves out and an optional one stay in the open list.
 func TestRowTiles(t *testing.T) {

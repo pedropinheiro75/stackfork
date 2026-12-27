@@ -1,11 +1,10 @@
 package inventory
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,15 +17,14 @@ import (
 // Docker calls"). Every field is best-effort: a shape this doesn't
 // recognize is skipped, never an error, since a settings panel is a
 // convenience, not a guard.
-func fillServiceDetails(svc *Service, raw map[string]interface{}) {
+func fillServiceDetails(svc *Service, root string, raw map[string]interface{}) {
 	if image, ok := raw["image"].(string); ok {
 		svc.Image = image
 		name := imageName(image)
 		svc.Kind = kindForImageName(name)
 		svc.knownHTTPPorts = mailCatcherHTTPPorts[name]
-	} else {
-		svc.Kind = kindFromBuild(raw)
 	}
+	svc.Base = builtFrom(root, raw)
 
 	svc.Ports = servicePorts(raw)
 	svc.Volumes = serviceVolumes(raw)
@@ -122,39 +120,10 @@ func kindForImageName(name string) string {
 	}
 }
 
-// kindFromBuild guesses a built image's logo from its Dockerfile's last
-// FROM line (design.md D3a: "built images use the runtime of their
-// Dockerfile base when known, else a neutral ... icon"). Best-effort: any
-// missing file, unreadable path or unrecognized base falls back to "".
-func kindFromBuild(raw map[string]interface{}) string {
-	build, ok := raw["build"].(map[string]interface{})
-	if !ok {
-		return ""
-	}
-	context, _ := build["context"].(string)
-	if context == "" {
-		return ""
-	}
-	dockerfile, _ := build["dockerfile"].(string)
-	if dockerfile == "" {
-		dockerfile = "Dockerfile"
-	}
-	data, err := os.ReadFile(filepath.Join(context, dockerfile))
-	if err != nil {
-		return ""
-	}
-	var lastFrom string
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && strings.EqualFold(fields[0], "FROM") {
-			lastFrom = fields[1]
-		}
-	}
-	if lastFrom == "" {
-		return ""
-	}
-	return imageKind(lastFrom)
-}
+// Logo is the key of its picture. A built service has the one of what its Dockerfile starts
+// from. Its Kind stays empty: from a kind come addresses and the variables of the local apps
+// (buildEnvBlock), and those follow the image that Compose names.
+func (s Service) Logo() string { return cmp.Or(s.Kind, imageKind(s.Base)) }
 
 // defaultDBPort is the well-known container port each connection-string
 // kind listens on, used to pick which of a service's (possibly several)

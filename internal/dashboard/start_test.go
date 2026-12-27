@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/dashboard"
+	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/runs"
@@ -55,6 +56,49 @@ func TestStartDialogEndpoint(t *testing.T) {
 		}
 		if set := strings.Contains(body, `id="start-do"`); set != (want != unknown) || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%q: %s", query, body)
+		}
+	}
+}
+
+// A guess does not begin where every branch runs, when another repository has one to start.
+func TestStartDialogBeginsWhereABranchIsLeft(t *testing.T) {
+	t.Setenv("GIT_COMMITTER_DATE", "2026-01-02T03:04:05Z") // with the same age, they come by name
+	for run, want := range map[string]string{
+		// query > the repository that is chosen
+		"a c":   ">b, last=a>b, last=c>b, last=b>b, repo=a>a, last=d>d",
+		"b":     ">a, last=b>a, last=c>c",
+		"a b c": ">a, last=c>c, last=d>d",
+	} {
+		e := newBrowserEnv(t)
+		for _, name := range []string{"a", "b", "c"} {
+			e.readyRepo(name)
+		}
+		scratchRepoAt(t, filepath.Join(e.root, "d")) // nobody set it up
+		var rows []string
+		for _, name := range strings.Fields(run) {
+			root := filepath.Join(e.root, name)
+			project, err := identity.ProjectName(root, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(e.newDir, project)
+			if err := errors.Join(os.MkdirAll(dir, 0o700),
+				state.WritePrivate(filepath.Join(dir, "manifest.json"), &state.Manifest{Project: project, Root: root, Branch: "main", Files: []string{"compose.yaml"}}),
+				state.WritePrivate(filepath.Join(dir, "compose.json"), map[string]any{"services": map[string]any{"db": map[string]any{"image": "postgres:17"}}})); err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, fmt.Sprintf(`{"State": "running", "Status": "Up 5 minutes", "Labels": "com.docker.compose.project=%s,com.docker.compose.service=db,io.stackfork.root=%s"}`, project, root))
+		}
+		t.Setenv("DOCKER_FAKE_PS_ALL", strings.Join(rows, "\n"))
+		e.rescan()
+		for _, c := range strings.Split(want, ", ") {
+			query, name, _ := strings.Cut(c, ">")
+			if key, of, ok := strings.Cut(query, "="); ok {
+				query = "?" + key + "=" + filepath.Join(e.root, of)
+			}
+			if body := e.get("/fragments/start" + query).Body.String(); !strings.Contains(body, fmt.Sprintf("data-name=%q selected>", name)) {
+				t.Errorf("%s run, %s: %s", run, c, body)
+			}
 		}
 	}
 }

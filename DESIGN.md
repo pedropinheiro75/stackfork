@@ -232,7 +232,7 @@ Each branch of a repository has a colour, from `branch-1` to `branch-4`. The bra
 
 ### Technology tints
 
-A service has a 22 px tile with its logo in the colour of its technology (`tech-*`) on 15 % of it. A service that is off has its tile at 40 %. The logos are in `static/icons/`.
+A service has a 22 px tile with its logo in the colour of its technology (`tech-*`) on 15 % of it. A service that is off has its tile at 40 %. The logos are in `static/icons/`. A service that the project builds has the logo and the name of the image that its Dockerfile starts from, such as `node:22-alpine`. The name of its own image is one that only stackfork needs.
 
 ### Surfaces and shadows
 
@@ -405,7 +405,7 @@ Services   3 in Docker
 `#environment/PROJECT` opens from the name of a branch in Environments, from Repositories and from the menu of the Mac. It has a head of its own in place of the page head, and Environments stays marked in the sidebar.
 
 - **Head**: the way back to Environments and to the repository, the node in the colour of the branch, the name, the state with its reason and its problem, the address, and the actions of the row. The first action that waits for a person is the filled button, or `Open App` when the branch only runs. The others are icons.
-- **Overview** starts with the notices of the branch and its warnings. Then come memory and CPU of the last hour, in the colour of the branch, and the disk: its volumes and its share of the images. An image that other branches use too counts in equal parts. The services are the rows of Environments, with the CPU and the memory of each one. The last row has the steps of the last start and what the environment is: mode, worktree, other links, and a switch for auto sleep while the branch is awake.
+- **Overview** starts with the notices of the branch and its warnings. Then come memory and CPU of the last hour, in the colour of the branch, and the disk: its volumes and its share of the images. An image that other branches use too counts in equal parts. Until Docker counted the sizes for the first time, the card says `Measuring…`, or that Docker gave no sizes, because 0 MB is a size. The services are the rows of Environments, with the CPU and the memory of each one. There a local app says only its PID and how long it runs, so no row has two numbers for its memory. The last row has the steps of the last start and what the environment is: mode, worktree, other links, and a switch for auto sleep while the branch is awake.
 - **Logs** (`/logs`, or `/logs/app` for one service) has one line per row: time, service, text. A pill for each service has the number of its lines, and a local app has a laptop. `Find in logs` hides the other lines and marks what it found. The level leaves warnings and errors, or errors only. The page keeps the newest 2,000 lines, by their time. The foot says if it follows, how many lines there are, and that secrets stay masked.
 - **Variables** (`/variables`, or `/variables/app` for one service) starts with what differs from the project: the value of the project, the value here with its field, and the service. A flag has a switch with the word that the app gets. Under it comes what is the same, with the place that it comes from. The pills and `Find a variable` narrow both.
 - **Runs** lists the last 20 runs: what a run did, who or what asked for it, its result, its steps and its times. The filters are `Starts`, `Live` and `Failed`. One without a run does not show.
@@ -485,7 +485,7 @@ The server writes the dialog (`GET /fragments/ask`) from what is there at that m
 +----------------------------------------------------------------+
 ```
 
-One dialog for every place that starts a branch: the button of Environments, `+` and the menu of a repository, and the menu of the Mac (`#start-a-branch`). With no repository named, it has the one of last time.
+One dialog for every place that starts a branch: the button of Environments, `+` and the menu of a repository, and the menu of the Mac (`#start-a-branch`). With no repository named, it has the one of last time. When every branch of that one runs, it has the first repository with a branch to start.
 
 - **Only what can start.** The branches that run are not there. First the ones without a worktree, the newest commit first, then the worktrees that never started, the stopped ones and the sleeping ones. A repository that nobody set up has the way to set it up in place of its branches.
 - **The keyboard is enough.** The focus is in `Find a branch`, the first match is chosen, and `Enter` starts it. A branch that the search hides never starts. After a start that failed, `Enter` tries the same branch again. When that one is not in the list any more, nothing is chosen.

@@ -136,9 +136,11 @@ type Service struct {
 	Serves  bool `json:"-"`
 
 	// The rest are read from the snapshot already on disk (design.md D3a):
-	// no extra docker call. Image and Kind pick the dashboard's logo;
-	// EnvKeys is names only, never a value.
+	// no extra docker call. Base is what the Dockerfile of a built service
+	// starts from. Logo picks the picture. EnvKeys is names only, never a
+	// value.
 	Image       string        `json:"image,omitempty"`
+	Base        string        `json:"base,omitempty"`
 	Kind        string        `json:"kind,omitempty"`
 	Ports       []PortMapping `json:"ports,omitempty"`
 	Volumes     []VolumeMount `json:"volumes,omitempty"`
@@ -770,7 +772,7 @@ func servicesForInstance(manifestPath string, rows []compose.StatusRow, hostname
 		}
 		raw, hasRaw := svcMap[name].(map[string]interface{})
 		if hasRaw {
-			fillServiceDetails(&svc, raw)
+			fillServiceDetails(&svc, info.Root, raw)
 		}
 		// Every declared port gets an endpoint, running or not (maintainer
 		// feedback, task 3.6): live docker data wins when there is any (the

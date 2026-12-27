@@ -113,7 +113,7 @@ func (s *Server) handleProjectResources(w http.ResponseWriter, r *http.Request) 
 		b := resourceBranch{Project: in.Project, Branch: branchLabel(in.Branch), Lane: in.Lane, State: string(in.View.State), Tiles: map[string]string{}}
 		for _, sv := range in.Services {
 			if sv.Host == nil {
-				b.Tiles[sv.Name] = sv.Kind
+				b.Tiles[sv.Name] = sv.Logo()
 			}
 		}
 		branches = append(branches, b)

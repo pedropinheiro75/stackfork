@@ -205,9 +205,9 @@ Processes. */}}
 {{$p := .Project}}{{$s := .Service}}{{$key := print $p "/service/" $s.Name}}{{$name := or $s.Label $s.Name}}{{$c := serviceChip $s}}
 <div class="svc" data-service="{{$s.Name}}">
 <div class="svc-row">
-<div class="svc-name">{{template "service-tile" $s.Kind}}
+<div class="svc-name">{{template "service-tile" $s.Logo}}
 <button type="button" class="svc-label" data-toggle-service data-key="{{$key}}/settings" aria-expanded="false" title="Ports, volumes and variables of {{$name}}">{{$name}}</button>
-{{if eq $s.State "optional"}}<span class="svc-image mono">not started (optional)</span>{{else if and $s.Meta (ne $s.State "finished")}}<span class="svc-image mono" title="{{$s.Meta}}">{{$s.Meta}}</span>{{else if and $s.Image (ne $s.Kind "host")}}<span class="svc-image mono" title="{{$s.Image}}">{{$s.Image}}</span>{{end}}
+{{if eq $s.State "optional"}}<span class="svc-image mono">not started (optional)</span>{{else if and $s.Meta (ne $s.State "finished")}}{{$m := $s.Meta}}{{if .Use}}{{$m = $s.Life}}{{end}}<span class="svc-image mono" title="{{$m}}">{{$m}}</span>{{else if $s.Base}}<span class="svc-image mono" title="Built from the Dockerfile, on {{$s.Base}}">{{$s.Base}}</span>{{else if and $s.Image (ne $s.Kind "host")}}<span class="svc-image mono" title="{{$s.Image}}">{{$s.Image}}</span>{{end}}
 {{if $s.ReloadLabel}}<span class="tag" title="{{$s.ReloadHint}}">{{$s.ReloadLabel}}</span>{{end}}</div>
 <div class="svc-state"><span class="state state-{{$c.Class}}"{{if $c.Title}} title="{{$c.Title}}"{{end}}>{{glyph $c}}{{$c.Label}}</span></div>
 <div class="svc-ports">

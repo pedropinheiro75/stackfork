@@ -317,7 +317,7 @@ func (b branchRow) Tiles() []serviceTile {
 		if s.Host != nil || s.Finished || s.LeftOut || s.State == inventory.ServiceOptional {
 			continue
 		}
-		out = append(out, serviceTile{Kind: s.Kind, Title: s.Name + ": " + serviceChip(s).Label, Off: s.State != "running" && s.State != "starting"})
+		out = append(out, serviceTile{Kind: s.Logo(), Title: s.Name + ": " + serviceChip(s).Label, Off: s.State != "running" && s.State != "starting"})
 	}
 	return out
 }
