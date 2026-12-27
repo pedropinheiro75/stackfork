@@ -171,6 +171,10 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		printOverview(stdout)
 		return 0, nil
 	}
+	// This comes first, so that no other error can repeat a glued value.
+	if (action == "doctor" || action == "") && slices.ContainsFunc(args, isGuestStatusRecord) {
+		return runGuestStatusRecord(args, os.Stdin, stdout, stderr)
+	}
 	if action == "" {
 		printOverview(stderr)
 		if firstUnrecognized != "" {
