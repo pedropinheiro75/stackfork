@@ -66,13 +66,19 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 		return
 	}
 	defer req.Body.Close()
+	// Only a client that sent one request without a body can get time to close.
+	mayWait := r.peerClose && req.Body == http.NoBody && input.Buffered() == 0
 	i, status, turn := r.admit(req)
 	var header string
 	if turn != "" {
 		header = "Stackfork-Read: " + turn + "\r\n"
 	}
 	if status == http.StatusNoContent {
-		fmt.Fprintf(c, "HTTP/1.1 204 No Content\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n", header)
+		// Only HEAD gets a 204. It owns no turn, so this wait holds nothing back.
+		reply := fmt.Appendf(nil, "HTTP/1.1 204 No Content\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n", header)
+		if n, err := c.Write(reply); mayWait && err == nil && n == len(reply) {
+			awaitPeerClose(ctx, c, deadline)
+		}
 		return
 	}
 	if status != http.StatusOK {
@@ -137,7 +143,7 @@ func (r *probeReads) serve(ctx context.Context, g *wake.Gate, route forward.Rout
 	r.results <- err
 	// The dispatch is over and its result is out. Nothing below can change
 	// the outcome or keep the gate busy.
-	if r.peerClose && err == nil && complete && req.Body == http.NoBody && input.Buffered() == 0 {
+	if mayWait && err == nil && complete {
 		awaitPeerClose(ctx, c, deadline)
 	}
 }

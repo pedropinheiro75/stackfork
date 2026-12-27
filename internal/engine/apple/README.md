@@ -2812,19 +2812,28 @@ until the wait ends.
 
 With `--checkpoint-after`, the helper therefore lets the client close first.
 After each complete 200 reply to a PUT or GET, it waits up to 20 ms, or until
-the deadline of the connection if that is sooner. The documented `curl`
-commands stop at `Content-Length` and need no change. The helper reports the
-result of the read before this wait. It never sends more data or serves a
-second request on the connection.
+the deadline of the connection if that is sooner. It does the same after each
+complete 204 reply to a HEAD, `busy` included. The documented `curl` commands
+stop at `Content-Length`, or after the headers of a HEAD, and need no change.
+
+The helper reports the result of a PUT or GET before this wait. A HEAD has no
+result to report. The wait after it does not start the VM, use a read or delay
+a GET on another admitted connection. A waiting HEAD still occupies one of the
+64 stream slots. While all 64 are in use, the helper closes a new connection
+without a reply. The helper never sends more data or serves a second request on
+the connection.
 
 `resume` can still wait in these cases:
 
 - The client reads until EOF, or takes more than 20 ms to close. It gets the
   complete reply, but the helper closes first.
-- The reply is not a complete 200 to a PUT or GET. A HEAD, a refused request
-  or a failed write skips this wait, and an interrupt ends it. As before, a
-  refused request that declares a body and does not send it can stay open
-  until the deadline of the connection.
+- The helper refuses the request, cannot write the whole reply or already has
+  more input from the client. It then skips this wait. As before, a refused
+  request that declares a body and does not send it can stay open until the
+  deadline of the connection.
+- An interrupt or a shutdown ends the wait early or closes a new connection
+  without a reply. The helper then closes first. This can happen to a HEAD sent
+  while the last session shuts down, so stop polling after your last read.
 
 One such connection is enough. Keep the 90 seconds in your own time limits.
 Other trials, and the read after a `resume`, close as before.
