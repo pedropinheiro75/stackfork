@@ -31,7 +31,7 @@ func readGuestStatus(io.Writer, string, string, string, [32]byte, string) (int, 
 	return 1, errors.New("the guest status trial requires an Apple silicon Mac")
 }
 
-func serveGuestStatus(io.Writer, string, string, string, [32]byte, string, int) (int, error) {
+func serveGuestStatus(io.Writer, string, string, string, [32]byte, string, int, bool) (int, error) {
 	return 1, errors.New("the guest status trial requires an Apple silicon Mac")
 }
 

@@ -109,7 +109,7 @@ case ${1:-} in
         TestStatusCreateHelper/passed/serve_refusals TestStatusCreateHelper/passed/serve_closed_output TestStatusCreateHelper/passed/serve_blocked_output
         TestStatusCreateHelper/passed/serve_owner TestStatusCreateHelper/passed/serve_owner/no_pipe TestStatusCreateHelper/passed/serve_owner/input
         TestStatusCreateHelper/passed/serve_owner/waiting TestStatusCreateHelper/passed/serve_owner/data TestStatusCreateHelper/passed/serve_owner/standalone
-        TestStatusCreateHelper/passed/serve_owned_completion TestStatusCreateHelper/passed/serve_owned_visits TestStatusCreateHelper/passed/serve_owner_lost_in_a_visit
+        TestStatusCreateHelper/passed/serve_owned_completion TestStatusCreateHelper/passed/serve_owned_visits TestStatusCreateHelper/passed/serve_owned_wait TestStatusCreateHelper/passed/serve_owner_lost_in_a_visit
         TestStatusCreateHelper/passed/serve_takeover TestStatusCreateHelper/passed/serve_blocked_completion
         TestStatusReadRoute TestStatusRead TestStatusRead/changed_copy TestStatusRead/unchanged_copy
         TestStatusReadRefusals TestStatusReadUnfinished TestStatusReadFailures
@@ -123,6 +123,9 @@ case ${1:-} in
         TestStatusDemandFailures/suspend TestStatusDemandFailures/other_record TestStatusDemandFailures/lost_reply
         TestStatusDemandReserved TestStatusDemandReserved/disk TestStatusDemandReserved/journal TestStatusDemandCanceled TestStatusDemandCanceled/canceled
         TestStatusDemandCanceled/expired TestStatusDemandCanceled/failed TestStatusDemandCanceled/written
+        TestStatusDemandWait TestStatusDemandWaitLimit TestStatusDemandWaitRefusals TestStatusDemandWaitRefusals/deadline TestStatusDemandWaitRefusals/expired_before_a_bind TestStatusDemandWaitRefusals/expired_after_a_check
+        TestStatusDemandWaitRefusals/expired_after_a_bind TestStatusDemandWaitRefusals/end_of_the_session TestStatusDemandWaitRefusals/canceled TestStatusDemandWaitRefusals/changed_checkout
+        TestStatusDemandWaitRefusals/changed_after_a_bind TestStatusDemandWaitRefusals/replaced_disk TestStatusDemandWaitRefusals/other_error TestStatusDemandWaitRefusals/listener TestStatusDemandWaitRefusals/late_listener
         TestStatusDemandReplyDeadline TestStatusDemandReplyDeadline/owner TestStatusDemandReplyDeadline/connection
         TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed
         TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot

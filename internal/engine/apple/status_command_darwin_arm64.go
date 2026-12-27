@@ -36,7 +36,8 @@ var (
 	ErrStatusUnprinted = errors.New("build status result not printed")
 
 	// ErrStatusPortBusy reports that a serve could not take the saved port
-	// because it was in use. No URL was published.
+	// because it was in use, also after a requested wait. No URL was
+	// published.
 	ErrStatusPortBusy = errors.New("build status port is busy")
 
 	errStatusRefused = errors.New("build status helper refused")
@@ -102,6 +103,9 @@ type statusOperation struct {
 	// visits goes to the helper as a flag. It is empty for the default, so
 	// that an older helper still accepts that call.
 	visits string
+
+	// waitPort goes to the helper as a flag too. An older helper refuses it.
+	waitPort bool
 }
 
 var (
@@ -111,12 +115,14 @@ var (
 )
 
 // serveStatusOn is statusServe for this number of visits. A helper that
-// ends with the result for another number fails the call.
-func serveStatusOn(visits int) (statusOperation, error) {
+// ends with the result for another number fails the call. waitPort asks the
+// helper to wait for a busy port.
+func serveStatusOn(visits int, waitPort bool) (statusOperation, error) {
 	if err := checkStatusVisits(visits); err != nil {
 		return statusOperation{}, err
 	}
 	op := statusServe
+	op.waitPort = waitPort
 	if visits != statusVisits {
 		op.visits = strconv.Itoa(visits)
 		op.done = "status record verified on " + StatusVisits(visits) + "\n"
@@ -130,6 +136,9 @@ func (op statusOperation) args(inputs, root, base string) []string {
 	args := []string{op.command}
 	if op.visits != "" {
 		args = append(args, "-visits", op.visits)
+	}
+	if op.waitPort {
+		args = append(args, "-wait-port")
 	}
 	return append(args, "-boot-inputs", inputs, root, base)
 }
@@ -168,7 +177,9 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 // RunStatusServe reads one record from in and asks a private copy of the
 // pinned helper to verify it once for each visit to one private URL on the
 // saved port. The number of visits is one to eight. The rules of
-// RunStatusRead apply, but the port must be free.
+// RunStatusRead apply, but the port must be free. With waitPort the helper
+// waits a limited time for a port that is in use but has no listener. The wait
+// is part of the helper's minute and leaves less time for the visits.
 //
 // It writes the URL line to out while the helper waits for the visits. It
 // writes the last line only after the helper reported exactly these visits,
@@ -188,8 +199,8 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 //
 // If this process dies, the helper withdraws the URL and exits on its own.
 // Its private copy then stays on disk.
-func RunStatusServe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, visits int, in io.Reader, out io.Writer) error {
-	op, err := serveStatusOn(visits)
+func RunStatusServe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, visits int, waitPort bool, in io.Reader, out io.Writer) error {
+	op, err := serveStatusOn(visits, waitPort)
 	if err != nil {
 		return err
 	}

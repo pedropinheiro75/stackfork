@@ -155,6 +155,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, add `--visits N` directly after `doctor --guest-status-serve` to choose one to eight reads before the private URL closes. The default is still two. All reads share the same one-minute session, so eight may not fit. With another number, an older helper bundle is refused.
 
+- On Apple silicon, add `--wait-port` to `doctor --guest-status-serve` to wait up to 35 seconds for the saved port after an earlier session. Put it after `--visits N`, if you use both. The wait is part of the same one-minute session, so less time is left for the reads. Without the option a busy port is still refused at once. An older helper bundle refuses the option.
+
 - `stackfork doctor --guest-status-record` prepares the record for those commands from a short revision, a build number and a result on standard input. It works offline on every platform and does not check that the build ran.
 
 - On Apple silicon, preparing either guest sample now skips recently closed ports that the guest cannot reserve. Existing preparations keep their saved ports.

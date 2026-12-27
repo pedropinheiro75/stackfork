@@ -90,7 +90,8 @@ type guestTrial struct {
 	readURL, recoverable bool
 	checkpointAfter      uint32
 	checkpointAction     string
-	visits               int // reads of a status serve
+	visits               int  // reads of a status serve
+	waitPort             bool // a status serve waits for a busy port
 }
 
 // Parse only the fixed CLI forms. Never pass caller-supplied flags to the helper.
@@ -102,7 +103,7 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	} else if mode == "--guest-checkpoint" {
 		usage += " verify|resume|cancel"
 	} else if mode == "--guest-status-serve" {
-		usage += " [--visits 1-8]"
+		usage += " [--visits 1-8] [--wait-port]"
 	}
 	invalid := func() (int, error) {
 		return 2, fmt.Errorf("usage: stackfork doctor %s ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS", usage)
@@ -148,6 +149,10 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 			trial.visits = int(args[1][0] - '0')
 			args = args[2:]
 		}
+		if len(args) > 0 && args[0] == "--wait-port" {
+			trial.waitPort = true
+			args = args[1:]
+		}
 	}
 	if len(args) != 5 || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[1]) ||
 		!filepath.IsAbs(args[2]) || len(args[3]) != 64 || !filepath.IsAbs(args[4]) {
@@ -163,7 +168,7 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	case "--guest-status-read":
 		return readGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4])
 	case "--guest-status-serve":
-		return serveGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial.visits)
+		return serveGuestStatus(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial.visits, trial.waitPort)
 	}
 	return probeGuestAPI(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial)
 }

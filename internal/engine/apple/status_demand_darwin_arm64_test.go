@@ -313,7 +313,7 @@ func TestStatusDemandVisits(t *testing.T) {
 		})
 		// The number is wrong before anything else is looked at.
 		for _, visits := range []int{-1, 0, 9} {
-			if err := ServeStatus(t.Context(), "", "", "", "", "", visits, silent); err != errStatusVisits {
+			if err := ServeStatus(t.Context(), "", "", "", "", "", visits, visits == 0, silent); err != errStatusVisits {
 				t.Errorf("%d visits: %v", visits, err)
 			}
 		}
@@ -592,18 +592,9 @@ func TestStatusDemandRefusals(t *testing.T) {
 		return p, err
 	}
 	// A bound socket that does not listen makes the bind itself fail.
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	syscall.CloseOnExec(fd)
-	err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: r.port, Addr: [4]byte{127, 0, 0, 1}})
-	if err == nil {
-		refuse("bound port", t.Context(), r, reserve, ErrStatusPortBusy)
-	}
-	if err := errors.Join(err, syscall.Close(fd)); err != nil {
-		t.Fatal(err)
-	}
+	release := bindPort(t, r.port)
+	refuse("bound port", t.Context(), r, reserve, ErrStatusPortBusy)
+	release()
 	if !errors.Is(refused, syscall.EADDRINUSE) || errors.Is(refused, proxy.ErrPortInUse) {
 		t.Fatal("expected a failed bind", refused)
 	}
@@ -629,6 +620,282 @@ func TestStatusDemandRefusals(t *testing.T) {
 	}
 	if err := reserveError(t.Context(), refused, os.ErrClosed); errors.Is(err, ErrStatusPortBusy) || !errors.Is(err, os.ErrClosed) || !errors.Is(err, refused) {
 		t.Fatal("a failed close must keep the plain errors", err)
+	}
+}
+
+// bindPort takes a port without listening on it, so that only an exclusive
+// bind fails there. The returned function frees the port again.
+func bindPort(t *testing.T, port int) (release func()) {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syscall.CloseOnExec(fd)
+	release = sync.OnceFunc(func() {
+		if err := syscall.Close(fd); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(release)
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	return release
+}
+
+// waiting returns an owner that waits for the saved port. The function at
+// runs before each check of the preparation. Reclaim makes one before every
+// bind and one more after a bind that succeeded.
+func (r statusReader) waiting(at func(ctx context.Context, check int)) (statusDemand, *atomic.Int32) {
+	checks := new(atomic.Int32)
+	d := newStatusDemand(statusVisits, true)
+	d.temp, d.power, d.reserve = r.temp, r.power, nil
+	d.reclaim = func(ctx context.Context, service forward.Service, port int, validate func() error) (demandPort, error) {
+		return reclaimDemand(ctx, service, port, func() error {
+			at(ctx, int(checks.Add(1)))
+			return validate()
+		})
+	}
+	return d, checks
+}
+
+// The wait ends as soon as the exact port is free. Until then nothing is
+// published and every other owner stays out.
+func TestStatusDemandWait(t *testing.T) {
+	bundle, kernel := fakeStatusBundle(t)
+	r := newStatusReader(t, bundle, kernel, fakeStored)
+	before := r.evidence(t)
+	release := bindPort(t, r.port)
+	var free atomic.Bool
+	d, checks := r.waiting(func(ctx context.Context, check int) {
+		if check == 1 {
+			if end, ok := ctx.Deadline(); !ok || time.Until(end) > 35*time.Second {
+				t.Error("the wait has no limit of its own")
+			}
+		}
+		if check != 3 {
+			return
+		}
+		// Two binds have failed by now.
+		if err := r.read(t.Context()); !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Error("expected a locked source", err)
+		}
+		free.Store(true)
+		release()
+	})
+	s := startDemand(t, r, func(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) error {
+		return d.serve(ctx, root, base, bundle, kernel, entry, writerFunc(func(p []byte) (int, error) {
+			if !free.Load() {
+				t.Error("published a URL for a busy port")
+			}
+			return out.Write(p)
+		}))
+	})
+	if got := checks.Load(); got != 4 {
+		t.Fatal("expected three attempts and a last check", got)
+	}
+	for boots := range statusVisits {
+		r.checkIdle(t, boots)
+		s.expect(t, s.request(), demandVerified)
+	}
+	if err := s.wait(t); err != nil {
+		t.Fatal(err, r.fault())
+	}
+	r.checkIdle(t, statusVisits)
+	r.checkStored(t, r.entry)
+	if r.evidence(t) != before {
+		t.Fatal("the wait changed the preparation")
+	}
+}
+
+// The wait is an option with a fixed limit inside the minute of the call.
+func TestStatusDemandWaitLimit(t *testing.T) {
+	if d := newStatusDemand(3, false); d.wait != 0 || d.visits != 3 || d.limit != time.Minute {
+		t.Error("changed the default call", d.wait, d.visits, d.limit)
+	}
+	if d := newStatusDemand(3, true); d.wait != 35*time.Second || d.visits != 3 || d.limit != time.Minute {
+		t.Error("wrong limits for a wait", d.wait, d.visits, d.limit)
+	}
+}
+
+// A wait that fails publishes nothing, frees the port and the journal, and
+// leaves the preparation as it was. Only a port in use is called busy.
+func TestStatusDemandWaitRefusals(t *testing.T) {
+	bundle, kernel := fakeStatusBundle(t)
+	for _, tc := range []struct {
+		name   string
+		want   error
+		checks int32 // zero if the number depends on time
+	}{
+		{"deadline", ErrStatusPortBusy, 0},
+		{"expired before a bind", context.DeadlineExceeded, 1},
+		{"expired after a check", context.DeadlineExceeded, 1},
+		{"expired after a bind", context.DeadlineExceeded, 2},
+		{"end of the session", context.DeadlineExceeded, 1},
+		{"canceled", context.Canceled, 2},
+		{"changed checkout", composeplan.ErrIdentity, 2},
+		{"changed after a bind", composeplan.ErrIdentity, 2},
+		{"replaced disk", errStatusEvidence, 3},
+		{"other error", syscall.EACCES, 1},
+		{"listener", ErrStatusPortBusy, 1},
+		{"late listener", ErrStatusPortBusy, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStatusReader(t, bundle, kernel, fakeStored)
+			r.power = func() (powerState, error) {
+				t.Error("refused call reached the launcher")
+				return steadyPower()
+			}
+			before := r.evidence(t)
+			compose, disk := filepath.Join(r.root, "compose.yaml"), filepath.Join(r.journal, "volume.img")
+			_, restore := keepFile(t, compose)
+			journalInfo, err := os.Stat(r.journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			aside := filepath.Join(physicalTemp(t), "volume.img")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			release := func() {}
+			switch tc.name {
+			case "expired after a check", "expired after a bind", "changed after a bind", "listener":
+			default:
+				release = bindPort(t, r.port)
+			}
+			var held *net.TCPListener
+			listen := func() {
+				var err error
+				if held, err = net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: r.port}); err != nil {
+					t.Error(err)
+				}
+			}
+			if tc.name == "listener" {
+				listen()
+			}
+			d, checks := r.waiting(func(wait context.Context, check int) {
+				switch tc.name {
+				case "expired before a bind":
+					<-wait.Done()
+				case "expired after a bind":
+					if check == 2 {
+						<-wait.Done()
+					}
+				}
+				if check != 2 {
+					return
+				}
+				switch tc.name {
+				case "canceled":
+					cancel()
+				case "changed checkout", "changed after a bind":
+					writeTrialFile(t, compose, []byte("services: {}\n"))
+				case "replaced disk":
+					// The checks during the wait do not read the disk.
+					if err := swapFile(disk, aside); err != nil {
+						t.Error(err)
+					}
+					release()
+				case "late listener":
+					release()
+					listen()
+				}
+			})
+			switch tc.name {
+			case "deadline":
+				d.wait = 1200 * time.Millisecond
+			case "expired before a bind":
+				d.wait = 50 * time.Millisecond
+			case "expired after a check":
+				d.wait = 2 * time.Second
+				// The wait ends between a check that passed and the first
+				// bind. The port is free, so nothing may call it busy.
+				d.reclaim = func(ctx context.Context, service forward.Service, port int, validate func() error) (demandPort, error) {
+					return reclaimDemand(ctx, service, port, func() error {
+						checks.Add(1)
+						if err := validate(); err != nil {
+							return err
+						}
+						if err := ctx.Err(); err != nil {
+							t.Error("the wait ended before the check passed", err)
+						}
+						<-ctx.Done()
+						return nil
+					})
+				}
+			case "expired after a bind":
+				d.wait = 2 * time.Second
+			case "end of the session", "other error":
+				// Reclaim cannot be made to fail like this on request.
+				d.reclaim = func(_ context.Context, _ forward.Service, _ int, validate func() error) (demandPort, error) {
+					checks.Add(1)
+					if err := validate(); err != nil {
+						return nil, err
+					}
+					if tc.name == "end of the session" {
+						cancel()
+					}
+					return nil, tc.want
+				}
+			}
+			err = d.serve(ctx, r.root, r.base, bundle, kernel, r.entry, writerFunc(func([]byte) (int, error) {
+				t.Error("refused call published a URL")
+				return 0, io.ErrClosedPipe
+			}))
+			if !errors.Is(err, tc.want) || errors.Is(err, ErrStatusPortBusy) != (tc.want == ErrStatusPortBusy) {
+				t.Fatal("wrong reason for a failed wait", err)
+			}
+			if got := checks.Load(); tc.checks != 0 && got != tc.checks {
+				t.Fatal("wrong number of checks", got, tc.checks)
+			}
+			if held != nil {
+				if !errors.Is(err, proxy.ErrPortInUse) {
+					t.Fatal("expected an active listener", err)
+				}
+				// The one connection that found the listener carries no data.
+				if err := held.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				conn, err := held.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				if data, err := io.ReadAll(conn); err != nil || len(data) != 0 {
+					t.Fatal("sent data to another listener", len(data), err)
+				}
+				if err := held.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+					t.Fatal(err)
+				}
+				if other, err := held.Accept(); err == nil {
+					other.Close()
+					t.Fatal("tried an active listener again")
+				}
+				if err := held.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release()
+			r.checkIdle(t, 0)
+
+			// Undo only the change that this test made.
+			switch tc.name {
+			case "changed checkout", "changed after a bind":
+				restore()
+			case "replaced disk":
+				if err := errors.Join(os.Rename(aside, disk), os.Chtimes(r.journal, time.Time{}, journalInfo.ModTime())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.checkStored(t, r.entry)
+			if r.evidence(t) != before {
+				t.Fatal("refusal changed the preparation")
+			}
+		})
 	}
 }
 
@@ -748,7 +1015,7 @@ func TestStatusDemandTakeover(t *testing.T) {
 	r := newStatusReader(t, bundle, kernel, fakeStored)
 	before := r.evidence(t)
 	first := startDemand(t, r, func(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) error {
-		return ServeStatus(ctx, root, base, bundle, kernel, entry, statusVisits, out)
+		return ServeStatus(ctx, root, base, bundle, kernel, entry, statusVisits, false, out)
 	})
 	first.cancel()
 	if err := first.wait(t); !errors.Is(err, context.Canceled) {

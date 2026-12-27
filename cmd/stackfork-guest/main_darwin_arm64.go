@@ -39,6 +39,7 @@ func main() {
 		command = os.Args[1]
 	}
 	var visits int
+	var waitPort bool
 	var run func(root, base, kernel string) int
 	switch command {
 	case "create-status":
@@ -56,18 +57,25 @@ func main() {
 			visits = n
 			return nil
 		})
+		check.BoolFunc("wait-port", "wait a limited time for a busy port", func(value string) error {
+			if value != "true" || waitPort {
+				return flag.ErrHelp
+			}
+			waitPort = true
+			return nil
+		})
 		run = func(root, base, kernel string) int {
 			if visits == 0 {
 				visits = defaultVisits
 			}
-			return serveOwnedStatus(root, base, kernel, visits)
+			return serveOwnedStatus(root, base, kernel, visits, waitPort)
 		}
 	}
 	if workload == "status" && run != nil {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
 			form := command
 			if command == "serve-status-owned" {
-				form += " [-visits N]"
+				form += " [-visits N] [-wait-port]"
 			}
 			usage := fmt.Sprintf("usage: stackfork-guest %s -boot-inputs DIR ROOT STATE_DIR\n", form)
 			if command == "serve-status" || command == "serve-status-owned" {
@@ -256,12 +264,12 @@ func readStatus(root, base, kernel string) int {
 }
 
 // defaultVisits is the only number for serve-status. Only the owned command
-// accepts another one.
+// accepts another one or can wait for the port.
 const defaultVisits = 2
 
 // serveStatus serves until the visits, a signal or the time limit end it.
 func serveStatus(root, base, kernel string) int {
-	return serveStatusFor(context.Background(), root, base, kernel, defaultVisits, false)
+	return serveStatusFor(context.Background(), root, base, kernel, defaultVisits, false, false)
 }
 
 // ownerPipe is the inherited read end of a pipe. The process that started
@@ -271,7 +279,7 @@ const ownerPipe = 3
 // serveOwnedStatus is serveStatus for a caller that may die. The system then
 // closes the write end, which cancels the work like a signal does. Only this
 // command names a busy port.
-func serveOwnedStatus(root, base, kernel string, visits int) int {
+func serveOwnedStatus(root, base, kernel string, visits int, waitPort bool) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Check this before any other file can get the number.
@@ -287,16 +295,16 @@ func serveOwnedStatus(root, base, kernel string, visits int) int {
 			cancel()
 		}()
 	}
-	return serveStatusFor(ctx, root, base, kernel, visits, true)
+	return serveStatusFor(ctx, root, base, kernel, visits, waitPort, true)
 }
 
 // serveStatusFor returns the exit code. The URL on stdout is private, so no
 // message includes it. The last line comes only after the last verified
 // visit, with the port and the journal released.
-func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, owned bool) int {
+func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, waitPort, owned bool) int {
 	refusal := "status record not served\n"
 	serve := func(ctx context.Context, root, base, bundle, kernel, entry string) error {
-		err := apple.ServeStatus(ctx, root, base, bundle, kernel, entry, visits, boundedOutput{ctx, os.Stdout})
+		err := apple.ServeStatus(ctx, root, base, bundle, kernel, entry, visits, waitPort, boundedOutput{ctx, os.Stdout})
 		// The withdrawal ignores ctx, so it can succeed after a cancellation.
 		ended := ctx.Err()
 		if owned && ended == nil && errors.Is(err, apple.ErrStatusPortBusy) {

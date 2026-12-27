@@ -161,6 +161,9 @@ func (s *commandTrial) checkCall(t *testing.T) {
 	if s.op.visits != "" {
 		call = append(call, "-visits", s.op.visits)
 	}
+	if s.op.waitPort {
+		call = append(call, "-wait-port")
+	}
 	args := strings.Join(append(call, "-boot-inputs", s.inputs, s.root, s.base), "\n") + "\n"
 	for name, want := range map[string]string{"args": args, "input": commandRecord} {
 		if got, err := os.ReadFile(filepath.Join(s.seen, name)); err != nil || string(got) != want {
@@ -476,7 +479,7 @@ func checkServeBytes(t *testing.T, done string) {
 // serveOn returns the operation for a valid number of visits.
 func serveOn(t *testing.T, visits int) statusOperation {
 	t.Helper()
-	op, err := serveStatusOn(visits)
+	op, err := serveStatusOn(visits, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +521,7 @@ func TestStatusCommandVisitCount(t *testing.T) {
 	for _, visits := range []int{-1, 0, 9, 256 + 3} {
 		in := strings.NewReader(commandRecord)
 		out := &commandSink{lines: make(chan string, 4)}
-		if err := RunStatusServe(t.Context(), "", "", "", [32]byte{}, "", visits, in, out); err != errStatusVisits {
+		if err := RunStatusServe(t.Context(), "", "", "", [32]byte{}, "", visits, visits == 0, in, out); err != errStatusVisits {
 			t.Errorf("%d visits: %v", visits, err)
 		}
 		if in.Len() != len(commandRecord) || len(out.lines) != 0 {
@@ -583,6 +586,48 @@ func TestStatusCommandServeVisits(t *testing.T) {
 		s.checkCall(t)
 		s.checkPublished(t, false)
 	})
+}
+
+// A wait changes only the call. The helper answers it like any other serve,
+// and one from before the flag must not serve without the wait.
+func TestStatusCommandServeWait(t *testing.T) {
+	const older = `for arg; do
+	[ "$arg" != -wait-port ] || { printf 'usage: stackfork-guest serve-status-owned [-visits N] -boot-inputs DIR ROOT STATE_DIR\n' >&2; exit 2; }
+done
+`
+	for _, visits := range []int{2, 3} {
+		plain := serveOn(t, visits)
+		waiting, err := serveStatusOn(visits, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !waiting.waitPort || plain.waitPort {
+			t.Fatal("wrong operation for a wait", waiting.waitPort, plain.waitPort)
+		}
+		served := commandURL + "; printf 'status record verified on " + StatusVisits(visits) + "\\n'"
+		for _, tc := range []struct {
+			name, script string
+			op           statusOperation
+			want         error
+			published    bool
+		}{
+			{"served", served, waiting, nil, true},
+			{"busy port", commandPortBusy + "; exit 1", waiting, ErrStatusPortBusy, false},
+			{"not served", commandUnserved + "; exit 1", waiting, errStatusRefused, false},
+			{"busy port after the URL", commandURL + "; " + commandPortBusy + "; exit 1", waiting, ErrStatusUnknown, true},
+			{"older helper", older + served, waiting, ErrStatusUnknown, false},
+			{"older helper without a wait", older + served, plain, nil, true},
+		} {
+			t.Run(fmt.Sprintf("%d/%s", visits, tc.name), func(t *testing.T) {
+				s := newCommandTrial(t, tc.op, tc.script)
+				if err := s.call(); err != tc.want {
+					t.Errorf("got %v, want %v", err, tc.want)
+				}
+				s.checkCall(t)
+				s.checkPublished(t, tc.published)
+			})
+		}
+	}
 }
 
 func TestStatusCommandServeTranscript(t *testing.T) {
