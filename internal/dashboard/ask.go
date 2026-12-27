@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pedropinheiro75/stackfork/internal/dockerdisk"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
 	"github.com/pedropinheiro75/stackfork/internal/repos"
@@ -37,7 +38,7 @@ type askView struct {
 	Hint        string
 	Do          string // the word on the button
 	Danger      bool
-	Also        []string // what stops with a service, or restarts with the proxy: the page sends it back
+	Also        []string // what stops with a service, restarts with the proxy or goes with Free: the page sends it back
 }
 
 type askList struct {
@@ -50,7 +51,8 @@ type askRow struct {
 	Icon       string // of the icon sheet, or
 	Tile       string // the kind of a service
 	Name, Note string
-	What       string // which one, by its name in Docker or on the disk, or
+	What       string // which one, by its name in Docker or on the disk
+	Words      bool   // What has no name of a thing: it says which ones, or
 	Where      string // where it is, in words
 	Lost       bool   // nobody gets it back
 }
@@ -61,8 +63,9 @@ var askSystem = func() string {
 	return map[string]string{"darwin": "macOS", "windows": "Windows"}[runtime.GOOS]
 }
 
-// handleAsk serves GET /fragments/ask?what=reset|reset-main|remove|stop|proxy[&project=P]
-// [&service=S]. 204 says that there is nothing to ask about, so the page acts at once.
+// handleAsk serves GET /fragments/ask?what=reset|reset-main|remove|stop|proxy|free
+// [&project=P][&service=S]. 204 says that there is nothing to ask about, so the page acts at
+// once.
 func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -74,9 +77,15 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var v *askView
-	if q.Get("what") == "proxy" {
+	switch q.Get("what") {
+	case "proxy":
 		v = askProxy(inv, s.proxyApps())
-	} else {
+	case "free":
+		if v, err = s.askFree(ctx, q.Get("service")); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+	default:
 		at := slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == q.Get("project") })
 		if at < 0 {
 			http.Error(w, notInTheList, http.StatusNotFound)
@@ -99,7 +108,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 			case "stop":
 				v = askStop(in, dir, q.Get("service"))
 			default:
-				http.Error(w, "what must be reset, reset-main, remove, stop or proxy", http.StatusBadRequest)
+				http.Error(w, "what must be reset, reset-main, remove, stop, proxy or free", http.StatusBadRequest)
 				return
 			}
 		}
@@ -313,6 +322,57 @@ func stopsWith(in inventory.Instance, dir, service string) []string {
 		}
 	}
 	return names
+}
+
+// askFree is the question before space is freed (freeSpace), when volumes go with it: their
+// data is lost. Docker makes the build cache and the images again, so nobody asks about those.
+// The volumes are the ones of now. The sizes are from the last count, and one that nobody
+// knows is left out.
+func (s *Server) askFree(ctx context.Context, kind string) (*askView, error) {
+	if kind != "" && kind != dockerdisk.Volumes {
+		return nil, nil
+	}
+	volumes, err := dockerdisk.Unused(ctx)
+	if err != nil || len(volumes) == 0 {
+		return nil, err
+	}
+	c := s.disk.known().contents // nil when nobody counted yet
+	data, sized := c.SizeOf(volumes)
+	size := func(n int64, known bool) string {
+		if !known {
+			return ""
+		}
+		return ", " + spaceText(n)
+	}
+	what := plural(len(volumes), "volume")
+	v := askView{Title: "Remove " + what + " without a name?", Do: "Remove " + what, Danger: true, Also: volumes,
+		Text: "No container uses them. Docker named them itself, so nobody can tell what was in them."}
+	row := func(icon, name, which, note string) askRow {
+		return askRow{Icon: icon, Name: name, What: which, Words: true, Note: note}
+	}
+	lost := row("database", "Volumes", fmt.Sprintf("%d without a name", len(volumes))+size(data, sized), "data is lost")
+	lost.Lost = true
+	gone, stays := []askRow{lost}, []askRow{row("database", "Volumes", "every one with a name, and so your databases", "not touched")}
+	if kind == "" {
+		v.Do = "Free space"
+		var cache, images dockerdisk.Kind
+		if c != nil {
+			cache, images = c.Cache, c.Loose
+		}
+		if sum := cache.Can + images.Can + data; sum > 0 && sized && !cache.Least && !images.Least {
+			v.Do = "Free " + spaceText(sum)
+		}
+		v.Title, v.Text = v.Do+"?", "Docker makes the cache and the images again when it needs them. It cannot do that with the volumes."
+		if c == nil || cache.Idle > 0 {
+			gone = append(gone, row("box", "Build cache", "of old builds"+size(cache.Can, c != nil && !cache.Least), "made again"))
+		}
+		if c == nil || images.Idle > 0 {
+			gone = append(gone, row("layers", "Images", "without a tag"+size(images.Can, c != nil && !images.Least), "made again"))
+		}
+		stays = append(stays, row("layers", "Images", "every one with a tag", "not touched"), row("box", "Containers", "all of them, also the stopped ones", "not touched"))
+	}
+	v.Lists = []askList{{"Goes away", gone}, {"Stays", stays}}
+	return &v, nil
 }
 
 // askStop has what stops together with a service. Nil says that the service stops alone.

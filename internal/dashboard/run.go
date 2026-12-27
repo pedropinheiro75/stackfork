@@ -324,6 +324,9 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.acted()
+	if plan.Confirm != "" { // it can take an environment away
+		defer s.disk.old()
+	}
 	out, err := s.execPlan(ctx, plan.Name, plan.Args)
 	if err == nil && plan.Down != "" {
 		var more string

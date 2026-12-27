@@ -6,6 +6,7 @@ package dashboard
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
@@ -23,14 +24,13 @@ import (
 
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
-	"github.com/pedropinheiro75/stackfork/internal/prune"
 	"github.com/pedropinheiro75/stackfork/internal/repos"
 )
 
 //go:embed static
 var staticFS embed.FS
 
-//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/repository.html.tmpl templates/repositories.html.tmpl templates/settings.html.tmpl
+//go:embed templates/index.html.tmpl templates/icons.html.tmpl templates/environments.html.tmpl templates/branch.html.tmpl templates/ask.html.tmpl templates/processes.html.tmpl templates/start.html.tmpl templates/repository.html.tmpl templates/repositories.html.tmpl templates/settings.html.tmpl templates/disk.html.tmpl
 var indexTemplateSrc embed.FS
 
 // indexFuncs are the view helpers that the page needs beyond plain fields.
@@ -75,7 +75,7 @@ var indexTemplate = parseIndexTemplate()
 // and indents are dropped: a page with many branches carries many of them.
 func parseIndexTemplate() *template.Template {
 	t := template.New("dashboard").Funcs(indexFuncs)
-	for _, name := range []string{"index", "icons", "environments", "branch", "ask", "processes", "start", "repository", "repositories", "settings"} {
+	for _, name := range []string{"index", "icons", "environments", "branch", "ask", "processes", "start", "repository", "repositories", "settings", "disk"} {
 		src, err := indexTemplateSrc.ReadFile("templates/" + name + ".html.tmpl")
 		if err != nil {
 			panic(err)
@@ -145,12 +145,13 @@ type Server struct {
 	StartSampler func(m *metrics.Sampler, stop <-chan struct{})
 	sm           *metrics.Sampler
 	smOnce       sync.Once
-	// done ends the metrics sampler; Close closes it.
-	done     chan struct{}
-	doneOnce sync.Once
-	watch    sync.WaitGroup // the resume/cascade watcher
-	retryMu  sync.Mutex
-	retry    map[string]bool // projects resume skipped only because a run or the lock was busy
+	// ctx is over after Close, and so is what runs in the background. done is its channel.
+	ctx     context.Context
+	stop    context.CancelFunc
+	done    <-chan struct{}
+	watch   sync.WaitGroup // the resume/cascade watcher
+	retryMu sync.Mutex
+	retry   map[string]bool // projects resume skipped only because a run or the lock was busy
 }
 
 // maxLogStreams is design.md's documented cap.
@@ -166,8 +167,10 @@ func New(newStateBase, legacyStateBase, version string, port int) (*Server, erro
 		NewStateBase: newStateBase, LegacyStateBase: legacyStateBase,
 		Version: version, Port: port, Token: token,
 		cache: &inventoryCache{}, actionsRun: map[string]bool{},
-		logSlots: make(chan struct{}, maxLogStreams), done: make(chan struct{}),
+		logSlots: make(chan struct{}, maxLogStreams),
 	}
+	s.ctx, s.stop = context.WithCancel(context.Background())
+	s.done = s.ctx.Done()
 	s.mux = s.routes()
 	return s, nil
 }
@@ -177,12 +180,13 @@ func New(newStateBase, legacyStateBase, version string, port int) (*Server, erro
 func (s *Server) Warm() {
 	s.collect() //nolint:errcheck // a failure just leaves the cache cold
 	s.currentRepos()
-	s.diskUsage()
+	s.lookAtDisk(0, false)
 	s.sampler() // history starts with the dashboard, not with the first Project page view
 }
 
-// Close stops the background metrics sampler. Safe to call twice.
-func (s *Server) Close() { s.doneOnce.Do(func() { close(s.done) }) }
+// Close stops what runs in the background: the metrics sampler, and the looks at the disk.
+// Safe to call twice.
+func (s *Server) Close() { s.stop() }
 
 // Handler returns the full stack: security headers and the Host allowlist
 // wrap every route (design.md D5). What a page did changes what the next read
@@ -219,8 +223,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /fragments/repository", s.handleRepository)
 	mux.HandleFunc("GET /fragments/repos", s.handleReposFragment)
 	mux.HandleFunc("GET /fragments/settings", s.handleSettingsFragment)
+	mux.HandleFunc("GET /fragments/disk", s.handleDiskFragment)
 	mux.HandleFunc("POST /api/config", s.handleConfig)
-	mux.HandleFunc("GET /api/cleanup", s.handleCleanup)
 	mux.HandleFunc("GET /api/disk", s.handleDisk)
 	mux.HandleFunc("POST /api/run", s.handleRun)
 	mux.HandleFunc("GET /api/agents", s.handleAgents)
@@ -275,39 +279,6 @@ func (s *Server) handleInstances(w http.ResponseWriter, r *http.Request) {
 		// do but note it happened (there is no client left to answer).
 		return
 	}
-}
-
-// handleCleanup is the read-only dry-run summary of the Disk view: how many
-// instances each `stackfork prune` scope would remove.
-// Nothing is deleted here or anywhere in the dashboard; the page only shows
-// the commands to copy.
-func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
-	inv, err := s.cardInventory()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	l, err := prune.List(false)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
-	now := time.Now()
-	plan := prune.BuildPlan(inv, s.NewStateBase, s.LegacyStateBase, l, now)
-	type group struct {
-		Count   int    `json:"count"`
-		Command string `json:"command"`
-	}
-	mk := func(sc prune.Scopes, flag string) group {
-		sel := prune.Select(plan.Candidates, sc, 0, now)
-		return group{Count: len(sel), Command: "stackfork prune " + flag}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]group{
-		"stopped":  mk(prune.Scopes{Stopped: true}, "--stopped"),
-		"orphaned": mk(prune.Scopes{Orphaned: true}, "--orphaned"),
-		"all":      mk(prune.Scopes{All: true}, "--all"),
-	})
 }
 
 // cliCommands are the commands in the menu of a branch: `down --volumes`

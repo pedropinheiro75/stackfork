@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/dockerdisk"
 )
 
 const (
@@ -330,34 +332,14 @@ func parseStats(out string) []statRow {
 		}
 		cpu, err := strconv.ParseFloat(strings.TrimSuffix(raw.CPUPerc, "%"), 64)
 		use, lim, ok := strings.Cut(raw.MemUsage, " / ")
-		mem, ok1 := parseBytes(use)
-		limit, ok2 := parseBytes(lim)
+		mem, ok1 := dockerdisk.ParseSize(use)
+		limit, ok2 := dockerdisk.ParseSize(lim)
 		if err != nil || !ok || !ok1 || !ok2 {
 			continue
 		}
 		rows = append(rows, statRow{raw.ID, raw.Name, cpu, mem, limit})
 	}
 	return rows
-}
-
-var units = []struct {
-	suffix string
-	mult   float64
-}{ // longest suffix first
-	{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10},
-	{"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"kB", 1e3}, {"KB", 1e3}, {"B", 1},
-}
-
-// parseBytes reads "1.2GiB", "459.3MB", "0B".
-func parseBytes(s string) (int64, bool) {
-	s = strings.TrimSpace(s)
-	for _, u := range units {
-		if n, ok := strings.CutSuffix(s, u.suffix); ok {
-			f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
-			return int64(f * u.mult), err == nil
-		}
-	}
-	return 0, false
 }
 
 // parseDF reads the one JSON object of `docker system df -v --format
@@ -372,14 +354,14 @@ func parseDF(out string) (dfData, error) {
 	}
 	d := dfData{volumes: map[string]int64{}, images: map[string]int64{}}
 	for _, v := range raw.Volumes {
-		n, _ := parseBytes(v.Size)
+		n, _ := dockerdisk.ParseSize(v.Size)
 		d.volumes[v.Name] = n
 	}
 	for _, i := range raw.Images {
 		if i.Repository == "<none>" || i.Tag == "<none>" {
 			continue
 		}
-		n, _ := parseBytes(i.Size)
+		n, _ := dockerdisk.ParseSize(i.Size)
 		d.images[i.Repository+":"+i.Tag] = n
 	}
 	return d, nil

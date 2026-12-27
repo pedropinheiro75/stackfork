@@ -75,7 +75,7 @@ var validActions = map[string]bool{
 	"up": true, "down": true, "restart": true,
 	"service-start": true, "service-stop": true, "host-remove": true, "host-clear": true,
 	"proxy-up": true, "proxy-down": true, "proxy-reload": true,
-	"free-space": true, "idle-on": true, "idle-off": true, "idle-pin": true, "idle-unpin": true,
+	"free-space": true, "measure-disk": true, "idle-on": true, "idle-off": true, "idle-pin": true, "idle-unpin": true,
 }
 
 // grown says what else a stop would take along now, when it is more than the page showed:
@@ -109,9 +109,12 @@ func (s *Server) grown(req actionRequest, instanceDir string) error {
 // stillRunning is the answer to a second action on the same branch, or on the proxy.
 const stillRunning = "another action is still running"
 
-// proxyLockKey is the mutex key for the three proxy-* actions, which are
-// not scoped to one project.
-const proxyLockKey = "\x00proxy"
+// proxyLockKey is the mutex key for the three proxy-* actions, and diskLockKey the one for
+// free-space, which takes minutes. They are not scoped to one project.
+const (
+	proxyLockKey = "\x00proxy"
+	diskLockKey  = "\x00disk"
+)
 
 // handleActions is the D5 security boundary (token, then Origin) plus the
 // D4 action dispatch: up, down (no volumes), restart, service-start/
@@ -145,15 +148,21 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown action", http.StatusBadRequest)
 		return
 	}
-	isProxyAction := strings.HasPrefix(req.Action, "proxy-") || req.Action == "free-space"
-	if !isProxyAction && req.Project == "" {
-		writeActionResult(w, http.StatusBadRequest, actionResponse{Message: "project is required"})
+	if req.Action == "measure-disk" { // it only reads, also while something else runs
+		s.lookAtDisk(diskTTL, true)
+		writeActionResult(w, http.StatusOK, actionResponse{OK: true, Message: "measuring"})
 		return
 	}
-
 	lockKey := req.Project
-	if isProxyAction {
+	switch {
+	case strings.HasPrefix(req.Action, "proxy-"):
 		lockKey = proxyLockKey
+	case req.Action == "free-space":
+		lockKey = diskLockKey
+	}
+	if lockKey == "" {
+		writeActionResult(w, http.StatusBadRequest, actionResponse{Message: "project is required"})
+		return
 	}
 	if !s.tryLockProject(lockKey) {
 		writeActionResult(w, http.StatusConflict, actionResponse{Message: stillRunning})
@@ -327,7 +336,7 @@ func (s *Server) runAction(req actionRequest) actionResponse {
 		}
 		return actionResponse{OK: true, Message: "proxy reloaded"}
 	case "free-space":
-		return s.freeSpace()
+		return s.freeSpace(req.Service, req.Also)
 	default:
 		return actionResponse{Message: "unknown action"}
 	}

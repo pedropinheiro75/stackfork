@@ -15,12 +15,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/compose"
+	"github.com/pedropinheiro75/stackfork/internal/dockerdisk"
 	"github.com/pedropinheiro75/stackfork/internal/identity"
 	"github.com/pedropinheiro75/stackfork/internal/inventory"
 	"github.com/pedropinheiro75/stackfork/internal/lifecycle"
@@ -206,6 +208,30 @@ func snapshotImages(instanceDir, project string) []string {
 	return out
 }
 
+// Known has what stackfork itself knows of every instance, without a question to Docker. That
+// is enough for Select, and a page counts with it. Images are the ones that a build makes:
+// some of them can be missing.
+func Known(inv inventory.Inventory, newBase, legacyBase string) []Candidate {
+	var out []Candidate
+	for _, inst := range inv.Instances {
+		if inst.State == inventory.StateUnknown {
+			continue // manifest unreadable: never guess
+		}
+		base := newBase
+		if identity.IsLegacyInstance(inst.Project) {
+			base = legacyBase
+		}
+		dir := filepath.Join(base, inst.Project)
+		out = append(out, Candidate{
+			Project: inst.Project, State: inst.State, Root: inst.Root, Branch: inst.Branch,
+			Legacy: inst.Legacy, Running: inst.Runs, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
+			Orphaned: inst.State == inventory.StateMissingCheckout || inst.State == inventory.StateMissingBranch,
+			StateDir: dir, Images: snapshotImages(dir, inst.Project),
+		})
+	}
+	return out
+}
+
 // BuildPlan turns the inventory and Docker listings into candidates.
 func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, now time.Time) Plan {
 	var plan Plan
@@ -218,22 +244,10 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 	for _, im := range l.Images {
 		imageListed[im.Ref] = true
 	}
-	for _, inst := range inv.Instances {
-		if inst.State == inventory.StateUnknown {
-			continue // manifest unreadable: never guess
-		}
-		base := newBase
-		if identity.IsLegacyInstance(inst.Project) {
-			base = legacyBase
-		}
-		dir := filepath.Join(base, inst.Project)
-		c := Candidate{
-			Project: inst.Project, State: inst.State, Root: inst.Root, Branch: inst.Branch,
-			Legacy: inst.Legacy, StateDir: dir, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
-			Orphaned: inst.State == inventory.StateMissingCheckout || inst.State == inventory.StateMissingBranch,
-		}
-		last := newest(mtime(filepath.Join(dir, "manifest.json")), mtime(dir))
-		for _, ct := range ownedContainers(l.Containers, inst.Project) {
+	for _, c := range Known(inv, newBase, legacyBase) {
+		c.Running = false // what l says is newer
+		last := newest(mtime(filepath.Join(c.StateDir, "manifest.json")), mtime(c.StateDir))
+		for _, ct := range ownedContainers(l.Containers, c.Project) {
 			if ct.ID != "" {
 				c.Containers = append(c.Containers, ct.ID)
 			}
@@ -247,20 +261,16 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 		}
 		c.LastActivity = last
 		for _, n := range l.Networks {
-			if n.Name != "" && n.Labels[composeProjectLabel] == inst.Project {
+			if n.Name != "" && n.Labels[composeProjectLabel] == c.Project {
 				c.Networks = append(c.Networks, n.Name)
 			}
 		}
 		for _, v := range l.Volumes {
-			if v.Name != "" && v.Labels[composeProjectLabel] == inst.Project {
+			if v.Name != "" && v.Labels[composeProjectLabel] == c.Project {
 				c.Volumes = append(c.Volumes, v.Name)
 			}
 		}
-		for _, ref := range snapshotImages(dir, inst.Project) {
-			if imageListed[ref] {
-				c.Images = append(c.Images, ref)
-			}
-		}
+		c.Images = slices.DeleteFunc(c.Images, func(ref string) bool { return !imageListed[ref] })
 		for _, v := range c.Volumes {
 			if n, ok := l.VolumeSize[v]; ok {
 				c.VolumeBytes += n
@@ -296,25 +306,6 @@ func newest(ts ...time.Time) time.Time {
 		}
 	}
 	return out
-}
-
-// ParseSize reads Docker's human sizes ("190MB", "11.16kB", "1.2GiB").
-func ParseSize(s string) (int64, bool) {
-	m := regexp.MustCompile(`^([0-9.]+)\s*([A-Za-z]*)$`).FindStringSubmatch(strings.TrimSpace(s))
-	if m == nil {
-		return 0, false
-	}
-	f, err := strconv.ParseFloat(m[1], 64)
-	if err != nil {
-		return 0, false
-	}
-	mult := map[string]float64{"": 1, "b": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12,
-		"kib": 1 << 10, "mib": 1 << 20, "gib": 1 << 30, "tib": 1 << 40}
-	u, ok := mult[strings.ToLower(m[2])]
-	if !ok {
-		return 0, false
-	}
-	return int64(f * u), true
 }
 
 // FormatSize renders bytes for the table.
@@ -412,7 +403,7 @@ func List(withVolumeSizes bool) (Listings, error) {
 		jsonLines(out, func(m map[string]interface{}) {
 			if repo, tag := str(m, "Repository"), str(m, "Tag"); repo != "" && tag != "" {
 				l.Images = append(l.Images, Image{Ref: repo + ":" + tag})
-				if n, ok := ParseSize(str(m, "Size")); ok {
+				if n, ok := dockerdisk.ParseSize(str(m, "Size")); ok {
 					l.ImageSize[repo+":"+tag] = n
 				}
 			}
@@ -425,7 +416,7 @@ func List(withVolumeSizes bool) (Listings, error) {
 			}
 			if json.Unmarshal(out, &df) == nil {
 				for _, m := range df.Volumes {
-					if n, ok := ParseSize(str(m, "Size")); ok {
+					if n, ok := dockerdisk.ParseSize(str(m, "Size")); ok {
 						l.VolumeSize[str(m, "Name")] = n
 					}
 				}

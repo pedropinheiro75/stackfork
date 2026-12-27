@@ -1,0 +1,30 @@
+{{/* Disk, in parts (disk.go). app.js puts the ones that changed in the element with that id. The
+first two are in the head of the page. The banner is over every other view, and the count is in
+the sidebar. As in the lists, line breaks and indents do not reach the page. The tables name the
+roles of their parts: a narrow page gives them another layout, and a browser can forget then
+that they are tables. */}}
+
+{{define "disk-parts"}}
+<div data-part="disk-used">{{with .Used}}<span class="disk-used{{with $.Tone}} tone-{{.}}{{end}}">{{if $.Full}}{{icon "warning"}}{{end}}{{.}}</span>{{end}}</div>
+<div data-part="disk-do">{{if .Looking}}<span class="page-note">Measuring&hellip;</span>{{else if .Used}}<span class="page-note" title="{{stamp .Read}}">Measured {{ago .Read}}{{if .Late}}. No answer from Docker since{{end}}</span>{{end}}
+<button type="button" class="icon-btn" data-key="disk/again" data-disk-again{{if .Looking}} aria-busy="true" aria-disabled="true"{{end}} aria-label="Measure again" title="Measure again">{{icon "refresh"}}</button>
+{{if .CanFree}}<button type="button" class="btn btn-primary" data-key="disk/free" data-action="free-space" data-ask="free" data-doing="Freeing&hellip;">Free {{or .Free "space"}}</button>{{end}}</div>
+<div data-part="disk-bar">{{with .Bar}}<div class="disk-bar" role="img" aria-label="{{range $i, $p := .}}{{if $i}}, {{end}}{{.Says}}: {{.Size}}{{end}}">{{range .}}<span class="disk-{{.Class}}{{.Tight}}" data-w="{{.Share}}">{{.Size}}</span>{{end}}</div>
+<p class="disk-legend" aria-hidden="true">{{range .}}<span class="disk-says{{.Tight}}"><i class="disk-key disk-{{.Class}}"></i>{{.Says}}<b>{{.Size}}</b></span>{{end}}</p>{{end}}</div>
+<div data-part="disk-kinds">{{if or .Asleep .Silent}}<p class="none">{{if .Asleep}}Every environment sleeps, so stackfork leaves Docker alone.{{else}}Docker did not say what takes the space.{{end}}<button type="button" class="btn btn-small" data-key="disk/count" data-disk-again>{{if .Asleep}}Count it now{{else}}Try again{{end}}</button></p>
+{{else}}<table role="table" class="disk-table disk-kinds"><caption class="sr-only">What takes space</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Kind</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader"><span class="sr-only">What can go</span></th><th scope="col" role="columnheader"><span class="sr-only">Actions</span></th></tr></thead><tbody role="rowgroup">
+{{range .Kinds}}{{$free := and .Goes (not $.Away)}}<tr role="row"{{if not $free}} class="disk-kept"{{end}}><th scope="row" role="rowheader"><div class="disk-name"><span class="tree-tile" aria-hidden="true">{{icon .Icon}}</span><div>{{.Name}}<span class="bp-note">{{.Note}}</span></div></div></th><td role="cell">{{.Size}}</td><td role="cell" class="disk-can-go">{{.Can}}</td>
+<td role="cell">{{if $free}}<button type="button" class="btn btn-small" data-key="disk/free/{{.ID}}" data-action="free-space" data-service="{{.ID}}"{{if .Asks}} data-ask="free"{{end}} data-doing="Freeing&hellip;" aria-label="Free {{with .Free}}{{.}} of {{end}}{{.Name}}">Free</button>{{end}}</td></tr>
+{{end}}</tbody></table>{{end}}</div>
+<div data-part="disk-scopes">{{with .Scopes}}<table role="table" class="disk-table disk-scopes"><caption class="sr-only">Environments you can remove</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Which</th><th scope="col" role="columnheader">Environments</th><th scope="col" role="columnheader">Command</th><th scope="col" role="columnheader"><span class="sr-only">Actions</span></th></tr></thead><tbody role="rowgroup">
+{{range .}}<tr role="row"{{if not .Count}} class="disk-kept"{{end}}><th scope="row" role="rowheader"><div class="disk-name"><div>{{.Name}}<span class="bp-note">{{.Note}}</span></div></div></th><td role="cell">{{.Count}}{{with .Size}}<span class="bp-note">{{.}}</span>{{end}}</td>
+<td role="cell"><span class="disk-command"><code class="mono">{{.Command}}</code><button type="button" class="icon-btn" data-key="disk/copy/{{.Name}}" data-copy="{{.Command}}" aria-label="Copy {{.Command}}" title="Copy the command">{{icon "copy"}}</button></span></td>
+<td role="cell">{{if .Count}}<button type="button" class="btn btn-small" data-key="disk/preview/{{.Name}}" data-run="{{.Command}}" aria-label="Preview: {{.Name}}" title="Shows what would go, and asks">Preview</button>{{end}}</td></tr>
+{{end}}</tbody></table>
+{{else}}<p class="none">Docker does not answer, so nobody knows which ones run.</p>{{end}}</div>
+{{end}}
+
+{{define "disk-count"}}{{with .Percent}}<span{{with $.Tone}} class="tone-{{.}}"{{end}}>{{.}} %</span>{{end}}{{end}}
+
+{{define "disk-banner"}}{{if .Full}}<div class="notice notice-{{.Tone}}" role="status">{{icon "warning"}}<div class="notice-text"><span class="notice-title">Docker&#39;s disk is {{.Percent}} % full</span><span class="notice-detail">A build can fail when it fills up.{{if .CanFree}} Freeing space keeps the databases of your branches.{{end}}</span></div>
+<div class="notice-actions"><button type="button" class="btn btn-small btn-ghost" data-goto="disk" data-key="disk-banner/open">Open Disk</button>{{if .CanFree}}<button type="button" class="btn btn-small" data-key="disk-banner/free" data-action="free-space" data-ask="free" data-doing="Freeing&hellip;">Free {{or .Free "space"}}</button>{{end}}</div></div>{{end}}{{end}}

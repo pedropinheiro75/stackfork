@@ -116,6 +116,15 @@ module.exports = function (ex, t) {
     press("#ask-do");
     assert.deepEqual([box.open, take(ran), take(said)], [false, ['click k/new ["api","host:web"]'], ["focus k/proxy"]], "and here what goes along");
 
+    // so has space that is freed: it is about no branch, and says which volumes go
+    ex.open(button("free", { project: undefined, service: "volumes" }));
+    assert.equal(gets[0].url, "/fragments/ask?what=free&project=&service=volumes");
+    return answer(200, QUESTION);
+  }).then(() => {
+    byId["ask-do"].dataset.also = "111111111111 222222222222";
+    press("#ask-do");
+    assert.deepEqual([box.open, take(ran), take(said)], [false, ['click k/free ["111111111111","222222222222"]'], ["focus k/free"]]);
+
     // the server needs time: the dialog says so, and one can leave
     timers.length = 0;
     ex.open(button("reset-main"));

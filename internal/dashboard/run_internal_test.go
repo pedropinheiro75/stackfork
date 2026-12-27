@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPlanRunAllowlist(t *testing.T) {
@@ -67,6 +68,23 @@ func TestRunCancelledInDialogRunsNothing(t *testing.T) {
 	rec := doRun(srv, req)
 	if !strings.Contains(rec, "cancelled; nothing ran") || !strings.Contains(asked, "seed --force") {
 		t.Fatalf("response %s, dialog %q", rec, asked)
+	}
+}
+
+// After a prune the sizes in Disk are old, and after a no they are not.
+func TestDiskIsOldAfterAPrune(t *testing.T) {
+	defer func(old func(string, string) (bool, error)) { Confirm = old }(Confirm)
+	srv, err := New(t.TempDir(), t.TempDir(), "test", 55127)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, yes := range []bool{false, true} {
+		Confirm = func(string, string) (bool, error) { return yes, nil }
+		srv.disk.count.at, srv.disk.frees = time.Now(), 0
+		doRun(srv, strings.NewReader(`{"command":"stackfork prune --stopped"}`)) // the test itself is no stackfork, so nothing goes
+		if old := srv.disk.count.at.IsZero() && srv.disk.frees == 1; old != yes {
+			t.Errorf("a person said %v: %v", yes, old)
+		}
 	}
 }
 

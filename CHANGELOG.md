@@ -63,6 +63,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Add secret** now makes a new item in the keychain and names it for you, or takes a reference, such as one of 1Password. On the page of a repository, a secret that it needs and nobody mapped has **Map…**, and one without a value has **Set value…**. **Unmap** is there too. It first shows what the secret points to and who uses it, and removes nothing when that changed meanwhile.
 
+- **Disk** has the new layout and says what takes the space of Docker: the build cache, the images, the volumes and the containers. Each has its size and how much of it can go. The environments that you can remove say how much they hold.
+
+- **Free** in **Disk** can take one kind alone. It also asks before it removes volumes without a name, because nobody gets their data back. Before, **Free space** removed them without a question.
+
+- **Free** and `stackfork doctor --free-space` remove a volume without a name only when Docker itself marked it so, which it does since version 23. Before, a name of 64 hexadecimal digits was enough, and a person can give a volume such a name too.
+
+- `stackfork doctor` and **Disk** count a GB as Docker does, as 1000 MB. Before, the size of the disk was 2 % too small.
+
 - When Docker Compose does not answer, a page that shows secrets now waits ten seconds at most. Before, it waited without an end, and so did a check. The names that Compose has show when its answer comes.
 
 - A branch whose name begins with `detached-` now shows its whole name. Before, the dashboard took it for a checkout that is on no branch.

@@ -13,6 +13,8 @@ of this file do not reach the page (parseIndexTemplate). */}}
 <div data-part="proc-pills">{{template "proc-pills" .}}</div>
 <div data-part="proc-list">{{template "proc-list" .}}</div>
 <div data-part="count-processes">{{.Procs.Running}}</div>
+<div data-part="disk-banner">{{template "disk-banner" .Disk}}</div>
+<div data-part="count-disk">{{template "disk-count" .Disk}}</div>
 {{end}}
 
 {{define "tree-pills"}}

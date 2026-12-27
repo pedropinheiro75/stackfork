@@ -18,18 +18,23 @@ func section(t *testing.T, body, open, close string) string {
 	return body[i : i+j]
 }
 
-func TestDiskViewShowsDiskBarAndOnePrimary(t *testing.T) {
-	srv := newTestServer(t)
-	body := doRequest(srv, "GET", "/", "127.0.0.1:55123", nil).Body.String()
-	v := section(t, body, `<main id="view-disk"`, "</main>")
-	if strings.Count(v, "btn-primary") != 1 || !strings.Contains(v, `btn-primary free-space-btn">Free space<`) {
-		t.Errorf("Free space is the one primary button:\n%s", v)
+// The page has a place for each part of Disk, and says what each table is about.
+func TestDiskHasPlacesForItsParts(t *testing.T) {
+	body := doRequest(newTestServer(t), "GET", "/", "127.0.0.1:55123", nil).Body.String()
+	view := section(t, body, `<main id="view-disk"`, "</main>")
+	for _, id := range []string{"disk-bar", "disk-kinds", "disk-scopes"} {
+		if !strings.Contains(view, `<div id="`+id+`"></div>`) {
+			t.Errorf("no place for %s:\n%s", id, view)
+		}
 	}
-	if !strings.Contains(v, `role="meter"`) || !strings.Contains(v, `id="disk-meter"`) {
-		t.Errorf("disk gauge must be a role=meter element:\n%s", v)
+	head := section(t, body, `<div class="page-tools" data-for="disk" hidden>`, "\n")
+	if !strings.Contains(head, `<div id="disk-used"></div>`) || !strings.Contains(head, `<div id="disk-do"></div>`) {
+		t.Error(head)
 	}
-	if strings.Contains(v, `class="btn run-btn`) || strings.Contains(v, "btn-danger") {
-		t.Errorf("no red or primary prune buttons:\n%s", v)
+	for _, says := range []string{`<h2 id="disk-kinds-h">What takes space</h2>`, `<h2 id="disk-scopes-h">Environments you can remove</h2>`, "asks before anything does"} {
+		if !strings.Contains(view, says) {
+			t.Errorf("%q is missing:\n%s", says, view)
+		}
 	}
 }
 

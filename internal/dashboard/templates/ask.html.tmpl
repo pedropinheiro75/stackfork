@@ -4,7 +4,7 @@ the dialog, and knows the ids. */}}
 <div class="ask-head"><div><h2 id="ask-title">{{.Title}}</h2><p id="ask-text">{{.Text}}</p></div><button type="button" class="icon-btn" data-ask-cancel aria-label="Close" title="Close">{{icon "close"}}</button></div>
 <div class="ask-body">
 {{range .Lists}}{{if .Rows}}<section class="ask-part"><h3>{{.Title}}</h3><ul>
-{{range .Rows}}<li>{{if .Tile}}{{template "service-tile" .Tile}}{{else}}{{icon .Icon}}{{end}}<span class="ask-name">{{.Name}}</span>{{if .Where}}<span class="ask-where">{{.Where}}</span>{{else}}<span class="ask-what mono">{{.What}}</span>{{end}}<span class="ask-note{{if .Lost}} ask-lost{{end}}">{{.Note}}</span></li>
+{{range .Rows}}<li>{{if .Tile}}{{template "service-tile" .Tile}}{{else}}{{icon .Icon}}{{end}}<span class="ask-name">{{.Name}}</span>{{if .Where}}<span class="ask-where">{{.Where}}</span>{{else}}<span class="ask-what{{if not .Words}} mono{{end}}">{{.What}}</span>{{end}}<span class="ask-note{{if .Lost}} ask-lost{{end}}">{{.Note}}</span></li>
 {{end}}</ul></section>{{end}}{{end}}
 {{range .Warnings}}<p class="ask-warning">{{icon "warning"}}<span>{{withCode .}}</span></p>{{end}}
 {{if .System}}<p class="ask-next">{{icon "lock"}}<span>{{.System}} asks you once more. If you cancel there, or do not answer in 2 min, nothing changes.</span></p>

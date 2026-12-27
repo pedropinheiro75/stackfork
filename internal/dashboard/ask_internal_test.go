@@ -348,7 +348,7 @@ func TestAskOnTheServer(t *testing.T) {
 	}
 	for query, want := range map[string]string{
 		"what=reset": "200 Reset main?", "what=reset-main": "200 Reset main from main?", "what=remove": "200 Remove main and its data?",
-		"what=stop&service=db": "200 Stop db and what needs it?", "what=stop&service=web": "204 ", "what=stop": "204 ", "what=files": "400 what must be reset, reset-main, remove, stop or proxy",
+		"what=stop&service=db": "200 Stop db and what needs it?", "what=stop&service=web": "204 ", "what=stop": "204 ", "what=files": "400 what must be reset, reset-main, remove, stop, proxy or free",
 	} {
 		if got := get(query); got != want {
 			t.Errorf("%s: %q, want %q", query, got, want)

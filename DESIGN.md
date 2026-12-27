@@ -193,7 +193,7 @@ Berth is the design system of the stackfork dashboard: the place where the branc
 | `fg-muted` | `#A8ADBC` | `#535A6B` | Secondary text: addresses, states, hints. |
 | `fg-subtle` | `#8E94A6` | `#5F6678` | Headers, counts, paths. The floor for text (4.67:1 in the worst case). |
 
-`surface-1` to `surface-3` are aliases for what still has its first layout (Disk, and the dialog that sets up with an agent).
+`surface-1` to `surface-3` are aliases for what still has its first layout (the dialog that sets up with an agent).
 
 ### Accent
 
@@ -431,15 +431,15 @@ Services   3 in Docker
 +----------------------------------------------------------------+
 ```
 
-`Reset`, `Reset from main` and `Remove` ask, because a volume goes away. A stop asks when it takes along more than its button says: a service that the plan stops with others, and the proxy.
+`Reset`, `Reset from main` and `Remove` ask, because a volume goes away. `Free` in Disk asks for the same reason. A stop asks when it takes along more than its button says: a service that the plan stops with others, and the proxy.
 
 - **What goes, then what stays.** Each line says what it is, which one, and what happens to it. The databases come first. What nobody can get back is in `attention`. A volume without a name has the service that it belongs to.
-- **Two questions before data goes.** A page cannot prove that a person clicked, so macOS or Windows asks once more, in a window that names the volumes. The dialog says so before, then `Waiting for macOS`, and closes with the yes. On another system it has the command for a terminal in place of the button.
+- **Two questions before data goes.** A page cannot prove that a person clicked, so macOS or Windows asks once more, in a window that names the volumes. The dialog says so before, then `Waiting for macOS`, and closes with the yes. On another system it has the command for a terminal in place of the button. `Free` has only the first question: no branch has what goes, and a terminal frees the same without one.
 - **A no is no failure.** `Cancel` has the focus when the dialog opens, and `Escape` cancels until macOS asks. After a no in the window of macOS a toast says that the branch keeps its data. Something that went wrong before the yes shows in the dialog, and a person can try again.
 - **No question without a reason.** A stop that takes nothing along happens at once. An answer that needs more than 400 ms has a dialog that says that it reads.
 - After the yes the state of the branch is `Resetting…` or `Removing…`, on every page and in the menu of the Mac.
 
-The server writes the dialog (`GET /fragments/ask`) from what is there at that moment. It reads again what goes before the window of macOS opens, and once more before it deletes: one more volume, or another branch in the checkout, stops it. A stop of a service or of the proxy looks again too. When it would take more along than the dialog said, it changes nothing and says so. While a run of the branch is in progress there is no question, only a sentence that says so.
+The server writes the dialog (`GET /fragments/ask`) from what is there at that moment. It reads again what goes before the window of macOS opens, and once more before it deletes: one more volume, or another branch in the checkout, stops it. A stop of a service or of the proxy looks again too. When it would take more along than the dialog said, it changes nothing and says so. `Free` takes only the volumes that the dialog counted. While a run of the branch is in progress there is no question, only a sentence that says so.
 
 ### Start a branch
 
@@ -584,7 +584,32 @@ A row for each thing that a person decides for this machine, as Configuration ha
 
 ### Disk
 
-Still the first layout: a gauge row with the text `53% used, 16.0 GB free of 34.0 GB`, `Free space` as the primary button, then the list of what `stackfork prune` can remove (WHICH, ENVIRONMENTS, COMMAND) with `Preview` on each row and the confirmation of the dry run.
+```
+Disk   18 of 34 GB used by Docker                  Measured 3 min ago [again] [Free 11.6 GB]
+[ 11.6 GB                    ][ 6.4 GB         ][ 16 GB                                    ]
+(#) Can be freed now   (=) Stays: images, volumes, containers   ( ) Free
+
+What takes space   Free keeps every volume with a name, ...
+KIND                                           SIZE
+[box]  Build cache                             9.6 GB        All of it can go         [Free]
+[...]  Images without a tag                    1.8 GB        All 3 can go             [Free]
+[db]   Volumes without a name                  222 MB        2 of 3 can go, 210 MB    [Free]
+[...]  Other images                            4.6 GB        Kept
+
+Environments you can remove   Preview shows what would go, ...
+WHICH                                          ENVIRONMENTS  COMMAND
+Stopped                                        2   900 MB    stackfork prune --stopped [copy]
+```
+
+- **Head**: how much of its disk Docker uses. From 85 % it has a triangle and the colour `attention`, from 95 % `failed`. Then when that was measured, a button that measures again, and `Free` with what it frees, the filled button. It goes away when nothing can go, or while Docker does not answer.
+- **Bar**: the whole disk in three parts, each with its size. A part without a place for its size has it in the legend, and so does every part on a phone.
+- **What takes space** always has the same six rows, first the three that can go. The sizes are the ones that Docker counts. The build cache has only what no image has too, because the rest does not go with it. A row says how much of it can go, or `Kept`. When the kinds leave out 2 % or more of what is used, one more row says so: logs, for example, are in none of them. Where Docker does not know a size, the row has `Not known`, or `210 MB or more`, and never `0 B`.
+- **Free** on a row takes one kind. The build cache and the images go at once, because Docker makes them again. A volume without a name was made by Docker for a container that is gone, and nobody gets its data back, so the question comes first. It counts the volumes of that moment, has their size only when all of them were counted, and no other volume goes. Docker marks such a volume. One without the mark counts as a volume with a name, whatever its name looks like. The button says `Freeing…` until the end, and the other ones wait.
+- **Environments you can remove** has the scopes of `stackfork prune`: how many environments, what their volumes and images hold, and the command with a button that copies it. `Preview` shows the dry run and asks. A scope without environments has no `Preview`.
+- **Nobody waits for Docker.** A measure starts a small container, and a count goes through every volume, which takes many seconds on a machine with a lot of them. Both run in the background, every five minutes at most, again after something was removed, and the measure of an almost full disk every 30 s. The head says `Measuring…` only to a person who asked, or when nothing is known yet. When Docker had no answer to the last look, the rows stay, and the head says so with their age. Both rest while every environment sleeps. Before the first count the rows have `…` in place of a size. When there is none, the page says why, with a button that asks for it.
+- **Over every other view** a notice says that the disk is almost full, with `Open Disk` and `Free`. One count an hour is enough for it.
+
+The place that the page has chooses the layout, and not the window (`@container disk`). With less than 620 px a row has its size beside the name, and what can go or the command under it. The names of the columns are for a screen reader then.
 
 ### The menu of the Mac
 
@@ -642,6 +667,7 @@ Three layers: `canvas`, `raised`, `overlay`. Only what floats has a shadow. A ro
 | **Setting** | `set`, `set-now` | A row of Settings and of Configuration. |
 | **Segments** | `segmented` | Radio buttons side by side: the mode, the theme, the store of a secret. |
 | **Dialog** | `modal` | `<dialog>`. The one that sets up with an agent still has its first layout. |
+| **Table** | `disk-table` | Rows of 56 px with a tile, a name and a note, in columns with a header. It becomes a list when there is no place for columns. |
 | **Question** | `ask` in `modal` | Before an action, and for a secret. Lists of lines, then what comes next, and a foot in `raised` with a hint and the buttons. The body scrolls, the foot stays. |
 | **Choice** | `pick` | A radio button that takes the whole row: a branch in the dialog that starts one, with its node, state and age, or where to use a secret. |
 | **Switch** | `switch` | `role="switch"`, for what is on or off at once: the proxy, live mode, resume after a restart. |

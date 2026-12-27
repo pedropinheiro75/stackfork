@@ -25,3 +25,16 @@ func TestAnonymousVolumesNeverNamed(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestParseSize(t *testing.T) {
+	for in, want := range map[string]int64{"0B": 0, "190MB": 190e6, "11.16kB": 11160, "1.5GB": 1.5e9, "2GiB": 2 << 30} {
+		if got, ok := ParseSize(in); !ok || got != want {
+			t.Errorf("%s: %d %v", in, got, ok)
+		}
+	}
+	for _, bad := range []string{"N/A", "", "12XB"} {
+		if _, ok := ParseSize(bad); ok {
+			t.Errorf("%q should fail", bad)
+		}
+	}
+}

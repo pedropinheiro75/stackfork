@@ -59,22 +59,13 @@ func TestNoRuleLooksAtHiddenOfAnotherElement(t *testing.T) {
 	}
 }
 
-// Text that copies on a click has a copy icon and reacts to the pointer, so it
-// does not read as plain text.
-func TestCopyActionsStyledAsClickable(t *testing.T) {
+// An icon that copies has no words that change, so its border says how it went (copyText).
+func TestAnIconSaysThatItCopied(t *testing.T) {
 	srv := newTestServer(t)
-	rec := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil)
-	if rec.Code != 200 {
-		t.Fatalf("GET /static/app.css: status %d", rec.Code)
-	}
-	css := rec.Body.String()
-	for _, want := range []string{
-		".copyable::before",
-		".copyable:hover::before",
-		"border-radius: var(--radius-full)",
-	} {
-		if !strings.Contains(css, want) {
-			t.Errorf("expected app.css to contain %q (copy-action styling)", want)
+	css, js := doRequest(srv, "GET", "/static/app.css", "127.0.0.1:55123", nil).Body.String(), doRequest(srv, "GET", "/static/app.js", "127.0.0.1:55123", nil).Body.String()
+	for _, class := range []string{"just-copied", "copy-failed"} {
+		if !strings.Contains(css, "\n."+class+" { outline: 1px solid ") || !strings.Contains(js, `"`+class+`"`) {
+			t.Errorf("%s has no border", class)
 		}
 	}
 }

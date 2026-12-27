@@ -113,8 +113,9 @@ module.exports = function (ex, t) {
   // that went gives the focus to the field that adds another one
   const settings = {};
   ctx.window.sfSecrets = { paint() { focused.push("words"); } };
+  ctx.window.sfDisk = { written() {} };
   focused.length = 0;
-  for (const [id, home] of [["settings-folders", "#set-folder"], ["settings-skip", "#set-skip"], ["settings-secrets", "#settings-secrets [data-secret-add]"], ["settings-depth", "#view-title"]]) {
+  for (const [id, home] of [["settings-folders", "#set-folder"], ["settings-skip", "#set-skip"], ["settings-secrets", "#settings-secrets [data-secret-add]"], ["settings-depth", "#view-title"], ["disk-kinds", '[data-key="disk/again"]'], ["disk-do", '[data-key="disk/again"]']]) {
     settings[id] = fill(id);
     doc.getElementById = (is) => ({ [id]: settings[id], content })[is] || null;
     doc.querySelector = (sel) => (sel === home ? control("to " + home) : null);
@@ -122,7 +123,7 @@ module.exports = function (ex, t) {
     controls = [doc.activeElement = control("settings/gone")];
     ex.writePart(id, "settings/another");
   }
-  assert.deepEqual(focused, ["to #set-folder", "to #set-skip", "words", "to #settings-secrets [data-secret-add]", "to #view-title"]);
+  assert.deepEqual(focused, ["to #set-folder", "to #set-skip", "words", "to #settings-secrets [data-secret-add]", "to #view-title", 'to [data-key="disk/again"]', 'to [data-key="disk/again"]'], "and nothing to free leaves the button that measures again");
   doc.querySelectorAll = (sel) => (/^#proc-list \[data-key\]$/.test(sel) ? controls : []);
   // its last row went, and the filters with it: the name of the view has the focus
   const title = control("the name of the view");
@@ -188,7 +189,7 @@ module.exports = function (ex, t) {
   const hears = [];
   doc.getElementById = (id) => ({ addEventListener: () => hears.push(id) });
   ex.wireActions();
-  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-settings", "settings-file"]);
+  assert.deepEqual(hears, ["view-environments", "view-environment", "view-processes", "view-repos", "view-project", "view-disk", "disk-do", "view-settings", "settings-file"]);
 
   // --- an action: one request, busy buttons that keep the focus, and the new state at once
   const asked = [], said = [];
@@ -200,7 +201,7 @@ module.exports = function (ex, t) {
   };
   doc.getElementById = (id) => (id === "proc-list" ? procs : id === "status-text" ? { set textContent(v) { said.push(v); } } : id === "status-when" ? {} : id === "activity-log" ? { firstChild: null, children: [], insertBefore() {} } : null);
   doc.createElement = () => ({ set innerHTML(_v) {}, querySelector: () => ({}) });
-  doc.querySelectorAll = (sel) => (sel === ":is(#view-environments, #view-environment, #view-processes, #view-repos, #view-project, .banners, #engine-pop) [data-action]" ? buttons : []);
+  doc.querySelectorAll = (sel) => (sel === ":is(#view-environments, #view-environment, #view-processes, #view-repos, #view-project, #view-disk, .page-head, .banners, #engine-pop) [data-action]" ? buttons : []);
   ex.state.inventory = { docker: {}, proxy: {}, instances: [{ project: "sf-1", app: "acme-web", branch: "fix/login", root: "/r" }] };
   let answer = { ok: true, message: "down complete" };
   ctx.fetch = (url, opts) => {
@@ -240,6 +241,26 @@ module.exports = function (ex, t) {
   }).then(() => {
     assert.equal(said.pop(), "proxy stopped; restarted 2 local apps", "an answer with more to tell goes as it is");
 
+    // --- an action that takes minutes says so on its buttons, on the page and over it
+    const free = (key, service, words) => { const b = Object.assign(button({ action: "free-space", service, doing: "Freeing\u2026", key }), { innerHTML: words, classList: { contains: () => false } }); return Object.defineProperty(b, "textContent", { get: () => b.innerHTML, set: (v) => { b.innerHTML = v; } }); };
+    const says = (l) => l.map((b) => [b.innerHTML, b.attrs["aria-busy"]].join());
+    const cache = free("disk/free/cache", "cache", "Free"), all = free("disk/free", undefined, "Free 9.6 GB");
+    answer = { ok: true, message: "Freed 9.6 GB of build cache" };
+    asked.length = 0;
+    ex.clickAction(cache);
+    ex.clickAction(all);
+    assert.deepEqual([says([cache, all]), asked], [["Freeing\u2026,true", "Free 9.6 GB,true"], ['/api/actions {"action":"free-space","project":"","service":"cache"}']], "one kind after the other");
+    const kinds = fill("disk-kinds"), find = doc.getElementById, now = free("disk/free/cache", "cache", "Free");
+    kinds.querySelectorAll = () => [];
+    doc.getElementById = (id) => (id === "disk-kinds" ? kinds : find(id));
+    let drawn = 0;
+    ctx.window.sfDisk = { written() { drawn++; } };
+    ex.writePart("disk-kinds", "the same rows");
+    assert.deepEqual([says([now]), drawn], [["Freeing\u2026,true"], 1], "a poll writes the button again");
+    doc.getElementById = find;
+    return after().then(() => assert.deepEqual([says([cache, all, now]), said.pop()], [["Free,", "Free 9.6 GB,", "Free,"], "Freed 9.6 GB of build cache"]));
+  }).then(() => {
+
     // --- a command that a button runs: every button with the same one says so, also one that
     // a poll writes meanwhile. A second click does not ask again, and at the end each of them
     // has its words back
@@ -249,11 +270,11 @@ module.exports = function (ex, t) {
       runs.push(b);
       return Object.defineProperty(b, "textContent", { get: () => b.innerHTML, set: (v) => { b.innerHTML = v; } });
     };
-    const trust = command("stackfork plan --trust", "Trust"), head = fill("branch-head"), at = doc.getElementById;
+    const trust = command("stackfork plan --trust", "Trust"), head = fill("branch-head"), scopes = fill("disk-scopes"), at = doc.getElementById;
     command("stackfork plan --trust", "<i></i>Trust them", true);
     command("git worktree remove x", "Remove");
-    head.querySelectorAll = () => [];
-    doc.getElementById = (id) => (id === "branch-head" ? head : at(id));
+    head.querySelectorAll = scopes.querySelectorAll = () => [];
+    doc.getElementById = (id) => ({ "branch-head": head, "disk-scopes": scopes }[id] || at(id));
     doc.querySelectorAll = (sel) => (sel === "[data-run]" ? runs : []);
     asked.length = 0;
     ctx.fetch = (url, opts) => {
@@ -268,8 +289,11 @@ module.exports = function (ex, t) {
     ex.writePart("branch-head", "written again");
     assert.deepEqual(asked, ['/api/run {"command":"stackfork plan --trust","project":""}']);
     assert.equal(looks().pop(), "Running\u2026,true,false");
+    command("stackfork plan --trust", "Preview");
+    ex.writePart("disk-scopes", "the count is there");
+    assert.equal(looks().pop(), "Running\u2026,true,false", "also in Disk");
     return after().then(after).then(() => {
-      assert.deepEqual([looks(), said.pop()], [["Trust,,false", "<i></i>Trust them,,false", "Remove,,false", "Trust\u2026,,false"], "run: trusted"]);
+      assert.deepEqual([looks(), said.pop()], [["Trust,,false", "<i></i>Trust them,,false", "Remove,,false", "Trust\u2026,,false", "Preview,,false"], "run: trusted"]);
     });
   }).then(() => polls(ex, t));
 };
@@ -339,7 +363,8 @@ function polls(ex, t) {
     ctx.window.sfBranch = { refresh: () => read.push("branch") };
     ctx.window.sfRepository = { refresh: () => read.push("repository") };
     ctx.window.sfRepositories = { refresh: () => read.push("repositories") };
-    return polled("environment").then(() => polled("project")).then(() => polled("repos")).then(() => polled("environments")).then(() => assert.deepEqual(read, ["branch", "repository", "repositories"]));
+    ctx.window.sfDisk = { refresh: () => read.push("disk") };
+    return polled("environment").then(() => polled("project")).then(() => polled("repos")).then(() => polled("disk")).then(() => polled("environments")).then(() => assert.deepEqual(read, ["branch", "repository", "repositories", "disk"]));
   }).then(() => {
     held.length = 0;
     const p = ex.poll();

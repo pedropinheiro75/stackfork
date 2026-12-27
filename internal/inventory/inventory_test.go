@@ -567,6 +567,36 @@ func TestCreatedIsNotStartedNotOptionalAndOneOffsAreSeparate(t *testing.T) {
 	}
 }
 
+// An environment runs with any container that does: of a service, of `compose run`, or left in
+// a checkout that is gone.
+func TestRunsWithAnyContainer(t *testing.T) {
+	installFakeDocker(t)
+	base, root := t.TempDir(), gitRepo(t, "main")
+	writeInstance(t, base, "sf-a", root, "main", []string{"app"}, nil)
+	for _, c := range []struct {
+		row  []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{psRow(t, "sf-a", "app", "sf-a-app-1", "exited", "Exited (0)", false)}, false},
+		{[]string{psRow(t, "sf-a", "app", "sf-a-app-1", "running", "Up 1 hour", false)}, true},
+		{[]string{psRow(t, "sf-a", "app", "sf-a-app-1", "exited", "Exited (0)", false), psRow(t, "sf-a", "app", "sf-a-app-run-1", "running", "Up 1 hour", true)}, true},
+		{[]string{psRow(t, "sf-a", "not-in-the-files", "sf-a-old-1", "running", "Up 1 hour", false)}, true},
+	} {
+		t.Setenv("DOCKER_FAKE_PS", strings.Join(c.row, "\n")+"\n")
+		if i := collectOne(t, base); i.Runs != c.want {
+			t.Errorf("%q: %v", c.row, i.Runs)
+		}
+	}
+	t.Setenv("DOCKER_FAKE_PS", psRow(t, "sf-a", "app", "sf-a-app-1", "running", "Up 1 hour", false)+"\n")
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if i := collectOne(t, base); i.State != StateMissingCheckout || !i.Runs {
+		t.Errorf("%s, runs %v", i.State, i.Runs)
+	}
+}
+
 func TestCreatedServiceWaitingForAStartingDependencyIsNotAnAlarm(t *testing.T) {
 	installFakeDocker(t)
 	base := t.TempDir()
