@@ -15,6 +15,38 @@ func Reclaim(ctx context.Context, service Service, port int, validate func() err
 	return reclaim(ctx, service, port, validate, Reserve)
 }
 
+// ReclaimConflict is Reclaim for a caller that reports why the wait ended.
+// If the wait expires and the last bind found the port in use, the error
+// also matches syscall.EADDRINUSE. A failed check keeps its own error.
+func ReclaimConflict(ctx context.Context, service Service, port int, validate func() error) (*Port, error) {
+	return reclaimConflict(ctx, service, port, validate, Reserve)
+}
+
+func reclaimConflict(ctx context.Context, service Service, port int, validate func() error, bind func(Service, int) (*Port, error)) (*Port, error) {
+	if validate == nil {
+		return nil, ErrRoute
+	}
+	var last error
+	check := func() error {
+		err := validate()
+		if err != nil {
+			// The check can return its own deadline error after a busy bind.
+			last = nil
+		}
+		return err
+	}
+	p, err := reclaim(ctx, service, port, check, func(service Service, port int) (*Port, error) {
+		p, err := bind(service, port)
+		last = err
+		return p, err
+	})
+	// A cancellation or a failed validation has its own reason.
+	if errors.Is(last, syscall.EADDRINUSE) && err == context.DeadlineExceeded {
+		err = errors.Join(last, err)
+	}
+	return p, err
+}
+
 func reclaim(ctx context.Context, service Service, port int, validate func() error, bind func(Service, int) (*Port, error)) (*Port, error) {
 	if _, ok := ctx.Deadline(); !ok || port < 1 || port > 65535 || validate == nil || service.Project == [32]byte{} || service.Slot == 0 {
 		return nil, ErrRoute

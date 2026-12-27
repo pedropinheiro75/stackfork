@@ -24,6 +24,10 @@ const (
 	// every boot. More visits do not extend it.
 	statusDemandLimit = time.Minute
 
+	// statusPortWait bounds the optional wait for the saved port. It is part
+	// of the minute above. The rest is for the checks and the visits.
+	statusPortWait = 35 * time.Second
+
 	// Each limit applies to one connection. The port admits 64 at a time.
 	statusRequestLimit = 2 * time.Second
 	statusRequestSize  = 4096
@@ -46,11 +50,26 @@ var errStatusPublish = errors.New("build status URL not published")
 // never retried. The journal stays locked until the port has closed, and
 // nothing under the preparation changes.
 //
-// ErrStatusPortBusy means that the port was taken. No URL was written then,
-// and the journal is free again.
-func ServeStatus(ctx context.Context, root, base, bundle, kernel, entry string, visits int, out io.Writer) error {
-	d := statusDemand{temp: "/private/tmp", limit: statusDemandLimit, visits: visits, power: macPower, reserve: reserveDemand}
-	return d.serve(ctx, root, base, bundle, kernel, entry, out)
+// With waitPort the call tries a busy port again for up to 35 seconds of the
+// same minute. It keeps the journal locked and refuses a changed preparation
+// before every try. A listener on the port ends the wait at once.
+//
+// ErrStatusPortBusy means that the last attempt found the port taken. After a
+// wait the port may be free by now. No URL was written then, and the journal
+// is free again.
+func ServeStatus(ctx context.Context, root, base, bundle, kernel, entry string, visits int, waitPort bool, out io.Writer) error {
+	return newStatusDemand(visits, waitPort).serve(ctx, root, base, bundle, kernel, entry, out)
+}
+
+func newStatusDemand(visits int, waitPort bool) statusDemand {
+	d := statusDemand{
+		temp: "/private/tmp", limit: statusDemandLimit, visits: visits, power: macPower,
+		reserve: reserveDemand, reclaim: reclaimDemand,
+	}
+	if waitPort {
+		d.wait = statusPortWait
+	}
+	return d
 }
 
 // demandPort is a reservation that can also admit connections.
@@ -64,12 +83,21 @@ func reserveDemand(service forward.Service, port int) (demandPort, error) {
 	return forward.Reserve(service, port)
 }
 
+func reclaimDemand(ctx context.Context, service forward.Service, port int, validate func() error) (demandPort, error) {
+	return forward.ReclaimConflict(ctx, service, port, validate)
+}
+
 type statusDemand struct {
 	temp    string
 	limit   time.Duration
 	visits  int
 	power   func() (powerState, error)
 	reserve func(forward.Service, int) (demandPort, error)
+
+	// A zero wait makes one attempt with reserve. Otherwise reclaim has this
+	// long to take the port.
+	wait    time.Duration
+	reclaim func(ctx context.Context, service forward.Service, port int, validate func() error) (demandPort, error)
 }
 
 // serve owns the source, the port and every boot. Connection handlers only
@@ -85,7 +113,7 @@ func (d statusDemand) serve(ctx context.Context, root, base, bundle, kernel, ent
 		return err
 	}
 	service := forward.Service{Project: source.session.owner, Slot: 1}
-	port, err := d.reserve(service, source.prepared.manifest.Ports[0].Host)
+	port, err := d.take(ctx, source, service)
 	if err != nil {
 		return reserveError(ctx, err, source.close())
 	}
@@ -132,6 +160,21 @@ func (d statusDemand) serve(ctx context.Context, root, base, bundle, kernel, ent
 		}
 	}
 	return nil
+}
+
+// take reserves the saved port. The source stays open, and so its journal
+// stays locked, for the whole wait.
+func (d statusDemand) take(ctx context.Context, source *statusSource, service forward.Service) (demandPort, error) {
+	saved := source.prepared.manifest.Ports[0].Host
+	if d.wait == 0 {
+		return d.reserve(service, saved)
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.wait)
+	defer cancel()
+	// The check runs before every bind and after a successful one, so it must
+	// not hash the disk. The caller makes the full check before it publishes
+	// the URL.
+	return d.reclaim(ctx, service, saved, source.current)
 }
 
 // reserveError adds ErrStatusPortBusy to a failed reservation of a port that

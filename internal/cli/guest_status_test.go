@@ -651,7 +651,7 @@ func TestGuestStatusReadArguments(t *testing.T) {
 func TestGuestStatusServeArguments(t *testing.T) {
 	checkGuestStatusArguments(t, guestStatusServe, guestStatusUnserved)
 
-	// No other command takes the number of a serve.
+	// No other command takes the options of a serve.
 	dir := t.TempDir()
 	for _, args := range [][]string{
 		{"doctor", "--visits", "3"},
@@ -661,9 +661,16 @@ func TestGuestStatusServeArguments(t *testing.T) {
 		{"doctor", "--guest-handoff", "--visits", "3", dir, dir, dir, strings.Repeat("a", 64), dir},
 		{"list", "--visits", "3"},
 		{"--visits", "3", "doctor", guestStatusServe, dir, dir, dir, strings.Repeat("a", 64), dir},
+		{"doctor", "--wait-port"},
+		{"doctor", "--wait-port", "--free-space"},
+		{"doctor", guestStatusPrepare, "--wait-port", dir},
+		{"doctor", guestStatusCheck, "--wait-port", dir, dir},
+		{"doctor", "--guest-handoff", "--wait-port", dir, dir, dir, strings.Repeat("a", 64), dir},
+		{"list", "--wait-port"},
+		{"--wait-port", "doctor", guestStatusServe, dir, dir, dir, strings.Repeat("a", 64), dir},
 	} {
 		_, stderr, code := runCLI(t, args...)
-		refused := slices.ContainsFunc([]string{"usage: ", "not defined: -visits", "unknown action"}, func(reason string) bool {
+		refused := slices.ContainsFunc([]string{"usage: ", "not defined: -visits", "not defined: -wait-port", "unknown action"}, func(reason string) bool {
 			return strings.Contains(stderr, reason)
 		})
 		if code != 1 || !refused {
@@ -724,10 +731,10 @@ func checkGuestStatusArguments(t *testing.T, option, refusal string) {
 	}
 	form := option
 	if option == guestStatusServe {
-		form += " [--visits 1-8]"
+		form += " [--visits 1-8] [--wait-port]"
 	}
 	usage := "stackfork: usage: stackfork doctor " + form + " ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
-	// visits puts words at the only place where a serve takes its number.
+	// visits puts words at the only place where a serve takes its options.
 	visits := func(words ...string) []string { return slices.Insert(slices.Clone(valid), 2, words...) }
 	for _, args := range [][]string{
 		visits("--visits"), visits("--visits", ""), visits("--visits", "0"), visits("--visits", "9"),
@@ -746,12 +753,30 @@ func checkGuestStatusArguments(t *testing.T, option, refusal string) {
 		append(visits("--visits", "3"), "--state-dir", dir),
 		append(visits("--visits", "3"), dir),
 		visits("--visits", "3")[:8],
+
+		visits("--wait-port", "--wait-port"), visits("--wait-port", "--visits", "3"), visits("--wait-port", "3"),
+		visits("--visits", "--wait-port"), visits("--visits", "--wait-port", "3"),
+		visits("--visits", "3", "--wait-port", "--wait-port"), visits("--wait-port", "--visits", "3", "--wait-port"),
+		visits("--visits", "3", "--wait-port", "--visits", "3"),
+		visits("--wait-port="), visits("--wait-port=true"), visits("--wait-port=false"), visits("--wait-port", "true"),
+		visits("-wait-port"), visits("--wait"), visits("--Wait-Port"), visits("--wait-port", "--verbose"),
+		visits("--wait-port", "--secret", guestStatusRecord), visits("--wait-port", "--root", dir),
+		extra("--wait-port"), visits("--visits", "3", dir, "--wait-port"),
+		slices.Insert(slices.Clone(valid), 1, "--wait-port"),
+		slices.Insert(slices.Clone(valid), 3, "--wait-port"),
+		slices.Insert(slices.Clone(valid), 6, "--wait-port"),
+		append([]string{"--root", dir}, visits("--wait-port")...),
+		append(visits("--wait-port"), "--state-dir", dir),
+		append(visits("--wait-port"), dir),
+		visits("--wait-port")[:7],
 	} {
 		refuse(usage, args...)
 	}
 	if option != guestStatusServe {
 		refuse(usage, visits("--visits", "2")...)
 		refuse(usage, visits("--visits", "3")...)
+		refuse(usage, visits("--wait-port")...)
+		refuse(usage, visits("--visits", "3", "--wait-port")...)
 	}
 	for _, args := range [][]string{
 		valid[:2], valid[:6],
@@ -787,8 +812,10 @@ func checkGuestStatusArguments(t *testing.T, option, refusal string) {
 	if !supported {
 		refuse("stackfork: the guest status trial requires an Apple silicon Mac\n", valid...)
 		if option == guestStatusServe {
+			refuse("stackfork: the guest status trial requires an Apple silicon Mac\n", visits("--wait-port")...)
 			for n := '1'; n <= '8'; n++ {
 				refuse("stackfork: the guest status trial requires an Apple silicon Mac\n", visits("--visits", string(n))...)
+				refuse("stackfork: the guest status trial requires an Apple silicon Mac\n", visits("--visits", string(n), "--wait-port")...)
 			}
 		}
 	}
@@ -798,8 +825,10 @@ func checkGuestStatusArguments(t *testing.T, option, refusal string) {
 	if supported {
 		refuse(refusal, valid...)
 		if option == guestStatusServe {
+			refuse(refusal, visits("--wait-port")...)
 			for n := '1'; n <= '8'; n++ {
 				refuse(refusal, visits("--visits", string(n))...)
+				refuse(refusal, visits("--visits", string(n), "--wait-port")...)
 			}
 		}
 	}
@@ -830,8 +859,9 @@ import (
 	"time"
 )
 
-// asked is the number of visits, and operands starts at -boot-inputs.
-var asked, operands = 2, os.Args[2:]
+// asked is the number of visits, waits says that the call has -wait-port,
+// and operands starts at -boot-inputs.
+var asked, waits, operands = 2, false, os.Args[2:]
 
 // servedLine is the result for a number of visits.
 func servedLine(visits int) string {
@@ -899,6 +929,10 @@ func main() {
 	if operands[0] == "-visits" {
 		asked, _ = strconv.Atoi(operands[1])
 		operands = operands[2:]
+	}
+	if operands[0] == "-wait-port" {
+		waits = true
+		operands = operands[1:]
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
@@ -1002,12 +1036,20 @@ func main() {
 	case "unverified":
 		os.Stderr.WriteString("status record not verified\n")
 	case "older owned":
-		if asked != 2 {
+		if asked != 2 || waits {
 			os.Stderr.WriteString("usage: stackfork-guest serve-status-owned -boot-inputs DIR ROOT STATE_DIR\n")
 			os.Exit(2)
 		}
 		printURL(0)
 		os.Stdout.WriteString(servedLine(2))
+		return
+	case "older visits":
+		if waits {
+			os.Stderr.WriteString("usage: stackfork-guest serve-status-owned [-visits N] -boot-inputs DIR ROOT STATE_DIR\n")
+			os.Exit(2)
+		}
+		printURL(0)
+		os.Stdout.WriteString(servedLine(asked))
 		return
 	case "older":
 		os.Stderr.WriteString("usage: stackfork-guest check-status-inputs [-boot-inputs DIR]\n")
@@ -1081,7 +1123,8 @@ type guestStatusTrial struct {
 	inputs, seen, tree string
 	pid                int // of the last helper that checkStarted saw
 
-	visits string // the value of --visits, if set
+	visits   string // the value of --visits, if set
+	waitPort bool   // adds --wait-port
 }
 
 func newGuestStatusTrial(t *testing.T, option, helper string) *guestStatusTrial {
@@ -1112,6 +1155,9 @@ func (s *guestStatusTrial) command(pin, input string) (cmd *exec.Cmd, stdout, st
 	args := []string{"doctor", s.option}
 	if s.visits != "" {
 		args = append(args, "--visits", s.visits)
+	}
+	if s.waitPort {
+		args = append(args, "--wait-port")
 	}
 	cmd = exec.Command(os.Args[0], append(args, s.root, s.base, s.bundle, pin, s.inputs)...)
 	cmd.Env = append(os.Environ(), guestStatusProcess+"=1", "STACKFORK_TEST_CANARY=private")
@@ -1176,6 +1222,9 @@ func (s *guestStatusTrial) checkStarted(t *testing.T) string {
 	}
 	s.pid = call.Pid
 	want := []string{s.helper, "-boot-inputs", s.inputs, s.root, s.base}
+	if s.waitPort {
+		want = slices.Insert(want, 1, "-wait-port")
+	}
 	// Two is the default, so an older helper still gets a call that it knows.
 	if s.visits != "" && s.visits != "2" {
 		want = slices.Insert(want, 1, "-visits", s.visits)
@@ -1843,6 +1892,53 @@ func TestGuestStatusServeVisits(t *testing.T) {
 		p.rest(t, "")
 		s.checkCall(t, true)
 	})
+}
+
+// A wait adds one flag to the call of the helper. An older helper refuses it,
+// and the CLI must not start that helper again without the flag.
+func TestGuestStatusServeWaitPort(t *testing.T) {
+	s := newGuestStatusTrial(t, guestStatusServe, "serve-status-owned")
+	port := readGuestPort(t, s.root, s.base)
+	url := fmt.Sprintf("http://127.0.0.1:%d%s\n", port, guestStatusPath)
+
+	for _, tc := range []struct{ name, visits, served string }{
+		{"default", "", guestStatusServed},
+		{"two visits", "2", guestStatusServed},
+		{"three visits", "3", "status record verified on 3 visits\n"},
+	} {
+		s.visits = tc.visits
+		for _, call := range []struct {
+			name, outcome string
+			waitPort      bool
+			out, stderr   string
+		}{
+			{"served", "unvisited", true, url + tc.served, ""},
+			{"busy port", "busy port", true, "", guestStatusPortBusy},
+			{"not served", "unserved", true, "", guestStatusUnserved},
+			{"older helper", "older visits", true, "", guestStatusUnserved},
+			{"older helper without a wait", "older visits", false, url + tc.served, ""},
+			{"oldest helper", "older owned", true, "", guestStatusUnserved},
+		} {
+			t.Run(tc.name+"/"+call.name, func(t *testing.T) {
+				s.waitPort = call.waitPort
+				s.answer(t, call.outcome)
+				s.serveOnce(t, s.pin, guestStatusRecord, call.out, call.stderr)
+				s.checkCall(t, true)
+			})
+		}
+	}
+
+	s.visits, s.waitPort = "1", true
+	t.Run("visited", func(t *testing.T) {
+		s.answer(t, "served")
+		r, w := guestPipe(t)
+		p := s.open(t, r, w)
+		visitGuest(t, p.published(t, port))
+		p.rest(t, "status record verified on one visit\n")
+		p.finish(t, "")
+		s.checkCall(t, true)
+	})
+	t.Run("terminated before the URL", func(t *testing.T) { s.terminated(t, guestStatusUnserved) })
 }
 
 // serveOnce runs a call whose helper needs no visit. Unlike run, it reports

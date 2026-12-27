@@ -512,12 +512,13 @@ normal CLI can run that helper, but does not contain this code. It repeats the
 to one private URL, with a new VM and a new copy of the disk each time.
 
 The caller supplies the record, the same paths as `ReadStatus`, the number of
-visits and a writer for the URL. The call runs in the foreground. It refuses
-any other number before it looks at the files.
+visits, whether to wait for the port, and a writer for the URL. The call runs
+in the foreground. It refuses any other number before it looks at the files.
 
 1. It makes every check of the read trial and locks `guest-status`.
 2. It takes the saved port on 127.0.0.1, then compares the original files
-   and the checkout with step 1. A busy port is refused.
+   and the checkout with step 1. A busy port is refused at once, unless the
+   caller asked for a wait.
 3. It writes one line, `http://127.0.0.1:PORT/PATH`, with a new random path.
    A short or failed write withdraws the URL and ends the call.
 4. It waits without a VM or a copy of the disk.
@@ -558,9 +559,14 @@ Know these limits before you build on it:
 - A reply has two seconds, or less when the minute ends first. A
   cancellation interrupts it. The call then returns an error, even if the
   client got the whole reply.
-- After a session, macOS can refuse the port for a short time while old
-  connections expire. The call does not wait for it. The one-shot read does
-  not need the port.
+- After a session, macOS can refuse the port for a while. By default the
+  call does not wait for it. The one-shot read does not need the port.
+- With a wait, the call tries the same port again for up to 35 seconds of its
+  minute. It keeps `guest-status` locked and checks the checkout and the
+  preparation before every try and after a successful one. It compares the
+  saved files only before it writes the URL. A program that accepts
+  connections on the port ends the wait at once. It gets one connection
+  without data.
 - A forced kill can leave a `/private/tmp/sf-read-PID-*` directory, as in
   the read trial. The original files stay as they were.
 
@@ -606,8 +612,8 @@ covers usage and error lines, so a full pipe cannot keep the port or the lock.
 It does not change the flags of an inherited pipe. Stopping a VM and removing
 its copy can add a short time.
 
-The number of visits is always two here. A `-visits` flag is a wrong command
-line.
+The number of visits is always two here, and a busy port is refused at once.
+A `-visits` or `-wait-port` flag is a wrong command line.
 
 - `status record not served` with exit status 1 covers a refused input, a
   busy port, a failed visit, the time limit, a signal and a URL that was not
@@ -639,11 +645,12 @@ for disposable preparations. Use it after the writer has exited. You need the
 same status build, boot inputs and unchanged checkout, and the helper digest
 from [the store steps](#store-a-record-with-the-normal-cli). Record the
 digest when you build the bundle, never at the time of the serve. The saved
-port must be free.
+port must be free, or [free soon](#wait-for-the-saved-port).
 
 1. Set `record` to the 32 characters that you stored.
 2. Send exactly 32 bytes and EOF within five seconds. Use absolute
-   physical paths, in this order and with no other flags.
+   physical paths, in this order. The only other flags are `--visits` and
+   `--wait-port`.
 
    ```sh
    printf '%s' "$record" |
@@ -669,7 +676,7 @@ port must be free.
 
 If you know how many reads you need, choose that number instead of starting
 another session after two. A new session needs the saved port again, and macOS
-can refuse it while old connections expire. All visits still share one
+can refuse it [for a while](#wait-for-the-saved-port). All visits still share one
 minute. Eight is a limit on the work of one session. It does not promise that
 eight boots fit.
 
@@ -706,9 +713,12 @@ a path.
 - `guest status port is busy. Wait for the port or use --guest-status-read`:
   the saved port was in use, so the CLI printed no URL. The holder can be
   another program or an old connection from an earlier session. The CLI does
-  not name it and does not retry. Run the command again when the port is
-  free, or use the [read option](#read-a-record-with-the-normal-cli) now. It
-  does not need the port.
+  not name it. Run the command again when the port is free, or
+  [let it wait](#wait-for-the-saved-port). You can also use the
+  [read option](#read-a-record-with-the-normal-cli) now. It does not need the
+  port. With `--wait-port`, the message means that the last try found the port
+  in use, or that a program accepts connections on it. The port can become
+  free after that try, before the message appears.
 - `guest status record not served`: the CLI has no confirmation of all
   visits. A client may already have a verified reply. The cause can be the
   input, a changed checkout or bundle, a failed visit, the time limit, an
@@ -751,14 +761,57 @@ For two visits the CLI starts this command as before. For another number it
 adds `-visits N`. The helper then confirms that number in its last line. The
 CLI accepts no other number. An older helper refuses the flag, so the
 session fails before it prints a URL. The CLI never falls back to two visits.
+For `--wait-port` it adds `-wait-port`. An older helper refuses that flag too,
+and the CLI never falls back to a session without the wait.
 
 Build the CLI and the bundle from the same revision. The direct commands never
 look at descriptor 3.
 
 The serve never writes to the preparation. You can repeat it or use the
-[read option](#read-a-record-with-the-normal-cli) afterward. macOS can refuse
-the port for a short time after a session. No other command starts this
-serve, and `stackfork up` still uses Docker.
+[read option](#read-a-record-with-the-normal-cli) afterward. No other command
+starts this serve, and `stackfork up` still uses Docker.
+
+#### Wait for the saved port
+
+After a session, macOS can refuse the saved port although no program listens
+on it. In two trials this lasted about half a minute. The time can differ, and
+the trials did not show the cause. To reopen the URL during that time, add
+`--wait-port`. Without it the command refuses a busy port at once.
+
+1. Put `--wait-port` directly after `--guest-status-serve`. With `--visits N`,
+   put it after the number. No other order works.
+
+   ```sh
+   printf '%s' "$record" |
+     stackfork doctor --guest-status-serve --visits 1 --wait-port "$root" "$state" "$status" "$pin" "$inputs"
+   ```
+
+2. Expect no output during the wait. It lasts up to 35 seconds.
+3. Expect the URL line soon after the port is free. The port is the same and
+   the path is new. Continue as in a session without the wait.
+
+The wait is part of the one minute of the session and does not extend it. A
+long wait leaves less time for the visits. Choose a small number. The option
+does not promise that the port becomes free or that all visits fit.
+
+The helper tries the port about twice a second. It never uses another port or
+shares this one. Before every try it checks the checkout and the preparation
+again. A change ends the session. The helper compares the saved files again
+before it prints the URL. If a program accepts connections on the port, the
+wait ends at once. That program gets one connection without data.
+
+If the time is over and the last try found the port in use, the command ends
+with the busy port message and prints no URL. To stop earlier, interrupt the
+command and wait for it to exit. The message is then
+`guest status record not served`.
+
+The helper keeps the preparation locked while it waits. The
+[read option](#read-a-record-with-the-normal-cli) fails during that time. To
+read the record without the port, let the command end first or interrupt it.
+
+The CLI and the bundle must both know the option. With an older bundle the
+command ends with `guest status record not served` and prints no URL. Rebuild
+the bundle from the revision of the CLI, or leave out `--wait-port`.
 
 ## Live Docker handoff
 

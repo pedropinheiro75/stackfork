@@ -23,7 +23,7 @@ import (
 
 const (
 	serveUsage     = "usage: stackfork-guest serve-status -boot-inputs DIR ROOT STATE_DIR\n"
-	ownedUsage     = "usage: stackfork-guest serve-status-owned [-visits N] -boot-inputs DIR ROOT STATE_DIR\n"
+	ownedUsage     = "usage: stackfork-guest serve-status-owned [-visits N] [-wait-port] -boot-inputs DIR ROOT STATE_DIR\n"
 	serveRefused   = "status record not served\n"
 	servePortBusy  = "status port is busy\n"
 	serveDone      = "status record verified on two visits\n"
@@ -60,6 +60,15 @@ func (h serveHelper) visitArgs(command string, visits ...string) []string {
 	args := h.args(command)
 	for _, value := range visits {
 		args = slices.Insert(args, 1, "-visits", value)
+	}
+	return args
+}
+
+// waitArgs asks the owned command to wait for the port.
+func (h serveHelper) waitArgs(values ...string) []string {
+	args := h.args("serve-status-owned")
+	for _, value := range values {
+		args = slices.Insert(args, 1, "-wait-port"+value)
 	}
 	return args
 }
@@ -281,6 +290,7 @@ func testStatusServe(t *testing.T, h serveHelper) {
 		refuse(2, serveUsage, h.entry, append(h.args("serve-status"), "extra")...)
 		// Only the owned command takes a number of visits.
 		refuse(2, serveUsage, h.entry, h.visitArgs("serve-status", "2")...)
+		refuse(2, serveUsage, h.entry, slices.Insert(h.args("serve-status"), 1, "-wait-port")...)
 		refuse(1, serveRefused, "", h.args("serve-status")...)
 		refuse(1, serveRefused, h.entry+"\n", h.args("serve-status")...)
 		refuse(1, serveRefused, h.entry, "serve-status", "-boot-inputs", h.work, h.root, h.base)
@@ -296,12 +306,16 @@ func testStatusServe(t *testing.T, h serveHelper) {
 			t.Fatal(err)
 		}
 		defer held.Close()
-		for _, tc := range []struct{ command, stderr string }{
-			{"serve-status", serveRefused},
-			{"serve-status-owned", servePortBusy},
+		for _, tc := range []struct {
+			args   []string
+			stderr string
+		}{
+			{h.args("serve-status"), serveRefused},
+			{h.args("serve-status-owned"), servePortBusy},
+			{h.waitArgs(""), servePortBusy}, // a listener ends the wait at once
 		} {
 			o, _ := h.owned(t)
-			p, r := o.open(t, h.entry, h.args(tc.command)...)
+			p, r := o.open(t, h.entry, tc.args...)
 			p.wait(t, 1, tc.stderr)
 			checkRest(t, r, "")
 			// The helper connects once to find a listener and sends nothing.
@@ -406,6 +420,9 @@ func testStatusServe(t *testing.T, h serveHelper) {
 				h.visitArgs("serve-status-owned", "+3"),
 				h.visitArgs("serve-status-owned", "3", "3"),
 				append(h.args("serve-status-owned"), "-visits", "3"),
+				h.waitArgs("", ""),
+				h.waitArgs("=false"),
+				append(h.args("serve-status-owned"), "-wait-port"),
 			} {
 				p, r = none.open(t, h.entry, wrong...)
 				p.wait(t, 2, ownedUsage)
@@ -543,6 +560,62 @@ func testStatusServe(t *testing.T, h serveHelper) {
 		}
 		p.wait(t, 0, "")
 		checkRest(t, r, "status record verified on 3 visits\n")
+		if err := owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		fresh.checkStored(t, h.entry)
+		if fresh.evidence(t) != before {
+			t.Fatal("serve-status-owned changed the preparation")
+		}
+	})
+
+	// A bound socket that does not listen stands in for old connections.
+	t.Run("serve owned wait", func(t *testing.T) {
+		fresh, before := store(t)
+		release := bindPort(t, fresh.port)
+		o, _ := fresh.owned(t)
+		start := time.Now()
+		p, r := o.open(t, h.entry, fresh.args("serve-status-owned")...)
+		p.wait(t, 1, servePortBusy)
+		checkRest(t, r, "")
+		// A waiting helper makes the same checks first, so it is still there
+		// after this time only if it waits.
+		refused := 2*time.Since(start) + time.Second
+		waiting := func(p *serveProcess) {
+			t.Helper()
+			select {
+			case <-p.done:
+				t.Fatal("the helper did not wait for the port", p.cmd.ProcessState)
+			case <-time.After(refused):
+			}
+		}
+
+		o, owner := fresh.owned(t)
+		p, r = o.open(t, h.entry, fresh.waitArgs("")...)
+		waiting(p)
+		lost := time.Now()
+		if err := owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		p.wait(t, 1, serveRefused)
+		if elapsed := time.Since(lost); elapsed >= 4*time.Second {
+			t.Fatal("the wait outlived its owner", elapsed)
+		}
+		checkRest(t, r, "")
+		if fresh.evidence(t) != before {
+			t.Fatal("a failed wait changed the preparation")
+		}
+
+		o, owner = fresh.owned(t)
+		p, r = o.open(t, h.entry, fresh.waitArgs("")...)
+		waiting(p)
+		release()
+		s := fresh.published(t, r)
+		for range statusVisits {
+			fresh.visit(t, s, demandVerified)
+		}
+		p.wait(t, 0, "")
+		checkRest(t, r, serveDone)
 		if err := owner.Close(); err != nil {
 			t.Fatal(err)
 		}
