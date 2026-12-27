@@ -245,7 +245,7 @@
     var cut = key.lastIndexOf("/") + 1, row = key.slice(0, cut), pair = { start: "stop", stop: "start" }[key.slice(cut)];
     var other = pair && keyedIn("#" + id, row + pair);
     if (seen(other)) return other;
-    return Array.prototype.filter.call(document.querySelectorAll("#" + id + " :is(.twig-actions, .bp-actions, .svc-actions) > [data-key]"), function (el) {
+    return Array.prototype.filter.call(document.querySelectorAll("#" + id + " :is(.twig-actions, .bp-actions, .svc-actions, .repo-actions) > [data-key]"), function (el) {
       return el.dataset.key.indexOf(row) === 0 && seen(el);
     })[0] || null;
   }
@@ -526,10 +526,11 @@
   function focusBack(o) {
     if (!o) return;
     var el = o.node.isConnected ? o.node : o.key && keyed(o.key);
-    // an item inside a closed menu cannot take focus: use the menu's button
+    // an item inside a closed menu cannot take focus: use the menu's button. What the dialog
+    // did can take its button away: then it is the first action of the row
     if ((!el || !el.offsetParent) && o.key) {
       var menuKey = o.key.replace(/\/menu\/[^/]+$/, "/menu");
-      el = keyed(menuKey) || el;
+      el = keyed(menuKey) || el || besideKey("view-" + state.view, o.key);
     }
     if (el) el.focus();
   }

@@ -70,6 +70,7 @@ module.exports = function (ex, t) {
   go("#project/acme-web");
   assert.equal(back("#view-project", "rp//r/x/menu/reset", [control("rp//r/x/menu"), control("rp//r/x/menu/reset", { offsetParent: null })]), "rp//r/x/menu");
   assert.equal(back("#view-environments", "sf-a/menu/reset", [control("sf-a/menu")]), "lost", "the list has the same menu, and nobody sees it");
+  assert.equal(back("#view-project", "rp//r/secret/KEY/map", [control("rp//r/secret/ANOTHER/set"), control("rp//r/secret/KEY/set")]), "rp//r/secret/KEY/set", "it has a reference now, and waits for a value");
   go("#environment/sf-a");
   assert.equal(back("#view-environment", "sf-a/menu/reset", [control("sf-a/menu")]), "sf-a/menu");
   go("#repos");
