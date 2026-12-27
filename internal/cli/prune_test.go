@@ -93,7 +93,7 @@ func imgRow(ref string) string {
 
 // pruneInstance writes an instance (new or legacy namespace) whose checkout
 // exists (a git repo on `main`) unless orphan is true. Its snapshot has a
-// built service `web` and a pulled `db`.
+// built service `web`, a pulled `db` and the volume `pgdata`.
 func pruneInstance(t *testing.T, base string, legacy bool, name string, orphan bool) (project, root string) {
 	t.Helper()
 	root = filepath.Join(t.TempDir(), name)
@@ -119,7 +119,7 @@ func pruneInstance(t *testing.T, base string, legacy bool, name string, orphan b
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, "compose.json")
-	snap := fmt.Sprintf(`{"name":%q,"services":{"web":{"image":"%s-web:dev","build":{"context":"."}},"db":{"image":"postgres:17"}}}`, project, project)
+	snap := fmt.Sprintf(`{"name":%q,"services":{"web":{"image":"%s-web:dev","build":{"context":"."}},"db":{"image":"postgres:17"}},"volumes":{"pgdata":{"name":"%s_pgdata"}}}`, project, project, project)
 	if err := os.WriteFile(cfg, []byte(snap), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestPruneDryRunDeletesNothing(t *testing.T) {
 	}
 	out, _, _ := runPrune(t, m.base, m.legacy)
 	for _, want := range []string{m.stopped, m.running, m.orphan, "legacy", "--orphaned", "--stopped", "--all",
-		"1.5 GB", "(running)"} {
+		"1.5 GB", "(running)", "orphaned,stopped,all"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("overview missing %q:\n%s", want, out)
 		}
@@ -348,6 +348,17 @@ func TestPruneEstimatesWhatAnImageHasAlone(t *testing.T) {
 	m.f.set(t, "df")
 	if out, _, err := runPrune(t, m.base, m.legacy, "--stopped"); err != nil || !strings.Contains(out, "\nestimated disk to reclaim: unknown (best effort)\n") {
 		t.Errorf("without an answer: %v\n%s", err, out)
+	}
+}
+
+// `clone-db` before the first start makes a volume without a label. The snapshot has its name,
+// so it goes too. One that a person named like it stays.
+func TestPruneTakesACopiedDatabase(t *testing.T) {
+	m := newMachine(t)
+	m.f.set(t, "volume", volRow(m.stopped+"_pgdata", ""), volRow(m.stopped+"_backup", ""), volRow(m.running+"_pgdata", ""))
+	out, _, err := runPrune(t, m.base, m.legacy, "--stopped", "--yes")
+	if rm := m.f.removals(t); err != nil || !hasRemoval(rm, m.stopped+"_pgdata") || hasRemoval(rm, m.stopped+"_backup") || hasRemoval(rm, m.running+"_pgdata") {
+		t.Errorf("%v %v\n%s", err, rm, out)
 	}
 }
 

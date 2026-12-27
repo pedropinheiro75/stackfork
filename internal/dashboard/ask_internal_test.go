@@ -85,7 +85,7 @@ func withVolumes(t *testing.T, fail bool, names ...string) {
 		return len(n) == 64
 	})
 	testsupport.FakeExe(t, filepath.Join(dir, "docker"), `#!/bin/sh
-case "$*" in *label=com.docker.compose.project=sf-a*) ;; *) exit 9 ;; esac
+case "$*" in *label=com.docker.compose.project=sf-a*) ;; "volume ls --filter name=sf-a_ "*) ;; *) exit 9 ;; esac
 case "$1" in volume) printf '%s\n' '`+strings.Join(names, "' '")+`' ;; ps) printf '`+mounts+`' ;; *) exit 9 ;; esac
 `+end+"\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

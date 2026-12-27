@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -187,7 +188,7 @@ func (s *Server) askReset(ctx context.Context, in inventory.Instance, info *stat
 }
 
 func askRemove(ctx context.Context, in inventory.Instance, dir string, info *state.Manifest) (*askView, error) {
-	volumes, err := lifecycle.ProjectVolumes(ctx, in.Project)
+	volumes, err := lifecycle.ProjectVolumes(ctx, in.Project, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -392,19 +393,28 @@ func (s *Server) askFree(ctx context.Context, kind string) (*askView, error) {
 // pruneScopes are the groups of environments that Disk removes, as `stackfork prune` has them.
 var pruneScopes = map[string]prune.Scopes{"stopped": {Stopped: true}, "orphaned": {Orphaned: true}, "all": {All: true}}
 
-// ofScope are the environments of a group, by repository and branch. busy are the ones of
-// it that a run or another action has now: they stay.
-func (s *Server) ofScope(inv inventory.Inventory, scope string) (list, busy []inventory.Instance, err error) {
+// inScope selects a group as `stackfork prune` does.
+func (s *Server) inScope(inv inventory.Inventory, scope string) ([]prune.Candidate, error) {
 	of, ok := pruneScopes[scope]
 	if !ok {
-		return nil, nil, errors.New("service must be stopped, orphaned or all")
+		return nil, errors.New("service must be stopped, orphaned or all")
 	}
 	if inv.Docker.Silent() {
-		return nil, nil, errors.New("Docker does not answer. Start Docker, then try again.") //nolint:staticcheck // a sentence for the page
+		return nil, errors.New("Docker does not answer. Start Docker, then try again.") //nolint:staticcheck // a sentence for the page
 	}
-	for _, c := range prune.Select(prune.Known(inv, s.NewStateBase, s.LegacyStateBase), of, 0, time.Time{}) {
+	return prune.Select(prune.Known(inv, s.NewStateBase, s.LegacyStateBase), of, 0, time.Time{}), nil
+}
+
+// ofScope are the environments of a group, by repository and branch. busy are the ones of
+// it that a run, a command (a copy of a database) or another action has now: they stay.
+func (s *Server) ofScope(inv inventory.Inventory, scope string) (list, busy []inventory.Instance, err error) {
+	group, err := s.inScope(inv, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, c := range group {
 		in := inv.Instances[slices.IndexFunc(inv.Instances, func(i inventory.Instance) bool { return i.Project == c.Project })]
-		if runs.Busy(c.StateDir) || s.ActionLocked(in.Project) {
+		if runs.Busy(c.StateDir) || state.Held(filepath.Join(c.StateDir, ".lock")) || s.ActionLocked(in.Project) {
 			busy = append(busy, in)
 		} else {
 			list = append(list, in)
@@ -432,7 +442,7 @@ func (s *Server) askPrune(ctx context.Context, inv inventory.Inventory, scope st
 		}
 		return nil, errors.New("There is nothing to remove any more.") //nolint:staticcheck // a sentence for the page
 	}
-	volumes, err := lifecycle.AllVolumes(ctx)
+	volumes, err := s.volumesOf(ctx, list)
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +480,7 @@ func (s *Server) askPrune(ctx context.Context, inv inventory.Inventory, scope st
 			to = lost
 		}
 		maps.Copy(to, info.ResolvedSecrets())
-		gone, v.Also = append(gone, row), append(v.Also, in.Project)
+		gone, v.Also = append(gone, row), append(v.Also, shown(in.Project, volumes[in.Project]))
 	}
 	if sized && frees > 0 {
 		v.Hint = "Frees about " + spaceText(frees)
@@ -481,6 +491,28 @@ func (s *Server) askPrune(ctx context.Context, inv inventory.Inventory, scope st
 	}
 	v.Lists = []askList{{"Goes away", append(gone, secretRows(lost, "removed")...)}, {"Stays", stays}}
 	return &v, nil
+}
+
+// volumesOf are the volumes of some environments, by project.
+func (s *Server) volumesOf(ctx context.Context, list []inventory.Instance) (map[string][]lifecycle.Volume, error) {
+	dirs := map[string]string{}
+	for _, in := range list {
+		dir, _, _, _, err := s.resolveInstance(in.Project)
+		if err != nil {
+			return nil, err
+		}
+		dirs[in.Project] = dir
+	}
+	return lifecycle.AllVolumes(ctx, dirs)
+}
+
+// shown is an environment of the question with its volumes. The page sends it back, and one
+// that has other volumes by then is not the one that a person saw.
+func shown(project string, volumes []lifecycle.Volume) string {
+	for _, v := range volumes {
+		project += "/" + v.Name
+	}
+	return project
 }
 
 // groupWords is what the question says about a group as a whole. data says that one of them

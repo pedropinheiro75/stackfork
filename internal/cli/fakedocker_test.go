@@ -21,7 +21,8 @@ import (
 //   - `docker compose ... ps --format json` -> $DOCKER_FAKE_STATUS (empty by default)
 //   - `docker compose ... logs ...`         -> $DOCKER_FAKE_LOGS (empty by default)
 //   - `docker compose ... exec|run ...`     -> $DOCKER_FAKE_EXEC_OUT (empty by default)
-//   - `docker volume ls ...`   -> $DOCKER_FAKE_VOLUMES, one name per line (empty by default)
+//   - `docker volume ls ...`   -> $DOCKER_FAKE_VOLUMES, one name per line (empty by default), and after a `compose ... down` $DOCKER_FAKE_LATE_VOLUMES too, with the status $DOCKER_FAKE_VOLUMES_EXIT
+//   - `docker image ls ...`    -> $DOCKER_FAKE_IMAGES, one repository:tag per line (empty by default); `docker image rm ...` -> the status $DOCKER_FAKE_IMAGE_RM_EXIT
 //   - `docker inspect -f {{.State.Running}} ...` -> $DOCKER_FAKE_PROXY_RUNNING (false by default)
 //   - `docker inspect -f {{(index ...HostPort}} ...` -> $DOCKER_FAKE_PROXY_PORT (empty by default)
 //   - `docker inspect -f {{.HostConfig.NetworkMode}} ...` -> $DOCKER_FAKE_PROXY_NETMODE (bridge by default), exit 1 if $DOCKER_FAKE_PROXY_MISSING is set
@@ -95,7 +96,15 @@ if [ "$1" = "container" ] && [ "$2" = "inspect" ]; then
 fi
 if [ "$1" = "volume" ] && [ "$2" = "ls" ]; then
   printf '%s' "$DOCKER_FAKE_VOLUMES"
+  if grep -q ' down --remove-orphans' "` + logPath + `"; then printf '%s' "$DOCKER_FAKE_LATE_VOLUMES"; fi
+  exit "${DOCKER_FAKE_VOLUMES_EXIT:-0}"
+fi
+if [ "$1" = "image" ] && [ "$2" = "ls" ]; then
+  printf '%s' "$DOCKER_FAKE_IMAGES"
   exit 0
+fi
+if [ "$1" = "image" ] && [ "$2" = "rm" ]; then
+  exit "${DOCKER_FAKE_IMAGE_RM_EXIT:-0}"
 fi
 if [ "$1" = "volume" ] && [ "$2" = "inspect" ]; then
   exit "${DOCKER_FAKE_VOLUME_EXIT:-0}"

@@ -298,7 +298,8 @@ func TestDiskScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the image of a service that has another name since then stays: `stackfork prune` leaves it
-	if err := os.WriteFile(filepath.Join(s.NewStateBase, "sf-up", "compose.json"), []byte(`{"services": {"web": {"image": "sf-up-web:dev"}, "db": {"image": "postgres:17"}, "new": {"image": "sf-up-new:dev"}}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.NewStateBase, "sf-up", "compose.json"), []byte(`{"services": {"web": {"image": "sf-up-web:dev"}, "db": {"image": "postgres:17"}, "new": {"image": "sf-up-new:dev"}},
+		"volumes": {"db": {"name": "sf-up_db"}, "copy": {"name": "sf-up_copy"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	v := diskView{Scopes: s.diskScopes(inv, nil)}
@@ -316,7 +317,7 @@ func TestDiskScopes(t *testing.T) {
 		return dockerdisk.Volume{Project: project, Size: size, Known: size > 0}
 	}
 	c := dockerdisk.Contents{
-		Volume:    map[string]dockerdisk.Volume{"sf-up_db": volume("sf-up", 500*mb), "sf-down_db": volume("sf-down", 300*mb), "by-hand": volume("", 9*gb), "sf-gone_db": volume("sf-gone", 40*mb)},
+		Volume:    map[string]dockerdisk.Volume{"sf-up_db": volume("sf-up", 400*mb), "sf-up_copy": volume("", 100*mb), "sf-up_backup": volume("", 9*gb), "sf-down_db": volume("sf-down", 300*mb), "by-hand": volume("", 9*gb), "sf-gone_db": volume("sf-gone", 40*mb)},
 		ImageSize: map[string]int64{"sf-up-web:dev": 200 * mb, "sf-up-old:dev": 7 * gb, "sf-up-web:other": 7 * gb, "sf-upper-web:dev": 7 * gb, "node:22": 7 * gb, "postgres:17": 7 * gb},
 	}
 	v.Scopes = s.diskScopes(inv, &c)

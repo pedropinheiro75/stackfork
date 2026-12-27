@@ -38,7 +38,7 @@ type actionRequest struct {
 	// FromMain: reset rebuilds the worktree from the main checkout's recipe.
 	FromMain bool `json:"from_main,omitempty"`
 	// Also: what the page said would stop together with a service, restart with a stop of
-	// the proxy or go with a group, nil when it did not look.
+	// the proxy or go with a group (shown), nil when it did not look.
 	Also *[]string `json:"also,omitempty"`
 	// Mode is container or hybrid, for this start only, and "" is the one of the
 	// repository. Sleep turns auto sleep on or off when the branch runs, nil when the

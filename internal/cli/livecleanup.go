@@ -21,8 +21,9 @@ import (
 // `stackfork --instance P down --volumes` in this process. It runs after the
 // worktree was removed, so the checkout comes from the instance's manifest,
 // as in the orphan cleanup of `down --instance`. It stops host apps and
-// containers and deletes the instance's volumes, database included.
-func cleanupDown(newBase, legacyBase string) func(live.Target) func(io.Writer) error {
+// containers and deletes the instance's volumes, database included. agreed are
+// the ones that a person agreed to, nil when nobody was asked.
+func cleanupDown(newBase, legacyBase string, agreed *[]string) func(live.Target) func(io.Writer) error {
 	return func(t live.Target) func(io.Writer) error {
 		return func(w io.Writer) error {
 			root, branch, instanceDir, err := resolveInstance(t.Project, newBase, legacyBase)
@@ -35,7 +36,7 @@ func cleanupDown(newBase, legacyBase string) func(live.Target) func(io.Writer) e
 			}
 			defer lock.Release()
 			fmt.Fprintf(w, "removing %s with its volumes\n", t.Project)
-			code, err := lifecycle.Execute(w, w, "down", root, branch, t.Project, instanceDir, newBase, legacyBase, lifecycle.Options{Volumes: true})
+			code, err := lifecycle.Execute(w, w, "down", root, branch, t.Project, instanceDir, newBase, legacyBase, lifecycle.Options{Volumes: true, Agreed: agreed})
 			if err == nil && code != 0 {
 				err = fmt.Errorf("down exited with status %d", code)
 			}
@@ -59,11 +60,11 @@ type CleanupPreview struct {
 
 // previewOf lists the volumes of the candidate's instance (an error when
 // Docker cannot say: a person must not confirm a deletion they cannot read).
-func previewOf(main string, c live.CandidateStatus, cl config.Cleanup) (CleanupPreview, error) {
+func previewOf(main string, c live.CandidateStatus, cl config.Cleanup, newBase, legacyBase string) (CleanupPreview, error) {
 	p := CleanupPreview{Repo: filepath.Base(main), Path: c.Path, Branch: c.Branch, Project: c.Project, PR: c.PR,
 		Volumes: []string{}, Ignored: c.Ignored, DeleteBranch: cl.DeleteBranch}
 	if c.Project != "" {
-		v, err := lifecycle.ProjectVolumes(context.Background(), c.Project)
+		v, err := lifecycle.ProjectVolumes(context.Background(), c.Project, filepath.Join(stateBaseFor(c.Project, newBase, legacyBase), c.Project))
 		if err != nil {
 			return p, err
 		}
@@ -176,7 +177,7 @@ func liveClean(stdout io.Writer, main, branch string, yes bool, newBase, legacyB
 		return 1, fmt.Errorf("%w; nothing was deleted", err)
 	}
 	if !yes {
-		pv, err := previewOf(main, c, cl)
+		pv, err := previewOf(main, c, cl, newBase, legacyBase)
 		if err != nil {
 			return 1, err
 		}
@@ -187,7 +188,7 @@ func liveClean(stdout io.Writer, main, branch string, yes bool, newBase, legacyB
 	job := in.Job(c, false)
 	job.Settings = cl
 	if job.Instance != nil {
-		job.Down = cleanupDown(newBase, legacyBase)(*job.Instance)
+		job.Down = cleanupDown(newBase, legacyBase, nil)(*job.Instance)
 	}
 	job.Out = stdout
 	if out := live.RunCleanup(context.Background(), job); out.Err != nil {
@@ -209,7 +210,7 @@ func dashboardCleanup(newBase, legacyBase string) *dashboard.LiveCleanup {
 			if err != nil {
 				return "", dashboard.CleanConfirmed{}, err
 			}
-			pv, err := previewOf(main, c, cl)
+			pv, err := previewOf(main, c, cl, newBase, legacyBase)
 			return pv.Describe(), dashboard.CleanConfirmed{Ignored: pv.Ignored, Volumes: pv.Volumes}, err
 		},
 		Clean: func(out io.Writer, main, path string, confirmed dashboard.CleanConfirmed, locked func(string) bool) error {
@@ -230,10 +231,11 @@ func dashboardCleanup(newBase, legacyBase string) *dashboard.LiveCleanup {
 				if job.Instance == nil {
 					return nil
 				}
-				return lifecycle.NoMoreVolumes(context.Background(), job.Instance.Project, confirmed.Volumes)
+				project := job.Instance.Project
+				return lifecycle.NoMoreVolumes(context.Background(), project, filepath.Join(stateBaseFor(project, newBase, legacyBase), project), confirmed.Volumes)
 			}
 			if job.Instance != nil {
-				job.Down = cleanupDown(newBase, legacyBase)(*job.Instance)
+				job.Down = cleanupDown(newBase, legacyBase, &confirmed.Volumes)(*job.Instance)
 			}
 			return live.RunCleanup(context.Background(), job).Err
 		},
@@ -279,7 +281,7 @@ func dashboardCleanup(newBase, legacyBase string) *dashboard.LiveCleanup {
 				if c.State != "merged" || !c.Eligible || c.Kept {
 					continue
 				}
-				pv, err := previewOf(main, c, cl)
+				pv, err := previewOf(main, c, cl, newBase, legacyBase)
 				if err != nil {
 					return "", err
 				}

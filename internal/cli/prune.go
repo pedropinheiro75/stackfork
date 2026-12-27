@@ -167,7 +167,7 @@ func (r pruneRun) run(stdout, stderr io.Writer) (int, error) {
 
 func anyRunning(sel []prune.Candidate) bool {
 	for _, c := range sel {
-		if c.Running || c.AppRunning {
+		if c.Runs() {
 			return true
 		}
 	}
@@ -236,7 +236,7 @@ func (r pruneRun) printPlan(stdout io.Writer, plan prune.Plan, sel []prune.Candi
 		fmt.Fprintln(w, "PROJECT\tSTATE\tCHECKOUT\tBRANCH\tLEGACY\tVOLUMES\tIMAGES\tLAST ACTIVITY\tGROUPS")
 		for _, c := range sel {
 			state, legacy := c.State, "-"
-			if (c.Running || c.AppRunning) && c.State != "running" {
+			if c.Runs() && c.State != "running" {
 				state += " (running)"
 			}
 			if c.Legacy {
@@ -280,7 +280,7 @@ func (r pruneRun) printPlan(stdout io.Writer, plan prune.Plan, sel []prune.Candi
 
 func groupsOf(c prune.Candidate) string {
 	var g []string
-	if c.Orphaned && !c.Running {
+	if c.Orphaned && !c.Runs() {
 		g = append(g, "orphaned")
 	}
 	if c.Stopped() {

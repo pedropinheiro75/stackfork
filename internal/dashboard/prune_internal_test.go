@@ -39,20 +39,23 @@ func groupServer(t *testing.T) *group {
 cd "$DOCKER_TEST_DIR" || exit 1
 all=$*
 label=${all#*label=com.docker.compose.project=}; label=${label%% *}
+name=${all#*--filter name=}; name=${name%% *}
 case "$*" in
 "context inspect") echo '[{"Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]' ;;
 "ps --all --format json") [ ! -e away ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; cat ps ;;
-"volume ls --filter label=com.docker.compose.project --format"*) [ ! -e bad-volumes ] || exit 1; cat volumes ;;
+"volume ls --format"*) [ ! -e bad-volumes ] || exit 1; cat volumes ;;
 "ps -a --no-trunc --filter label=com.docker.compose.project --format"*) cat mounts ;;
 "volume ls --filter label=com.docker.compose.project="*) sed -n "s/^$label	//p" volumes ;;
+"volume ls --filter name="*) cut -f 2 volumes | grep "$name" ;;
 "ps -a --no-trunc --filter label=com.docker.compose.project="*) sed -n "s/^$label	//p" mounts ;;
-"ps -q --filter label=com.docker.compose.project="*" --filter status=running") sed -n "s/^$label	//p" started ;;
 compose*" down "*)
 	project=${all#* -p }; project=${project%% *}
 	echo "down $project" >> asked
 	while [ -e "hold-$project" ]; do sleep 0.02; done
-	[ ! -e "fail-$project" ] || { echo "Volume x  Removing" ; cat "fail-$project" >&2; exit 1; } ;;
-"image rm"*) echo "$*" >> asked ;;
+	[ ! -e "fail-$project" ] || { echo "Volume x  Removing" ; cat "fail-$project" >&2; exit 1; }
+	grep -v "	${project}_db$" volumes > kept; mv kept volumes ;;
+"image ls --filter label=com.docker.compose.project="*) echo "$label-web:dev" ;;
+"image rm"* | "volume rm"* | "rm "*) echo "$*" >> asked ;;
 esac
 exit 0
 `)
@@ -76,7 +79,9 @@ exit 0
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := state.WritePrivate(filepath.Join(dir, "compose.json"), map[string]any{"services": map[string]any{"db": map[string]any{}, "web": map[string]any{"image": project + "-web:dev"}}}); err != nil {
+		if err := state.WritePrivate(filepath.Join(dir, "compose.json"), map[string]any{
+			"services": map[string]any{"db": map[string]any{}, "web": map[string]any{"image": project + "-web:dev"}},
+			"volumes":  map[string]any{"db": map[string]any{"name": project + "_db"}}}); err != nil {
 			t.Fatal(err)
 		}
 		m := state.Manifest{Project: project, Root: root, Branch: c.branch, Hostname: project + ".localhost"}
@@ -92,7 +97,6 @@ exit 0
 	}
 	g.short = strings.NewReplacer(short...)
 	g.set("ps", g.runs("up"))
-	g.set("started", "sf-up\tc1\n")
 	g.set("volumes", "sf-up\tsf-up_db\nsf-login\tsf-login_db\nsf-login\tsf-login_files\nsf-gone\tsf-gone_db\n")
 	g.set("mounts", "sf-login\tdb\t"+volume1+",sf-login_db\nsf-up\tdb\tsf-up_db\n")
 	var err error
@@ -198,7 +202,7 @@ Stays:
 Code every folder and branch : not touched
 Secrets KEY_OF_SEARCH : kept
 macOS |  | Frees about 625 MB | Remove 3 environments`)
-	if v, err := g.ask("stopped"); err != nil || g.short.Replace(strings.Join(v.Also, " ")) != "sf-search sf-login sf-gone" {
+	if v, err := g.ask("stopped"); err != nil || g.short.Replace(strings.Join(v.Also, " ")) != "sf-search sf-login/sf-login_db/sf-login_files/"+volume1+" sf-gone/sf-gone_db" {
 		t.Errorf("%+v %v", v, err)
 	}
 	is("one that nothing can start again", "orphaned", `Remove 1 environment and its data?
@@ -248,7 +252,7 @@ func TestAskPruneLeavesWhatIsBusy(t *testing.T) {
 		}
 	}
 	lock("login")
-	if v, _ := g.ask("stopped"); v.Title != "Remove 2 stopped environments and their data?" || !slices.Equal(v.Warnings, []string{"acme-web / fix/login is busy now, so it stays."}) || slices.Contains(v.Also, g.projects["login"]) {
+	if v, _ := g.ask("stopped"); v.Title != "Remove 2 stopped environments and their data?" || !slices.Equal(v.Warnings, []string{"acme-web / fix/login is busy now, so it stays."}) || strings.Contains(strings.Join(v.Also, " "), g.projects["login"]) {
 		t.Errorf("%s", words(v))
 	}
 	rec, err := runs.Begin(filepath.Join(g.NewStateBase, g.projects["search"]), runs.Meta{Command: "start-env", Trigger: "cli"})
@@ -286,7 +290,7 @@ func TestAskPruneAboutWhatRuns(t *testing.T) {
 	// a local app runs too, also when nothing of it is in Docker
 	g.set("ps", "\n")
 	withApps(t, filepath.Join(g.NewStateBase, g.projects["login"]), map[string]state.HostProc{"web": aliveApp(t)})
-	if v, _ := g.ask("stopped"); v.Title != "Remove 3 stopped environments and their data?" || slices.Contains(v.Also, g.projects["login"]) || len(v.Warnings) != 0 {
+	if v, _ := g.ask("stopped"); v.Title != "Remove 3 stopped environments and their data?" || strings.Contains(strings.Join(v.Also, " "), g.projects["login"]) || len(v.Warnings) != 0 {
 		t.Errorf("%s", words(v))
 	}
 	if v, _ := g.ask("all"); !slices.Equal(v.Warnings, []string{"One of them runs now, and stops first."}) {
@@ -337,7 +341,7 @@ func TestAskPruneOnTheServer(t *testing.T) {
 	}
 	lacks(t, "the question", html, `Remove all 4 environments and their data?</h2>`, `<p class="ask-warning"><span>One of them runs now, and stops first.</span></p>`,
 		`<span class="ask-name">acme-web</span><span class="ask-what mono">fix/login</span><span class="ask-note ask-lost">3 volumes</span>`,
-		`<span class="ask-name">Code</span><span class="ask-what">every folder and branch</span>`, `data-system="macOS" data-also="sf-search sf-login sf-up sf-gone">Remove 4 environments</button>`)
+		`<span class="ask-name">Code</span><span class="ask-what">every folder and branch</span>`, `data-system="macOS" data-also="sf-search sf-login/sf-login_db/sf-login_files/`+volume1+` sf-up/sf-up_db sf-gone/sf-gone_db">Remove 4 environments</button>`)
 	// one that came since the last poll counts
 	g.set("ps", g.runs("up", "login"))
 	if _, html := get("stopped"); !strings.Contains(html, "Remove 2 stopped environments") {
@@ -364,15 +368,33 @@ func TestAskPruneWithoutData(t *testing.T) {
 	}
 }
 
-// prune posts the action, and gives what the page hears: its lines, and the last object. also
-// are the short names of the environments that the page showed.
-func (g *group) prune(scope string, also ...string) (code int, lines string, last map[string]any) {
+// page is what the question sends back for some of the environments, by their short names.
+func (g *group) page(names ...string) (also []string) {
 	g.t.Helper()
-	projects := []string{}
-	for _, name := range also {
-		projects = append(projects, g.projects[name])
+	var list []inventory.Instance
+	for _, name := range names {
+		list = append(list, inventory.Instance{Project: g.projects[name]})
 	}
-	body, _ := json.Marshal(map[string]any{"action": "prune", "service": scope, "also": projects})
+	volumes, err := g.volumesOf(g.t.Context(), list)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	for _, in := range list {
+		also = append(also, shown(in.Project, volumes[in.Project]))
+	}
+	return also
+}
+
+// prune posts the action for some of the environments, as the page shows them now, and gives
+// what the page hears: its lines, and the last object.
+func (g *group) prune(scope string, names ...string) (code int, lines string, last map[string]any) {
+	g.t.Helper()
+	return g.pruneShown(scope, g.page(names...))
+}
+
+func (g *group) pruneShown(scope string, also []string) (code int, lines string, last map[string]any) {
+	g.t.Helper()
+	body, _ := json.Marshal(map[string]any{"action": "prune", "service": scope, "also": append([]string{}, also...)})
 	return g.post(string(body))
 }
 
@@ -426,9 +448,9 @@ func TestPruneAGroup(t *testing.T) {
 	g := groupServer(t)
 	yes := false
 	question := asksWith(t, func() bool { return yes })
-	all := []string{"search", "login", "gone"}
+	page := g.page("search", "login", "gone")
 
-	code, lines, last := g.prune("stopped", all...)
+	code, lines, last := g.pruneShown("stopped", page)
 	if code != 200 || lines != "" || last["cancelled"] != true || last["message"] != "cancelled; nothing was changed" || g.asked() != "" || g.left() != "up login search gone" {
 		t.Errorf("a no: %d %q %v", code, lines, last)
 	}
@@ -439,7 +461,7 @@ func TestPruneAGroup(t *testing.T) {
 	yes = true
 	g.disk.count.at, g.disk.frees = time.Now(), 0
 	g.set("fail-sf-login", "Error response from daemon: volume is in use")
-	code, lines, last = g.prune("stopped", all...)
+	code, lines, last = g.pruneShown("stopped", page)
 	if code != 200 || lines != "approved\nacme-api / feat/search removed\nacme-web / fix/login was not removed: Error response from daemon: volume is in use\nold / spike removed" {
 		t.Errorf("%d %s", code, lines)
 	}
@@ -458,14 +480,17 @@ func TestPruneAGroup(t *testing.T) {
 
 	// it stays free for a second try, and one that the page showed and is gone is no trouble
 	g.set("fail-sf-login", "")
-	if _, _, last := g.prune("stopped", all...); last["ok"] != true || last["message"] != "removed 1 environment. 2 changed since the question, and were left alone" {
+	if _, _, last := g.pruneShown("stopped", page); last["ok"] != true || last["message"] != "removed 1 environment. 2 changed since the question, and were left alone" {
 		t.Errorf("%v", last)
 	}
 	if *question != "Remove 1 environment?\n\nacme-web / fix/login\n\nThis deletes 3 Docker volumes. Their data is lost." {
 		t.Errorf("%q", *question)
 	}
+	if got := g.asked(); got != "down sf-login, volume rm sf-login_files, image rm sf-login-web:dev" {
+		t.Errorf("the snapshot has one volume, and the label another: %s", got)
+	}
 	g.set("ps", g.runs("up"))
-	if code, _, last := g.prune("stopped", all...); code != 409 || last["message"] != "they changed since the question. Nothing was removed" {
+	if code, _, last := g.pruneShown("stopped", page); code != 409 || last["message"] != "they changed since the question. Nothing was removed" {
 		t.Errorf("%d %v", code, last)
 	}
 	if got := g.left(); got != "up" {
@@ -496,6 +521,9 @@ func TestPruneTakesOnlyWhatThePageShowed(t *testing.T) {
 	}
 	if *question != "" || g.asked() != "" {
 		t.Fatalf("%q", *question)
+	}
+	if v, err := g.volumesOf(t.Context(), []inventory.Instance{{Project: "sf-nobody"}}); err == nil || v != nil {
+		t.Errorf("one that went a moment ago: %v %v", v, err)
 	}
 
 	// one that started after the last poll, one that is busy, and one that the page did not have
@@ -533,14 +561,15 @@ func TestPruneTakesOnlyWhatThePageShowed(t *testing.T) {
 		t.Error(got)
 	}
 	meanwhile = func() {}
+	page := g.page("login")
 	g.set("bad-volumes", "x")
 	*question = ""
-	if _, lines, last := g.prune("stopped", "login"); last["ok"] != false || !strings.Contains(fmt.Sprint(last["message"]), "could not list the Docker volumes") || lines != "" || *question != "" {
+	if code, lines, last := g.pruneShown("stopped", page); code != 409 || !strings.Contains(fmt.Sprint(last["message"]), "could not list the Docker volumes") || lines != "" || *question != "" {
 		t.Errorf("nobody knows what goes: %q %v", lines, last)
 	}
 	g.set("bad-volumes", "")
 	g.set("away", "x")
-	if code, _, last := g.prune("stopped", "login"); code != 409 || last["message"] != "Docker does not answer. Start Docker, then try again." {
+	if code, _, last := g.pruneShown("stopped", page); code != 409 || last["message"] != "Docker does not answer. Start Docker, then try again." {
 		t.Errorf("%d %v", code, last)
 	}
 }
@@ -594,62 +623,198 @@ func TestPruneShowsWhereItIs(t *testing.T) {
 	}
 }
 
-// The last ones wait for minutes. What somebody starts in a terminal in that time stays, but
-// not when a person asked for all of them.
-func TestPruneLeavesWhatStartsMeanwhile(t *testing.T) {
-	g := groupServer(t)
-	asksWith(t, func() bool { return true })
-	meanwhile := func(scope string, then func()) (lines string, last map[string]any) {
-		t.Helper()
+// The last ones wait for minutes. One that leaves its group in that time stays: somebody
+// starts it, it falls asleep, or its checkout is back. Everything is everything, also then.
+func TestPruneLooksAgainBeforeEachOne(t *testing.T) {
+	app := aliveApp(t)
+	idle := state.Idle{Minutes: 30, Containers: []string{"c1"}, Services: map[string]string{"c1": "db"}}
+	for what, c := range map[string]struct {
+		scope, name, says string
+		then              func(g *group, dir string)
+	}{
+		"a container runs": {"stopped", "login", "acme-web / fix/login", func(g *group, _ string) { g.set("ps", g.runs("up", "login")) }},
+		"a local app runs": {"stopped", "login", "acme-web / fix/login", func(_ *group, dir string) { withApps(t, dir, map[string]state.HostProc{"web": app}) }},
+		"it sleeps": {"stopped", "login", "acme-web / fix/login", func(_ *group, dir string) {
+			if err := idle.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"an orphan sleeps": {"orphaned", "gone", "old / spike", func(_ *group, dir string) {
+			if err := idle.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"an orphan goes to sleep": {"orphaned", "gone", "old / spike", func(_ *group, dir string) {
+			going := idle
+			going.Pending, going.PendingTarget = true, "exited"
+			if err := going.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"its checkout is back": {"orphaned", "gone", "old / spike", func(_ *group, dir string) {
+			m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("git", "init", "-q", "-b", m.Branch, m.Root).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		}},
+		"everything goes": {"all", "login", "", func(g *group, _ string) { g.set("ps", g.runs("up", "login")) }},
+		"everything goes, also asleep": {"all", "login", "", func(_ *group, dir string) {
+			if err := idle.Save(dir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		g := groupServer(t)
+		asksWith(t, func() bool { return true })
+		dir := filepath.Join(g.NewStateBase, g.projects[c.name])
+		if c.scope == "orphaned" { // the window is open, and nothing else goes first
+			asksWith(t, func() bool { c.then(g, dir); return true })
+			_, _, last := g.prune(c.scope, c.name)
+			if last["message"] != "not removed. "+c.says+": it changed since the question" || g.asked() != "" || g.left() != "up login search gone" {
+				t.Errorf("%s: %v, left: %s", what, last, g.left())
+			}
+			continue
+		}
 		g.set("hold-sf-search", "x")
-		done := make(chan struct{})
+		done := make(chan map[string]any)
 		go func() {
-			defer close(done)
-			_, lines, last = g.prune(scope, "search", "login")
+			_, _, last := g.prune(c.scope, "search", c.name)
+			done <- last
 		}()
 		begun(t, g.asked, "down sf-search")
-		then()
+		c.then(g, dir)
 		g.set("hold-sf-search", "")
-		<-done
-		return lines, last
+		last, want, left := <-done, "1 of 2 environments not removed. "+c.says+": it changed since the question", "up login gone"
+		if c.says == "" {
+			want, left = "removed 2 environments", "up gone"
+		}
+		if last["message"] != want || g.left() != left {
+			t.Errorf("%s: %v, left: %s", what, last, g.left())
+		}
 	}
-	g.set("fail-sf-search", "it is in use")
-	const started = "acme-web / fix/login was not removed: somebody started it since the question"
-	lines, last := meanwhile("stopped", func() { g.set("started", "sf-login\tc2\n") })
-	if !strings.HasSuffix(lines, "\n"+started) || !strings.HasSuffix(fmt.Sprint(last["message"]), "acme-web / fix/login: somebody started it since the question") || g.asked() != "" {
-		t.Errorf("a container: %q %v", lines, last)
+
+	// an orphan that slept when a person read the question is one that they agreed to
+	g := groupServer(t)
+	asksWith(t, func() bool { return true })
+	if err := idle.Save(filepath.Join(g.NewStateBase, g.projects["gone"])); err != nil {
+		t.Fatal(err)
 	}
-	g.set("started", "")
-	login, web := filepath.Join(g.NewStateBase, g.projects["login"]), aliveApp(t)
-	lines, last = meanwhile("stopped", func() { withApps(t, login, map[string]state.HostProc{"web": web}) })
-	if !strings.HasSuffix(lines, "\n"+started) || g.asked() != "" || g.left() != "up login search gone" {
-		t.Errorf("a local app: %q %v", lines, last)
-	}
-	withApps(t, login, nil)
-	g.set("started", "sf-login\tc2\n")
-	if lines, last = meanwhile("all", func() {}); !strings.HasSuffix(lines, "\nacme-web / fix/login removed") || g.left() != "up search gone" {
-		t.Errorf("everything: %q %v", lines, last)
+	if _, _, last := g.prune("orphaned", "gone"); last["message"] != "removed 1 environment" {
+		t.Errorf("%v", last)
 	}
 }
 
-// A local app stops first. The question says that it runs, so that does not keep the
-// environment. One that does not stop does: without the record nobody finds it again.
+// A person saw which environment has which volumes. The window of the system has only their
+// number, and that can stay the same while a database comes in one and goes in another.
+func TestPruneTakesOnlyTheVolumesOfTheQuestion(t *testing.T) {
+	g := groupServer(t)
+	question := asksWith(t, func() bool { return true })
+	page := g.page("search", "login", "gone")
+	g.set("volumes", "sf-login\tsf-login_db\nsf-login\tsf-login_files\nsf-search\tsf-search_db\n")
+	_, lines, last := g.pruneShown("stopped", page)
+	if last["message"] != "removed 1 environment. 2 changed since the question, and were left alone" || lines != "approved\nacme-web / fix/login removed" || g.left() != "up search gone" {
+		t.Errorf("%q %v, left: %s", lines, last, g.left())
+	}
+	if *question != "Remove 1 environment?\n\nacme-web / fix/login\n\nThis deletes 3 Docker volumes. Their data is lost." {
+		t.Errorf("%q", *question)
+	}
+}
+
+// `clone-db` before the first start makes a volume without a label. Compose deletes it by its
+// name, so the questions have it too. A volume that a person named like it stays.
+func TestPruneNamesACopiedDatabase(t *testing.T) {
+	onSystem(t, "macOS")
+	g := groupServer(t)
+	question := asksWith(t, func() bool { return true })
+	g.set("volumes", "\tsf-search_db\n\tsf-search_backup\n\tshop_data\n")
+	if v, err := g.ask("stopped"); err != nil || !strings.Contains(words(v), "\nacme-api feat/search : 1 volume!\n") {
+		t.Errorf("%v\n%s", err, words(v))
+	}
+	if _, _, last := g.prune("stopped", "search"); last["ok"] != true || !strings.HasSuffix(*question, "This deletes 1 Docker volume. Its data is lost.") {
+		t.Errorf("%v %q", last, *question)
+	}
+}
+
+// A copy of a database holds the lock of the environment for minutes. It is busy then, and the
+// removal does not wait to delete the copy right after it.
+func TestPruneAndACopyInProgress(t *testing.T) {
+	g := groupServer(t)
+	path := filepath.Join(g.NewStateBase, g.projects["login"], ".lock")
+	copying := func() *state.Lock {
+		t.Helper()
+		l, err := state.TryLock(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	lock := copying()
+	if v, err := g.ask("stopped"); err != nil || !slices.Contains(v.Warnings, "acme-web / fix/login is busy now, so it stays.") {
+		t.Errorf("%v %s", err, words(v))
+	}
+	lock.Release()
+	asksWith(t, func() bool { lock = copying(); return true })
+	_, _, last := g.prune("stopped", "login")
+	if last["message"] != "not removed. acme-web / fix/login: another command uses this environment. Wait for its end, then try again" || g.asked() != "" || g.left() != "up login search gone" {
+		t.Errorf("%v, left: %s", last, g.left())
+	}
+	lock.Release()
+}
+
+// A manifest that names another branch than its project is no damaged snapshot. The window
+// would ask about one branch, and the labels would remove another one.
+func TestPruneAndAManifestOfAnotherBranch(t *testing.T) {
+	g := groupServer(t)
+	asksWith(t, func() bool { return true })
+	dir := filepath.Join(g.NewStateBase, g.projects["login"])
+	m, err := state.ReadManifest(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Branch = "main"
+	if out, err := exec.Command("git", "-C", m.Root, "symbolic-ref", "HEAD", "refs/heads/main").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if err := state.WritePrivate(filepath.Join(dir, "manifest.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, last := g.prune("stopped", "login"); last["message"] != "not removed. acme-web / main: Snapshot belongs to a different checkout or branch" || g.asked() != "" || g.left() != "up login search gone" {
+		t.Errorf("%v, left: %s", last, g.left())
+	}
+}
+
+// A person hears of all of them: one that failed, and one that nobody tried to remove.
+func TestPruneSaysWhatItLeftAlone(t *testing.T) {
+	g := groupServer(t)
+	asksWith(t, func() bool { return true })
+	page := g.page("search", "login", "gone")
+	g.set("ps", g.runs("up", "login"))
+	g.set("fail-sf-gone", "volume is in use.")
+	if _, _, last := g.pruneShown("stopped", page); last["message"] != "1 of 2 environments not removed. old / spike: volume is in use. One changed since the question, and was left alone" {
+		t.Errorf("%v", last)
+	}
+}
+
+// An environment whose local app runs is in no group but the one of all of them, also without
+// a checkout. The app stops first. One that does not stop keeps its environment: without the
+// record nobody finds it again.
 func TestPruneAnOrphanWithALocalApp(t *testing.T) {
 	g := groupServer(t)
 	asksWith(t, func() bool { return true })
 	dir := filepath.Join(g.NewStateBase, g.projects["gone"])
-	run := func(app state.HostProc) string {
-		t.Helper()
-		withApps(t, dir, map[string]state.HostProc{"web": app})
-		if v, err := g.ask("orphaned"); err != nil || !slices.Equal(v.Warnings, []string{"It runs now, and stops first."}) {
-			t.Errorf("%s %v", words(v), err)
-		}
-		_, _, last := g.prune("orphaned", "gone")
-		return fmt.Sprint(last["message"])
-	}
 	stays := aliveApp(t) // in the process group of the test, so stackfork does not touch it
-	if got := run(stays); got != "not removed. old / spike: the local app web did not stop, so the environment stays in the list" || g.left() != "up login search gone" {
-		t.Errorf("%q, left: %s", got, g.left())
+	withApps(t, dir, map[string]state.HostProc{"web": stays})
+	if v, err := g.ask("orphaned"); err == nil || err.Error() != "There is nothing to remove any more." {
+		t.Errorf("%s %v", words(v), err)
+	}
+	if v, err := g.ask("all"); err != nil || !slices.Equal(v.Warnings, []string{"2 of them run now, and stop first."}) {
+		t.Errorf("%s %v", words(v), err)
+	}
+	if _, _, last := g.prune("all", "gone"); last["message"] != "not removed. old / spike: the local app web did not stop, so the environment stays in the list" || g.left() != "up login search gone" {
+		t.Errorf("%v, left: %s", last, g.left())
 	}
 	child := exec.Command("sleep", "60")
 	child.SysProcAttr = state.DetachAttr()
@@ -663,8 +828,9 @@ func TestPruneAnOrphanWithALocalApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := state.HostProc{PID: child.Process.Pid, StartedAt: start, Cmdline: child.Args}
-	if got := run(app); got != "removed 1 environment" || g.left() != "up login search" || state.HostAlive(app) || !state.HostAlive(stays) {
-		t.Errorf("%q, left: %s", got, g.left())
+	withApps(t, dir, map[string]state.HostProc{"web": app})
+	if _, _, last := g.prune("all", "gone"); last["message"] != "removed 1 environment" || g.left() != "up login search" || state.HostAlive(app) || !state.HostAlive(stays) {
+		t.Errorf("%v, left: %s", last, g.left())
 	}
 }
 

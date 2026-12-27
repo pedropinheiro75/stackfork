@@ -63,7 +63,7 @@ func PreviewReset(ctx context.Context, checkout, newBase, legacyBase string, fro
 			p.Blocked, p.Note = true, res.Line
 		}
 	}
-	volumes, err := lifecycle.ProjectVolumes(ctx, project)
+	volumes, err := lifecycle.ProjectVolumes(ctx, project, instanceDir)
 	p.Volumes = append(p.Volumes, volumes...) // never null in JSON
 	return p, err
 }
@@ -129,14 +129,16 @@ func resetDown(rec *runs.Run, clearEnv bool, root, branch, project, instanceDir,
 		return err
 	}
 	defer lock.Release()
+	opts := lifecycle.Options{Volumes: true}
 	if approved != nil {
-		if err := lifecycle.NoMoreVolumes(context.Background(), project, approved.Volumes); err != nil {
+		if err := lifecycle.NoMoreVolumes(context.Background(), project, instanceDir, approved.Volumes); err != nil {
 			st.End(err, 0)
 			return err
 		}
+		opts.Agreed = &approved.Volumes
 	}
 	fmt.Fprintf(w, "removing %s with its volumes\n", project)
-	code, err := lifecycle.Execute(w, w, "down", root, branch, project, instanceDir, newBase, legacyBase, lifecycle.Options{Volumes: true})
+	code, err := lifecycle.Execute(w, w, "down", root, branch, project, instanceDir, newBase, legacyBase, opts)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("down exited with status %d", code)
 	}

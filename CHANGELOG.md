@@ -67,19 +67,23 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Free** in **Disk** can take one kind alone. It also asks before it removes volumes without a name, because nobody gets their data back. Before, **Free space** removed them without a question.
 
-- **Preview** in **Disk** now asks in the page. It names each environment of the group, with the data that is lost. Then a window of the system names them once more, and only those go, one after the other. Before, that window had the text of `stackfork prune`, cut after 1500 characters, and the environments of that moment went.
+- **Preview** in **Disk** now asks in the page. It names each environment of the group, with the data that is lost. Then a window of the system names them once more, and only those go, one after the other. One that changed since the question stays. Before, that window had the text of `stackfork prune`, cut after 1500 characters, and the environments of that moment went.
 
 - **Free** and `stackfork doctor --free-space` remove a volume without a name only when Docker itself marked it so, which it does since version 23. Before, a name of 64 hexadecimal digits was enough, and a person can give a volume such a name too.
 
 - `stackfork prune` now takes the volumes without a name along with the containers that have them, and counts them. Before, they stayed, and nobody could tell whose they were. `--keep-volumes` still keeps every volume.
 
-- `stackfork prune --stopped` and **Disk** no longer count an environment as stopped while a local app of it runs. When an environment is removed, its local app stops first, and one that does not stop keeps the environment in the list. Before, the app could go on, and stackfork did not know it any more.
+- `stackfork prune --stopped`, `prune --orphaned`, `gc` and **Disk** now leave an environment alone while a local app of it runs, as they do while a container runs. When you remove such an environment, its local app stops first, and one that does not stop keeps the environment in the list. Before, the app could go on, and stackfork did not know it any more.
 
 - **Disk** and `stackfork prune` now count for an image only the layers that no other image has, because the others stay when it goes. Before, the images of twenty branches counted each shared layer twenty times. Where Docker does not know that size, `prune` says `at least`.
 
 - To remove an environment now also removes the images that stackfork built for it, in the dashboard and with `down --volumes --forget`. Before, only `prune` did, and they took space for ever.
 
-- `down --volumes`, a removal and a reset now also delete the volumes that only an older snapshot of the environment had. The question named them already, but they stayed.
+- `down --volumes`, a removal and a reset now also delete the volumes that only an older snapshot of the environment had. The question named them already, but they stayed. A volume that comes while the command works stays, and the command fails and names it.
+
+- The question before a removal, a reset or a cleanup now also names a database that `clone-db` copied before the first start. Before, it said that there were no volumes, and the copy went all the same. `stackfork prune` counts that volume and takes it too. Before, it stayed.
+
+- To remove an environment while another command uses it, such as `clone-db`, now fails after two seconds and says why. Before, it waited, and then deleted what that command had written.
 
 - An environment whose snapshot is damaged or gone can be removed now. Before, it stayed in the list, and only `prune` could remove it.
 

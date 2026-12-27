@@ -37,10 +37,11 @@ type Options struct {
 	Services    []string
 	WaitTimeout int // up only; 0 means 180
 	Volumes     bool
-	Service     string   // restart/start/stop/run/exec/apply
-	NoStart     bool     // apply only: recreate the service without starting it
-	Targets     []string // restart/start/stop: several services at once (Service is the first)
-	Command     []string // run/exec
+	Agreed      *[]string // with Volumes: the ones that a person agreed to, nil when nobody was asked
+	Service     string    // restart/start/stop/run/exec/apply
+	NoStart     bool      // apply only: recreate the service without starting it
+	Targets     []string  // restart/start/stop: several services at once (Service is the first)
+	Command     []string  // run/exec
 	// Receipt, run/exec only, watches the command's raw stdout, before any
 	// redaction, for its completion receipt (see receiptScript).
 	Receipt *taskReceipt
@@ -142,10 +143,9 @@ func localDocker(ctx context.Context) error {
 // exec) on an
 // instance: the same guards, the same docker compose invocation shape, the
 // same proxy reload afterward, whoever calls it (the CLI subcommand or a
-// dashboard action, design.md D4). down never receives --volumes from the
-// dashboard (its action handler always passes Options{} - Volumes stays
-// false); the CLI's own `down --volumes` is the only caller that ever sets
-// it true.
+// dashboard action, design.md D4). A down deletes volumes only with
+// Options.Volumes: `down --volumes`, a reset, a removal (Remove) and the
+// cleanup of a merged branch set it.
 func Execute(stdout, stderr io.Writer, action string, root, branch, project, instanceDir, newStateBase, legacyStateBase string, opts Options) (int, error) {
 	info, err := LoadAndValidateManifest(instanceDir, root, branch, project, action)
 	if err != nil {
@@ -238,6 +238,13 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 
 	if action == "up" || action == "apply" {
 		if err := refuseBusyRecordedPorts(info.Ports, project); err != nil {
+			return 0, err
+		}
+	}
+
+	var agreed []string // down --volumes only
+	if action == "down" && opts.Volumes {
+		if agreed, err = agreedVolumes(project, instanceDir, opts.Agreed); err != nil {
 			return 0, err
 		}
 	}
@@ -434,7 +441,7 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 	var staysErr error // down --volumes only: a volume that Docker keeps
 	if action == "down" {
 		if runErr == nil && opts.Volumes {
-			staysErr = cleanProjectVolumes(stderr, project)
+			staysErr = cleanProjectVolumes(stderr, project, instanceDir, agreed)
 		}
 		CleanProjectNetworks(stderr, project)
 	}

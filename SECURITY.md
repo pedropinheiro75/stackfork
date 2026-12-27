@@ -98,15 +98,17 @@ comes before it is for the person to read. It is no control: a request can
 come without it.
 
 The action `prune` does the same with a group of environments, one after the
-other. The request has to name them, and one that is not in the group any
-more, or that is busy, stays. The native dialog names the rest, the first
-twenty when there are more, with the number of the others and of the volumes.
+other. The request has to name each of them with its volumes. One that has
+other volumes by then, that is not in the group any more, or that is busy,
+stays. The native dialog names the rest, the first twenty when there are more,
+with the number of the others and of the volumes.
 
 A removal and a reset delete only what the native dialog was about. Both look
 again right before the deletion, with the locks of the environment held. They
-stop when Docker has one more volume, and a reset also when the checkout is
-on another branch by then. A removal and a run of the same environment keep
-each other out, from any process.
+stop when Docker has one more volume, a reset also when the checkout is on
+another branch by then, and `prune` when the environment left its group. A
+removal and a run of the same environment keep each other out, from any
+process.
 
 ## Environment reset
 

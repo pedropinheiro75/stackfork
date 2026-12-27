@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pedropinheiro75/stackfork/internal/prune"
 	"github.com/pedropinheiro75/stackfork/internal/state"
 )
 
@@ -43,8 +42,8 @@ func localApp(t *testing.T, base, project string) state.HostProc {
 	return proc
 }
 
-// An environment can have only a local app that runs. Then it is not one of the stopped ones,
-// and its process ends before stackfork forgets it.
+// An environment can have only a local app that runs. Then no group takes it but the one of
+// all of them, and its process ends before stackfork forgets it.
 func TestPruneAndALocalApp(t *testing.T) {
 	m := newMachine(t)
 	mine, orphans := localApp(t, m.base, m.stopped), localApp(t, m.legacy, m.orphan)
@@ -54,42 +53,34 @@ func TestPruneAndALocalApp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, code, err := runPrune(t, m.base, m.legacy, "--stopped", "--yes")
-	if err != nil || code != 0 || strings.Contains(out, m.stopped) || !up(mine) {
-		t.Fatalf("code=%d err=%v\n%s", code, err, out)
+	for _, args := range []string{"--stopped --yes", "--orphaned --yes", "--all --older-than 1h --yes"} {
+		out, code, err := runPrune(t, m.base, m.legacy, strings.Fields(args)...)
+		if err != nil || code != 0 || strings.Contains(out, m.stopped) || strings.Contains(out, m.orphan) || !up(mine) || !up(orphans) {
+			t.Fatalf("%s: code=%d err=%v\n%s", args, code, err, out)
+		}
 	}
-	out, _, _ = runPrune(t, m.base, m.legacy)
+	var gc bytes.Buffer
+	if code, err := cmdGC(&gc, &gc, []string{"--apply"}, m.base, m.legacy); err != nil || code != 0 || !strings.Contains(gc.String(), "nothing to collect") || !up(orphans) {
+		t.Fatalf("gc: code=%d err=%v\n%s", code, err, gc.String())
+	}
+	out, _, _ := runPrune(t, m.base, m.legacy)
 	row := func(project string) string {
 		_, rest, _ := strings.Cut(out, "\n"+project)
 		return strings.Join(strings.Fields(strings.SplitN(rest, "\n", 2)[0]), " ")
 	}
-	if got := row(m.stopped); !strings.HasPrefix(got, "running ") || !strings.HasSuffix(got, " now all") {
-		t.Errorf("%q\n%s", got, out)
+	for project, state := range map[string]string{m.stopped: "running ", m.orphan: "missing-checkout (running) "} {
+		if got := row(project); !strings.HasPrefix(got, state) || !strings.HasSuffix(got, " now all") {
+			t.Errorf("%q\n%s", got, out)
+		}
 	}
-	if got := row(m.orphan); !strings.HasPrefix(got, "missing-checkout (running) ") || !strings.HasSuffix(got, " orphaned,all") {
-		t.Errorf("%q\n%s", got, out)
-	}
-	if !strings.Contains(out, "--stopped    0 instance(s)") {
+	if !strings.Contains(out, "--stopped    0 instance(s)") || !strings.Contains(out, "--orphaned   0 instance(s)") {
 		t.Errorf("%s", out)
 	}
 	if out, _, _ := runPrune(t, m.base, m.legacy, "--json"); strings.Count(out, `"app_running": true`) != 2 {
 		t.Errorf("%s", out)
 	}
-	if out, _, _ := runPrune(t, m.base, m.legacy, "--all", "--older-than", "1h", "--yes"); strings.Contains(out, m.stopped) || !up(mine) {
-		t.Errorf("it is in use now:\n%s", out)
-	}
-	// a yes is not enough for one that runs
-	var said bytes.Buffer
-	r := pruneRun{scopes: prune.Scopes{Orphaned: true}, newBase: m.base, legacyBase: m.legacy, stdin: strings.NewReader("y\n"), isTTY: true, now: time.Now()}
-	if code, err := r.run(&said, &said); err != nil || code != 1 || !up(orphans) || !strings.Contains(said.String(), "Type `prune` to confirm") {
-		t.Errorf("%d %v\n%s", code, err, said.String())
-	}
-	// nobody can start the one without a checkout again: it goes, as before
-	if out, _, err := runPrune(t, m.base, m.legacy, "--orphaned", "--yes"); err != nil || !strings.Contains(out, "removed "+m.orphan) || up(orphans) || !up(mine) {
-		t.Errorf("%v, its app runs: %v\n%s", err, up(orphans), out)
-	}
-	if out, _, err := runPrune(t, m.base, m.legacy, "--all", "--yes"); err != nil || !strings.Contains(out, "removed "+m.stopped) || up(mine) {
-		t.Errorf("%v, its app runs: %v\n%s", err, up(mine), out)
+	if out, _, err := runPrune(t, m.base, m.legacy, "--all", "--yes"); err != nil || !strings.Contains(out, "removed "+m.stopped) || !strings.Contains(out, "removed "+m.orphan) || up(mine) || up(orphans) {
+		t.Errorf("%v, their apps run: %v %v\n%s", err, up(mine), up(orphans), out)
 	}
 }
 

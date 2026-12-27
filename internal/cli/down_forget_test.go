@@ -49,26 +49,18 @@ func TestDownForgetNeedsVolumes(t *testing.T) {
 	}
 }
 
-// What stackfork built for the instance goes after its containers. An image that somebody
-// gave a name of its own is not from here.
+// What stackfork built for the instance goes after its containers, also an image that only an
+// older snapshot had. Its label says whose it is, and one with another name stays.
 func TestDownVolumesForgetRemovesInstance(t *testing.T) {
-	log := installFakeDocker(t)
-	root, stateDir := initRepo(t), filepath.Join(t.TempDir(), "state")
-	files := map[string]string{"Dockerfile": "FROM scratch\n", "compose.yaml": "services:\n  web:\n    build: .\n  app:\n    build: .\n  db:\n    image: postgres:17\n"}
-	for name, text := range files {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	project := preparedManifest(t, root, stateDir, "", "-f", filepath.Join(root, "compose.yaml")).Project
-	dir := filepath.Join(stateDir, project)
+	log, root, stateDir, project, dir := forgetFixture(t)
+	t.Setenv("DOCKER_FAKE_IMAGES", project+"-old:dev\n"+project+"-web:dev\n")
 	os.Truncate(log, 0)
 	_, stderr, code := runCLI(t, "--root", root, "--state-dir", stateDir, "down", "--volumes", "--forget")
 	if code != 0 {
 		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
 	_, after, ok := strings.Cut(fakeLog(log), "down --remove-orphans --volumes")
-	if !ok || strings.Count(after, "image rm") != 1 || !strings.Contains(after, "image rm "+project+"-app:dev "+project+"-web:dev ") {
+	if !ok || !strings.Contains(after, "image ls --filter label=com.docker.compose.project="+project+" --filter reference="+project+"-*:dev --format {{.Repository}}:{{.Tag}} \nimage rm "+project+"-old:dev "+project+"-web:dev \n") {
 		t.Fatalf("expected down --volumes, and then the images:\n%s", fakeLog(log))
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -107,7 +99,59 @@ func TestDownVolumesTakesTheOnesOfAnOlderSnapshot(t *testing.T) {
 	}
 }
 
-// Without a snapshot that Compose can read, the labels say what an instance has.
+// A volume that comes while Compose shuts down is not one that anybody agreed to.
+func TestDownVolumesLeavesWhatComesMeanwhile(t *testing.T) {
+	log, root, stateDir, project, dir := forgetFixture(t)
+	t.Setenv("DOCKER_FAKE_VOLUMES", project+"_old\n")
+	t.Setenv("DOCKER_FAKE_LATE_VOLUMES", project+"_late\n")
+	for _, args := range []string{"down --volumes", "down --volumes --forget"} {
+		os.Truncate(log, 0)
+		_, stderr, code := runCLI(t, append([]string{"--root", root, "--state-dir", stateDir}, strings.Fields(args)...)...)
+		if code == 0 || !strings.Contains(stderr, "the volume "+project+"_late came in the meantime, so it stays") || strings.Contains(fakeLog(log), "volume rm") {
+			t.Errorf("%s: code=%d stderr=%s\n%s", args, code, stderr, fakeLog(log))
+		}
+		if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
+			t.Fatalf("%s: a second try needs the record: %v", args, err)
+		}
+	}
+}
+
+// Nothing goes when nobody knows what would go.
+func TestDownVolumesNeedsTheList(t *testing.T) {
+	log, root, stateDir, _, _ := forgetFixture(t)
+	t.Setenv("DOCKER_FAKE_VOLUMES_EXIT", "1")
+	for _, args := range []string{"down --volumes", "down --volumes --forget"} {
+		os.Truncate(log, 0)
+		_, stderr, code := runCLI(t, append([]string{"--root", root, "--state-dir", stateDir}, strings.Fields(args)...)...)
+		if code == 0 || !strings.Contains(stderr, "could not list the Docker volumes") || strings.Contains(fakeLog(log), " down ") {
+			t.Errorf("%s: code=%d stderr=%s\n%s", args, code, stderr, fakeLog(log))
+		}
+	}
+}
+
+// Without the record nobody removes an image that stays any more.
+func TestRemoveKeepsTheRecordOfAnImageThatStays(t *testing.T) {
+	_, root, stateDir, project, dir := forgetFixture(t)
+	t.Setenv("DOCKER_FAKE_IMAGES", project+"-web:dev\n")
+	t.Setenv("DOCKER_FAKE_IMAGE_RM_EXIT", "1")
+	remove := func() (string, int) {
+		_, stderr, code := runCLI(t, "--root", root, "--state-dir", stateDir, "down", "--volumes", "--forget")
+		return stderr, code
+	}
+	if stderr, code := remove(); code != 1 || !strings.Contains(stderr, "the image "+project+"-web:dev stays: exit status 1") {
+		t.Errorf("code=%d stderr=%s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
+		t.Fatalf("a second try needs the record: %v", err)
+	}
+	t.Setenv("DOCKER_FAKE_IMAGE_RM_EXIT", "0")
+	if stderr, code := remove(); code != 0 {
+		t.Errorf("code=%d stderr=%s", code, stderr)
+	}
+}
+
+// Without a snapshot that Compose can read, the labels say what an instance has. A container
+// that stackfork did not make stays.
 func TestRemoveADamagedInstance(t *testing.T) {
 	for what, damage := range map[string]func(path string) error{
 		"changed": func(path string) error { return os.WriteFile(path, []byte("{}"), 0o600) },
@@ -117,9 +161,10 @@ func TestRemoveADamagedInstance(t *testing.T) {
 		if err := damage(filepath.Join(dir, "compose.json")); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("DOCKER_FAKE_PS_ALL", "c1\nc2\n")
+		t.Setenv("DOCKER_FAKE_PS_ALL", "c1\t"+root+"\nforeign\t\nc2\t"+root+"\n")
 		t.Setenv("DOCKER_FAKE_VOLUMES", project+"_data\n")
 		t.Setenv("DOCKER_FAKE_NETWORKS", project+"_default\n")
+		t.Setenv("DOCKER_FAKE_IMAGES", project+"-web:dev\n")
 		os.Truncate(log, 0)
 		if _, stderr, code := runCLI(t, "--root", root, "--state-dir", stateDir, "down", "--volumes"); code == 0 {
 			t.Errorf("%s: a down needs the snapshot: %s", what, stderr)
@@ -131,7 +176,7 @@ func TestRemoveADamagedInstance(t *testing.T) {
 		}
 		label := "--filter label=com.docker.compose.project=" + project
 		got := fakeLog(log)
-		for _, want := range []string{"ps -a -q " + label, "rm -f -v c1 c2 ", "volume rm " + project + "_data ", "network rm " + project + "_default "} {
+		for _, want := range []string{"ps -a " + label, "rm -f -v c1 c2 ", "volume rm " + project + "_data ", "network rm " + project + "_default ", "image rm " + project + "-web:dev "} {
 			_, after, ok := strings.Cut(got, want)
 			if !ok {
 				t.Errorf("%s: no %q, or too early:\n%s", what, want, fakeLog(log))
@@ -147,7 +192,8 @@ func TestRemoveADamagedInstance(t *testing.T) {
 	}
 }
 
-// Where stackfork knows nothing there is nothing to remove, whatever Docker has.
+// Where stackfork knows nothing there is nothing to remove, whatever Docker has. A manifest that
+// is not the one of the instance is no damaged snapshot.
 func TestRemoveNeedsAnInstance(t *testing.T) {
 	log, root, stateDir, project, dir := forgetFixture(t)
 	t.Setenv("DOCKER_FAKE_PS_ALL", "c1\n")
@@ -161,6 +207,9 @@ func TestRemoveNeedsAnInstance(t *testing.T) {
 		}},
 		{"another checkout", func() error {
 			return state.WritePrivate(filepath.Join(dir, "manifest.json"), state.Manifest{Project: project, Root: root + "-2", Branch: "main"})
+		}},
+		{"another branch", func() error {
+			return state.WritePrivate(filepath.Join(dir, "manifest.json"), state.Manifest{Project: project, Root: root, Branch: "fix/login"})
 		}},
 		{"no manifest", func() error { return os.Remove(filepath.Join(dir, "manifest.json")) }},
 		{"nothing", func() error { return os.RemoveAll(dir) }},
@@ -210,7 +259,7 @@ func TestDownForgetAndARunExcludeEachOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	remove := func(check func() error) (int, error) {
-		return lifecycle.Remove(io.Discard, io.Discard, m.Root, m.Branch, project, dir, stateDir, t.TempDir(), check)
+		return lifecycle.Remove(io.Discard, io.Discard, m.Root, m.Branch, project, dir, stateDir, t.TempDir(), nil, check)
 	}
 	if _, err := remove(func() error {
 		if _, err := runs.Hold(dir); !errors.Is(err, runs.ErrBusy) {

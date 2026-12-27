@@ -228,6 +228,11 @@ func TestResetTakesOnlyWhatWasAgreedTo(t *testing.T) {
 	if err := reset(); err != nil || destructive(log) == before {
 		t.Errorf("what was agreed to: %v", err)
 	}
+	os.Truncate(log, 0)
+	t.Setenv("DOCKER_FAKE_LATE_VOLUMES", "sf-x_late\n") // while Compose shuts down
+	if err := reset(); err == nil || !strings.Contains(err.Error(), "the volume sf-x_late came in the meantime, so it stays") || strings.Contains(dockerLog(log), "volume rm sf-x_late") {
+		t.Errorf("one that came later: %v", err)
+	}
 }
 
 // late answers yes after something changed.

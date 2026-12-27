@@ -475,9 +475,12 @@ func (s *Server) diskScopes(inv inventory.Inventory, c *dockerdisk.Contents) []d
 // and the images that stackfork built for them. least says that Docker does not know the size
 // of one of them.
 func heldBy(sel []prune.Candidate, c *dockerdisk.Contents) (sum int64, least bool) {
-	projects := map[string]bool{}
+	projects, declared := map[string]bool{}, map[string]bool{}
 	for _, p := range sel {
 		projects[p.Project] = true
+		for _, name := range p.Volumes {
+			declared[name] = true
+		}
 		for _, ref := range p.Images {
 			if n := c.ImageSize[ref]; n < 0 {
 				least = true
@@ -486,8 +489,8 @@ func heldBy(sel []prune.Candidate, c *dockerdisk.Contents) (sum int64, least boo
 			}
 		}
 	}
-	for _, v := range c.Volume {
-		if projects[v.Project] {
+	for name, v := range c.Volume {
+		if projects[v.Project] || declared[name] {
 			sum, least = sum+v.Size, least || !v.Known
 		}
 	}

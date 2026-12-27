@@ -64,10 +64,11 @@ type Candidate struct {
 	SizePartial bool  `json:"size_partial,omitempty"`
 }
 
+// Runs says that something of it runs: a container, or a local app.
+func (c Candidate) Runs() bool { return c.Running || c.AppRunning }
+
 // Stopped says that nothing of it runs, and that it does not sleep to wake again.
-func (c Candidate) Stopped() bool {
-	return !c.Running && !c.AppRunning && !c.Sleeping && !c.IdlePending
-}
+func (c Candidate) Stopped() bool { return !c.Runs() && !c.Sleeping && !c.IdlePending }
 
 // Plan is every prunable instance on the machine plus the shared proxy
 // container (by id, empty when absent).
@@ -89,12 +90,12 @@ func (p Plan) Groups(now time.Time) (orphaned, stopped, all int) {
 func Select(all []Candidate, s Scopes, olderThan time.Duration, now time.Time) []Candidate {
 	var out []Candidate
 	for _, c := range all {
-		ok := s.All || (s.Stopped && c.Stopped()) || (s.Orphaned && c.Orphaned && !c.Running)
+		ok := s.All || (s.Stopped && c.Stopped()) || (s.Orphaned && c.Orphaned && !c.Runs())
 		if !ok {
 			continue
 		}
 		if olderThan > 0 {
-			if c.Running || c.AppRunning || c.LastActivity.IsZero() || now.Sub(c.LastActivity) <= olderThan {
+			if c.Runs() || c.LastActivity.IsZero() || now.Sub(c.LastActivity) <= olderThan {
 				continue
 			}
 		}
@@ -190,8 +191,8 @@ func ownedContainers(cs []Container, project string) []Container {
 }
 
 // Known has what stackfork itself knows of every instance, without a question to Docker. That
-// is enough for Select, and a page counts with it. Images are the ones that a build makes:
-// some of them can be missing.
+// is enough for Select, and a page counts with it. Images and Volumes are the ones of the
+// snapshot: some of them can be missing.
 func Known(inv inventory.Inventory, newBase, legacyBase string) []Candidate {
 	var out []Candidate
 	for _, inst := range inv.Instances {
@@ -207,7 +208,7 @@ func Known(inv inventory.Inventory, newBase, legacyBase string) []Candidate {
 			Project: inst.Project, State: inst.State, Root: inst.Root, Branch: inst.Branch,
 			Legacy: inst.Legacy, Running: inst.Runs, AppRunning: inst.AppRuns, Sleeping: inst.Sleeping, IdlePending: inst.IdlePending,
 			Orphaned: inst.State == inventory.StateMissingCheckout || inst.State == inventory.StateMissingBranch,
-			StateDir: dir, Images: lifecycle.BuiltImages(dir, inst.Project),
+			StateDir: dir, Images: lifecycle.BuiltImages(dir, inst.Project), Volumes: lifecycle.DeclaredVolumes(dir, inst.Project),
 		})
 	}
 	return out
@@ -238,7 +239,7 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 			}
 			last = newest(last, l.Activity[ct.ID])
 		}
-		if c.Running || c.AppRunning {
+		if c.Runs() {
 			last = now
 		}
 		c.LastActivity = last
@@ -247,8 +248,10 @@ func BuildPlan(inv inventory.Inventory, newBase, legacyBase string, l Listings, 
 				c.Networks = append(c.Networks, n.Name)
 			}
 		}
+		declared := c.Volumes
+		c.Volumes = nil
 		for _, v := range l.Volumes {
-			if v.Name != "" && v.Labels[composeProjectLabel] == c.Project {
+			if v.Name != "" && (v.Labels[composeProjectLabel] == c.Project || slices.Contains(declared, v.Name)) {
 				c.Volumes = append(c.Volumes, v.Name)
 			}
 		}

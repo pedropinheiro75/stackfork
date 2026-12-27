@@ -118,4 +118,9 @@ func TestDashboardCleanRefusesWhatGrewSinceTheConfirmation(t *testing.T) {
 	if _, err := os.Stat(f.WT); err != nil {
 		t.Fatal("the worktree was removed")
 	}
+	os.Remove(f.WT + "/.env.local")
+	t.Setenv("DOCKER_FAKE_LATE_VOLUMES", "acme-web-feature-login_late\n") // while Compose shuts down
+	if err := ops.Clean(io.Discard, f.Main, f.WT, confirmed, func(string) bool { return false }); err == nil || !strings.Contains(err.Error(), "the volume acme-web-feature-login_late came in the meantime, so it stays") {
+		t.Fatalf("a volume that came later: %v", err)
+	}
 }
