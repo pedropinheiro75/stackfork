@@ -222,6 +222,7 @@ button.run-row:hover .run-id { text-decoration: underline; text-underline-offset
   .svc-mem [data-use="spark"] { display: none; }
 }
 @media (max-width: 1100px) {
+  .col-name { width: 28%; } .col-value { width: 21%; } /* or the name of a service has room for one letter */
   .rs-three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rs-three > :last-child { grid-column: 1 / -1; }
   .run-cols, .bp-about { grid-template-columns: minmax(0, 1fr); }
