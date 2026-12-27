@@ -31,7 +31,9 @@ func viewInst(f inventory.Facts, mutate func(*inventory.Instance)) inventory.Ins
 	return i
 }
 
-func ago5() time.Time { return time.Now().Add(-5 * time.Minute) }
+// ago5 is 5 hours: the cases get it when the test program starts, and a minute can be over
+// before a test reads them.
+func ago5() time.Time { return time.Now().Add(-5 * time.Hour) }
 
 // rowCases are the states of a branch and what its row says and offers in each.
 // The text has no icons (rowHTML).
@@ -193,7 +195,7 @@ var rowCases = []struct {
 		Retry: "stackfork --root /src/acme-web/.worktrees/feature-login start-env"}, nil),
 		[]string{`class="notice notice-attention" data-notice="run" data-run-outcome="interrupted"`, "Start interrupted at step", ">Retry<"}, []string{"notice-failed"}},
 	{"succeeded", runInst(&inventory.LastRun{ID: 8, Command: "up", Trigger: "cli", Outcome: "succeeded", StartedAt: ago5(), EndedAt: ago5().Add(41 * time.Second)}, nil),
-		[]string{`href="#environment/P/runs/8"><span class="menu-label">Last start</span><span class="menu-hint">41 s, 5 min ago</span>`}, []string{`class="notice`}},
+		[]string{`href="#environment/P/runs/8"><span class="menu-label">Last start</span><span class="menu-hint">41 s, 5 h ago</span>`}, []string{`class="notice`}},
 	{"seed failure reported once", runInst(&inventory.LastRun{ID: 9, Command: "start-env", Trigger: "cli", Outcome: "failed", FailedStep: "seed", StartedAt: ago5(), EndedAt: ago5(),
 		Retry: "stackfork --instance P seed", Tail: "duplicate key"}, func(i *inventory.Instance) {
 		i.SeedCommand, i.SeedForce, i.SeedDone = "stackfork --instance P seed", "stackfork --instance P seed --force", "stackfork --instance P seed --mark-done"
@@ -216,7 +218,7 @@ var rowCases = []struct {
 	{"failed stop of what a branch left behind", runInst(&inventory.LastRun{ID: 34, Command: "cascade", Trigger: "cascade", Outcome: "failed", FailedStep: "down", StartedAt: ago5(), EndedAt: ago5()}, nil),
 		[]string{"Cascade stop failed at step"}, []string{"Start failed", ">Retry<"}},
 	{"live run succeeded", runInst(&inventory.LastRun{ID: 32, Command: "live", Trigger: "live", Outcome: "succeeded", StartedAt: ago5(), EndedAt: ago5().Add(41 * time.Second)}, nil),
-		[]string{`<span class="menu-label">Last live run</span><span class="menu-hint">41 s, 5 min ago</span>`}, []string{`class="notice`}},
+		[]string{`<span class="menu-label">Last live run</span><span class="menu-hint">41 s, 5 h ago</span>`}, []string{`class="notice`}},
 	{"cleanup suggest", runInst(nil, func(i *inventory.Instance) {
 		i.Cleanup = &inventory.CleanupNote{Repo: "/src/acme-web", Path: i.Root, Branch: "feature-login", Title: "PR merged — clean up?", PR: 42, URL: "https://example.com/acme/web/pull/42", Ask: "suggest"}
 	}), []string{`data-cleanup="suggest"`, "PR merged — clean up?", `<a href="https://example.com/acme/web/pull/42" target="_blank" rel="noopener" data-key="/src/acme-web/.worktrees/feature-login/cleanup/pr">#42</a>`,
