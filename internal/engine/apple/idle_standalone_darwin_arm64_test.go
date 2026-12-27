@@ -68,6 +68,7 @@ func TestStandaloneIdleCLI(t *testing.T) {
 	}
 	h := newIdleTrial(t, inputs, formatter)
 	before := treeDigest(t, h.root)
+	h.checkFullPipes(t, oneUseURLPipes)
 	h.prepare(t)
 	t.Log("prepared and checked a disposable guest state")
 

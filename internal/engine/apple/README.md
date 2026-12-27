@@ -1399,6 +1399,77 @@ fresh preparation. This command has no recovery option and cannot
 change how Docker environments sleep or wake. To use one address for both wakes,
 [add `--read-url`](#keep-one-read-url-in-the-idle-trial).
 
+Read stdout and stderr separately until the command exits. If a full pipe blocks
+a line for up to three seconds, the helper
+[ends the trial](#if-the-idle-trial-cannot-print-a-line) with an error.
+
+#### If the idle trial cannot print a line
+
+This applies to `--guest-idle`, with or without `--read-url`, and to the
+standalone `repeat -auto-idle` without `-recoverable`. The helper limits how long
+it waits for stdout:
+
+- The first two URLs, for the PUT and the confirmation GET, share three seconds.
+  The time starts when the helper begins to write the first one. A slow first URL
+  leaves less time for the second, because the VM is already running.
+- Each later URL or event has its own three seconds.
+- The final `stopped` also has its own three seconds. They start after the
+  cleanup, even if the 70 seconds of the trial are over.
+
+The end of the 70-second trial or a signal can end the wait for a URL or an event
+earlier. The time of the trial does not limit the wait for `stopped`. A signal
+during that wait can end the helper at once.
+
+If a URL or an event times out or its write returns an error, the helper ends the
+trial. It saves a stop, shuts down a running VM, closes the port and releases the
+journal lock. A storage or shutdown error can still prevent a clean stop. The
+helper then exits with status 1 and prints nothing more, not even a reason on
+stderr. The disk stays in the state directory, but no command can continue the
+trial.
+
+The CLI discards the stderr of the helper. For every failure of the trial it
+prints only `guest API idle trial failed` on its own stderr.
+
+A missing `stopped` alone does not tell you what happened:
+
+- If the helper got as far as writing `stopped`, the last read is complete, the
+  stop is saved and the port is closed. The helper exits with status 1 after a
+  timeout or a returned write error. If the reader has closed the pipe, SIGPIPE
+  can end the helper instead.
+- The line is also missing if you did not send the last read in time, if the
+  helper was lost or if it could not save the stop. The stop is then not
+  confirmed, and the helper or the launcher can still be running.
+
+You cannot tell these cases apart from the output. Always check the processes
+before you remove files.
+
+Know the limits:
+
+- The limits cover only the wait for stdout. They do not cover the copy of the
+  build, a boot, a read or the shutdown after a failed write.
+- The message of the CLI on stderr has no time limit. Read stderr separately
+  until the command exits. With `2>&1` into a full pipe that nobody reads, the
+  CLI can wait forever.
+- A line can still arrive late if something reads the pipe before the helper
+  exits. A late URL can work until the helper closes its listener. Keep it
+  private and do not use it, even after a timeout. Require `stopped` and exit
+  status zero together before you count the trial as complete.
+- The helper does not change the flags of an inherited pipe and never repeats a
+  line.
+- The limits are in the helper. The CLI also accepts an older bundle, which can
+  wait until the CLI kills it. Build the bundle from the same revision.
+- `--guest-recoverable`, `--guest-handoff`, `--guest-probe` and the other
+  standalone trials have no such limits for their URLs and events. `recover` and
+  `resume` have [their own](#if-a-recovery-url-is-not-printed).
+
+After a failure, [clean up the trial](#clean-up-a-failed-read-url-trial). The same
+steps apply without `--read-url`. Then fix the reader and use a fresh
+preparation.
+
+To go back to the earlier behavior, revert the change and build the bundle and
+its digest again. The saved files have the same format, so there is nothing to
+convert.
+
 #### Check both idle wakes without Docker
 
 `TestStandaloneIdleCLI` runs the sequence above once with the ordinary CLI,
@@ -1446,14 +1517,36 @@ the build status cycle. The test then does each step once:
 
 The checkout and the prepared files must stay the same from step 2 to the end.
 
-Expect `--- PASS: TestStandaloneIdleCLI`. The `-v` output has a fixed line for
-each finished part. It never shows a URL, the value or the state directory.
+Before step 2, the test runs three shorter trials with a full stdout pipe that
+nobody reads. Each has its own preparation of the same checkout and sends its own
+PUT, if it gets that far. The pipe is full at the first URL, at the wake URL or
+at the last line. For each one, the test requires that:
+
+1. The journal or a reply shows that the helper got as far as that line.
+2. The helper waits for its output and then gives up. The journal must be stopped
+   at generation 2, 3 or 4, in that order.
+3. The CLI exits with status 1 and prints only its usual failure.
+4. The port is closed, the journal is unlocked and no boot has a link to the disk.
+5. The pipe got nothing from the helper.
+
+If a helper does not give up in time, the test first empties the pipe and then
+interrupts the CLI, so that the guest can stop. Only then does the case fail. It
+removes its state only after it has confirmed the stop.
+
+Expect `--- PASS: TestStandaloneIdleCLI` and a pass for each `full_pipe_at_*`
+case. The `-v` output has a fixed line for each finished part. It never shows a
+URL, the value or the state directory.
 
 Know the limits:
 
 - The helper has 70 seconds for the whole idle trial. The test interrupts a CLI
-  that still runs after 90 seconds and kills it 15 seconds later.
-- The test never repeats a CLI command, a write or an accepted read. If it
+  that still runs after 90 seconds and kills it 15 seconds later. It never kills
+  the CLI of a full pipe case. If that CLI does not stop, the test keeps the
+  state.
+- The full pipe cases do not cover a closed pipe or a write that fails at once.
+  They also do not cover a slow first URL before a blocked second one.
+  `TestIdleOutputDeadlines` below does.
+- No trial repeats a CLI command, a write or an accepted read. If the test
   fails, find the cause before you run it again. Each run uses a new checkout
   and state directory.
 - A pass covers only the pinned API and a CLI that stays in the foreground. It
@@ -1513,6 +1606,21 @@ go test -race -count=1 -tags enginevm,enginecli,enginehandoff \
 
 There is nothing else to roll back. The tests install nothing and change no
 other checkout or Stackfork state.
+
+To check only the time limits of the lines, run this command on Apple silicon. It
+uses a fake clock and a slow writer in place of the pipe. It needs no guest
+inputs and starts no VM, helper or Docker client. The standalone check does not
+run it.
+
+```sh
+go test -race -count=1 -tags enginevm \
+  -v -run '^TestIdleOutputDeadlines$' ./cmd/stackfork-guest
+```
+
+Expect `--- PASS: TestIdleOutputDeadlines` and a pass for each of its four cases.
+One case delays the first URL for 2.8 seconds and blocks the second. The helper
+must give up 200 milliseconds later. Another case checks that each later line has
+its own three seconds.
 
 #### Keep one read URL in the idle trial
 
@@ -1582,9 +1690,10 @@ Know the limits:
 - Use the first and the last read within 12 seconds of their offer. A missed
   offer ends the trial with an error.
 - The helper has 70 seconds for the whole trial. The CLI interrupts it after 80.
-- Read stdout until the command exits. The helper sets no time limit for a line
-  that a full pipe blocks. The CLI can then kill the helper without a confirmed
-  stop.
+- Read stdout and stderr separately until the command exits. If a full pipe
+  blocks a line for up to three seconds, the helper
+  [ends the trial](#if-the-idle-trial-cannot-print-a-line). The first two URLs
+  share that time.
 - The URL is private but not encrypted or stored. Keep it out of logs. Any local
   process that knows it can take a read. It works until the helper closes its
   listener, which can be after the CLI has exited.
@@ -1604,14 +1713,15 @@ status zero, remove the old state directory when you no longer need it.
 
 Follow these steps if the command did not print `stopped`, exited with another
 status, or was lost or killed. The helper owns the listener and the disk, and it
-can outlive the CLI. Until it exits, a GET on the shared URL can still wake the
-VM and change the disk.
+can outlive the CLI. Until it exits, a request to one of its URLs can still wake
+the VM and change the disk. This includes a URL that arrived late.
 
-1. Keep the URL private and send it no more requests.
+1. Keep every URL of the trial private and send no more requests.
 2. Check that the CLI, the helper (`stackfork-guest`) and the launcher
    (`launcher`) of this trial have exited. A closed port alone does not show
    that. If the helper still runs, wait for it. Its time limit normally ends it.
-   If a full pipe blocks its output, read or close that pipe first.
+   A helper from an older build can also wait for a full pipe. Read or close that
+   pipe first.
 3. Remove the state directory of this trial when you no longer need it as
    evidence. Then look in `/private/tmp` for a `sf-probe-*` directory with the
    copy of the build and a `sf-guest-*` directory with boot files. Remove only
@@ -1657,8 +1767,14 @@ The test does each step once:
 8. Require `stopped` as the last output, exit status zero and no listener on the
    port. The journal must be unlocked and stopped at generation 4.
 
-Expect `--- PASS: TestStandaloneIdleReadURLCLI`. The `-v` output never shows a
-URL, the value or the state directory.
+Before step 1, the test runs three trials with a full stdout pipe, like the
+[idle trial](#check-both-idle-wakes-without-docker). Here the pipe is full at the
+first URL, at `warm` with a running VM or at the last line. The other checks are
+the same. No case fills the pipe at the shared URL or at `sleeping`.
+
+Expect `--- PASS: TestStandaloneIdleReadURLCLI` and a pass for each
+`full_pipe_at_*` case. The `-v` output never shows a URL, the value or the state
+directory.
 
 The test does not use the warm read, extra reads or a renewed session. The
 [prepared checkouts](#prepared-checkouts) cover them for the handoff. The time

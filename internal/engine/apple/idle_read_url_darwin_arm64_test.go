@@ -25,6 +25,7 @@ func TestStandaloneIdleReadURLCLI(t *testing.T) {
 	}
 	h := newIdleTrial(t, inputs, formatter)
 	before := treeDigest(t, h.root)
+	h.checkFullPipes(t, sharedURLPipes)
 	h.prepare(t)
 	for _, args := range [][]string{
 		{"repeat", "-read-url"},
@@ -41,14 +42,7 @@ func TestStandaloneIdleReadURLCLI(t *testing.T) {
 	p, r := h.guest(t, "--guest-idle", "--read-url")
 	value, shared, first := h.writeAndSleep(t, r)
 	write, read := h.tokens[0], h.tokens[1]
-	reads := &trialReader{
-		url:   fmt.Sprintf("http://127.0.0.1:%d/%s", h.port, shared),
-		value: value,
-		// Without connection reuse the transport never repeats a request.
-		transport: &http.Transport{DisableKeepAlives: true},
-		// No reply may use the challenge of the confirmation GET again.
-		seen: map[string]bool{read: true},
-	}
+	reads := h.reader(shared, value)
 	h.offered(t, reads, 2, "first", first, "warm", "final")
 	reads.read(t.Context(), t, "first")
 	replied := time.Now()
@@ -74,6 +68,18 @@ func TestStandaloneIdleReadURLCLI(t *testing.T) {
 	t.Log("the CLI stopped the guest, released the journal and closed its port")
 	if h.prepared.current(h.root, h.base) != nil || treeDigest(t, h.root) != before {
 		t.Fatal("the checkout or its preparation changed")
+	}
+}
+
+// reader reads this value on the shared URL. Call it after writeAndSleep.
+func (h *idleTrial) reader(shared, value string) *trialReader {
+	return &trialReader{
+		url:   fmt.Sprintf("http://127.0.0.1:%d/%s", h.port, shared),
+		value: value,
+		// Without connection reuse the transport never repeats a request.
+		transport: &http.Transport{DisableKeepAlives: true},
+		// No reply may use the challenge of the confirmation GET again.
+		seen: map[string]bool{h.tokens[1]: true},
 	}
 }
 

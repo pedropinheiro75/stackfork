@@ -192,15 +192,22 @@ func main() {
 			}
 		}
 		ctx, cancel := context.WithTimeout(ctx, limit)
+		// An idle trial without a receipt limits the wait for all its output.
+		plainIdle := autoIdle && !recoverable
+		var out io.Writer = os.Stdout
+		if plainIdle {
+			out = &idleOutput{ctx: ctx, file: os.Stdout}
+		}
 		if err == nil {
-			err = run(ctx, check.Arg(0), check.Arg(1), filepath.Dir(exe), kernel, os.Stdout)
+			err = run(ctx, check.Arg(0), check.Arg(1), filepath.Dir(exe), kernel, out)
 		}
 		cancel()
 		stop()
 		if errors.Is(err, errOutput) {
-			// Only recover and resume get here. Their code is spent, and the
-			// normal cleanup has already stopped the trial and closed the
-			// port. Print no reason, because stderr may be the same full pipe.
+			// Only recover, resume and an idle trial without a receipt get
+			// here. Any code is spent, and the owner has already tried its
+			// normal cleanup. Print no reason, because stderr may be the same
+			// full pipe.
 			os.Exit(1)
 		}
 		if errors.Is(err, apple.ErrHandoff) {
@@ -221,6 +228,10 @@ func main() {
 			confirmed = "checkpoint verified\n"
 		case "cancel-checkpoint", "recover", "resume":
 			confirmed = "stopped\n"
+		case "repeat":
+			if plainIdle {
+				confirmed = "stopped\n"
+			}
 		}
 		if confirmed != "" {
 			// The deadline above no longer applies. Any stop is already saved,
@@ -355,8 +366,9 @@ func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, 
 	return 0
 }
 
-// outputLimit applies to each line that a serve, recover or resume prints and
-// to the final line of a receipt check or cancellation.
+// outputLimit applies to each line that a serve, a recover, a resume or an idle
+// trial without a receipt prints, and to the final line of a receipt check or
+// cancellation. The first two lines of the idle trial share one limit.
 const outputLimit = 3 * time.Second
 
 // errOutput marks a line that boundedOutput gave up on or could not write.
@@ -366,7 +378,7 @@ var errOutput = errors.New("output not written")
 // may be shared, so its flags stay as they are and a blocked write keeps its
 // goroutine. The caller must then exit without another write to file. The
 // line can still come out if somebody reads the pipe before that exit.
-func writeBounded(ctx context.Context, file *os.File, line string) error {
+func writeBounded(ctx context.Context, file io.StringWriter, line string) error {
 	ctx, cancel := context.WithTimeout(ctx, outputLimit)
 	defer cancel()
 	written := make(chan error, 1)
@@ -386,7 +398,7 @@ func writeBounded(ctx context.Context, file *os.File, line string) error {
 // writeBounded allows.
 type boundedOutput struct {
 	ctx  context.Context
-	file *os.File
+	file io.StringWriter
 }
 
 func (o boundedOutput) Write(p []byte) (int, error) {
@@ -395,6 +407,32 @@ func (o boundedOutput) Write(p []byte) (int, error) {
 		return 0, errors.Join(errOutput, err)
 	}
 	return len(p), nil
+}
+
+// idleOutput is boundedOutput for an idle trial without a receipt. The first
+// two lines are the PUT and GET URLs of the first boot. The owner can start
+// them 11 seconds after the launch, and the launcher exits after 15. Two full
+// limits do not fit, so both lines share one that starts with the first line.
+type idleOutput struct {
+	ctx   context.Context
+	file  io.StringWriter
+	lines int // of the first two
+	until time.Time
+}
+
+// Write expects one whole line. The owner never prints two at the same time.
+func (o *idleOutput) Write(p []byte) (int, error) {
+	ctx := o.ctx
+	if o.lines < 2 {
+		if o.lines == 0 {
+			o.until = time.Now().Add(outputLimit)
+		}
+		o.lines++
+		pair, cancel := context.WithDeadline(ctx, o.until)
+		defer cancel()
+		ctx = pair
+	}
+	return boundedOutput{ctx, o.file}.Write(p)
 }
 
 // runStatus passes the record from stdin to one operation of this bundle.
