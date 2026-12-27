@@ -279,12 +279,9 @@ func checkProxyNetworkMode() (status, message, hint, mode string) {
 // with a short timeout, mirroring the --add-host the real proxy container
 // gets on Linux.
 func checkHostDockerInternal() (status, message, hint string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
+	out, err := dockerdisk.RunOnce(context.Background(), 20*time.Second,
 		"--add-host", "host.docker.internal:host-gateway",
 		"alpine:3.20", "ping", "-c", "1", "-W", "2", "host.docker.internal")
-	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "fail", fmt.Sprintf("host.docker.internal unreachable from a container: %s", strings.TrimSpace(string(out))),
 			"on Linux this needs Docker >=20.10 for --add-host host-gateway; on macOS/Windows check Docker Desktop/OrbStack is running"

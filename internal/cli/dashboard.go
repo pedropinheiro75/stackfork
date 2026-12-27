@@ -287,7 +287,7 @@ func runDashboard(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer
 	if err := httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.Canceled) {
 		return 0, err
 	}
-	srv.WaitWatch(shutdownCtx.Done()) // a resume or cascade in progress finishes first
+	srv.WaitWatch(shutdownCtx.Done()) // a resume, a cascade or a measure in progress finishes first
 	select {                          // the live run in progress, if any
 	case <-loopDone:
 	case <-shutdownCtx.Done():

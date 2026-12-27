@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/knowledge"
+	"github.com/pedropinheiro75/stackfork/internal/testsupport"
 )
 
 // supervisedRun is one `dashboard --supervised` in this process, with a pipe
@@ -384,6 +385,42 @@ func TestSupervisedShutdownWaitsForRunningAction(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	<-postDone
+}
+
+// Closing stdin while the first measure of the disk makes its container: a client of Docker
+// that is stopped then leaves it there, so the command returns after the client.
+func TestSupervisedShutdownWaitsForTheMeasure(t *testing.T) {
+	t.Setenv("STACKFORK_CONFIG_DIR", t.TempDir())
+	dir := t.TempDir()
+	testsupport.FakeExe(t, filepath.Join(dir, "docker"), `#!/bin/sh
+[ "$1" = run ] || exit 1
+touch "$BOX"; i=0
+while [ ! -e "$BOX.open" ] && [ $i -lt 1000 ]; do i=$((i+1)); sleep 0.02; done
+rm "$BOX"
+`)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	box := filepath.Join(dir, "box")
+	t.Setenv("BOX", box)
+	there := func() bool { _, err := os.Stat(box); return err == nil }
+
+	r := startSupervised(t, t.TempDir())
+	r.ready(t)
+	for deadline := time.Now().Add(10 * time.Second); !there(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no measure")
+		}
+	}
+	r.stdin.Close()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-r.done:
+		t.Error("the command returned before the client of Docker")
+	default:
+	}
+	os.WriteFile(box+".open", nil, 0o600)
+	if code := r.waitExit(t, 5*time.Second); code != 0 || there() {
+		t.Fatalf("exit %d, the container is still there: %v", code, there())
+	}
 }
 
 // The CLI dashboard's recorded port counts as taken, even while the CLI

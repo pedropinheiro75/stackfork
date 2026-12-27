@@ -131,6 +131,9 @@ func TestModeFromDaemonInfo(t *testing.T) {
 // Live-daemon smoke test: Mode() must return one of the two known values
 // against whatever Docker this machine actually has, never error.
 func TestModeAgainstRealDaemon(t *testing.T) {
+	if os.Getenv("STACKFORK_LIVE") != "1" {
+		t.Skip("set STACKFORK_LIVE=1 to ask a real daemon")
+	}
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker not available")
 	}
