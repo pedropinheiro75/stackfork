@@ -40,6 +40,12 @@ func RepeatIdlePrepared(ctx context.Context, root, base, bundle, kernel string, 
 	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{repeat: true, autoIdle: true})
 }
 
+// RepeatReadURLPrepared is RepeatIdlePrepared with one private URL for every
+// read after the first shutdown. The initial PUT and GET keep their own URLs.
+func RepeatReadURLPrepared(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
+	return runPrepared(ctx, root, base, bundle, kernel, out, &cycleRequest{repeat: true, autoIdle: true, readURL: true})
+}
+
 type cycleDisk struct {
 	next     uint64 // expected generation only after an explicit renewal
 	repeat   bool

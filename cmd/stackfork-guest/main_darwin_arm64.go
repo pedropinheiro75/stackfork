@@ -121,14 +121,17 @@ func main() {
 				after = uint32(n)
 				return nil
 			})
+		}
+		if command == "repeat" || command == "handoff" {
 			check.BoolVar(&readURL, "read-url", false, "keep one read URL across idle shutdowns")
 		}
 		if command == "repeat" {
 			check.BoolVar(&autoIdle, "auto-idle", false, "expire an unused warm read after a second")
 		}
-		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 || (after != 0 && (!readURL || recoverable)) {
+		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 || (after != 0 && (!readURL || recoverable)) ||
+			(command == "repeat" && readURL && (!autoIdle || recoverable)) {
 			if command == "repeat" {
-				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle] [-recoverable] -boot-inputs DIR ROOT STATE_DIR")
+				fmt.Fprintln(os.Stderr, "usage: stackfork-guest repeat [-auto-idle -read-url | [-auto-idle] [-recoverable]] -boot-inputs DIR ROOT STATE_DIR")
 			} else if command == "handoff" {
 				fmt.Fprintln(os.Stderr, "usage: stackfork-guest handoff [-recoverable] [-read-url [-checkpoint-after N]] -boot-inputs DIR ROOT STATE_DIR")
 			} else {
@@ -148,6 +151,8 @@ func main() {
 				run = func(ctx context.Context, root, base, bundle, kernel string, out io.Writer) error {
 					return apple.RecoverablePrepared(ctx, root, base, bundle, kernel, out, autoIdle)
 				}
+			} else if readURL {
+				run = apple.RepeatReadURLPrepared
 			} else if autoIdle {
 				run = apple.RepeatIdlePrepared
 			}

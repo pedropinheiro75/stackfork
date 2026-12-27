@@ -195,6 +195,57 @@ func TestGuestIdleArguments(t *testing.T) {
 	}
 }
 
+func TestGuestIdleReadURLArguments(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PATH", "")
+	pin := fmt.Sprintf("%064x", 1)
+	args := func(flags ...string) []string {
+		return append(append([]string{"doctor"}, flags...), dir, dir, dir, pin, dir)
+	}
+	want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		want = "stackfork: guest API idle trial failed\n"
+	}
+	if out, stderr, code := runCLI(t, args("--guest-idle", "--read-url")...); code == 0 || out != "" || stderr != want {
+		t.Fatalf("unexpected result: %d %q %q", code, out, stderr)
+	}
+	const usage = "stackfork: usage: stackfork doctor --guest-idle [--read-url] ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS\n"
+	for _, invocation := range [][]string{
+		{"doctor", "--guest-idle", "--read-url"},
+		args("--guest-idle", "--read-url")[:7],
+		args("--guest-idle", "--read-url", "--read-url"),
+		args("--guest-idle", "--read-url", "--recoverable"),
+		args("--guest-idle", "--recoverable", "--read-url"),
+		args("--guest-idle", "--recoverable"),
+		args("--guest-idle", "--read-url", "--checkpoint-after", "2"),
+		args("--guest-idle", "--read-url", "--guest-handoff"),
+		args("--guest-idle", "--read-url=1"),
+		args("--guest-idle", "--read-url="),
+		args("--guest-idle", "-read-url"),
+		args("--guest-idle", "private-input"),
+		args("--read-url", "--guest-idle"),
+		append(args("--guest-idle"), "--read-url"),
+		append(args("--guest-idle", "--read-url"), "private-input"),
+		append([]string{"--root", dir}, args("--guest-idle", "--read-url")...),
+		{"doctor", "--guest-idle", "--read-url", ".", dir, dir, pin, dir},
+		{"doctor", "--guest-idle", "--read-url", dir, ".", dir, pin, dir},
+		{"doctor", "--guest-idle", "--read-url", dir, dir, ".", pin, dir},
+		{"doctor", "--guest-idle", "--read-url", dir, dir, dir, "bad", dir},
+		{"doctor", "--guest-idle", "--read-url", dir, dir, dir, pin, "."},
+	} {
+		if out, stderr, code := runCLI(t, invocation...); code == 0 || out != "" || stderr != usage {
+			t.Errorf("unexpected idle read URL syntax result: %d %q %q", code, out, stderr)
+		}
+	}
+	// The other trials without a handoff never take the option.
+	for _, mode := range []string{"--guest-probe", "--guest-recoverable", "--guest-recover", "--guest-checkpoint"} {
+		if out, stderr, code := runCLI(t, args(mode, "--read-url")...); code == 0 || out != "" || !strings.HasPrefix(stderr, "stackfork: usage: stackfork doctor "+mode+" ") {
+			t.Errorf("%s accepted a read URL: %d %q %q", mode, code, out, stderr)
+		}
+	}
+}
+
 func TestGuestRecoveryAndHandoffArguments(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
@@ -330,7 +381,6 @@ func TestGuestHandoffOptions(t *testing.T) {
 		args("--guest-handoff", "--read-url")[:7],
 		args("--guest-handoff", "--read-url", "--recoverable")[:8],
 		args("--guest-handoff", "--read-url=1"),
-		args("--guest-idle", "--read-url"),
 		args("--guest-recover", "--recoverable"),
 		args("--guest-probe", "--read-url"),
 		args("--read-url", "--guest-handoff"),

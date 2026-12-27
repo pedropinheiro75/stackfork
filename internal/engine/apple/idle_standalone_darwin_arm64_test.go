@@ -199,25 +199,33 @@ func (h *idleTrial) prepare(t *testing.T) {
 // time of the wake reply. The caller must read the warm URL next.
 func (h *idleTrial) writeAndWake(t *testing.T, r *os.File) (value string, saved recovery.Disk, replied time.Time) {
 	t.Helper()
+	value, wake, saved := h.writeAndSleep(t, r)
+	h.request(t, "GET", wake, idleReply("200 OK", "api:"+wake+":"+value))
+	replied = time.Now()
+	t.Log("the first wake returned the original value")
+	return value, saved, replied
+}
+
+// writeAndSleep writes the value of a new idle trial and lets the guest sleep.
+// It returns that value, the unused wake URL and the disk of that sleep.
+func (h *idleTrial) writeAndSleep(t *testing.T, r *os.File) (value, wake string, saved recovery.Disk) {
+	t.Helper()
 	write, read := h.next(t, r), h.next(t, r)
 	h.live(t, 2, recovery.Ready)
 	h.request(t, "GET", write, idleMissing)
 	// The only accepted write of the test. Never send it again.
 	h.request(t, "PUT", write, idleReply("200 OK", "api:"+write))
 	h.request(t, "GET", read, idleReply("200 OK", "api:"+read))
-	replied = time.Now()
+	replied := time.Now()
 	t.Log("the first boot refused a GET on the write URL, took one PUT and answered one GET")
 
-	wake := h.next(t, r)
+	wake = h.next(t, r)
 	if time.Since(replied) < time.Second {
 		t.Fatal("the guest did not wait for a quiet second before the first sleep")
 	}
 	saved = h.asleep(t, 2, wake, write, read)
 	t.Log("the first idle shutdown detached the disk, and refused requests left it unchanged")
-	h.request(t, "GET", wake, idleReply("200 OK", "api:"+wake+":"+write))
-	replied = time.Now()
-	t.Log("the first wake returned the original value")
-	return write, saved, replied
+	return write, wake, saved
 }
 
 // next reads one URL and returns its path.
