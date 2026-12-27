@@ -36,7 +36,7 @@ func TestTrustedHandoff(t *testing.T) {
 	// Verify the pinned guest program before creating any Docker resources.
 	packApplication(t, t.TempDir())
 	program := dockerProgram(t)
-	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel", "foreground-status", "foreground-shared-status"} {
+	for _, name := range []string{"recover", "wrong-owner", "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel", "foreground-cancel-recovery", "foreground-status", "foreground-shared-status"} {
 		t.Run(name, func(t *testing.T) {
 			f := newCheckout(t)
 			project, err := identity.ProjectName(f.root, "main")
@@ -196,7 +196,7 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 	// Finish all guest cleanups before attempting the explicit Docker return.
 	t.Run("guest", func(t *testing.T) {
 		switch mode {
-		case "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel":
+		case "foreground", "foreground-refusal", "foreground-changed", "foreground-recover", "foreground-manual", "foreground-reads", "foreground-session", "foreground-renew", "foreground-checkpoint", "foreground-cancel", "foreground-cancel-recovery":
 			runForegroundCycle(t, c.checkoutFixture, buildCycleBundle(t), mode, &transfer)
 			return
 		case "foreground-status":
@@ -224,7 +224,7 @@ func (c liveCheckout) handoff(t *testing.T, program []byte, mode string) {
 			t.Fatal(err)
 		}
 	})
-	if status != nil {
+	if status != nil || mode == "foreground-cancel-recovery" {
 		// The guest must not have started, attached or created anything here.
 		if c.docker(t, "ps", "-aq", "--filter", project) != "" || c.docker(t, "ps", "-aq", "--filter", "volume="+volume) != "" ||
 			c.docker(t, "network", "ls", "-q", "--filter", project) != "" || volumeID() != original {

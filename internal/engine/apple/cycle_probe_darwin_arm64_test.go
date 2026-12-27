@@ -67,7 +67,9 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 	checkpoint := cancelInstead || mode == "handoff-reads-checkpoint" || mode == "foreground-checkpoint"
 	renew := checkpoint || strings.HasPrefix(mode, "handoff-reads-renew") || mode == "foreground-renew"
 	readURL := renew || session || mode == "foreground-reads" || strings.HasPrefix(mode, "handoff-reads")
-	handoffRecovery := mode == "handoff-reads-session-recover" || mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
+	// Lose the sleeping owner, then cancel its receipt instead of recovering.
+	cancelReceipt := mode == "repeat-cancel" || mode == "foreground-cancel-recovery"
+	handoffRecovery := mode == "foreground-cancel-recovery" || mode == "handoff-reads-session-recover" || mode == "handoff-reads-stop" || mode == "handoff-reads-recover" || mode == "handoff-recover" || mode == "foreground-recover" || mode == "foreground-manual"
 	limit := 3 * time.Minute
 	if handoffRecovery || readURL {
 		// Allow for refusal checks, the longer handoff and a possible second bind.
@@ -516,10 +518,11 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 		}
 	}
 	// A check or a cancellation must refuse whatever recovery refuses. The
-	// repeat cases cover this without adding commands to every handoff.
+	// repeat and receipt cancellation cases cover this without adding
+	// commands to every handoff.
 	refuseRecovery := func(code string) {
 		t.Helper()
-		if strings.HasPrefix(mode, "repeat-") {
+		if cancelReceipt || strings.HasPrefix(mode, "repeat-") {
 			reopen = "verify-recovery"
 			refuse(code)
 			reopen = "cancel-recovery"
@@ -897,7 +900,7 @@ func runForegroundCycle(t *testing.T, f checkoutFixture, bundle, mode string, tr
 					}
 					t.Log("verified the receipt twice beside another listener without changing the trial")
 				}
-				if mode == "repeat-cancel" {
+				if cancelReceipt {
 					source := filepath.Join(f.root, "compose.yaml")
 					flipByte(t, source)
 					refuseRecovery(receipt)
