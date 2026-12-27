@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,45 @@ func TestProjectVolumes(t *testing.T) {
 	}
 }
 
+// A down of Compose leaves a volume that only an older snapshot had. It goes too, and when
+// Docker keeps one, a person reads why.
+func TestCleanProjectVolumes(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKER_TEST_DIR", dir)
+	const script = `echo "$*" >> "$DOCKER_TEST_DIR/asked"
+case "$*" in
+"volume ls -q --filter label=com.docker.compose.project=sf-a") cat "$DOCKER_TEST_DIR/volumes" ;;
+"volume rm sf-a_busy") echo "Error response from daemon: remove sf-a_busy: volume is in use - [c1]" >&2; exit 1 ;;
+esac`
+	withDocker(t, script)
+	set := func(volumes string) {
+		t.Helper()
+		os.Remove(filepath.Join(dir, "asked"))
+		if err := os.WriteFile(filepath.Join(dir, "volumes"), []byte(volumes), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asked := func() string { b, _ := os.ReadFile(filepath.Join(dir, "asked")); return string(b) }
+	const ls = "volume ls -q --filter label=com.docker.compose.project=sf-a\n"
+	var said strings.Builder
+	set("")
+	if err := cleanProjectVolumes(&said, "sf-a"); err != nil || asked() != ls || said.Len() != 0 {
+		t.Errorf("nothing left: %v %q %q", err, asked(), said.String())
+	}
+	set("sf-a_old\nsf-a_older\n")
+	if err := cleanProjectVolumes(&said, "sf-a"); err != nil || asked() != ls+"volume rm sf-a_old\nvolume rm sf-a_older\n" || !strings.Contains(said.String(), "removed the volume sf-a_old,") || !strings.Contains(said.String(), "removed the volume sf-a_older,") {
+		t.Errorf("%v %q %q", err, asked(), said.String())
+	}
+	set("sf-a_busy\n")
+	if err := cleanProjectVolumes(&said, "sf-a"); err == nil || err.Error() != "the volume sf-a_busy stays: Error response from daemon: remove sf-a_busy: volume is in use - [c1]" {
+		t.Error(err)
+	}
+	withDocker(t, "exit 1")
+	if err := cleanProjectVolumes(&said, "sf-a"); err == nil || err.Error() != "could not list the Docker volumes of sf-a: exit status 1" {
+		t.Error(err)
+	}
+}
+
 func withDocker(t *testing.T, script string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -76,5 +116,40 @@ func TestNoMoreVolumes(t *testing.T) {
 	withDocker(t, "exit 1")
 	if err := NoMoreVolumes(t.Context(), "sf-a", []string{"sf-a_data", "sf-a_new"}); err == nil {
 		t.Error("nobody knows what would go")
+	}
+}
+
+// Without a snapshot each step has to work before the next one: what Docker keeps must not be
+// forgotten, and another machine is none of this one's business.
+func TestDownByLabel(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DOCKER_TEST_DIR", dir)
+	const script = `echo "$*" >> "$DOCKER_TEST_DIR/asked"
+case "$1 $2" in
+"context inspect") echo '[{"Endpoints":{"docker":{"Host":"'"$DOCKER_TEST_HOST"'"}}}]' ;;
+"ps -a") [ "$DOCKER_TEST_FAILS" != ps ] || { echo "no answer" >&2; exit 1; }; echo c1; echo c2 ;;
+"rm -f") [ "$DOCKER_TEST_FAILS" != rm ] || { echo "c2 is stuck" >&2; exit 1; } ;;
+"volume ls") echo sf-a_data ;;
+"volume rm") [ "$DOCKER_TEST_FAILS" != volume ] || { echo "it is in use" >&2; exit 1; } ;;
+esac`
+	withDocker(t, script)
+	const local, ps, rm, volumes, volume = "context inspect\n", "ps -a -q --filter label=com.docker.compose.project=sf-a\n", "rm -f -v c1 c2\n",
+		"volume ls -q --filter label=com.docker.compose.project=sf-a\n", "volume rm sf-a_data\n"
+	const networks = "network ls --filter label=com.docker.compose.project=sf-a --format {{.Name}}\n"
+	for fails, c := range map[string]struct{ err, asked string }{
+		"":       {"", local + ps + rm + volumes + volume + networks},
+		"ps":     {"could not list the containers of sf-a: no answer", local + ps},
+		"rm":     {"a container of sf-a stays: c2 is stuck", local + ps + rm},
+		"volume": {"the volume sf-a_data stays: it is in use", local + ps + rm + volumes + volume + networks},
+		"far":    {"This skill operates on a local Docker daemon; select a local context first", local},
+	} {
+		os.Remove(filepath.Join(dir, "asked"))
+		t.Setenv("DOCKER_TEST_FAILS", fails)
+		t.Setenv("DOCKER_TEST_HOST", map[bool]string{true: "tcp://192.0.2.1:2376", false: "unix:///var/run/docker.sock"}[fails == "far"])
+		err := downByLabel(io.Discard, "sf-a", t.TempDir())
+		asked, _ := os.ReadFile(filepath.Join(dir, "asked"))
+		if (err == nil) != (c.err == "") || err != nil && err.Error() != c.err || string(asked) != c.asked {
+			t.Errorf("%q fails: %v\n%s", fails, err, asked)
+		}
 	}
 }

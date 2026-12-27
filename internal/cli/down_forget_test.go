@@ -86,6 +86,96 @@ func TestDownVolumesWithoutForgetKeepsInstance(t *testing.T) {
 	}
 }
 
+// The volumes of an instance are the ones with its label. Its snapshot can have fewer.
+func TestDownVolumesTakesTheOnesOfAnOlderSnapshot(t *testing.T) {
+	log, root, stateDir, project, dir := forgetFixture(t)
+	t.Setenv("DOCKER_FAKE_VOLUMES", project+"_old\n")
+	for _, c := range []struct {
+		args string
+		goes bool
+	}{{"down", false}, {"down --volumes", true}, {"down --volumes --forget", true}} {
+		os.Truncate(log, 0)
+		if _, stderr, code := runCLI(t, append([]string{"--root", root, "--state-dir", stateDir}, strings.Fields(c.args)...)...); code != 0 {
+			t.Fatalf("%s: code=%d stderr=%s", c.args, code, stderr)
+		}
+		if _, after, ok := strings.Cut(fakeLog(log), " down --remove-orphans"); !ok || strings.Contains(after, "volume rm "+project+"_old") != c.goes {
+			t.Errorf("%s:\n%s", c.args, fakeLog(log))
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("stackfork still knows it: %v", err)
+	}
+}
+
+// Without a snapshot that Compose can read, the labels say what an instance has.
+func TestRemoveADamagedInstance(t *testing.T) {
+	for what, damage := range map[string]func(path string) error{
+		"changed": func(path string) error { return os.WriteFile(path, []byte("{}"), 0o600) },
+		"gone":    os.Remove,
+	} {
+		log, root, stateDir, project, dir := forgetFixture(t)
+		if err := damage(filepath.Join(dir, "compose.json")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DOCKER_FAKE_PS_ALL", "c1\nc2\n")
+		t.Setenv("DOCKER_FAKE_VOLUMES", project+"_data\n")
+		t.Setenv("DOCKER_FAKE_NETWORKS", project+"_default\n")
+		os.Truncate(log, 0)
+		if _, stderr, code := runCLI(t, "--root", root, "--state-dir", stateDir, "down", "--volumes"); code == 0 {
+			t.Errorf("%s: a down needs the snapshot: %s", what, stderr)
+		}
+		os.Truncate(log, 0)
+		_, stderr, code := runCLI(t, "--root", root, "--state-dir", stateDir, "down", "--volumes", "--forget")
+		if code != 0 || !strings.Contains(stderr, "the snapshot of "+project+" is damaged") {
+			t.Fatalf("%s: code=%d stderr=%s", what, code, stderr)
+		}
+		label := "--filter label=com.docker.compose.project=" + project
+		got := fakeLog(log)
+		for _, want := range []string{"ps -a -q " + label, "rm -f -v c1 c2 ", "volume rm " + project + "_data ", "network rm " + project + "_default "} {
+			_, after, ok := strings.Cut(got, want)
+			if !ok {
+				t.Errorf("%s: no %q, or too early:\n%s", what, want, fakeLog(log))
+			}
+			got = after
+		}
+		if strings.Contains(fakeLog(log), "compose") && strings.Contains(fakeLog(log), " down ") {
+			t.Errorf("%s: Compose cannot read it:\n%s", what, fakeLog(log))
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s: stackfork still knows it: %v", what, err)
+		}
+	}
+}
+
+// Where stackfork knows nothing there is nothing to remove, whatever Docker has.
+func TestRemoveNeedsAnInstance(t *testing.T) {
+	log, root, stateDir, project, dir := forgetFixture(t)
+	t.Setenv("DOCKER_FAKE_PS_ALL", "c1\n")
+	t.Setenv("DOCKER_FAKE_VOLUMES", project+"_data\n")
+	for _, c := range []struct {
+		what   string
+		damage func() error
+	}{
+		{"another instance", func() error {
+			return state.WritePrivate(filepath.Join(dir, "manifest.json"), state.Manifest{Project: "sf-other", Root: root, Branch: "main"})
+		}},
+		{"another checkout", func() error {
+			return state.WritePrivate(filepath.Join(dir, "manifest.json"), state.Manifest{Project: project, Root: root + "-2", Branch: "main"})
+		}},
+		{"no manifest", func() error { return os.Remove(filepath.Join(dir, "manifest.json")) }},
+		{"nothing", func() error { return os.RemoveAll(dir) }},
+	} {
+		if err := c.damage(); err != nil {
+			t.Fatal(err)
+		}
+		os.Truncate(log, 0)
+		_, stderr, code := runCLI(t, "--root", root, "--state-dir", stateDir, "down", "--volumes", "--forget")
+		if code == 0 || strings.Contains(fakeLog(log), "rm ") || strings.Contains(stderr, "removed") {
+			t.Errorf("%s: code=%d %s\n%s", c.what, code, stderr, fakeLog(log))
+		}
+	}
+}
+
 func TestDownForgetKeepsInstanceWhenDownFails(t *testing.T) {
 	_, root, stateDir, _, dir := forgetFixture(t)
 	t.Setenv("DOCKER_FAKE_EXIT", "1")

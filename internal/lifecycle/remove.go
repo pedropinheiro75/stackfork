@@ -111,6 +111,55 @@ func NoMoreVolumes(ctx context.Context, project string, confirmed []string) erro
 	return nil
 }
 
+// cleanProjectVolumes removes the volumes of a project that Compose left: an older snapshot
+// had them, and the newest one does not. A person agreed to lose them, because ProjectVolumes
+// names every volume of the project.
+func cleanProjectVolumes(stderr io.Writer, project string) error {
+	out, err := docker("volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+project)
+	if err != nil {
+		return fmt.Errorf("could not list the Docker volumes of %s: %w", project, saidBy(err))
+	}
+	for _, name := range strings.Fields(out) {
+		if _, err := docker("volume", "rm", name); err != nil {
+			return fmt.Errorf("the volume %s stays: %w", name, saidBy(err))
+		}
+		fmt.Fprintf(stderr, "stackfork: removed the volume %s, which the snapshot does not have\n", name)
+	}
+	return nil
+}
+
+// saidBy is the error of a docker command in its own words.
+func saidBy(err error) error {
+	exit := new(exec.ExitError)
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return errors.New(strings.TrimSpace(string(exit.Stderr)))
+	}
+	return err
+}
+
+// downByLabel is a `down --volumes` without a snapshot that Compose could read: what Docker
+// has with the label of the project goes, as in `stackfork prune`.
+func downByLabel(stderr io.Writer, project, instanceDir string) error {
+	if err := LocalDocker(); err != nil {
+		return err
+	}
+	if err := StopAllHosts(stderr, instanceDir, HostStopTimeout()); err != nil {
+		fmt.Fprintln(stderr, "stackfork: some host processes could not be stopped; continuing with down")
+	}
+	out, err := docker("ps", "-a", "-q", "--filter", "label=com.docker.compose.project="+project)
+	if err != nil {
+		return fmt.Errorf("could not list the containers of %s: %w", project, saidBy(err))
+	}
+	if ids := strings.Fields(out); len(ids) > 0 {
+		if _, err := docker(append([]string{"rm", "-f", "-v"}, ids...)...); err != nil {
+			return fmt.Errorf("a container of %s stays: %w", project, saidBy(err))
+		}
+	}
+	err = cleanProjectVolumes(stderr, project)
+	CleanProjectNetworks(stderr, project)
+	return err
+}
+
 // BuiltImages are the images that stackfork built for an instance: the ones of its snapshot
 // that have the name of a service of it, `<project>-<service>:dev` (compose.Isolate).
 func BuiltImages(instanceDir, project string) []string {
@@ -137,8 +186,8 @@ func BuiltImages(instanceDir, project string) []string {
 }
 
 // Remove is `down --volumes --forget`: the containers, the volumes, the images that stackfork
-// built and the record of an instance go. No run of it can be in progress, and none can begin before the end. check
-// is the last word before the deletion, nil when nobody was asked.
+// built and the record of an instance go. No run of it can be in progress, and none can begin
+// before the end. check is the last word before the deletion, nil when nobody was asked.
 func Remove(stdout, stderr io.Writer, root, branch, project, instanceDir, newBase, legacyBase string, check func() error) (int, error) {
 	run, err := runs.Hold(instanceDir) // before the instance lock, as in every run
 	if err != nil {
@@ -155,8 +204,15 @@ func Remove(stdout, stderr io.Writer, root, branch, project, instanceDir, newBas
 			return 0, err
 		}
 	}
-	images := BuiltImages(instanceDir, project)
-	code, err := Execute(stdout, stderr, "down", root, branch, project, instanceDir, newBase, legacyBase, Options{Volumes: true, Locked: true})
+	images, code := BuiltImages(instanceDir, project), 0
+	_, bad := LoadAndValidateManifest(instanceDir, root, branch, project, "down")
+	if m, _ := state.ReadManifest(filepath.Join(instanceDir, "manifest.json")); bad != nil && m != nil && m.Project == project && m.Root == root {
+		// it is there, and nobody should have to prepare it again only to remove it
+		fmt.Fprintf(stderr, "stackfork: the snapshot of %s is damaged, so what Docker has with its label goes\n", project)
+		err = downByLabel(stderr, project, instanceDir)
+	} else {
+		code, err = Execute(stdout, stderr, "down", root, branch, project, instanceDir, newBase, legacyBase, Options{Volumes: true, Locked: true})
+	}
 	if err != nil || code != 0 {
 		return code, err
 	}

@@ -431,7 +431,11 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 		cmd.Stdin = os.Stdin
 		runErr = cmd.Run() // once: a second failure is reported as it is
 	}
+	var staysErr error // down --volumes only: a volume that Docker keeps
 	if action == "down" {
+		if runErr == nil && opts.Volumes {
+			staysErr = cleanProjectVolumes(stderr, project)
+		}
 		CleanProjectNetworks(stderr, project)
 	}
 
@@ -460,7 +464,7 @@ func Execute(stdout, stderr io.Writer, action string, root, branch, project, ins
 		if cascadeNote != "" {
 			fmt.Fprintln(stdout, cascadeNote)
 		}
-		return 0, intentErr
+		return 0, errors.Join(intentErr, staysErr)
 	}
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {

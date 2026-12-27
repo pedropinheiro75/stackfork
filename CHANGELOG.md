@@ -73,6 +73,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - To remove an environment now also removes the images that stackfork built for it, in the dashboard and with `down --volumes --forget`. Before, only `prune` did, and they took space for ever.
 
+- `down --volumes`, a removal and a reset now also delete the volumes that only an older snapshot of the environment had. The question named them already, but they stayed.
+
+- An environment whose snapshot is damaged or gone can be removed now. Before, it stayed in the list, and only `prune` could remove it.
+
 - `stackfork doctor` and **Disk** count a GB as Docker does, as 1000 MB. Before, the size of the disk was 2 % too small.
 
 - When Docker Compose does not answer, a page that shows secrets now waits ten seconds at most. Before, it waited without an end, and so did a check. The names that Compose has show when its answer comes.
