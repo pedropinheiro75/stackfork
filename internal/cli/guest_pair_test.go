@@ -21,7 +21,7 @@ import (
 
 const (
 	guestPair        = "--guest-pair"
-	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [idle | reopen | serve 1-4] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
+	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [idle | reopen | serve 1-4 | warm 1-4] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
 	guestPairRefused = "stackfork: guest API pair refused, this call used neither preparation\n"
 	guestPairClosed  = "stackfork: guest API pair not reopened, this call changed neither preparation\n"
 	guestPairUnread  = "stackfork: guest API pair not served, this call changed neither preparation\n"
@@ -81,14 +81,17 @@ func TestGuestPairArguments(t *testing.T) {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, word)...)
 	}
 
-	// A serve needs one digit in one place.
-	serve := slices.Insert(slices.Clone(valid), 2, "serve", "4")
+	// A serve and a warm session need one digit in one place.
+	serve, warm := slices.Insert(slices.Clone(valid), 2, "serve", "4"), slices.Insert(slices.Clone(valid), 2, "warm", "4")
 	for _, count := range []string{"0", "5", "9", "-1", "+1", "01", "10", " 1", "1 ", "", "one", "1-4", "\u0661", "--visits"} {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, "serve", count)...)
+		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, "warm", count)...)
 	}
 	for _, words := range [][]string{
 		{"3", "serve"}, {"serve=3"}, {"--serve", "3"}, {"Serve", "3"}, {"serve", "--visits", "3"}, {"serve", "3", "3"},
 		{"serve", "3", "reopen"}, {"reopen", "serve", "3"}, {"idle", "serve", "3"}, {"serve", "3", "serve", "3"}, {"reopen", "3"}, {"idle", "3"},
+		{"3", "warm"}, {"warm=3"}, {"--warm", "3"}, {"Warm", "3"}, {"warm", "--visits", "3"}, {"warm", "3", "3"}, {"warm", "3", "warm", "3"},
+		{"serve", "3", "warm"}, {"serve", "warm", "3"}, {"warm", "serve", "3"}, {"warm", "3", "serve", "3"}, {"reopen", "warm", "3"}, {"warm", "3", "idle"},
 	} {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, words...)...)
 	}
@@ -98,9 +101,17 @@ func TestGuestPairArguments(t *testing.T) {
 	refuse(guestPairUsage, append(slices.Clone(serve), "private-input")...)
 	refuse(guestPairUsage, append(slices.Clone(valid), "serve", "3")...)
 	refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 1, "serve", "3")...)
-	badPin := slices.Clone(serve)
-	badPin[9] = strings.Repeat("g", 64)
-	refuse("stackfork: invalid guest trial SHA-256\n", badPin...)
+	refuse(guestPairUsage, "doctor", guestPair, "warm")
+	refuse(guestPairUsage, "doctor", guestPair, "warm", "3")
+	refuse(guestPairUsage, warm[:10]...)
+	refuse(guestPairUsage, append(slices.Clone(warm), "private-input")...)
+	refuse(guestPairUsage, append(slices.Clone(valid), "warm", "3")...)
+	refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 1, "warm", "3")...)
+	for _, form := range [][]string{serve, warm} {
+		badPin := slices.Clone(form)
+		badPin[9] = strings.Repeat("g", 64)
+		refuse("stackfork: invalid guest trial SHA-256\n", badPin...)
+	}
 
 	// Every other guest option keeps its own usage error.
 	for _, other := range []string{
@@ -122,6 +133,7 @@ func TestGuestPairArguments(t *testing.T) {
 	refuse(want, idle...)
 	refuse(closed, reopen...)
 	refuse(unread, serve...)
+	refuse(unread, warm...)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("refusal wrote files: %v %v", entries, err)
 	}
@@ -433,7 +445,7 @@ func TestGuestPairOlderHelper(t *testing.T) {
 
 	// Two unused preparations have nothing to reopen. The CLI sees that without
 	// a helper and never starts a trial in its place.
-	for form, message := range map[string]string{"reopen": guestPairClosed, "serve 2": guestPairUnread} {
+	for form, message := range map[string]string{"reopen": guestPairClosed, "serve 2": guestPairUnread, "warm 2": guestPairUnread} {
 		p.form, want = form, message
 		run(bundle, pin)
 		if _, err := os.Lstat(seen); !os.IsNotExist(err) {

@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,8 +47,14 @@ const (
 	fakePairNoWake = "nowake" // exits in place of a wake
 )
 
-// fakePairBoots has one line with the phase of each boot, in fakePairHome.
-const fakePairBoots = "guest-boots"
+// fakePairBoots has one line with the phase of each boot, in fakePairHome. A
+// guest with repeated reads also leaves its process ID and one line with the
+// project and the challenge of each read there.
+const (
+	fakePairBoots = "guest-boots"
+	fakePairPIDs  = "guest-pids"
+	fakePairReads = "guest-reads"
+)
 
 // The test binary also acts as the pinned launcher, as for the build status
 // guest. The Go command compiles the files in the order of their names, so
@@ -193,8 +201,18 @@ func fakePairGuest(dir, phase string) error {
 	}
 	_, setting, _ := strings.Cut(string(files["ext4.ko"]), "\n")
 	fault, when, _ := strings.Cut(setting, "@")
+	// With a plus sign and a number, that many reads succeed before the fault.
+	when, count, _ := strings.Cut(when, "+")
+	skip, _ := strconv.Atoi(count)
 	if when != phase {
 		fault = ""
+	}
+
+	if probe.Warms(phase) {
+		pid := []byte(strconv.Itoa(os.Getpid()))
+		if err := appendFakeLine(filepath.Join(fakePairHome(dir, phase), fakePairPIDs), pid); err != nil {
+			return err
+		}
 	}
 
 	wire := os.NewFile(3, "host")
@@ -229,6 +247,16 @@ func fakePairGuest(dir, phase string) error {
 	read := func(i int) error {
 		return link.Respond(ctx, owners.Route(i), func(_ context.Context, token []byte) ([]byte, error) {
 			defer answered.Add(1)
+			fault := fault
+			if int(answered.Load()) < skip {
+				fault = ""
+			}
+			if probe.Warms(phase) {
+				line := fmt.Appendf(nil, "%d:%s", i, token)
+				if err := appendFakeLine(filepath.Join(fakePairHome(dir, phase), fakePairReads), line); err != nil {
+					return nil, err
+				}
+			}
 			value := values[i]
 			// Like guest init, compare the digest only when a visit asks for it.
 			if sha256.Sum256(value) != owners[i].Proof {
@@ -278,6 +306,9 @@ func fakePairGuest(dir, phase string) error {
 		func() error { return read(0) },
 		func() error { return read(1) },
 	}
+	if probe.Warms(phase) {
+		steps = slices.Repeat(steps, relay.ProjectReads)
+	}
 	if phase == probe.PairIdle {
 		steps = []func() error{
 			func() error { return read(0) },
@@ -307,7 +338,7 @@ func fakePairGuest(dir, phase string) error {
 			go func() { served <- serve() }()
 		}
 		running := jobs.sample()
-		if fault == fakePairOneJob || fault == fakePairLostJob && answered.Load() > 0 {
+		if fault == fakePairOneJob || fault == fakePairLostJob && int(answered.Load()) > skip {
 			running = 1
 		}
 		return control.Status{Running: running, MemoryBytes: 1 << 20}
@@ -473,6 +504,7 @@ func pairOwners(generation uint64) probe.PairDisk {
 func TestPairLaunchPolicy(t *testing.T) {
 	serve := func(context.Context, func(context.Context, int) error) error { return nil }
 	idle := func(context.Context, pairIdleGuest) error { return nil }
+	warm := func(context.Context, *pairWarmGuest) error { return nil }
 	advanced := pairOwners(5)
 	advanced[0].Generation++
 	for _, l := range []pairLaunch{
@@ -482,6 +514,8 @@ func TestPairLaunchPolicy(t *testing.T) {
 		{phase: probe.PairIdle, owners: pairOwners(4), idle: idle},
 		{phase: probe.PairReopen, owners: pairOwners(5), serve: serve},
 		{phase: probe.PairReopenIdle, owners: advanced, serve: serve},
+		{phase: probe.PairWarm, owners: pairOwners(5), warm: warm},
+		{phase: probe.PairWarmIdle, owners: advanced, warm: warm},
 	} {
 		data, err := l.payload()
 		if err != nil {
@@ -524,6 +558,14 @@ func TestPairLaunchPolicy(t *testing.T) {
 		"saved plain":     {pairLaunch{phase: probe.PairReopen, owners: pairOwners(4), serve: serve}, errSlots},
 		"crossed plain":   {pairLaunch{phase: probe.PairReopen, owners: advanced, serve: serve}, errSlots},
 		"crossed idle":    {pairLaunch{phase: probe.PairReopenIdle, owners: pairOwners(5), serve: serve}, errSlots},
+		"unserved warm":   {pairLaunch{phase: probe.PairWarm, owners: pairOwners(5)}, errPairLaunch},
+		"warm as visits":  {pairLaunch{phase: probe.PairWarm, owners: pairOwners(5), serve: serve}, errPairLaunch},
+		"warm as both":    {pairLaunch{phase: probe.PairWarm, owners: pairOwners(5), serve: serve, warm: warm}, errPairLaunch},
+		"reopen as warm":  {pairLaunch{phase: probe.PairReopen, owners: pairOwners(5), warm: warm}, errPairLaunch},
+		"trial as warm":   {pairLaunch{phase: probe.PairHTTP, owners: pairOwners(4), warm: warm}, errPairLaunch},
+		"later warm":      {pairLaunch{phase: probe.PairWarm, owners: pairOwners(6), warm: warm}, errSlots},
+		"crossed warm":    {pairLaunch{phase: probe.PairWarm, owners: advanced, warm: warm}, errSlots},
+		"warm idle":       {pairLaunch{phase: probe.PairWarmIdle, owners: pairOwners(5), warm: warm}, errSlots},
 		"order": {pairLaunch{phase: probe.PairCreate, owners: change(func(p *probe.PairDisk) {
 			p[0], p[1] = p[1], p[0]
 		})}, errSlots},

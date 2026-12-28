@@ -91,10 +91,14 @@ case ${1:-} in
       run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI TestStandalonePairReopenCLI TestStandalonePairReopenCLI/plain TestStandalonePairReopenCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
         -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI|TestStandalonePairIdleCLI|TestStandalonePairReopenCLI)$' ./internal/engine/apple
-      # The trials above use most of their 15 minutes. This one gets its own.
+      # The trials above use most of their 15 minutes. The next two each get
+      # their own.
       run_cases 'TestStandalonePairServeCLI TestStandalonePairServeCLI/plain TestStandalonePairServeCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
         -run '^(TestStandalonePairServeCLI)$' ./internal/engine/apple
+      run_cases 'TestStandalonePairWarmCLI TestStandalonePairWarmCLI/plain TestStandalonePairWarmCLI/idle' \
+        -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
+        -run '^(TestStandalonePairWarmCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
@@ -242,7 +246,27 @@ case ${1:-} in
         TestPairDemandGuestFailures/other_value TestPairDemandInterrupted TestPairDemandInterrupted/canceled_boot
         TestPairDemandInterrupted/canceled_while_idle TestPairDemandInterrupted/deadline TestPairDemandInterrupted/suspended
         TestPairDemandInterrupted/lost_port TestPairDemandInterrupted/replaced_disk TestPairDemandInterrupted/changed_checkout
-        TestPairDemandInterrupted/pending_update' \
+        TestPairDemandInterrupted/pending_update
+        TestPairDemandCommand/warm_result TestPairWarmCommand TestPairWarmCommand/verified TestPairWarmCommand/failed TestPairWarmCommand/extra_output
+        TestPairWarmCommand/diagnostics TestPairWarmCommand/no_result TestPairWarmCommand/other_number TestPairWarmCommand/serve_result
+        TestPairWarmCommand/result_only TestPairWarmCommand/older_helper TestPairWarmCommand/changed TestPairWarmCommand/changed_while_waiting
+        TestPairWarmCommand/canceled TestPairWarmResult TestPairWarmLimits TestPairWarmPhase TestPairWarmProfile TestPairWarmSteps TestPairWarmCutoff
+        TestPairWarmCutoff/in_time TestPairWarmCutoff/idle TestPairWarmCutoff/old TestPairWarmLateOwner TestPairWarmLateOwner/idle
+        TestPairWarmLateOwner/old TestPairWarmBlockedReply TestPairWarmBlockedReply/first TestPairWarmBlockedReply/second TestPairWarmUnsentReply
+        TestPairWarmUnsentReply/failed TestPairWarmUnsentReply/short TestPairWarmUnsentReply/canceled TestPairWarmLastVisit TestPairWarmChecks
+        TestPairWarmChecks/source_before_a_later_visit TestPairWarmChecks/first_value_of_a_later_visit
+        TestPairWarmChecks/second_value_of_a_later_visit TestPairWarmChecks/source_after_a_later_visit TestPairWarmChecks/jobs_of_an_idle_guest
+        TestPairWarmChecks/source_of_an_idle_guest TestPairWarmChecks/spare_read TestPairWarmChecks/last_spare_read
+        TestPairWarmChecks/jobs_after_the_spare_reads TestPairWarmChecks/source_after_the_spare_reads TestPairWarmEnded
+        TestPairWarmEnded/lost_while_idle TestPairWarmEnded/canceled_while_idle TestPairWarmEnded/lost_during_a_visit
+        TestPairWarmEnded/canceled_during_a_visit TestPairWarmEnded/deadline_during_a_visit TestPairWarmRetirement TestPairWarmRetirement/clean_end
+        TestPairWarmRetirement/unclean_end TestPairWarm TestPairWarm/plain TestPairWarm/idle TestPairWarmOldGuest TestPairWarmRefusals
+        TestPairWarmGuestFailures TestPairWarmGuestFailures/first_value TestPairWarmGuestFailures/later_value
+        TestPairWarmGuestFailures/later_challenge TestPairWarmGuestFailures/later_job TestPairWarmGuestFailures/later_reply
+        TestPairWarmGuestFailures/spare_read TestPairWarmGuestFailures/unclean_end TestPairWarmGuestFailures/unwritten_copy
+        TestPairWarmGuestFailures/replaced_copy TestPairWarmGuestFailures/lost_guest TestPairWarmInterrupted TestPairWarmInterrupted/canceled
+        TestPairWarmInterrupted/expired_visits TestPairWarmInterrupted/suspended TestPairWarmInterrupted/lost_port
+        TestPairWarmInterrupted/replaced_disk TestPairWarmInterrupted/changed_checkout' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0

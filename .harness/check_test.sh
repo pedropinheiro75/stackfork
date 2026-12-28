@@ -150,7 +150,26 @@ export PAIR_CASES='TestPairCommand TestPairCommand/verified TestPairCommand/spli
   TestPairDemandGuestFailures/other_value TestPairDemandInterrupted TestPairDemandInterrupted/canceled_boot
   TestPairDemandInterrupted/canceled_while_idle TestPairDemandInterrupted/deadline TestPairDemandInterrupted/suspended
   TestPairDemandInterrupted/lost_port TestPairDemandInterrupted/replaced_disk TestPairDemandInterrupted/changed_checkout
-  TestPairDemandInterrupted/pending_update'
+  TestPairDemandInterrupted/pending_update
+  TestPairDemandCommand/warm_result TestPairWarmCommand TestPairWarmCommand/verified TestPairWarmCommand/failed TestPairWarmCommand/extra_output
+  TestPairWarmCommand/diagnostics TestPairWarmCommand/no_result TestPairWarmCommand/other_number TestPairWarmCommand/serve_result
+  TestPairWarmCommand/result_only TestPairWarmCommand/older_helper TestPairWarmCommand/changed TestPairWarmCommand/changed_while_waiting
+  TestPairWarmCommand/canceled TestPairWarmResult TestPairWarmLimits TestPairWarmPhase TestPairWarmProfile TestPairWarmSteps TestPairWarmCutoff
+  TestPairWarmCutoff/in_time TestPairWarmCutoff/idle TestPairWarmCutoff/old TestPairWarmLateOwner TestPairWarmLateOwner/idle TestPairWarmLateOwner/old
+  TestPairWarmBlockedReply TestPairWarmBlockedReply/first TestPairWarmBlockedReply/second TestPairWarmUnsentReply TestPairWarmUnsentReply/failed
+  TestPairWarmUnsentReply/short TestPairWarmUnsentReply/canceled TestPairWarmLastVisit TestPairWarmChecks
+  TestPairWarmChecks/source_before_a_later_visit TestPairWarmChecks/first_value_of_a_later_visit TestPairWarmChecks/second_value_of_a_later_visit
+  TestPairWarmChecks/source_after_a_later_visit TestPairWarmChecks/jobs_of_an_idle_guest TestPairWarmChecks/source_of_an_idle_guest
+  TestPairWarmChecks/spare_read TestPairWarmChecks/last_spare_read TestPairWarmChecks/jobs_after_the_spare_reads
+  TestPairWarmChecks/source_after_the_spare_reads TestPairWarmEnded TestPairWarmEnded/lost_while_idle TestPairWarmEnded/canceled_while_idle
+  TestPairWarmEnded/lost_during_a_visit TestPairWarmEnded/canceled_during_a_visit TestPairWarmEnded/deadline_during_a_visit TestPairWarmRetirement
+  TestPairWarmRetirement/clean_end TestPairWarmRetirement/unclean_end TestPairWarm TestPairWarm/plain TestPairWarm/idle TestPairWarmOldGuest
+  TestPairWarmRefusals TestPairWarmGuestFailures TestPairWarmGuestFailures/first_value TestPairWarmGuestFailures/later_value
+  TestPairWarmGuestFailures/later_challenge TestPairWarmGuestFailures/later_job TestPairWarmGuestFailures/later_reply
+  TestPairWarmGuestFailures/spare_read TestPairWarmGuestFailures/unclean_end TestPairWarmGuestFailures/unwritten_copy
+  TestPairWarmGuestFailures/replaced_copy TestPairWarmGuestFailures/lost_guest TestPairWarmInterrupted TestPairWarmInterrupted/canceled
+  TestPairWarmInterrupted/expired_visits TestPairWarmInterrupted/suspended TestPairWarmInterrupted/lost_port TestPairWarmInterrupted/replaced_disk
+  TestPairWarmInterrupted/changed_checkout'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
@@ -203,6 +222,17 @@ case "$*" in
       serve-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       serve-subtest-skip) echo '    --- SKIP: TestStandalonePairServeCLI/unused (0s)' ;;
       serve-fail) echo 'FAIL serve fixture'; exit 1 ;;
+    esac ;;
+  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandalonePairWarmCLI)$ ./internal/engine/apple')
+    echo warm >>standalone
+    [ -z "${STACKFORK_LIVE+set}" ] || exit 1
+    for name in TestStandalonePairWarmCLI TestStandalonePairWarmCLI/plain TestStandalonePairWarmCLI/idle; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      warm-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      warm-subtest-skip) echo '    --- SKIP: TestStandalonePairWarmCLI/unused (0s)' ;;
+      warm-fail) echo 'FAIL warm fixture'; exit 1 ;;
     esac ;;
   'build -o /dev/null ./internal/engine/buildstatus/testdata/stdio')
     [ "$GOOS/$GOARCH/$CGO_ENABLED" = linux/arm64/0 ] || exit 1
@@ -412,7 +442,7 @@ printf '#!/bin/sh\nexit 0\n' >bin/actionlint
 chmod +x bin/actionlint
 [ ! -e standalone ] || { echo "Ran the standalone trials before a refusal" >&2; exit 1; }
 standalone CASE=pass || { cat out >&2; exit 1; }
-printf '%s\n' run serve >expected
+printf '%s\n' run serve warm >expected
 diff -u expected standalone
 refuse_standalone 'An integration test was skipped' CASE=skip
 refuse_standalone 'An integration test was skipped' CASE=subtest-skip
@@ -420,8 +450,12 @@ refuse_standalone 'FAIL fixture' CASE=fail
 refuse_standalone 'An integration test was skipped' CASE=serve-skip
 refuse_standalone 'An integration test was skipped' CASE=serve-subtest-skip
 refuse_standalone 'FAIL serve fixture' CASE=serve-fail
+refuse_standalone 'An integration test was skipped' CASE=warm-skip
+refuse_standalone 'An integration test was skipped' CASE=warm-subtest-skip
+refuse_standalone 'FAIL warm fixture' CASE=warm-fail
 for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI TestStandalonePairReopenCLI TestStandalonePairReopenCLI/plain TestStandalonePairReopenCLI/idle \
-  TestStandalonePairServeCLI TestStandalonePairServeCLI/plain TestStandalonePairServeCLI/idle; do
+  TestStandalonePairServeCLI TestStandalonePairServeCLI/plain TestStandalonePairServeCLI/idle \
+  TestStandalonePairWarmCLI TestStandalonePairWarmCLI/plain TestStandalonePairWarmCLI/idle; do
   refuse_standalone "Missing passing test $name" OMIT="$name"
 done
 [ ! -e live ] || { echo "The standalone check ran a live test" >&2; exit 1; }

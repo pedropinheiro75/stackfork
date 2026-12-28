@@ -50,13 +50,15 @@ type pairLaunch struct {
 	current        func() error
 	save           func(recovery.Phase) error
 
-	// serve is set for PairHTTP and both phases of a reopen, and idle for
-	// PairIdle. Every other phase has neither. Their context ends when the time
-	// for the visits is over. idle saves every record itself and leaves the
-	// guest ready for a shutdown.
+	// serve is set for PairHTTP and both phases of a reopen, idle for PairIdle
+	// and warm for both phases with repeated reads. Every other phase has none of
+	// them. Their context ends when the time for the visits is over. idle saves
+	// every record itself. idle and warm leave the guest ready for a shutdown.
 	serve  func(ctx context.Context, read func(ctx context.Context, i int) error) error
 	idle   func(ctx context.Context, guest pairIdleGuest) error
+	warm   func(ctx context.Context, guest *pairWarmGuest) error
 	visits time.Duration
+	life   time.Duration // only for warm, the time in which a visit may start
 }
 
 // run boots the disk once from a new private directory. It returns the
@@ -93,11 +95,14 @@ func (l pairLaunch) run(ctx context.Context, dir string) (stored recovery.Disk, 
 // guest makes. On creation it contains both values, so keep it private.
 func (l pairLaunch) payload() ([]byte, error) {
 	switch l.phase {
-	case probe.PairCreate, probe.PairResume, probe.PairHTTP, probe.PairIdle, probe.PairReopen, probe.PairReopenIdle:
+	case probe.PairCreate, probe.PairResume, probe.PairHTTP, probe.PairIdle, probe.PairReopen, probe.PairReopenIdle,
+		probe.PairWarm, probe.PairWarmIdle:
 	default:
 		return nil, errPairLaunch
 	}
-	if (l.serve != nil) != (l.phase == probe.PairHTTP || probe.Reopens(l.phase)) || (l.idle != nil) != (l.phase == probe.PairIdle) {
+	warm := probe.Warms(l.phase)
+	single := l.phase == probe.PairHTTP || probe.Reopens(l.phase) && !warm
+	if (l.serve != nil) != single || (l.idle != nil) != (l.phase == probe.PairIdle) || (l.warm != nil) != warm {
 		return nil, errPairLaunch
 	}
 	data, err := binary.Append(nil, binary.BigEndian, l.owners)
@@ -112,7 +117,7 @@ func (l pairLaunch) payload() ([]byte, error) {
 }
 
 // routed reports whether this boot has a relay for the two projects.
-func (l pairLaunch) routed() bool { return l.serve != nil || l.idle != nil }
+func (l pairLaunch) routed() bool { return l.serve != nil || l.idle != nil || l.warm != nil }
 
 // pack writes only verified bytes and fixed names. It never passes an
 // original path to cpio or the launcher.
@@ -303,9 +308,8 @@ func (l pairLaunch) converse(ctx context.Context, wire *powerConn, dir string, s
 	if err := l.current(); err != nil {
 		return err
 	}
-	if l.serve != nil {
-		visits, done := context.WithDeadline(ctx, began.Add(l.visits))
-		err := l.serve(visits, func(ctx context.Context, i int) error {
+	if l.serve != nil || l.warm != nil {
+		read := func(ctx context.Context, i int) error {
 			if err := jobs(ctx); err != nil {
 				return err
 			}
@@ -313,7 +317,14 @@ func (l pairLaunch) converse(ctx context.Context, wire *powerConn, dir string, s
 				return err
 			}
 			return jobs(ctx)
-		})
+		}
+		visits, done := context.WithDeadline(ctx, began.Add(l.visits))
+		var err error
+		if l.warm != nil {
+			err = l.warm(visits, &pairWarmGuest{read: read, jobs: jobs, lost: link.Done(), until: began.Add(l.life)})
+		} else {
+			err = l.serve(visits, read)
+		}
 		done()
 		if err != nil {
 			return err
@@ -353,7 +364,8 @@ func pairJobs(ctx context.Context, client *control.Client, want uint32) error {
 	return nil
 }
 
-// read uses one relay turn of one project. The guest answers with the
+// read uses one relay turn of one project. Only a boot with repeated reads has
+// more than one turn for each. The guest answers with the
 // value from the disk and a fresh challenge. Only its digest is known here.
 func (l pairLaunch) read(ctx context.Context, boot *session.Boot, link *relay.Projects, i int) error {
 	route := l.owners.Route(i)

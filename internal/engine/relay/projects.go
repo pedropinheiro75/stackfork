@@ -21,6 +21,22 @@ func OpenProjectSeries(wire Wire, role Role, first, second Route, key Key) (*Pro
 	return openProjects(wire, role, first, second, key, newSeries(role))
 }
 
+// ProjectReads is the number of serial calls of each project in
+// OpenProjectReads. Both ends of that profile depend on it.
+const ProjectReads = 4
+
+// OpenProjectReads gives each project its own ProjectReads serial calls. Both
+// keep the generation of their route until the link closes, and neither has a
+// successor. The profile has a binding of its own, so both endpoints must select
+// it.
+func OpenProjectReads(wire Wire, role Role, first, second Route, key Key) (*Projects, error) {
+	s := newSeries(role)
+	s.first = newSeries(role)
+	s.fixed = true
+	s.limit, s.first.limit = ProjectReads, ProjectReads
+	return openProjects(wire, role, first, second, key, s)
+}
+
 // OpenProjectCycle gives the first project a serial slot. The second
 // gets two turns (read and sleep) and its successor gets three (wake,
 // read and stop). Both ends must agree before opening the connection.
@@ -61,6 +77,9 @@ func openProjects(wire Wire, role Role, first, second Route, key Key, s *series)
 	return &Projects{link: l}, nil
 }
 
+// Done closes when the relay starts shutting down, including on wire loss.
+func (p *Projects) Done() <-chan struct{} { return p.link.Done() }
+
 func (p *Projects) Close() error                  { return p.link.Close() }
 func (p *Projects) SetDeadline(t time.Time) error { return p.link.SetDeadline(t) }
 func (p *Projects) Read(b []byte) (int, error)    { return p.link.Read(b) }
@@ -73,7 +92,7 @@ func (p *Projects) slot(r Route) byte {
 	case p.link.peer:
 		return 2
 	}
-	if s := p.link.series; s != nil && s.first != nil {
+	if s := p.link.series; s != nil && s.first != nil && !s.fixed {
 		next := p.link.peer
 		next.Generation++
 		if r == next {

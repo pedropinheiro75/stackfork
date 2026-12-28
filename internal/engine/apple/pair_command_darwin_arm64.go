@@ -56,6 +56,7 @@ const (
 	pairIdleVerb   = "pair-idle-owned"
 	pairReopenVerb = "pair-reopen-owned"
 	pairServeVerb  = "pair-serve-owned"
+	pairWarmVerb   = "pair-warm-owned"
 
 	// pairState is the name of the trial in both project directories. The
 	// first one gets the journal and the second one a claim file.
@@ -202,6 +203,7 @@ type pairCommand struct {
 	idle               bool // selects ServePairIdle
 	reopen             bool // selects ServePairReopen, never together with idle
 	turns              int  // with reopen, selects ServePairDemand for this many visits
+	warm               bool // with turns, selects ServePairWarm in its place
 	stage              func(bundle, dir string, pin [32]byte) error
 	limit, stop, print time.Duration
 }
@@ -215,6 +217,8 @@ func newPairCommand(idle bool) pairCommand {
 // verb is the only command of the helper that this call may start.
 func (c pairCommand) verb() string {
 	switch {
+	case c.warm:
+		return pairWarmVerb
 	case c.turns != 0:
 		return pairServeVerb
 	case c.reopen:
@@ -228,6 +232,8 @@ func (c pairCommand) verb() string {
 // verified is the last line of a successful call.
 func (c pairCommand) verified() string {
 	switch {
+	case c.warm:
+		return PairWarmed(c.turns)
 	case c.turns != 0:
 		return PairServed(c.turns)
 	case c.reopen:

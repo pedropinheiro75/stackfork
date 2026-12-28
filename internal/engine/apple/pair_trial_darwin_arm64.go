@@ -73,10 +73,17 @@ type pairTrial struct {
 
 	idle  bool          // the third boot is PairIdle
 	quiet time.Duration // the time without a visit before the sleep
+
+	// Only a warm session uses these. A guest waits this long for another visit
+	// and takes none once its launcher is older than life.
+	lease, life time.Duration
 }
 
 func newPairTrial() pairTrial {
-	return pairTrial{limit: pairLimit, visits: pairVisitLimit, power: macPower, reserve: reservePairPort, temp: "/private/tmp", quiet: pairQuiet}
+	return pairTrial{
+		limit: pairLimit, visits: pairVisitLimit, power: macPower, reserve: reservePairPort, temp: "/private/tmp",
+		quiet: pairQuiet, lease: pairWarmIdle, life: pairWarmLife,
+	}
 }
 
 func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer) (result error) {
@@ -320,7 +327,18 @@ func (t pairTrial) serveSaved(ctx context.Context, inputs [2]PairInput, bundle, 
 
 // readCopy boots one private copy of the saved disk. serve must read both values
 // once, in the order of the guest. The copy is gone on return in every case.
-func (t pairTrial) readCopy(ctx context.Context, source *pairSource, bundle, kernel string, serve func(ctx context.Context, read func(ctx context.Context, i int) error) error) (result error) {
+func (t pairTrial) readCopy(ctx context.Context, source *pairSource, bundle, kernel string, serve func(ctx context.Context, read func(ctx context.Context, i int) error) error) error {
+	phase := probe.PairReopen
+	if source.saved.idle {
+		phase = probe.PairReopenIdle
+	}
+	return t.bootCopy(ctx, source, pairLaunch{phase: phase, bundle: bundle, kernel: kernel, serve: serve})
+}
+
+// bootCopy runs one launch on a private copy of the saved disk. The caller sets
+// the phase, the boot files and what uses the guest. The copy is gone on return
+// in every case.
+func (t pairTrial) bootCopy(ctx context.Context, source *pairSource, launch pairLaunch) (result error) {
 	// The process ID tells a leftover copy apart from one still in use.
 	dir, err := os.MkdirTemp(t.temp, fmt.Sprintf("sf-reopen-%d-", os.Getpid()))
 	if err != nil {
@@ -328,27 +346,21 @@ func (t pairTrial) readCopy(ctx context.Context, source *pairSource, bundle, ker
 	}
 	defer func() { result = errors.Join(result, os.RemoveAll(dir)) }()
 	p, saved := source.pair, source.saved
-	disk, err := newStatusDisk(ctx, filepath.Join(p.path(0, pairState), pairDiskFile), dir, saved.disk)
+	launch.disk, err = newStatusDisk(ctx, filepath.Join(p.path(0, pairState), pairDiskFile), dir, saved.disk)
 	if err != nil {
 		return err
 	}
-	var owners probe.PairDisk
+	owners := &launch.owners
 	for i, generation := range pairGenerations(saved.idle) {
 		// The guest requires the saved generations on the disk and moves the
 		// copy to these ones.
 		owners[i].Project, owners[i].Volume = p.owner(i), uint32(i+1)
 		owners[i].Generation, owners[i].Proof = generation+1, saved.values[i]
 	}
-	phase := probe.PairReopen
-	if saved.idle {
-		phase = probe.PairReopenIdle
-	}
-	launch := pairLaunch{
-		phase: phase, owners: owners, disk: disk, bundle: bundle, kernel: kernel,
-		power: t.power, current: func() error { return source.check(ctx) }, serve: serve, visits: t.visits,
-		// The journal describes the saved disk, which stays stopped.
-		save: func(recovery.Phase) error { return nil },
-	}
+	launch.power, launch.visits, launch.life = t.power, t.visits, t.life
+	launch.current = func() error { return source.check(ctx) }
+	// The journal describes the saved disk, which stays stopped.
+	launch.save = func(recovery.Phase) error { return nil }
 	stored, err := launch.run(ctx, filepath.Join(dir, "boot"))
 	if err != nil {
 		return err

@@ -33,6 +33,7 @@ const (
 	pairScriptIdle  = `printf 'both saved values verified after an idle wake\n'`
 	pairScriptAgain = `printf 'both saved values verified on a private copy\n'`
 	pairScriptServe = `printf 'both saved values verified on 3 visits\n'`
+	pairScriptWarm  = `printf 'both saved values verified on 3 visits in a warm session\n'`
 )
 
 // newPairCheckout writes a synthetic main checkout of the pinned API sample.
@@ -211,6 +212,9 @@ func (c *pairCall) checkCalled(t *testing.T) {
 	args := []string{verb}
 	if c.turns != 0 {
 		args = []string{"pair-serve-owned", "-visits", strconv.Itoa(c.turns)}
+	}
+	if c.warm {
+		args[0] = "pair-warm-owned"
 	}
 	args = append(args, "-boot-inputs", c.boot, c.inputs[0].Root, c.inputs[0].State, c.inputs[1].Root, c.inputs[1].State)
 	want := strings.Join(args, "\n") + "\n"
@@ -550,6 +554,7 @@ func TestPairDemandCommand(t *testing.T) {
 		{"no_result", pairScriptURLs, ErrPairNotReopened, true},
 		{"other_number", pairScriptURLs + `; printf 'both saved values verified on two visits\n'`, ErrPairNotReopened, true},
 		{"reopen_result", pairScriptURLs + "; " + pairScriptAgain, ErrPairNotReopened, true},
+		{"warm_result", pairScriptURLs + "; " + pairScriptWarm, ErrPairNotReopened, true},
 		{"result_only", pairScriptServe, ErrPairNotReopened, false},
 		{"older_helper", `printf 'usage: stackfork-guest check [-boot-inputs DIR] ROOT STATE_DIR\n' >&2; exit 2`, ErrPairNotReopened, false},
 		{"changed", change + good, ErrPairChanged, false},
@@ -608,6 +613,99 @@ i=0; while [ "$i" -lt 400 ]; do /bin/sleep 0.05; i=$((i+1)); done`, true)
 			t.Fatal("a canceled call changed the saved pair")
 		}
 	})
+}
+
+// A warm session has its own command and its own last line, so neither an older
+// helper nor a plain serve can stand in for it.
+func TestPairWarmCommand(t *testing.T) {
+	const good = pairScriptURLs + "; " + pairScriptWarm
+	const change = `printf x >"$project/guest-pair/other"; `
+	for _, tc := range []struct {
+		name, script string
+		want         error
+		published    bool
+	}{
+		{"verified", good, nil, true},
+		{"failed", good + "; exit 1", ErrPairNotReopened, true},
+		{"extra_output", good + "; printf x", ErrPairNotReopened, true},
+		{"diagnostics", good + "; printf x >&2", ErrPairNotReopened, true},
+		{"no_result", pairScriptURLs, ErrPairNotReopened, true},
+		{"other_number", pairScriptURLs + `; printf 'both saved values verified on two visits in a warm session\n'`, ErrPairNotReopened, true},
+		{"serve_result", pairScriptURLs + "; " + pairScriptServe, ErrPairNotReopened, true},
+		{"result_only", pairScriptWarm, ErrPairNotReopened, false},
+		{"older_helper", `printf 'usage: stackfork-guest check [-boot-inputs DIR] ROOT STATE_DIR\n' >&2; exit 2`, ErrPairNotReopened, false},
+		{"changed", change + good, ErrPairChanged, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, idle := range []bool{false, true} {
+				c := newPairReopenCall(t, tc.script, idle)
+				c.turns, c.warm = 3, true
+				before := pairFiles(t, c.inputs)
+				if err := c.call(); err != tc.want {
+					t.Fatalf("idle %v: got %v, want %v", idle, err, tc.want)
+				}
+				c.checkCalled(t)
+				if (len(c.sink.lines) == 1) != tc.published || tc.published && <-c.sink.lines != c.urls("a", "b") {
+					t.Fatal("unexpected publication", idle, len(c.sink.lines))
+				}
+				if tc.want != ErrPairChanged && pairFiles(t, c.inputs) != before {
+					t.Fatal("the call changed the saved pair", idle)
+				}
+			}
+		})
+	}
+
+	t.Run("changed_while_waiting", func(t *testing.T) {
+		c := newPairReopenCall(t, good, false)
+		c.turns, c.warm = 3, true
+		c.sink.after = func(n int) (int, error) {
+			return n, os.WriteFile(filepath.Join(c.prepared.path(0, pairState), "other"), nil, 0600)
+		}
+		if err := c.call(); err != ErrPairChanged {
+			t.Fatal("expected a changed pair", err)
+		}
+		c.checkCalled(t)
+	})
+	t.Run("canceled", func(t *testing.T) {
+		c := newPairReopenCall(t, `trap 'printf x >>"$seen/ended"; exit 1' INT; `+pairScriptURLs+`
+i=0; while [ "$i" -lt 400 ]; do /bin/sleep 0.05; i=$((i+1)); done`, true)
+		c.turns, c.warm = 3, true
+		before := pairFiles(t, c.inputs)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		c.ctx = ctx
+		c.sink.after = func(n int) (int, error) {
+			cancel()
+			return n, nil
+		}
+		if err := c.call(); err != ErrPairNotReopened {
+			t.Fatal("expected an unconfirmed session", err)
+		}
+		if ended, err := os.ReadFile(filepath.Join(c.seen, "ended")); err != nil || string(ended) != "x" {
+			t.Fatal("expected one interrupt", len(ended), err)
+		}
+		c.checkCalled(t)
+		if pairFiles(t, c.inputs) != before {
+			t.Fatal("a canceled call changed the saved pair")
+		}
+	})
+}
+
+// Every number has a last line of its own, and none of them confirms a serve.
+func TestPairWarmResult(t *testing.T) {
+	for visits, want := range map[int]string{
+		1: "both saved values verified on one visit in a warm session", 2: "both saved values verified on two visits in a warm session",
+		3: "both saved values verified on 3 visits in a warm session", 4: "both saved values verified on 4 visits in a warm session",
+	} {
+		if got := PairWarmed(visits); got != want || got == PairServed(visits) {
+			t.Errorf("result of %d visits: %q", visits, got)
+		}
+	}
+	for _, visits := range []int{-1, 0, 5} {
+		if err := RunPairWarm(t.Context(), [2]PairInput{}, "", [32]byte{}, "", visits, nil); err != ErrPairNotReopened {
+			t.Error("accepted a wrong number", visits, err)
+		}
+	}
 }
 
 // Both processes accept one ASCII digit from 1 to 4 and nothing else.
@@ -963,6 +1061,8 @@ func TestPairOutput(t *testing.T) {
 	checkPairOutput(t, []int{a, b}, PairReopened)
 	checkPairOutput(t, []int{a, b}, PairServed(1))
 	checkPairOutput(t, []int{a, b}, PairServed(4))
+	checkPairOutput(t, []int{a, b}, PairWarmed(1))
+	checkPairOutput(t, []int{a, b}, PairWarmed(4))
 }
 
 func checkPairOutput(t *testing.T, saved []int, verified string) {

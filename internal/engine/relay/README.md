@@ -97,6 +97,16 @@ send the cancellation, the guest still needs a caller deadline or
 link closure to end its wait. The shared VM test gives the final wait
 three seconds.
 
+Use `OpenProjectReads` on both ends for repeated reads of two projects that
+both stay awake. Each project has its own series of four serial calls, with
+its own credit. Neither one can use the calls of the other. Both keep the
+generation of their starting route until the link closes. There is no
+successor route, and `RetireSeries` refuses this profile. Every record binds
+the profile, so an endpoint with any other one fails authentication. A failed
+or cancelled call ends the series of its own project and is never retried.
+`Done` closes with the link, so an owner that waits between two calls notices
+the loss of the guest.
+
 Use `OpenProjectCycle` on both ends for the diskless shared wake test.
 Each slot has independent credit. Slot 1 allows up to 32 serial calls.
 Slot 2 allows a read and sleep for the original generation, then wake,

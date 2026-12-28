@@ -77,7 +77,7 @@ func main() {
 			}
 			return serveOwnedStatus(root, base, kernel, visits, waitPort, warm)
 		}
-	case "pair-serve-owned":
+	case "pair-serve-owned", "pair-warm-owned":
 		check.Func("visits", "number of visits to both URLs together", func(value string) error {
 			n, err := apple.ParsePairVisits(value)
 			if err != nil || visits != 0 {
@@ -120,8 +120,8 @@ func main() {
 		}
 		return
 	}
-	if command == "pair-owned" || command == "pair-idle-owned" || command == "pair-reopen-owned" || command == "pair-serve-owned" {
-		counted := command == "pair-serve-owned"
+	counted := command == "pair-serve-owned" || command == "pair-warm-owned"
+	if command == "pair-owned" || command == "pair-idle-owned" || command == "pair-reopen-owned" || counted {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 4 || counted && visits == 0 {
 			form := command
 			if counted {
@@ -141,6 +141,11 @@ func main() {
 				return apple.ServePairDemand(ctx, inputs, bundle, kernel, visits, out)
 			}
 			verified, refusal, claims = apple.PairServed(visits), "guest pair not served\n", false
+		case "pair-warm-owned":
+			serve = func(ctx context.Context, inputs [2]apple.PairInput, bundle, kernel string, out io.Writer) error {
+				return apple.ServePairWarm(ctx, inputs, bundle, kernel, visits, out)
+			}
+			verified, refusal, claims = apple.PairWarmed(visits), "guest pair not served\n", false
 		}
 		os.Exit(serveOwnedPair(check.Args(), kernel, serve, verified, refusal, claims))
 	}
@@ -374,8 +379,9 @@ func serveStatus(root, base, kernel string) int {
 }
 
 // ownerPipe is the inherited read end of a pipe. The process that started
-// serve-status-owned, pair-owned, pair-idle-owned, pair-reopen-owned or
-// pair-serve-owned holds the only write end. No other command uses it.
+// serve-status-owned, pair-owned, pair-idle-owned, pair-reopen-owned,
+// pair-serve-owned or pair-warm-owned holds the only write end. No other command
+// uses it.
 const ownerPipe = 3
 
 // ownerContext ends when the caller dies, because the system then closes the

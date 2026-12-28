@@ -187,7 +187,9 @@ func (l *Link) binding(sender Role, seq uint64) []byte {
 	}
 	if l.series != nil {
 		b = append(b, "series"...)
-		if l.series.first != nil {
+		if l.series.fixed {
+			b = append(b, "/fixed-v1"...)
+		} else if l.series.first != nil {
 			b = append(b, "/cycle-v1"...)
 			if l.series.retry {
 				b = append(b, "/retry"...)

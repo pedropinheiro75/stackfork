@@ -46,22 +46,15 @@ func (t pairTrial) demand(ctx context.Context, inputs [2]PairInput, bundle, kern
 // last visit together. The caller also closes the ports, which releases a client
 // that was admitted but got no reply.
 func (s *pairServer) demand(ctx context.Context, visits int, read func(context.Context) error) error {
-	offers := [2]*statusOffer{s.offer(0), s.offer(1)}
-	offers[1].first = offers[0]
-	for i, port := range s.ports {
-		if err := port.Activate(s.routes[i], offers[i].serve); err != nil {
-			return err
-		}
-	}
-	// This opens the first offer, and so both URLs.
-	if err := s.publish(ctx, offers[:]...); err != nil {
+	offer, err := s.share(ctx)
+	if err != nil {
 		return err
 	}
 	for left := visits; left > 0; left-- {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case visit := <-offers[0].admitted:
+		case visit := <-offer.admitted:
 			// Refuse a changed source or an ended call before copying the disk.
 			err := errors.Join(s.current(), ctx.Err())
 			if err == nil {
@@ -76,7 +69,7 @@ func (s *pairServer) demand(ctx context.Context, visits int, read func(context.C
 			// After the last visit nobody can enter again.
 			var next *statusOffer
 			if left > 1 {
-				next = offers[0]
+				next = offer
 			}
 			if err := confirmPairVisit(ctx, visit, next); err != nil {
 				return err
@@ -86,14 +79,32 @@ func (s *pairServer) demand(ctx context.Context, visits int, read func(context.C
 	return nil
 }
 
+// share publishes both URLs with one admission. Every visit to either of them
+// reaches the owner through the returned offer.
+func (s *pairServer) share(ctx context.Context) (*statusOffer, error) {
+	offers := [2]*statusOffer{s.offer(0), s.offer(1)}
+	offers[1].first = offers[0]
+	for i, port := range s.ports {
+		if err := port.Activate(s.routes[i], offers[i].serve); err != nil {
+			return nil, err
+		}
+	}
+	// This opens the first offer, and so both URLs.
+	if err := s.publish(ctx, offers[:]...); err != nil {
+		return nil, err
+	}
+	return offers[0], nil
+}
+
 // confirmPairVisit sends the verified reply of one visit and releases its
 // handler. The visit lasts until the whole reply is written. Only then does next
-// admit another one, if it is set, without waiting for this client to close. A
-// failed, short or canceled write admits nobody and is an error.
+// admit another one, if it is set, without waiting for this client to close. The
+// end of the write is also in next.replied, without that wait. A failed, short or
+// canceled write admits nobody and is an error.
 func confirmPairVisit(ctx context.Context, visit statusVisit, next *statusOffer) error {
 	defer close(visit.done)
 	whole := false
-	_, err := sendStatusReply(ctx, visit.conn, http.StatusOK, pairVisitReply, func() {
+	written, err := sendStatusReply(ctx, visit.conn, http.StatusOK, pairVisitReply, func() {
 		whole = true
 		if next != nil {
 			next.busy.Store(false)
@@ -101,6 +112,9 @@ func confirmPairVisit(ctx context.Context, visit statusVisit, next *statusOffer)
 	})
 	if err == nil && !whole {
 		return io.ErrShortWrite
+	}
+	if next != nil {
+		next.replied = written
 	}
 	return err
 }
