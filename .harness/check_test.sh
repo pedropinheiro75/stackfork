@@ -71,6 +71,34 @@ export WARM_CASES='TestStatusCreateHelper/passed/serve_owned_warm TestStatusCrea
   TestStatusWarmFailures/suspend_while_idle TestStatusWarmFailures/lost_guest TestStatusWarmFailures/lost_port
   TestStatusWarmFailures/canceled TestStatusWarmFailures/deadline
   TestStatusWarmVM TestStatusWarmVM/owner TestStatusWarmVM/CLI'
+# The same for the tests of two projects in one guest.
+export PAIR_CASES='TestPairCommand TestPairCommand/verified TestPairCommand/split_lines TestPairCommand/no_result TestPairCommand/failed TestPairCommand/killed
+  TestPairCommand/extra_output TestPairCommand/long_output TestPairCommand/diagnostics TestPairCommand/one_url TestPairCommand/result_only
+  TestPairCommand/silent TestPairCommand/refused TestPairCommand/older_helper TestPairCommand/claimed_then_refused TestPairCommand/crossed_urls
+  TestPairCommandRefusals TestPairCommandRefusals/same_project TestPairCommandRefusals/same_checkout TestPairCommandRefusals/same_state
+  TestPairCommandRefusals/crossed_states TestPairCommandRefusals/same_port TestPairCommandRefusals/linked_root TestPairCommandRefusals/linked_state
+  TestPairCommandRefusals/unclean_state TestPairCommandRefusals/nested_checkout TestPairCommandRefusals/relative_bundle
+  TestPairCommandRefusals/linked_bundle TestPairCommandRefusals/bundle_in_checkout TestPairCommandRefusals/bundle_in_state
+  TestPairCommandRefusals/checkout_in_bundle TestPairCommandRefusals/relative_inputs TestPairCommandRefusals/inputs_in_checkout
+  TestPairCommandRefusals/inputs_in_state TestPairCommandRefusals/inputs_as_bundle TestPairCommandRefusals/earlier_pair
+  TestPairCommandRefusals/earlier_claim TestPairCommandRefusals/earlier_probe TestPairCommandRefusals/earlier_idle
+  TestPairCommandRefusals/changed_source TestPairCommandRefusals/other_branch TestPairCommandRefusals/canceled TestPairCommandRefusals/failed_stage
+  TestPairCommandRefusals/changed_while_staging TestPairCommandRefusals/used_while_staging TestPairCommandCancel TestPairCommandCancel/canceled
+  TestPairCommandCancel/deadline TestPairCommandCancel/lost_output TestPairOutput TestPairLaunchPolicy TestPairedValue TestPairServe
+  TestPairServeRequests TestPairServeReplay TestPairServeFailures TestPairServeFailures/failed_read TestPairServeFailures/changed_before_visit
+  TestPairServeFailures/changed_during_visit TestPairServeFailures/deadline TestPairServeFailures/canceled TestPairServePublication
+  TestPairServePublication/short TestPairServePublication/failed TestPairServePublication/changed TestPairServePublication/closed_port
+  TestPairServePublication/stale_route TestPairServePublication/crossed_routes TestPairTrial TestPairTrialRefusals TestPairTrialRefusals/same_project
+  TestPairTrialRefusals/crossed_states TestPairTrialRefusals/same_port TestPairTrialRefusals/earlier_trial TestPairTrialRefusals/shared_state
+  TestPairTrialRefusals/no_kernel TestPairTrialRefusals/wrong_kernel TestPairTrialRefusals/wrong_bundle TestPairTrialRefusals/bundle_in_state
+  TestPairTrialRefusals/busy_first_port TestPairTrialRefusals/busy_second_port TestPairTrialRefusals/failed_second_port
+  TestPairTrialRefusals/changed_while_binding TestPairTrialRefusals/shared_while_binding TestPairTrialRefusals/canceled TestPairTrialGuestFailures TestPairTrialGuestFailures/one_job
+  TestPairTrialGuestFailures/unclean_create TestPairTrialGuestFailures/replaced_disk TestPairTrialGuestFailures/unwritten_disk
+  TestPairTrialGuestFailures/unclean_resume TestPairTrialGuestFailures/one_job_after_restart TestPairTrialGuestFailures/crossed_value
+  TestPairTrialGuestFailures/stale_challenge TestPairTrialGuestFailures/lost_job TestPairTrialGuestFailures/lost_reply
+  TestPairTrialGuestFailures/unclean_end TestPairTrialInterrupted TestPairTrialInterrupted/canceled_boot TestPairTrialInterrupted/suspended_boot
+  TestPairTrialInterrupted/lost_port TestPairTrialInterrupted/expired_visits TestPairTrialInterrupted/changed_checkout
+  TestPairTrialInterrupted/replaced_claim TestPairTrialInterrupted/other_trial TestPairTrialInterrupted/shared_state TestPairTrialInterrupted/shared_journal TestPairClaim'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
@@ -102,10 +130,10 @@ case "$*" in
     for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed cycle/handoff cycle/handoff-recover cycle/read-admission cycle/handoff-reads cycle/handoff-reads-session cycle/handoff-reads-session-recover cycle/handoff-reads-renew cycle/handoff-reads-renew-stop cycle/handoff-reads-renew-changed cycle/handoff-reads-recover cycle/handoff-reads-stop cycle/loss cycle/loss-stop cycle/phases cycle/repeat cycle/repeat-warm-stop cycle/repeat-stop cycle/repeat-changed cycle/repeat-idle cycle/repeat-active cycle/repeat-idle-stop cycle/repeat-recover cycle/repeat-cancel cycle/repeat-manual cycle/repeat-failed-stop cycle/receipt cycle/checkpoint cycle/handoff-reads-checkpoint cycle/handoff-reads-cancel cycle/warm-admission topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
       [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
     done ;;
-  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI)$ ./internal/engine/apple')
+  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI)$ ./internal/engine/apple')
     echo run >>standalone
     [ -z "${STACKFORK_LIVE+set}" ] || exit 1
-    for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI; do
+    for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done
     case "$CASE" in
@@ -164,7 +192,7 @@ case "$*" in
         TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed \
         TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot \
         TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM \
-        $WARM_CASES; do
+        $WARM_CASES $PAIR_CASES; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done
     case "$CASE" in
@@ -263,7 +291,7 @@ for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate 
     TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed \
     TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot \
     TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM \
-    $WARM_CASES; do
+    $WARM_CASES $PAIR_CASES; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1
@@ -326,7 +354,7 @@ diff -u expected standalone
 refuse_standalone 'An integration test was skipped' CASE=skip
 refuse_standalone 'An integration test was skipped' CASE=subtest-skip
 refuse_standalone 'FAIL fixture' CASE=fail
-for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI; do
+for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI; do
   refuse_standalone "Missing passing test $name" OMIT="$name"
 done
 [ ! -e live ] || { echo "The standalone check ran a live test" >&2; exit 1; }

@@ -209,6 +209,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, `doctor --guest-idle`, with or without `--read-url`, no longer hangs when a full pipe blocks one of its lines. The guest helper waits up to three seconds in total for the first two URLs and up to three seconds for each later line. Then it stops the trial and fails. The final `stopped` has its own three seconds, and the command also fails if it cannot print it. If the reader has closed the pipe by then, SIGPIPE can end the helper. A URL can still arrive late, so keep it private and do not use it. If `stopped` is missing, check that the helper and the launcher have exited before you remove the files of the trial. This needs a helper bundle from the same revision. Keep reading stderr separately because error messages still have no time limit.
 
+- On Apple silicon, the experimental `stackfork doctor --guest-pair ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS` runs two prepared API samples in one VM. It stores a random value for each project, restarts the VM and prints one private address for each project on its own saved port. Read the two addresses in the printed order. The replies confirm the saved values without showing them. It requires a trusted local build and two new preparations, and it refuses preparations that another trial has used. An older helper bundle refuses the command. Docker remains the default.
+
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.

@@ -38,3 +38,7 @@ func serveGuestStatus(io.Writer, string, string, string, [32]byte, string, int, 
 func probeGuestAPI(io.Writer, string, string, string, [32]byte, string, guestTrial) (int, error) {
 	return 1, errors.New("the guest API trial requires an Apple silicon Mac")
 }
+
+func pairGuestAPI(io.Writer, [4]string, string, [32]byte, string) (int, error) {
+	return 1, errors.New("the guest API trial requires an Apple silicon Mac")
+}

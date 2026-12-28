@@ -111,6 +111,13 @@ func main() {
 		}
 		return
 	}
+	if command == "pair-owned" {
+		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 4 {
+			_ = writeBounded(context.Background(), os.Stderr, "usage: stackfork-guest pair-owned -boot-inputs DIR ROOT_A STATE_A ROOT_B STATE_B\n")
+			os.Exit(2)
+		}
+		os.Exit(serveOwnedPair(check.Args(), kernel))
+	}
 	switch command {
 	case "probe", "cycle", "repeat", "handoff", "rehearse-loss", "recover", "verify-recovery", "cancel-recovery", "resume", "verify-checkpoint", "cancel-checkpoint":
 		var autoIdle, recoverable, readURL bool
@@ -341,29 +348,69 @@ func serveStatus(root, base, kernel string) int {
 }
 
 // ownerPipe is the inherited read end of a pipe. The process that started
-// serve-status-owned holds the only write end. No other command uses it.
+// serve-status-owned or pair-owned holds the only write end. No other command
+// uses it.
 const ownerPipe = 3
+
+// ownerContext ends when the caller dies, because the system then closes the
+// write end. It has already ended if descriptor 3 is not a pipe. Call it
+// before any other file can get the number.
+func ownerContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var info syscall.Stat_t
+	if err := syscall.Fstat(ownerPipe, &info); err != nil || info.Mode&syscall.S_IFMT != syscall.S_IFIFO {
+		cancel()
+		return ctx, cancel
+	}
+	syscall.CloseOnExec(ownerPipe)
+	owner := os.NewFile(ownerPipe, "owner")
+	go func() {
+		// The owner never writes, so data ends the work too.
+		_, _ = owner.Read(make([]byte, 1))
+		cancel()
+	}()
+	return ctx, cancel
+}
 
 // serveOwnedStatus is serveStatus for a caller that may die. The system then
 // closes the write end, which cancels the work like a signal does. Only this
 // command names a busy port.
 func serveOwnedStatus(root, base, kernel string, visits int, waitPort, warm bool) int {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := ownerContext()
 	defer cancel()
-	// Check this before any other file can get the number.
-	var info syscall.Stat_t
-	if err := syscall.Fstat(ownerPipe, &info); err != nil || info.Mode&syscall.S_IFMT != syscall.S_IFIFO {
-		cancel()
-	} else {
-		syscall.CloseOnExec(ownerPipe)
-		owner := os.NewFile(ownerPipe, "owner")
-		go func() {
-			// The owner never writes, so data ends the work too.
-			_, _ = owner.Read(make([]byte, 1))
-			cancel()
-		}()
-	}
 	return serveStatusFor(ctx, root, base, kernel, visits, waitPort, warm, true)
+}
+
+// serveOwnedPair runs two prepared API samples in one guest for a caller that
+// may die. It returns the exit code. The URLs on stdout are private, so no
+// message includes them. The last line comes only after both verified visits
+// and the clean end of every guest, with the ports and the journal released.
+func serveOwnedPair(args []string, kernel string) int {
+	ctx, cancel := ownerContext()
+	defer cancel()
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
+	defer stop()
+	exe, err := os.Executable()
+	if err == nil {
+		pair := [2]apple.PairInput{{Root: args[0], State: args[1]}, {Root: args[2], State: args[3]}}
+		err = apple.ServePair(ctx, pair, filepath.Dir(exe), kernel, boundedOutput{ctx, os.Stdout})
+		if err == nil && ctx.Err() != nil {
+			// A stop that comes this late still leaves the result unconfirmed.
+			err = apple.ErrPairAttempt
+		}
+	}
+	if err != nil {
+		message := "guest pair refused\n"
+		if errors.Is(err, apple.ErrPairAttempt) {
+			message = "guest pair failed, do not use these preparations again\n"
+		}
+		_ = writeBounded(context.Background(), os.Stderr, message)
+		return 1
+	}
+	if writeBounded(context.Background(), os.Stdout, apple.PairVerified+"\n") != nil {
+		return 1
+	}
+	return 0
 }
 
 // serveStatusFor returns the exit code. The URL on stdout is private, so no
@@ -395,7 +442,8 @@ func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, 
 
 // outputLimit applies to each line that a serve, a recover, a resume or an idle
 // trial with idleOutput prints, and to the final line of a receipt check or
-// cancellation. The first two lines of the idle trial share one limit.
+// cancellation. The first two lines of the idle trial share one limit. A pair
+// prints both of its URLs in one write, which has this limit too.
 const outputLimit = 3 * time.Second
 
 // errOutput marks a line that boundedOutput gave up on or could not write.
@@ -421,7 +469,7 @@ func writeBounded(ctx context.Context, file io.StringWriter, line string) error 
 	}
 }
 
-// boundedOutput publishes the URL without holding its owner for longer than
+// boundedOutput publishes one Write without holding its owner for longer than
 // writeBounded allows.
 type boundedOutput struct {
 	ctx  context.Context

@@ -1,0 +1,336 @@
+package apple
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/composeplan"
+	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
+	"github.com/pedropinheiro75/stackfork/internal/identity"
+)
+
+var (
+	// ErrPairRefused reports a call that used neither preparation.
+	ErrPairRefused = errors.New("guest pair refused")
+
+	// ErrPairAttempt reports a trial that may have used a preparation and
+	// has no confirmed result. Never use either preparation again.
+	ErrPairAttempt = errors.New("unconfirmed guest pair attempt")
+
+	// ErrPairCleanup reports a verified pair whose private helper copy is
+	// still on disk.
+	ErrPairCleanup = errors.New("guest pair helper copy not removed")
+
+	// ErrPairLeftover joins the error of a failed call whose private helper
+	// copy is still on disk. It never confirms a value.
+	ErrPairLeftover = errors.New("guest pair helper copy left after a failure")
+
+	// ErrPairUnprinted reports a verified pair with no private copy left, but
+	// without a confirmed write of the last line.
+	ErrPairUnprinted = errors.New("guest pair result not printed")
+)
+
+const (
+	// PairVerified is the last line of a successful trial.
+	PairVerified = "both saved values verified after a cold restart"
+
+	// pairVerb is a command of its own, so that an older helper refuses it.
+	pairVerb = "pair-owned"
+
+	// pairState is the name of the trial in both project directories. The
+	// first one gets the journal and the second one a claim file.
+	pairState = "guest-pair"
+
+	// pairLimit covers the checks, all three boots and both visits.
+	pairLimit = 90 * time.Second
+)
+
+// PairInput is one checkout and the state directory of its preparation.
+type PairInput struct{ Root, State string }
+
+// preparedPair is two different API preparations in the order of the guest's
+// two volumes. Only readPair returns it.
+type preparedPair struct {
+	inputs [2]PairInput
+	apps   [2]preparedAPI
+}
+
+// readPair checks both preparations and refuses two names for one project,
+// one state directory or one port.
+func readPair(inputs [2]PairInput) (preparedPair, error) {
+	p := preparedPair{inputs: inputs}
+	for i, in := range inputs {
+		app, err := readPrepared(in.Root, in.State)
+		if err != nil {
+			return preparedPair{}, err
+		}
+		// On a case-insensitive volume another spelling opens the same files.
+		// The files above were regular, so this never opens a named pipe.
+		for _, path := range []string{in.Root, in.State} {
+			resolved, err := identity.ResolvePath(path)
+			if err != nil || resolved != path {
+				return preparedPair{}, composeplan.ErrIdentity
+			}
+		}
+		p.apps[i] = app
+	}
+	a, b := p.apps[0], p.apps[1]
+	if a.manifest.Project == b.manifest.Project || a.manifestHash == b.manifestHash || p.port(0) == p.port(1) || !p.apart() {
+		return preparedPair{}, composeplan.ErrIdentity
+	}
+	return p, nil
+}
+
+func (p preparedPair) port(i int) int { return p.apps[i].manifest.Ports[0].Host }
+
+// owner is the project identity on the guest disk, the relay and the port.
+func (p preparedPair) owner(i int) [32]byte {
+	return sha256.Sum256([]byte(p.apps[i].manifest.Project))
+}
+
+func (p preparedPair) service(i int) forward.Service {
+	return forward.Service{Project: p.owner(i), Slot: 1}
+}
+
+// path names a file in one prepared project directory.
+func (p preparedPair) path(i int, name string) string {
+	return filepath.Join(p.inputs[i].State, p.apps[i].manifest.Project, name)
+}
+
+// apart requires that no checkout, state directory or other directory is
+// inside another one. It compares directory identities, not names.
+func (p preparedPair) apart(others ...string) bool {
+	dirs := append([]string{p.inputs[0].Root, p.inputs[0].State, p.inputs[1].Root, p.inputs[1].State}, others...)
+	for i, dir := range dirs {
+		for j, other := range dirs {
+			if i != j && !outsidePreparation(dir, other, other) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// current refuses another valid preparation at the same paths too.
+func (p preparedPair) current() error {
+	got, err := readPair(p.inputs)
+	if err != nil {
+		return err
+	}
+	for i := range p.apps {
+		if got.apps[i].manifestHash != p.apps[i].manifestHash {
+			return composeplan.ErrIdentity
+		}
+	}
+	return nil
+}
+
+// holds requires that both state directories have only the prepared files and
+// the extra names. The files of any other trial make it fail.
+func (p preparedPair) holds(extra ...string) bool {
+	names := append([]string{"compose.json", "manifest.json"}, extra...)
+	slices.Sort(names)
+	for i, in := range p.inputs {
+		if !holdsNames(in.State, p.apps[i].manifest.Project) || !holdsNames(p.path(i, ""), names...) {
+			return false
+		}
+	}
+	return true
+}
+
+// holdsNames expects sorted names, which is also the order of ReadDir.
+func holdsNames(dir string, names ...string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && slices.EqualFunc(entries, names, func(entry os.DirEntry, name string) bool {
+		return entry.Name() == name
+	})
+}
+
+// unused reports whether both preparations are as they were before any trial.
+func (p preparedPair) unused() bool { return p.current() == nil && p.holds() }
+
+// RunPair asks a private copy of the pinned helper to run two prepared API
+// samples in one guest, to restart it and to verify both saved values. The
+// caller supplies the digest from a trusted build, independently of the
+// checkouts and their state. The child makes every check again and owns the
+// ports, journal, disk and VM. Each preparation gets one attempt.
+//
+// It writes both private URLs to out in one Write, first the one of the first
+// checkout, and then waits for one visit to each in that order. It writes the
+// last line only after the helper confirmed both values, exited and its copy
+// was removed. The caller must trust out. The call gives up on a blocked write
+// after three seconds, and the line can still come out later. To withdraw the
+// URLs, end ctx and wait for the return.
+//
+// A nil error means that out got everything. ErrPairCleanup and
+// ErrPairUnprinted mean that both values were verified. ErrPairRefused means
+// that neither preparation was used. After ErrPairAttempt keep both of them
+// only for inspection. The helper has exited in every case. If this process
+// dies, the helper stops its guest and exits on its own.
+func RunPair(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) error {
+	// Leave ten seconds beyond the helper's own deadline. Once interrupted, it
+	// has to stop the launcher, detach the disk and close both ports.
+	command := pairCommand{stage: stagePair, limit: pairLimit + 10*time.Second, stop: 8 * time.Second, print: statusPrintLimit}
+	if err := command.run(ctx, inputs, bundle, pin, boot, out); err != nil {
+		return err
+	}
+	if err := printStatus(ctx, out, PairVerified+"\n", statusPrintLimit); err != nil {
+		return ErrPairUnprinted
+	}
+	return nil
+}
+
+type pairCommand struct {
+	stage              func(bundle, dir string, pin [32]byte) error
+	limit, stop, print time.Duration
+}
+
+func stagePair(bundle, dir string, pin [32]byte) error {
+	if err := stageProbe(bundle, dir, pin); err != nil {
+		return err
+	}
+	// The helper checks the template against its embedded digest.
+	return copyProbeFile(bundle, dir, "blank.img", pin)
+}
+
+// run starts the helper at most once and never touches its journal.
+func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) (result error) {
+	p, err := readPair(inputs)
+	if err != nil || !p.apart(bundle, boot) || !p.holds() {
+		return ErrPairRefused
+	}
+	dir, err := os.MkdirTemp("/private/tmp", "sf-pair-")
+	if err != nil {
+		return errors.Join(ErrPairRefused, err)
+	}
+	// This runs after the helper has been reaped.
+	defer func() {
+		if os.RemoveAll(dir) == nil {
+			return
+		}
+		if result == nil {
+			result = ErrPairCleanup
+		} else {
+			result = errors.Join(result, ErrPairLeftover)
+		}
+	}()
+	if err := c.stage(bundle, dir, pin); err != nil {
+		return errors.Join(ErrPairRefused, err)
+	}
+	// Another valid preparation or trial must not replace what was checked.
+	if !p.apart(bundle, boot, dir) || !p.unused() {
+		return ErrPairRefused
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, c.limit)
+	defer cancel()
+	output := newPairOutput([2]int{p.port(0), p.port(1)}, func(lines string) error { return printStatus(ctx, out, lines, c.print) }, cancel)
+	var stderr statusOutput
+	args := []string{pairVerb, "-boot-inputs", boot, inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State}
+	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), args...)
+	cmd.Dir, cmd.Env = dir, []string{}
+	cmd.Stdout, cmd.Stderr = output, &stderr
+	// The helper gets the read end as descriptor 3 and stops when it closes.
+	// Nobody writes to it. Hold the write end until Wait returns.
+	lifetime, owner, err := os.Pipe()
+	if err != nil {
+		return errors.Join(ErrPairRefused, err)
+	}
+	defer owner.Close()
+	defer lifetime.Close()
+	cmd.ExtraFiles = []*os.File{lifetime}
+	// A terminal interrupt must reach the helper once, through Cancel.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = c.stop
+	// Start also refuses a context that has already ended.
+	if err := cmd.Start(); err != nil {
+		return errors.Join(ErrPairRefused, err)
+	}
+	if cmd.Wait() == nil && output.complete() && stderr.is("") {
+		return nil
+	}
+	// The helper has exited, and it claims both preparations before it creates
+	// a disk or starts a guest. The files tell more than its messages, which
+	// an older helper or a killed one does not have.
+	if p.unused() {
+		return ErrPairRefused
+	}
+	return ErrPairAttempt
+}
+
+// pairOutput checks the helper's stdout byte by byte and publishes both URL
+// lines together. The first wrong byte or a failed publication stops the
+// helper, because the call can no longer succeed. It keeps reading until the
+// helper exits and stores no more than the only valid output.
+type pairOutput struct {
+	want    string // a question mark stands for one lowercase hex digit
+	urls    int    // the length of both URL lines
+	data    []byte
+	publish func(lines string) error
+	stop    func()
+	failed  bool
+}
+
+func newPairOutput(ports [2]int, publish func(string) error, stop func()) *pairOutput {
+	var urls strings.Builder
+	for _, port := range ports {
+		fmt.Fprintf(&urls, "http://127.0.0.1:%d/%s\n", port, strings.Repeat("?", statusPathDigits))
+	}
+	return &pairOutput{want: urls.String() + PairVerified + "\n", urls: urls.Len(), publish: publish, stop: stop}
+}
+
+func (o *pairOutput) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if o.failed {
+			break
+		}
+		if !o.expects(b) {
+			o.fail()
+			break
+		}
+		o.data = append(o.data, b)
+		if len(o.data) == o.urls && (o.repeated() || o.publish(string(o.data)) != nil) {
+			o.fail()
+		}
+	}
+	return len(p), nil
+}
+
+func (o *pairOutput) fail() {
+	o.failed = true
+	o.stop()
+}
+
+// expects reports whether b can be the next byte of the only valid output.
+func (o *pairOutput) expects(b byte) bool {
+	if len(o.data) == len(o.want) {
+		return false
+	}
+	if want := o.want[len(o.data)]; want != '?' {
+		return b == want
+	}
+	return '0' <= b && b <= '9' || 'a' <= b && b <= 'f'
+}
+
+// repeated reports one private path for both projects. Call it with exactly
+// the two URL lines.
+func (o *pairOutput) repeated() bool {
+	first, second, _ := strings.Cut(string(o.data), "\n")
+	second = strings.TrimSuffix(second, "\n")
+	return first[len(first)-statusPathDigits:] == second[len(second)-statusPathDigits:]
+}
+
+// complete is safe to call once the helper's output has ended. The helper can
+// exit with success before stop reaches it, so check failed too.
+func (o *pairOutput) complete() bool { return !o.failed && len(o.data) == len(o.want) }

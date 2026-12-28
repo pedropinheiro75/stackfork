@@ -1,0 +1,422 @@
+//go:build enginevm
+
+package apple
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
+	"github.com/pedropinheiro75/stackfork/internal/engine/control"
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
+)
+
+// What the fake pair guest does wrong, followed by @ and the phase.
+const (
+	fakePairHang      = "hang"      // never answers the host
+	fakePairOneJob    = "one job"   // reports one running job
+	fakePairLostJob   = "lost job"  // reports one job after the first read
+	fakePairUnclean   = "unclean"   // exits with an error after shutdown
+	fakePairUnwritten = "unwritten" // leaves the disk as it was
+	fakePairReplaced  = "replaced"  // leaves another file at the disk's name
+	fakePairCrossed   = "crossed"   // answers for the other project
+	fakePairStale     = "stale"     // answers an earlier challenge
+	fakePairLostReply = "lost"      // exits before the first reply
+)
+
+// fakePairBoots has one line with the phase of each boot, in the journal.
+const fakePairBoots = "guest-boots"
+
+// The test binary also acts as the pinned launcher, as for the build status
+// guest. The Go command compiles the files in the order of their names, so
+// this runs before the function that takes every other phase.
+func init() {
+	if len(os.Args) != 3 || filepath.Base(os.Args[0]) != "launcher" || os.Args[1] != "volume" || !strings.HasPrefix(os.Args[2], "pair-") {
+		return
+	}
+	dir := filepath.Dir(os.Args[0])
+	if err := fakePairGuest(dir, os.Args[2]); err != nil {
+		os.WriteFile(filepath.Join(dir, "..", fakeFault), []byte(err.Error()), 0600)
+		os.Exit(3)
+	}
+	os.Exit(0)
+}
+
+// fakePairBundle adds the real API program to the placeholder boot files.
+func fakePairBundle(t *testing.T) (bundle, kernel string) {
+	t.Helper()
+	bundle, kernel = fakeStatusBundle(t)
+	writeTrialFile(t, filepath.Join(bundle, "api"), buildAPI(t))
+	return bundle, kernel
+}
+
+// setPairFault selects what the next guests do. A kernel module is the only
+// file that the test controls and that also reaches the guest.
+func setPairFault(t *testing.T, kernel, fault string) {
+	t.Helper()
+	const module = "ext4.ko"
+	data := []byte("placeholder " + module + "\n" + fault)
+	writeTrialFile(t, filepath.Join(kernel, module), data)
+	diskModules[module] = digest(data)
+}
+
+// fakePairGuest follows guest init for the three phases of a pair trial. The
+// disk has the saved generations at 4096 and the two values at 8192.
+func fakePairGuest(dir, phase string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	// The keys and the values may exist only inside the boot archive.
+	for _, name := range []string{"boot-key", "pair", "relay"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			return errors.New("loose boot file " + name)
+		}
+	}
+	root := filepath.Join(dir, "guest")
+	if err := os.Mkdir(root, 0700); err != nil {
+		return err
+	}
+	archive, err := os.Open(filepath.Join(dir, "initrd"))
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	unpack := exec.CommandContext(ctx, "/usr/bin/cpio", "-i", "-d")
+	unpack.Dir, unpack.Stdin = root, archive
+	if err := unpack.Run(); err != nil {
+		return err
+	}
+	// Tests interrupt the boot once they see this line. An earlier one would
+	// let cpio outlive the killed launcher and write into the removed directory.
+	if err := appendFakeLine(filepath.Join(dir, "..", fakePairBoots), []byte(phase)); err != nil {
+		return err
+	}
+	for name := range kernelFiles(true) {
+		where := root
+		if name == "Image" {
+			where = dir
+		}
+		if _, err := os.Stat(filepath.Join(where, name)); err != nil {
+			return err
+		}
+	}
+	files := map[string][]byte{}
+	for _, name := range []string{"init", "phase", "boot-key", "pair", "ext4.ko"} {
+		if files[name], err = os.ReadFile(filepath.Join(root, name)); err != nil {
+			return err
+		}
+	}
+	if string(files["phase"]) != phase || len(files["boot-key"]) != 32 {
+		return errors.New("wrong boot files")
+	}
+	key, err := os.ReadFile(filepath.Join(root, "relay"))
+	if phase == probe.PairHTTP {
+		if err != nil || len(key) != 32 {
+			return errors.New("wrong relay key")
+		}
+	} else if !os.IsNotExist(err) {
+		return errors.New("unexpected relay key")
+	}
+	if _, err := guest.LoadApplication(ctx, os.DirFS(filepath.Join(root, "application")), root); err != nil {
+		return err
+	}
+	owners, err := probe.DecodePair(phase, files["pair"])
+	if err != nil {
+		return err
+	}
+	_, setting, _ := strings.Cut(string(files["ext4.ko"]), "\n")
+	fault, when, _ := strings.Cut(setting, "@")
+	if when != phase {
+		fault = ""
+	}
+
+	wire := os.NewFile(3, "host")
+	conn, err := net.FileConn(wire)
+	wire.Close()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if fault == fakePairHang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	volume := filepath.Join(dir, "volume.img")
+	values, err := mountFakePair(volume, phase, owners, fault != fakePairUnwritten)
+	if err != nil {
+		return err
+	}
+
+	var stream control.Stream = conn
+	var link *relay.Projects
+	if phase == probe.PairHTTP {
+		link, err = owners.Open(phase, conn, relay.Guest, relay.Key(key))
+		if err != nil {
+			return err
+		}
+		defer link.Close()
+		stream = link
+	}
+	var answered atomic.Int32
+	serve := func() error {
+		for i := range owners {
+			err := link.Respond(ctx, owners.Route(i), func(_ context.Context, token []byte) ([]byte, error) {
+				defer answered.Add(1)
+				value := values[i]
+				switch fault {
+				case fakePairLostReply:
+					os.Exit(0)
+				case fakePairCrossed:
+					value = values[1-i]
+				case fakePairStale:
+					token = bytes.Repeat([]byte("0"), len(token))
+				}
+				return slices.Concat([]byte("api:"), token, []byte(":"), value), nil
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var served chan error
+	err = control.Serve(ctx, stream, control.Key(files["boot-key"]), func() control.Status {
+		// The first callback follows an authenticated status request.
+		if link != nil && served == nil {
+			served = make(chan error, 1)
+			go func() { served <- serve() }()
+		}
+		running := uint32(2)
+		if fault == fakePairOneJob || fault == fakePairLostJob && answered.Load() > 0 {
+			running = 1
+		}
+		return control.Status{Running: running, MemoryBytes: 1 << 20}
+	})
+	cancel()
+	if served != nil {
+		// Like guest init, refuse a shutdown before both replies.
+		err = errors.Join(err, <-served)
+	}
+	if err != nil {
+		return err
+	}
+	switch fault {
+	case fakePairUnclean:
+		return errors.New("unclean exit")
+	case fakePairReplaced:
+		data, err := os.ReadFile(volume)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(volume+".new", data, 0600); err != nil {
+			return err
+		}
+		return os.Rename(volume+".new", volume)
+	}
+	return nil
+}
+
+// mountFakePair stores both values on the first boot. Later it requires the
+// previous generations and the digests that the host sent.
+func mountFakePair(volume, phase string, owners probe.PairDisk, write bool) (values [2][]byte, err error) {
+	disk, err := os.OpenFile(volume, os.O_RDWR, 0)
+	if err != nil {
+		return values, err
+	}
+	defer func() { err = errors.Join(err, disk.Close()) }()
+	record := func(previous bool) []byte {
+		var b []byte
+		for _, owner := range owners {
+			generation := owner.Generation
+			if previous {
+				generation--
+			}
+			b = binary.BigEndian.AppendUint32(append(b, owner.Project[:]...), owner.Volume)
+			b = binary.BigEndian.AppendUint64(b, generation)
+		}
+		return b
+	}
+	want := record(true)
+	if phase == probe.PairCreate {
+		want = make([]byte, len(want))
+	}
+	got := make([]byte, len(want))
+	if _, err := disk.ReadAt(got, 4096); err != nil {
+		return values, err
+	}
+	if !bytes.Equal(got, want) {
+		return values, errors.New("disk with other generations")
+	}
+	for i := range values {
+		offset := int64(8192 + 32*i)
+		values[i] = bytes.Clone(owners[i].Proof[:])
+		if phase == probe.PairCreate {
+			if _, err := disk.WriteAt(values[i], offset); err != nil {
+				return values, err
+			}
+			continue
+		}
+		if _, err := disk.ReadAt(values[i], offset); err != nil {
+			return values, err
+		}
+		if sha256.Sum256(values[i]) != owners[i].Proof {
+			return values, errors.New("disk with another value")
+		}
+	}
+	if write {
+		_, err = disk.WriteAt(record(false), 4096)
+	}
+	return values, err
+}
+
+// fakePairDigests hashes the value of each project straight from the detached
+// disk, in the order of the manifests. Only mountFakePair writes this layout,
+// so never use it on the disk of a real guest.
+func fakePairDigests(t *testing.T, p preparedPair) (digests [2]string) {
+	t.Helper()
+	disk, err := os.Open(filepath.Join(p.path(0, pairState), "volume.img"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+	for i := range digests {
+		// Each record has the project, a volume of 4 bytes and a generation of 8.
+		owner, got, value := p.owner(i), make([]byte, 32), make([]byte, 32)
+		if _, err := disk.ReadAt(got, int64(4096+44*i)); err != nil || !bytes.Equal(got, owner[:]) {
+			t.Fatal("wrong project on the fake disk", i, err)
+		}
+		if _, err := disk.ReadAt(value, int64(8192+32*i)); err != nil {
+			t.Fatal(err)
+		}
+		digests[i] = digest(value)
+	}
+	return digests
+}
+
+// pairOwners returns two valid slots for a phase, without a real project.
+func pairOwners(generation uint64) probe.PairDisk {
+	var owners probe.PairDisk
+	for i := range owners {
+		owners[i].Project[0] = byte(i + 1)
+		owners[i].Volume = uint32(i + 1)
+		owners[i].Generation = generation
+		copy(owners[i].Proof[:], bytes.Repeat([]byte{'a' + byte(i)}, 32))
+	}
+	return owners
+}
+
+// A launch refuses anything but the first three phases of the guest, each with
+// its own generation. It checks this before it creates its boot directory.
+func TestPairLaunchPolicy(t *testing.T) {
+	serve := func(context.Context, func(context.Context, int) error) error { return nil }
+	for _, l := range []pairLaunch{
+		{phase: probe.PairCreate, owners: pairOwners(2)},
+		{phase: probe.PairResume, owners: pairOwners(3)},
+		{phase: probe.PairHTTP, owners: pairOwners(4), serve: serve},
+	} {
+		data, err := l.payload()
+		if err != nil {
+			t.Fatal("refused a valid launch", l.phase, err)
+		}
+		if got, err := probe.DecodePair(l.phase, data); err != nil || got != l.owners {
+			t.Fatal("wrong guest payload", l.phase, err)
+		}
+	}
+	change := func(edit func(*probe.PairDisk)) probe.PairDisk {
+		owners := pairOwners(2)
+		edit(&owners)
+		return owners
+	}
+	// The guest's own check of the two slots returns this error.
+	_, errSlots := probe.DecodePair(probe.PairCreate, nil)
+	// This directory exists, so a launch that gets past the policy fails to
+	// create it. That is another error than the ones below.
+	dir := physicalTemp(t)
+	for name, tc := range map[string]struct {
+		launch pairLaunch
+		want   error
+	}{
+		"no phase":        {pairLaunch{owners: pairOwners(2)}, errPairLaunch},
+		"later phase":     {pairLaunch{phase: probe.PairConcurrent, owners: pairOwners(5), serve: serve}, errPairLaunch},
+		"wake phase":      {pairLaunch{phase: probe.PairWakeMain, owners: pairOwners(8), serve: serve}, errPairLaunch},
+		"other guest":     {pairLaunch{phase: probe.CycleCreate, owners: pairOwners(2)}, errPairLaunch},
+		"unserved visits": {pairLaunch{phase: probe.PairHTTP, owners: pairOwners(4)}, errPairLaunch},
+		"early visits":    {pairLaunch{phase: probe.PairResume, owners: pairOwners(3), serve: serve}, errPairLaunch},
+		"generation":      {pairLaunch{phase: probe.PairResume, owners: pairOwners(2)}, errSlots},
+		"order": {pairLaunch{phase: probe.PairCreate, owners: change(func(p *probe.PairDisk) {
+			p[0], p[1] = p[1], p[0]
+		})}, errSlots},
+		"project": {pairLaunch{phase: probe.PairCreate, owners: change(func(p *probe.PairDisk) { p[1].Project = p[0].Project })}, errSlots},
+		"value":   {pairLaunch{phase: probe.PairCreate, owners: change(func(p *probe.PairDisk) { p[1].Proof = p[0].Proof })}, errSlots},
+	} {
+		if data, err := tc.launch.payload(); !errors.Is(err, tc.want) || data != nil {
+			t.Error("made a payload for an invalid launch", name, len(data), err)
+		}
+		if _, err := tc.launch.run(t.Context(), dir); !errors.Is(err, tc.want) {
+			t.Error("expected a refusal before the boot directory", name, err)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal("an invalid launch changed the boot path", len(entries), err)
+	}
+}
+
+func TestPairedValue(t *testing.T) {
+	token, value := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	digest := sha256.Sum256([]byte(value))
+	if !pairedValue([]byte("api:"+token+":"+value), token, digest) {
+		t.Fatal("refused the saved value")
+	}
+	for name, body := range map[string]string{
+		"empty":     "",
+		"no value":  "api:" + token,
+		"challenge": "api:" + value + ":" + value,
+		"value":     "api:" + token + ":" + token,
+		"peer":      "peer:" + token + ":" + value,
+		"short":     "api:" + token + ":" + value[1:],
+		"long":      "api:" + token + ":" + value + "b",
+	} {
+		if pairedValue([]byte(body), token, digest) {
+			t.Error("accepted a wrong reply", name)
+		}
+	}
+}
+
+// pairBoots returns the phases that reached a launcher.
+func pairBoots(t *testing.T, journal string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(journal, fakePairBoots))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(data))
+}
+
+// checkPairJournal requires both stopped records at one generation.
+func checkPairJournal(t *testing.T, p preparedPair, generation uint64) {
+	t.Helper()
+	store, err := recovery.OpenCommitted(p.path(0, pairState))
+	if err != nil {
+		t.Fatal("the pair journal is missing, locked or unfinished", err)
+	}
+	defer store.Close()
+	for i := range p.apps {
+		want := recovery.Record{Key: recovery.Key{Project: p.owner(i), Volume: uint32(i + 1)}, Generation: generation, Phase: recovery.Stopped}
+		if got, err := store.Load(want.Key); err != nil || got != want {
+			t.Fatal("wrong pair record", i, got.Generation, got.Phase, err)
+		}
+	}
+}
