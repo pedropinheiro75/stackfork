@@ -77,6 +77,15 @@ func main() {
 			}
 			return serveOwnedStatus(root, base, kernel, visits, waitPort, warm)
 		}
+	case "pair-serve-owned":
+		check.Func("visits", "number of visits to both URLs together", func(value string) error {
+			n, err := apple.ParsePairVisits(value)
+			if err != nil || visits != 0 {
+				return flag.ErrHelp
+			}
+			visits = n
+			return nil
+		})
 	}
 	if workload == "status" && run != nil {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 2 {
@@ -111,19 +120,29 @@ func main() {
 		}
 		return
 	}
-	if command == "pair-owned" || command == "pair-idle-owned" || command == "pair-reopen-owned" {
-		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 4 {
-			_ = writeBounded(context.Background(), os.Stderr, "usage: stackfork-guest "+command+" -boot-inputs DIR ROOT_A STATE_A ROOT_B STATE_B\n")
+	if command == "pair-owned" || command == "pair-idle-owned" || command == "pair-reopen-owned" || command == "pair-serve-owned" {
+		counted := command == "pair-serve-owned"
+		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 4 || counted && visits == 0 {
+			form := command
+			if counted {
+				form += " -visits N"
+			}
+			_ = writeBounded(context.Background(), os.Stderr, "usage: stackfork-guest "+form+" -boot-inputs DIR ROOT_A STATE_A ROOT_B STATE_B\n")
 			os.Exit(2)
 		}
-		serve, verified, refusal := apple.ServePair, apple.PairVerified, "guest pair refused\n"
+		serve, verified, refusal, claims := apple.ServePair, apple.PairVerified, "guest pair refused\n", true
 		switch command {
 		case "pair-idle-owned":
 			serve, verified = apple.ServePairIdle, apple.PairIdleVerified
 		case "pair-reopen-owned":
-			serve, verified, refusal = apple.ServePairReopen, apple.PairReopened, "guest pair not reopened\n"
+			serve, verified, refusal, claims = apple.ServePairReopen, apple.PairReopened, "guest pair not reopened\n", false
+		case "pair-serve-owned":
+			serve = func(ctx context.Context, inputs [2]apple.PairInput, bundle, kernel string, out io.Writer) error {
+				return apple.ServePairDemand(ctx, inputs, bundle, kernel, visits, out)
+			}
+			verified, refusal, claims = apple.PairServed(visits), "guest pair not served\n", false
 		}
-		os.Exit(serveOwnedPair(check.Args(), kernel, serve, verified, refusal))
+		os.Exit(serveOwnedPair(check.Args(), kernel, serve, verified, refusal, claims))
 	}
 	switch command {
 	case "probe", "cycle", "repeat", "handoff", "rehearse-loss", "recover", "verify-recovery", "cancel-recovery", "resume", "verify-checkpoint", "cancel-checkpoint":
@@ -355,8 +374,8 @@ func serveStatus(root, base, kernel string) int {
 }
 
 // ownerPipe is the inherited read end of a pipe. The process that started
-// serve-status-owned, pair-owned, pair-idle-owned or pair-reopen-owned holds the
-// only write end. No other command uses it.
+// serve-status-owned, pair-owned, pair-idle-owned, pair-reopen-owned or
+// pair-serve-owned holds the only write end. No other command uses it.
 const ownerPipe = 3
 
 // ownerContext ends when the caller dies, because the system then closes the
@@ -393,8 +412,8 @@ func serveOwnedStatus(root, base, kernel string, visits int, waitPort, warm bool
 // message includes them. The last line is verified. It comes only after every
 // visit and the clean end of every guest, with the ports and the journal
 // released. refusal is the message of every failure that uses no preparation.
-// A reopen has no other failure.
-func serveOwnedPair(args []string, kernel string, serve func(ctx context.Context, inputs [2]apple.PairInput, bundle, kernel string, out io.Writer) error, verified, refusal string) int {
+// claims is set for a trial. A reopen or a serve has no other failure.
+func serveOwnedPair(args []string, kernel string, serve func(ctx context.Context, inputs [2]apple.PairInput, bundle, kernel string, out io.Writer) error, verified, refusal string, claims bool) int {
 	ctx, cancel := ownerContext()
 	defer cancel()
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
@@ -406,7 +425,7 @@ func serveOwnedPair(args []string, kernel string, serve func(ctx context.Context
 		if err == nil && ctx.Err() != nil {
 			// A stop that comes this late still leaves the result unconfirmed.
 			err = ctx.Err()
-			if verified != apple.PairReopened {
+			if claims {
 				err = apple.ErrPairAttempt
 			}
 		}
