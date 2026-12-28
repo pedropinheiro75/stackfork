@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	// ErrPairNotReopened reports a reopen, a serve or a warm session without a
-	// confirmed result.
+	// ErrPairNotReopened reports a reopen, a verification, a serve or a warm
+	// session without a confirmed result.
 	// The call changed nothing, so the caller can correct the cause and repeat it.
 	ErrPairNotReopened = errors.New("saved guest pair not reopened")
 
@@ -354,6 +354,24 @@ func RunPairReopen(ctx context.Context, inputs [2]PairInput, bundle string, pin 
 	c := newPairCommand(false)
 	c.reopen = true
 	c.stage = stageProbe // a reopen needs no blank disk
+	return c.confirm(ctx, inputs, bundle, pin, boot, out)
+}
+
+// RunPairVerify is RunPairReopen for ServePairVerify. It writes no URL and waits
+// for no visit, so the only output is the last line, with the same conditions. A
+// caller that lost the result of a trial can use it to check whether the pair is
+// finished. It cannot tell which call finished the pair, and no result allows
+// another trial on either preparation.
+//
+// Only a nil error confirms anything. If the helper succeeded but its copy stays or
+// the line was not written, the error is the one of any other failure:
+// ErrPairNotReopened, with ErrPairLeftover for the copy. It never matches
+// ErrPairCleanup or ErrPairUnprinted. The line can still come out after an error and
+// then confirms nothing. After an error only this call may be repeated.
+func RunPairVerify(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) error {
+	c := newPairCommand(false)
+	c.reopen, c.verify = true, true
+	c.stage = stageProbe // as for a reopen
 	return c.confirm(ctx, inputs, bundle, pin, boot, out)
 }
 

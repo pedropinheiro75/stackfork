@@ -91,7 +91,7 @@ case ${1:-} in
       run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairOutput TestStandalonePairOutput/empty TestStandalonePairOutput/short TestStandalonePairOutput/deadline TestStandalonePairOutput/closed TestStandalonePairOutput/complete TestStandalonePairCLI TestStandalonePairIdleCLI TestStandalonePairReopenCLI TestStandalonePairReopenCLI/plain TestStandalonePairReopenCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
         -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairOutput|TestStandalonePairCLI|TestStandalonePairIdleCLI|TestStandalonePairReopenCLI)$' ./internal/engine/apple
-      # The trials above use most of their 15 minutes. The next three each get
+      # The trials above use most of their 15 minutes. The next four each get
       # their own.
       run_cases 'TestStandalonePairServeCLI TestStandalonePairServeCLI/plain TestStandalonePairServeCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
@@ -102,6 +102,9 @@ case ${1:-} in
       run_cases 'TestStandalonePairSaveCLI TestStandalonePairSaveCLI/finished TestStandalonePairSaveCLI/unfinished' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
         -run '^(TestStandalonePairSaveCLI)$' ./internal/engine/apple
+      run_cases 'TestStandalonePairVerifyCLI TestStandalonePairVerifyCLI/saved TestStandalonePairVerifyCLI/idle' \
+        -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
+        -run '^(TestStandalonePairVerifyCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
@@ -283,7 +286,28 @@ case ${1:-} in
         TestPairSaveGuestFailures TestPairSaveGuestFailures/first_value TestPairSaveGuestFailures/second_value
         TestPairSaveGuestFailures/second_challenge TestPairSaveGuestFailures/lost_job TestPairSaveGuestFailures/lost_second_reply
         TestPairSaveGuestFailures/unclean_end TestPairSaveGuestFailures/unwritten_disk TestPairSaveInterrupted
-        TestPairSaveInterrupted/canceled TestPairSaveInterrupted/lost_port TestPairSaveInterrupted/changed_checkout' \
+        TestPairSaveInterrupted/canceled TestPairSaveInterrupted/lost_port TestPairSaveInterrupted/changed_checkout
+        TestPairVerifyCommand TestPairVerifyCommand/verified TestPairVerifyCommand/failed TestPairVerifyCommand/killed
+        TestPairVerifyCommand/no_result TestPairVerifyCommand/unfinished_line TestPairVerifyCommand/extra_output
+        TestPairVerifyCommand/second_result TestPairVerifyCommand/diagnostics TestPairVerifyCommand/urls
+        TestPairVerifyCommand/save_result TestPairVerifyCommand/refused TestPairVerifyCommand/older_helper
+        TestPairVerifyCommand/changed TestPairVerifyCommand/changed_and_failed TestPairVerifyCommand/replaced_receipt
+        TestPairVerifyCommand/confirmed TestPairVerifyCommand/unprinted TestPairVerifyCommand/canceled_print
+        TestPairVerifyCommand/kept_copy TestPairVerifyCommand/canceled
+        TestPairVerifyCommand/deadline TestPairVerifyCommandRefusals TestPairVerifyCommandRefusals/unused
+        TestPairVerifyCommandRefusals/swapped TestPairVerifyCommandRefusals/unfinished TestPairVerifyCommandRefusals/pending
+        TestPairVerifyCommandRefusals/changed_disk TestPairVerifyCommandRefusals/locked TestPairVerifyHelper TestPairVerify
+        TestPairVerify/saved TestPairVerify/idle TestPairVerifyRefusals TestPairVerifyRefusals/unused
+        TestPairVerifyRefusals/swapped TestPairVerifyRefusals/wrong_bundle TestPairVerifyRefusals/unfinished
+        TestPairVerifyRefusals/changed_disk TestPairVerifyRefusals/locked TestPairVerifyRefusals/busy_first_port
+        TestPairVerifyRefusals/busy_second_port TestPairVerifyGuestFailures TestPairVerifyGuestFailures/one_job
+        TestPairVerifyGuestFailures/first_value TestPairVerifyGuestFailures/second_value
+        TestPairVerifyGuestFailures/second_challenge TestPairVerifyGuestFailures/lost_job
+        TestPairVerifyGuestFailures/lost_second_reply TestPairVerifyGuestFailures/unclean_end
+        TestPairVerifyGuestFailures/unwritten_copy TestPairVerifyGuestFailures/replaced_copy
+        TestPairVerifyGuestFailures/other_value TestPairVerifyInterrupted TestPairVerifyInterrupted/canceled
+        TestPairVerifyInterrupted/lost_port TestPairVerifyInterrupted/suspended TestPairVerifyInterrupted/replaced_disk
+        TestPairVerifyInterrupted/replaced_receipt TestPairVerifyInterrupted/changed_checkout' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0
