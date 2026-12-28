@@ -88,9 +88,9 @@ case ${1:-} in
     elif [ "$1" = --engine-standalone ]; then
       # These tags also build the live Docker handoff. Name each test in full,
       # so that the pattern can never select a test that needs a daemon.
-      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI' \
+      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI TestStandalonePairReopenCLI TestStandalonePairReopenCLI/plain TestStandalonePairReopenCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
-        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI|TestStandalonePairIdleCLI)$' ./internal/engine/apple
+        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI|TestStandalonePairIdleCLI|TestStandalonePairReopenCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
@@ -199,7 +199,26 @@ case ${1:-} in
         TestPairIdleTrialGuestFailures/stale_challenge TestPairIdleTrialGuestFailures/job_after_sleep TestPairIdleTrialGuestFailures/lost_in_wake
         TestPairIdleTrialGuestFailures/no_job_after_wake TestPairIdleTrialGuestFailures/value_after_wake TestPairIdleTrialGuestFailures/unclean_end
         TestPairIdleTrialInterrupted TestPairIdleTrialInterrupted/canceled TestPairIdleTrialInterrupted/expired_visits TestPairIdleTrialInterrupted/suspended
-        TestPairIdleTrialInterrupted/lost_port TestPairIdleTrialInterrupted/changed_checkout' \
+        TestPairIdleTrialInterrupted/lost_port TestPairIdleTrialInterrupted/changed_checkout
+        TestPairReopenCommand TestPairReopenCommand/verified TestPairReopenCommand/failed TestPairReopenCommand/killed TestPairReopenCommand/extra_output
+        TestPairReopenCommand/diagnostics TestPairReopenCommand/no_result TestPairReopenCommand/trial_result TestPairReopenCommand/result_only
+        TestPairReopenCommand/refused TestPairReopenCommand/older_helper TestPairReopenCommand/changed TestPairReopenCommand/changed_and_failed
+        TestPairReopenCommand/replaced_receipt TestPairReopenCommand/restored_receipt TestPairReopenCommand/changed_after_urls
+        TestPairReopenCommand/next_reader TestPairReopenCommand/canceled TestPairReopenCommandRefusals TestPairReopenCommandRefusals/unused
+        TestPairReopenCommandRefusals/swapped TestPairReopenCommandRefusals/one_claim TestPairReopenCommandRefusals/unfinished
+        TestPairReopenCommandRefusals/pending TestPairReopenCommandRefusals/changed_disk TestPairReopenCommandRefusals/locked
+        TestPairReopenCommandRefusals/changed_source TestPairReopenCommandRefusals/bundle_in_state TestPairReopenCommandRefusals/canceled
+        TestPairReopenCommandRefusals/failed_stage TestPairReopenCommandRefusals/oversized_disk
+        TestPairReopenCommandRefusals/replaced_while_staging TestPairReopen TestPairReopen/plain
+        TestPairReopen/idle TestPairReopenRefusals TestPairReopenRefusals/inputs TestPairReopenRefusals/files_plain TestPairReopenRefusals/files_idle
+        TestPairReopenRefusals/claims TestPairReopenRefusals/receipts TestPairReopenRefusals/records TestPairReopenRefusals/lock TestPairReopenRefusals/ports
+        TestPairReopenRefusals/canceled TestPairReopenGuestFailures TestPairReopenGuestFailures/one_job TestPairReopenGuestFailures/crossed_value
+        TestPairReopenGuestFailures/stale_challenge TestPairReopenGuestFailures/lost_job TestPairReopenGuestFailures/lost_reply
+        TestPairReopenGuestFailures/unclean_end TestPairReopenGuestFailures/unwritten_copy TestPairReopenGuestFailures/replaced_copy
+        TestPairReopenGuestFailures/other_value TestPairReopenInterrupted TestPairReopenInterrupted/canceled_boot TestPairReopenInterrupted/canceled_visits
+        TestPairReopenInterrupted/expired_visits TestPairReopenInterrupted/suspended TestPairReopenInterrupted/lost_port
+        TestPairReopenInterrupted/replaced_disk TestPairReopenInterrupted/replaced_receipt TestPairReopenInterrupted/changed_checkout
+        TestPairReopenInterrupted/pending_update TestPairReopenPhase' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0

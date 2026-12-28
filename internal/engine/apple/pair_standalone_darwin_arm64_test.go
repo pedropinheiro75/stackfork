@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,7 +28,8 @@ const (
 	// Three boots and the checks come before the URLs.
 	pairURLLimit = 90 * time.Second
 
-	pairCLIRefused = "stackfork: guest API pair refused, this call used neither preparation\n"
+	pairCLIRefused     = "stackfork: guest API pair refused, this call used neither preparation\n"
+	pairCLINotReopened = "stackfork: guest API pair not reopened, this call changed neither preparation\n"
 
 	// Spelled out, so that a fault in the shared wording cannot hide.
 	pairCLIVerified = "both saved values verified after a cold restart\n"
@@ -178,16 +180,20 @@ func (h *idleTrial) launchPair(t *testing.T, inputs [2]PairInput, mode ...string
 	return h.launch(t, pairCLILimit, "", h.cli, args...)
 }
 
-// refusePair requires the fixed refusal and no output.
+// refusePair requires the fixed refusal of this form and no output.
 func (h *idleTrial) refusePair(t *testing.T, inputs [2]PairInput, mode ...string) {
 	t.Helper()
+	want := pairCLIRefused
+	if slices.Contains(mode, "reopen") {
+		want = pairCLINotReopened
+	}
 	p, r := h.launchPair(t, inputs, mode...)
 	select {
 	case <-p.done:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the CLI did not refuse the pair in time")
 	}
-	if p.cmd.ProcessState.ExitCode() != 1 || p.stderr.String() != pairCLIRefused {
+	if p.cmd.ProcessState.ExitCode() != 1 || p.stderr.String() != want {
 		t.Fatal("unexpected result for a refused pair", p.cmd.ProcessState.ExitCode(), p.stderr.Len())
 	}
 	checkRest(t, r, "")

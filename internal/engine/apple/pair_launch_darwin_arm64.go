@@ -50,9 +50,10 @@ type pairLaunch struct {
 	current        func() error
 	save           func(recovery.Phase) error
 
-	// serve is set for PairHTTP and idle for PairIdle. Every other phase has
-	// neither. Their context ends when the time for the visits is over. idle
-	// saves every record itself and leaves the guest ready for a shutdown.
+	// serve is set for PairHTTP and both phases of a reopen, and idle for
+	// PairIdle. Every other phase has neither. Their context ends when the time
+	// for the visits is over. idle saves every record itself and leaves the
+	// guest ready for a shutdown.
 	serve  func(ctx context.Context, read func(ctx context.Context, i int) error) error
 	idle   func(ctx context.Context, guest pairIdleGuest) error
 	visits time.Duration
@@ -92,11 +93,11 @@ func (l pairLaunch) run(ctx context.Context, dir string) (stored recovery.Disk, 
 // guest makes. On creation it contains both values, so keep it private.
 func (l pairLaunch) payload() ([]byte, error) {
 	switch l.phase {
-	case probe.PairCreate, probe.PairResume, probe.PairHTTP, probe.PairIdle:
+	case probe.PairCreate, probe.PairResume, probe.PairHTTP, probe.PairIdle, probe.PairReopen, probe.PairReopenIdle:
 	default:
 		return nil, errPairLaunch
 	}
-	if (l.serve != nil) != (l.phase == probe.PairHTTP) || (l.idle != nil) != (l.phase == probe.PairIdle) {
+	if (l.serve != nil) != (l.phase == probe.PairHTTP || probe.Reopens(l.phase)) || (l.idle != nil) != (l.phase == probe.PairIdle) {
 		return nil, errPairLaunch
 	}
 	data, err := binary.Append(nil, binary.BigEndian, l.owners)

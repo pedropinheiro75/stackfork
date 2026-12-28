@@ -17,10 +17,19 @@ const (
 	PairWakeMain   = "pair-wake-main"
 	PairWakeTopic  = "pair-wake-topic"
 	PairVerify     = "pair-verify"
+
+	// The launcher looks for the name in the output of the guest, so neither
+	// of these contains the name of another phase.
+	PairReopen     = "pair-reopen-plain"
+	PairReopenIdle = "pair-reopen-idle"
 )
 
+// Reopens reports a boot on a private copy of the disk of a finished trial.
+// PairReopen follows PairHTTP, and PairReopenIdle follows PairIdle.
+func Reopens(phase string) bool { return phase == PairReopen || phase == PairReopenIdle }
+
 func PairRoutes(phase string) bool {
-	return WakeTarget(phase) >= 0 || phase == PairVerify || phase == PairHTTP || phase == PairConcurrent || phase == PairStopMain || phase == PairStopTopic
+	return WakeTarget(phase) >= 0 || Reopens(phase) || phase == PairVerify || phase == PairHTTP || phase == PairConcurrent || phase == PairStopMain || phase == PairStopTopic
 }
 
 // WakeTarget returns the index of the only project that may advance.
@@ -92,13 +101,15 @@ func DecodePair(phase string, data []byte) (PairDisk, error) {
 		gen = 9
 	case PairVerify:
 		gen = 11
+	case PairReopen, PairReopenIdle:
+		gen = 5
 	default:
 		return PairDisk{}, errLaunch
 	}
 	for i, item := range p {
 		want := gen
-		if phase == PairWakeTopic && i == 0 {
-			// Main already advanced once during the preceding boot.
+		if (phase == PairWakeTopic || phase == PairReopenIdle) && i == 0 {
+			// The first project already advanced once during the preceding boot.
 			want++
 		}
 		if item.Project == ([32]byte{}) || item.Volume != uint32(i+1) || item.Generation != want || item.Proof == ([32]byte{}) {

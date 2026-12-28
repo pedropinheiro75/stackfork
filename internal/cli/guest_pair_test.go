@@ -21,8 +21,9 @@ import (
 
 const (
 	guestPair        = "--guest-pair"
-	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [idle] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
+	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [idle | reopen] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
 	guestPairRefused = "stackfork: guest API pair refused, this call used neither preparation\n"
+	guestPairClosed  = "stackfork: guest API pair not reopened, this call changed neither preparation\n"
 )
 
 func TestGuestPairArguments(t *testing.T) {
@@ -59,22 +60,25 @@ func TestGuestPairArguments(t *testing.T) {
 	refuse(guestPairUsage, with(7, "bad")...)
 	refuse("stackfork: invalid guest trial SHA-256\n", with(7, strings.Repeat("g", 64))...)
 
-	// The word is valid once and only before the first checkout.
-	idle := slices.Insert(slices.Clone(valid), 2, "idle")
-	refuse(guestPairUsage, "doctor", guestPair, "idle")
-	refuse(guestPairUsage, idle[:9]...)
-	refuse(guestPairUsage, append(slices.Clone(idle), "private-input")...)
-	refuse(guestPairUsage, append(slices.Clone(valid), "idle")...)
-	refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 4, "idle")...)
-	refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 1, "idle")...)
-	refuse(guestPairUsage, slices.Insert(slices.Clone(idle), 2, "idle")...)
-	refuse(guestPairUsage, with(2, "idle")...)
-	for _, word := range []string{"--idle", "Idle", "idle=true", "warm", ""} {
+	// Each word is valid once and only before the first checkout.
+	idle, reopen := slices.Insert(slices.Clone(valid), 2, "idle"), slices.Insert(slices.Clone(valid), 2, "reopen")
+	for word, form := range map[string][]string{"idle": idle, "reopen": reopen} {
+		refuse(guestPairUsage, "doctor", guestPair, word)
+		refuse(guestPairUsage, form[:9]...)
+		refuse(guestPairUsage, append(slices.Clone(form), "private-input")...)
+		refuse(guestPairUsage, append(slices.Clone(valid), word)...)
+		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 4, word)...)
+		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 1, word)...)
+		refuse(guestPairUsage, slices.Insert(slices.Clone(idle), 2, word)...)
+		refuse(guestPairUsage, slices.Insert(slices.Clone(reopen), 2, word)...)
+		refuse(guestPairUsage, with(2, word)...)
+		badPin := slices.Clone(form)
+		badPin[8] = strings.Repeat("g", 64)
+		refuse("stackfork: invalid guest trial SHA-256\n", badPin...)
+	}
+	for _, word := range []string{"--idle", "Idle", "idle=true", "--reopen", "Reopen", "reopen=true", "warm", ""} {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, word)...)
 	}
-	badPin := slices.Clone(idle)
-	badPin[8] = strings.Repeat("g", 64)
-	refuse("stackfork: invalid guest trial SHA-256\n", badPin...)
 
 	// Every other guest option keeps its own usage error.
 	for _, other := range []string{
@@ -88,11 +92,13 @@ func TestGuestPairArguments(t *testing.T) {
 	}
 
 	want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
+	closed := want
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		want = guestPairRefused
+		want, closed = guestPairRefused, guestPairClosed
 	}
 	refuse(want, valid...)
 	refuse(want, idle...)
+	refuse(closed, reopen...)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("refusal wrote files: %v %v", entries, err)
 	}
@@ -118,7 +124,7 @@ func TestGuestPairErrorLimit(t *testing.T) {
 type guestPairSample struct {
 	roots, states             [2]string
 	home, inputs, bundle, pin string
-	idle                      bool // run the idle trial
+	form                      string // the word before the first checkout, if any
 }
 
 // newGuestPairSample uses the stand-in of the build status trials if source is
@@ -178,8 +184,8 @@ func (p *guestPairSample) tree(t *testing.T) string {
 
 func (p *guestPairSample) command(ctx context.Context, bundle, pin string) *exec.Cmd {
 	args := []string{"doctor", guestPair}
-	if p.idle {
-		args = append(args, "idle")
+	if p.form != "" {
+		args = append(args, p.form)
 	}
 	args = append(args, p.roots[0], p.states[0], p.roots[1], p.states[1], bundle, pin, p.inputs)
 	cmd := exec.CommandContext(ctx, os.Args[0], args...)
@@ -354,13 +360,14 @@ func TestGuestPairOlderHelper(t *testing.T) {
 	bundle, pin, inputs := p.bundle, p.pin, p.inputs
 	tree := p.tree(t)
 	seen := filepath.Join(inputs, "seen")
+	want := guestPairRefused
 	run := func(bundle, pin string) {
 		t.Helper()
 		cmd := p.command(t.Context(), bundle, pin)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader("private-input"), &stdout, &stderr
 		err := cmd.Run()
-		if cmd.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || stderr.String() != guestPairRefused {
+		if cmd.ProcessState.ExitCode() != 1 || stdout.Len() != 0 || stderr.String() != want {
 			t.Errorf("unexpected result: %v %q %q", err, &stdout, &stderr)
 		}
 		if p.tree(t) != tree {
@@ -374,7 +381,10 @@ func TestGuestPairOlderHelper(t *testing.T) {
 	}
 	// Each trial has its own command, which an older helper does not know.
 	for _, verb := range []string{"pair-owned", "pair-idle-owned"} {
-		p.idle = verb == "pair-idle-owned"
+		p.form = ""
+		if verb == "pair-idle-owned" {
+			p.form = "idle"
+		}
 		run(bundle, pin)
 		data, err := os.ReadFile(seen)
 		if err != nil {
@@ -400,6 +410,15 @@ func TestGuestPairOlderHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	// Two unused preparations have nothing to reopen. The CLI sees that without
+	// a helper and never starts a trial in its place.
+	p.form, want = "reopen", guestPairClosed
+	run(bundle, pin)
+	if _, err := os.Lstat(seen); !os.IsNotExist(err) {
+		t.Fatal("started a helper without a finished pair", err)
+	}
+	p.form, want = "", guestPairRefused
 
 	// A status bundle has no API program, whatever its digest is.
 	if err := os.Rename(filepath.Join(bundle, "api"), filepath.Join(bundle, "status")); err != nil {

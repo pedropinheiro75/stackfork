@@ -47,15 +47,19 @@ const (
 	// PairIdleVerified is the last line of a successful idle trial.
 	PairIdleVerified = "both saved values verified after an idle wake"
 
-	// Each trial is a command of its own, so that an older helper refuses it.
-	pairVerb     = "pair-owned"
-	pairIdleVerb = "pair-idle-owned"
+	// PairReopened is the last line of a successful reopen of either trial.
+	PairReopened = "both saved values verified on a private copy"
+
+	// Each form is a command of its own, so that an older helper refuses it.
+	pairVerb       = "pair-owned"
+	pairIdleVerb   = "pair-idle-owned"
+	pairReopenVerb = "pair-reopen-owned"
 
 	// pairState is the name of the trial in both project directories. The
 	// first one gets the journal and the second one a claim file.
 	pairState = "guest-pair"
 
-	// pairLimit covers the checks, all three boots and every visit.
+	// pairLimit covers the checks, every boot and every visit of one call.
 	pairLimit = 90 * time.Second
 )
 
@@ -194,6 +198,7 @@ func RunPairIdle(ctx context.Context, inputs [2]PairInput, bundle string, pin [3
 
 type pairCommand struct {
 	idle               bool // selects ServePairIdle
+	reopen             bool // selects ServePairReopen, never together with idle
 	stage              func(bundle, dir string, pin [32]byte) error
 	limit, stop, print time.Duration
 }
@@ -206,18 +211,46 @@ func newPairCommand(idle bool) pairCommand {
 
 // verb is the only command of the helper that this call may start.
 func (c pairCommand) verb() string {
-	if c.idle {
+	switch {
+	case c.reopen:
+		return pairReopenVerb
+	case c.idle:
 		return pairIdleVerb
 	}
 	return pairVerb
 }
 
-// verified is the last line of the trial.
+// verified is the last line of a successful call.
 func (c pairCommand) verified() string {
-	if c.idle {
+	switch {
+	case c.reopen:
+		return PairReopened
+	case c.idle:
 		return PairIdleVerified
 	}
 	return PairVerified
+}
+
+// refused is the error of a call that changed nothing.
+func (c pairCommand) refused() error {
+	if c.reopen {
+		return ErrPairNotReopened
+	}
+	return ErrPairRefused
+}
+
+// admit checks the preparations and returns the same check for later. A trial
+// needs both of them unused. A reopen needs all files of one finished trial.
+func (c pairCommand) admit(ctx context.Context, p preparedPair) (unchanged func() bool, ok bool) {
+	if !c.reopen {
+		return p.unused, p.holds()
+	}
+	source, err := openPairSource(ctx, p)
+	// The helper needs the lock, so release it here.
+	if err != nil || source.close() != nil {
+		return nil, false
+	}
+	return source.unchanged, true
 }
 
 // ports lists the saved port of each URL in the printed order.
@@ -251,12 +284,16 @@ func stagePair(bundle, dir string, pin [32]byte) error {
 // run starts the helper at most once and never touches its journal.
 func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) (result error) {
 	p, err := readPair(inputs)
-	if err != nil || !p.apart(bundle, boot) || !p.holds() {
-		return ErrPairRefused
+	if err != nil || !p.apart(bundle, boot) {
+		return c.refused()
+	}
+	unchanged, ok := c.admit(ctx, p)
+	if !ok {
+		return c.refused()
 	}
 	dir, err := os.MkdirTemp("/private/tmp", "sf-pair-")
 	if err != nil {
-		return errors.Join(ErrPairRefused, err)
+		return errors.Join(c.refused(), err)
 	}
 	// This runs after the helper has been reaped.
 	defer func() {
@@ -270,16 +307,27 @@ func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string
 		}
 	}()
 	if err := c.stage(bundle, dir, pin); err != nil {
-		return errors.Join(ErrPairRefused, err)
+		return errors.Join(c.refused(), err)
 	}
 	// Another valid preparation or trial must not replace what was checked.
-	if !p.apart(bundle, boot, dir) || !p.unused() {
-		return ErrPairRefused
+	if !p.apart(bundle, boot, dir) || !unchanged() {
+		return c.refused()
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.limit)
 	defer cancel()
-	output := newPairOutput(c.ports(p), c.verified(), func(lines string) error { return printStatus(ctx, out, lines, c.print) }, cancel)
+	// Wait returns after the last call of publish, so changed needs no lock.
+	changed := false
+	publish := func(lines string) error {
+		// The helper may have started from another valid snapshot. Withhold its
+		// URLs, and remember that even if somebody restores the first one.
+		if c.reopen && !unchanged() {
+			changed = true
+			return ErrPairChanged
+		}
+		return printStatus(ctx, out, lines, c.print)
+	}
+	output := newPairOutput(c.ports(p), c.verified(), publish, cancel)
 	var stderr statusOutput
 	args := []string{c.verb(), "-boot-inputs", boot, inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State}
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), args...)
@@ -289,7 +337,7 @@ func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string
 	// Nobody writes to it. Hold the write end until Wait returns.
 	lifetime, owner, err := os.Pipe()
 	if err != nil {
-		return errors.Join(ErrPairRefused, err)
+		return errors.Join(c.refused(), err)
 	}
 	defer owner.Close()
 	defer lifetime.Close()
@@ -300,15 +348,26 @@ func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string
 	cmd.WaitDelay = c.stop
 	// Start also refuses a context that has already ended.
 	if err := cmd.Start(); err != nil {
-		return errors.Join(ErrPairRefused, err)
+		return errors.Join(c.refused(), err)
 	}
-	if cmd.Wait() == nil && output.complete() && stderr.is("") {
+	done := cmd.Wait() == nil && output.complete() && stderr.is("")
+	if c.reopen {
+		// The helper has exited. Not even its success covers another snapshot.
+		if changed || !unchanged() {
+			return ErrPairChanged
+		}
+		if !done {
+			return ErrPairNotReopened
+		}
+		return nil
+	}
+	if done {
 		return nil
 	}
 	// The helper has exited, and it claims both preparations before it creates
 	// a disk or starts a guest. The files tell more than its messages, which
 	// an older helper or a killed one does not have.
-	if p.unused() {
+	if unchanged() {
 		return ErrPairRefused
 	}
 	return ErrPairAttempt
