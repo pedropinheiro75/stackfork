@@ -264,6 +264,10 @@ func (o *statusOffer) admit(req *http.Request) int {
 // see the reply and send it. A canceled owner sends nothing and admits
 // nobody. If the cancellation comes during the reply, it still returns an
 // error, even when the client got the whole reply.
+//
+// After a whole verified reply the client gets a short time to close first.
+// The owner keeps the port for that time, and nothing in it changes the
+// result.
 func (o *statusOffer) finish(ctx context.Context, visit statusVisit, failure error, again bool) error {
 	defer close(visit.done)
 	// Removing the copy does not depend on ctx, so check it again here.
@@ -282,7 +286,8 @@ func (o *statusOffer) finish(ctx context.Context, visit statusVisit, failure err
 
 // writeStatusReply sends only fixed text. It gives up at the limit of the
 // connection or the deadline of ctx, whichever is earlier. A cancellation
-// interrupts it, and it then returns the error of ctx.
+// interrupts it, and it then returns the error of ctx. Only a whole 200 reply
+// is followed by awaitPeerClose, within the same limit.
 func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string) error {
 	limit := time.Now().Add(statusRequestLimit)
 	if end, ok := ctx.Deadline(); ok && end.Before(limit) {
@@ -298,11 +303,16 @@ func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string)
 		defer close(interrupted)
 		_ = conn.SetWriteDeadline(time.Unix(1, 0))
 	})
-	_, err := fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+	reply := fmt.Appendf(nil, "HTTP/1.1 %d %s\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 		code, http.StatusText(code), len(body), body)
+	n, err := conn.Write(reply)
 	if !stop() {
 		// Leave the connection alone once this returns.
 		<-interrupted
 	}
-	return errors.Join(ctx.Err(), err)
+	err = errors.Join(ctx.Err(), err)
+	if code == http.StatusOK && err == nil && n == len(reply) {
+		awaitPeerClose(ctx, conn, limit)
+	}
+	return err
 }
