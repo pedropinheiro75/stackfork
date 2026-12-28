@@ -407,6 +407,70 @@ func TestFreedText(t *testing.T) {
 	}
 }
 
+// dockerCalls returns a reader for the complete lines since its last call.
+// Keep the file in place. A writer may already have it open for append.
+func dockerCalls(t *testing.T, dir string) func() string {
+	path := filepath.Join(dir, "asked")
+	seen := 0
+	return func() string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if os.IsNotExist(err) && seen == 0 {
+			return ""
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		end := bytes.LastIndexByte(b, '\n') + 1
+		if end < seen {
+			t.Fatal("the Docker call log shrank")
+		}
+		calls := string(b[seen:end])
+		seen = end
+		return calls
+	}
+}
+
+// The shell opens the redirect before echo writes the call. Polling then must
+// leave the writer's file in place, even when only part of a line is ready.
+func TestDockerCallLog(t *testing.T) {
+	for _, fixture := range []string{"disk", "prune"} {
+		t.Run(fixture, func(t *testing.T) {
+			var asked func() string
+			want := "df count"
+			if fixture == "disk" {
+				_, asked, _ = diskServer(t)
+			} else {
+				asked = groupServer(t).asked
+				want = "df, count"
+			}
+			path := filepath.Join(os.Getenv("DOCKER_TEST_DIR"), "asked")
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			check := func(want string) {
+				t.Helper()
+				if got := asked(); got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			}
+			check("")
+			if _, err := f.WriteString("df\ncount\ndown sf-"); err != nil {
+				t.Fatal(err)
+			}
+			check(want)
+			check("")
+			if _, err := f.WriteString("login\n"); err != nil {
+				t.Fatal(err)
+			}
+			check("down sf-login")
+			check("")
+		})
+	}
+}
+
 // diskServer has a docker that writes down what it is asked. df and count are its answers, and
 // each file with the name of a word waits until it is gone.
 func diskServer(t *testing.T) (s *Server, asked func() string, set func(name, text string)) {
@@ -442,10 +506,9 @@ cat "$word" >&2; cat "$word"; [ ! -e "bad-$word" ]
 			t.Fatal(err)
 		}
 	}
+	calls := dockerCalls(t, dir)
 	return s, func() string {
-		b, _ := os.ReadFile(filepath.Join(dir, "asked"))
-		os.Remove(filepath.Join(dir, "asked"))
-		return strings.Join(strings.Fields(string(b)), " ")
+		return strings.Join(strings.Fields(calls()), " ")
 	}, set
 }
 
