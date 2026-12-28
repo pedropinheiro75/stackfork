@@ -50,6 +50,21 @@ func ServePairIdle(ctx context.Context, inputs [2]PairInput, bundle, kernel stri
 	return t.run(ctx, inputs, bundle, kernel, out)
 }
 
+// ServePairSave is ServePair without a client. It publishes no URL and opens no
+// route, so both reserved ports close every connection. After the same three
+// boots the host reads both values itself, once and in the order of the guest,
+// with the checks of a visit around each read. The files and the receipt are the
+// ones of ServePair, so every reader of a finished trial accepts them.
+//
+// It returns nil only after both verified reads, a clean end of every guest, the
+// detached disk and both closed ports. A failure after the claims also matches
+// ErrPairAttempt, and nothing here can finish, repeat or repair such a save.
+func ServePairSave(ctx context.Context, inputs [2]PairInput, bundle, kernel string) error {
+	t := newPairTrial()
+	t.save = true
+	return t.run(ctx, inputs, bundle, kernel, io.Discard)
+}
+
 // ServePairReopen verifies both values of a finished trial of either form once
 // more. It checks every saved file, holds the journal lock to the end and boots
 // one new guest on a private copy of the detached disk. The guest gets only the
@@ -72,6 +87,7 @@ type pairTrial struct {
 	temp          string // gets the private copy of a reopen
 
 	idle  bool          // the third boot is PairIdle
+	save  bool          // the third boot has no visits, never together with idle
 	quiet time.Duration // the time without a visit before the sleep
 
 	// Only a warm session uses these. A guest waits this long for another visit
@@ -237,10 +253,14 @@ func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel 
 			for i := range server.routes {
 				server.routes[i] = forward.Route{Service: p.service(i), Generation: records[i].Generation}
 			}
-			if t.idle {
+			switch {
+			case t.idle:
 				idle := &pairIdleServer{pairServer: server, store: store, records: &records, quiet: t.quiet, startup: pairWakeLimit}
 				launch.idle = idle.serve
-			} else {
+			case t.save:
+				// This uses neither the routes nor the output.
+				launch.serve = server.readBoth
+			default:
 				launch.serve = server.serve
 			}
 		}

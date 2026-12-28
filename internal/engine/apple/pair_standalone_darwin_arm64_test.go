@@ -250,14 +250,17 @@ func pairSavedFiles(t *testing.T, pair [2]*idleTrial) map[string]string {
 	return files
 }
 
-// removePairFiles removes only the exact files of a finished trial, one by
-// one. The receipt has another name in each trial. The errors never include a
-// path.
+// removePairFiles removes only the exact files of a trial that has ended, one by
+// one. The receipt has another name in the idle trial and no name after a failure.
+// The errors never include a path.
 func removePairFiles(p preparedPair, receipt string) error {
 	journal := p.path(0, pairState)
-	names := []string{pairClaimFile, receipt, "volume-00000001", "volume-00000002", "volume.img"}
+	names := []string{pairClaimFile, "volume-00000001", "volume-00000002", "volume.img"}
+	if receipt != "" {
+		names = slices.Insert(names, 1, receipt)
+	}
 	if !p.holds(pairState) || !holdsOnly(journal, names...) {
-		return errors.New("kept a finished pair with unexpected files")
+		return errors.New("kept a used pair with unexpected files")
 	}
 	var remove []string
 	for _, name := range names {
@@ -265,7 +268,7 @@ func removePairFiles(p preparedPair, receipt string) error {
 	}
 	for _, path := range append(remove, journal, p.path(1, pairState)) {
 		if os.Remove(path) != nil {
-			return errors.New("kept the rest of a finished pair after a failed removal")
+			return errors.New("kept the rest of a used pair after a failed removal")
 		}
 	}
 	return nil

@@ -1027,7 +1027,7 @@ other checkout or Stackfork state.
 
 ### Check the CLI trials together
 
-One opt-in project check runs these thirteen tests and no others:
+One opt-in project check runs these fourteen tests and no others:
 
 - `TestStandaloneBuildIsolation` checks that the private builds ignore your
   settings and shell startup files.
@@ -1050,6 +1050,8 @@ One opt-in project check runs these thirteen tests and no others:
   [serve of both finished pairs](#check-the-served-pairs-without-docker).
 - `TestStandalonePairWarmCLI` is the
   [warm session of both finished pairs](#check-the-warm-pairs-without-docker).
+- `TestStandalonePairSaveCLI` is the
+  [save of a pair before the first visit](#check-the-saved-pair-without-docker).
 
 You need the [prerequisites of the build status cycle](#run-the-whole-cycle-without-docker)
 and the preflight tools: Node.js, actionlint and Gitleaks. Docker and
@@ -1061,14 +1063,14 @@ root.
 .harness/check.sh --engine-standalone
 ```
 
-Expect exit status zero and a `--- PASS` line for each of the thirteen tests. A
+Expect exit status zero and a `--- PASS` line for each of the fourteen tests. A
 missing input, a failed test or a missing or skipped test fails the check. The
-check runs the last two tests on their own, one after the other, after the first
-eleven. The output of each of the three parts appears only when that part ends.
+check runs the last three tests on their own, one after the other, after the first
+eleven. The output of each of the four parts appears only when that part ends.
 
 Know the limits:
 
-- The first eleven tests share one limit of 15 minutes, and each of the last two
+- The first eleven tests share one limit of 15 minutes, and each of the last three
   has its own 15 minutes. In the first part, the limits of the builds, boots, blocked
   lines and port waits add up to more than that. Each of the two recoveries and
   the two resumes can wait up to 90 seconds for its port. So a slow run can reach
@@ -1076,7 +1078,7 @@ Know the limits:
   such a run as a pass.
 - The check does not run the [live Docker handoff](#live-docker-handoff), and it
   ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the
-  eleven CLI trials.
+  twelve CLI trials.
 - The trials run only the fixed build status program and the pinned API from
   this source tree. A pass does not cover your own project. In regular use,
   `stackfork up` starts your Compose services with Docker, and the CLI never
@@ -3222,16 +3224,80 @@ checkout to another path and prepare it again.
 Know the limits. The trial covers two copies of one fixed API that trust each
 other's source. It does not isolate untrusted applications. Both projects start
 and stop together. To let one sleep while the other one serves, use the
-[idle form](#let-one-project-sleep-and-wake). The trial does not run your own
+[idle form](#let-one-project-sleep-and-wake). To finish a pair without a client, use
+the [save form](#save-a-pair-before-the-first-visit). The trial does not run your own
 Compose project, and `stackfork up` still uses Docker.
+
+#### Save a pair before the first visit
+
+The form above needs a client within 11 seconds after the third launch. If that
+client fails, both preparations are lost. Put `save` before `ROOT_A` to finish the
+pair without a client. Later readers use a private copy, so an interruption of one
+of them leaves the pair as it was. This is an experiment.
+
+The preparations, the free ports, the bundle and the other rules stay as above. The
+CLI and the bundle must come from the same revision. An older bundle refuses the
+command and leaves both preparations unused. The three trial forms, first, `save` and
+`idle`, share the claim, so a preparation works for only one of them, once.
+
+```bash
+set -eo pipefail
+state_a=$(stackfork doctor --guest-prepare "$root_a")
+state_b=$(stackfork doctor --guest-prepare "$root_b")
+result=$(stackfork doctor --guest-pair save "$root_a" "$state_a" "$root_b" "$state_b" "$bundle" "$pin" "$inputs")
+test "$result" = 'both saved values verified before the first visit'
+```
+
+The checks, the two claims and the first two boots are the same. Then:
+
+1. The third boot starts both jobs again. The command prints no URL and opens no
+   route. It still holds both ports and closes every connection to them.
+2. The helper reads the value of `ROOT_A` and then the one of `ROOT_B`, once each.
+   Every read has a new challenge and goes through the running job, as for a visit.
+   The helper checks the jobs, the claims, the records and the checkouts before and
+   after it.
+3. The guest shuts down. The helper checks the detached disk, closes both ports and
+   checks everything once more. Only then does it write `verified.json`.
+4. The helper exits, and the CLI removes its private copy and prints the line.
+
+Success needs exit status zero and that line as the only output. Then read the pair
+with [`reopen`](#reopen-a-finished-pair), [`serve N`](#serve-a-finished-pair-on-demand)
+or [`warm N`](#keep-the-guest-of-a-pair-between-visits). If a reader is interrupted,
+wait for its processes to exit and start another one with the same files.
+
+The saved files are the ones of the first form: the same names, the same
+`verified.json`, both records stopped at generation 4 and one 32 MiB disk. An
+earlier CLI that has `reopen` can therefore read them with its own bundle.
+
+The helper has the same 90 seconds. To stop the save earlier, interrupt the command
+and wait for it to exit. If the CLI is killed, its helper stops the guest, closes
+both ports and exits.
+
+| Message | Meaning |
+|---|---|
+| `guest API pair refused, this call used neither preparation` | As for the first form. Correct the cause and run the command again. |
+| `guest API pair failed. Do not use these two preparations again` | The save claimed a preparation, and no result is confirmed. Prepare both checkouts again. |
+| `guest API pair saved, but the result was not printed` | Both values were verified and everything ended cleanly. You can read the pair. |
+| `guest API pair saved, but the private helper copy was not removed` | As above. Remove the `sf-pair-*` directory of this call. |
+
+Know the limits:
+
+- The save protects a finished pair, not itself. If it is interrupted after the
+  claim, nothing resumes, repeats or repairs it. Without a receipt every reader
+  refuses the files.
+- A stopped record does not mean success, because a failed save also stops its
+  records. If you have neither the line nor one of the last two messages, do not use
+  the pair.
+- It covers two copies of the pinned API. It does not run your own project, and
+  `stackfork up` still uses Docker.
 
 #### Let one project sleep and wake
 
 Put `idle` before `ROOT_A` to add one sleep and one wake to the third boot. The
 preparations, the bundle and the other rules stay as above. The CLI and the bundle
 must come from the same revision. An older bundle refuses the command and leaves
-both preparations unused. The two forms share the claim, so a preparation works
-for only one of them, once.
+both preparations unused. The three trial forms share the claim, so a preparation
+works for only one of them, once.
 
 ```bash
 stackfork doctor --guest-pair idle "$root_a" "$state_a" "$root_b" "$state_b" "$bundle" "$pin" "$inputs" |
@@ -3290,8 +3356,10 @@ and a new VM. The command finds out which form finished the pair.
 
 You need:
 
-- A pair whose trial ended with exit status zero and its last line, in either
-  form. The files of both preparations must be as the trial left them.
+- A pair whose trial ended with exit status zero and its last line. You can also
+  reopen a pair if `save` confirmed both values but could not print the result or
+  remove the helper copy. See the last two [save messages](#save-a-pair-before-the-first-visit).
+  Keep the files of both preparations as the trial left them.
 - Both checkouts and both state directories in the order of the trial.
 - A trusted disk build with its digest and the pinned boot inputs, as above. The
   CLI and the bundle must come from the same revision. An older bundle refuses
@@ -3746,6 +3814,55 @@ After the steps 4 to 9, the test makes the same comparisons as the
 line for each finished part, with the time of the first two visits and of the idle
 shutdown. It never shows a URL, a value, a digest or a state directory. If the test
 ends in step 7, a `sf-pair-*` directory with a copy of the local build can stay.
+
+#### Check the saved pair without Docker
+
+`TestStandalonePairSaveCLI` [saves](#save-a-pair-before-the-first-visit) a pair with
+the ordinary CLI, interrupts its first readers and then reads it. It has the same
+prerequisites as the [trial above](#check-the-pair-without-docker). Run this
+command from the repository root.
+
+```sh
+go test -race -count=1 -timeout 15m -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandalonePairSaveCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass.
+
+The part `finished` requires that:
+
+1. The CLI refuses one project given twice, crossed state directories, each busy
+   port and a wrong helper digest, and changes nothing.
+2. `save` ends without a client. Its only output is the line, with exit status zero.
+   Both ports are closed, and both records are stopped at generation 4. The receipt
+   matches the detached disk and has two different value digests.
+3. An interrupt ends the first reopen before any visit. It prints no result and
+   exits with status 1.
+4. After one verified visit the test kills the CLI of a second reopen. Its helper
+   ends the guest, removes the copy of the disk and exits.
+5. `warm 2` verifies both values on two visits.
+6. A reopen verifies both values.
+7. The CLI refuses the plain, idle and save forms in both orders.
+
+After each of the steps 3 to 7, the test makes the same comparisons as the
+[reopen test](#check-the-reopened-pairs-without-docker).
+
+The part `unfinished` then uses the same two preparations again. It stops one save
+with an interrupt and another one by killing the CLI, each beside a running guest.
+Each time it requires that:
+
+1. The guest and the helper exit and both ports close. The CLI prints no result. The
+   interrupted one says not to use the preparations again.
+2. The records are stopped, and the journal has no receipt.
+3. The CLI refuses every form on these files and changes nothing.
+
+The `-v` output has a fixed line for each finished part. It never shows a URL, a
+value, a digest or a state directory. The
+[same rules](#check-the-pair-without-docker) decide what stays on disk after a
+failure. The test removes the files of each trial only after its last check. If the
+test ends while it kills a CLI, a `sf-pair-*` directory with a copy of the local
+build can stay.
 
 ## Prepared checkouts
 

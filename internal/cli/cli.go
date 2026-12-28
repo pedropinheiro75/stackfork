@@ -226,12 +226,12 @@ func runGuestPair(stdout, stderr io.Writer, args []string) int {
 	return code
 }
 
-// startGuestPair accepts five fixed forms, because it has two preparations and
-// only one of the words idle, reopen, serve and warm as an option. The number
-// after serve or warm is one digit. The helper gets only that number and the
-// paths.
+// startGuestPair accepts six fixed forms, because it has two preparations and
+// only one of the words save, idle, reopen, serve and warm as an option. The
+// number after serve or warm is one digit. The helper gets only that number and
+// the paths.
 func startGuestPair(stdout io.Writer, args []string) (int, error) {
-	invalid := errors.New("usage: stackfork doctor --guest-pair [idle | reopen | serve 1-4 | warm 1-4] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS")
+	invalid := errors.New("usage: stackfork doctor --guest-pair [save | idle | reopen | serve 1-4 | warm 1-4] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS")
 	if len(args) < 2 || args[0] != "doctor" || args[1] != "--guest-pair" {
 		return 2, invalid
 	}
@@ -239,7 +239,7 @@ func startGuestPair(stdout io.Writer, args []string) (int, error) {
 	// ROOT_A must be absolute, so it can never be one of these words.
 	var form string
 	var visits int
-	if len(args) > 0 && (args[0] == "idle" || args[0] == "reopen") {
+	if len(args) > 0 && (args[0] == "save" || args[0] == "idle" || args[0] == "reopen") {
 		form = args[0]
 		args = args[1:]
 	} else if len(args) > 0 && (args[0] == "serve" || args[0] == "warm") {

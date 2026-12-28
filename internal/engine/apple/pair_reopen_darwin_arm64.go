@@ -128,8 +128,9 @@ func pairJournal(idle bool) []string {
 	return []string{pairClaimFile, receipt, "volume-00000001", "volume-00000002", pairDiskFile}
 }
 
-// pairSource is one finished trial of either form. It holds the journal lock
-// until close. It only reads, and nobody may ever attach its disk.
+// pairSource is one finished trial of either form. A save leaves the plain one.
+// It holds the journal lock until close. It only reads, and nobody may ever
+// attach its disk.
 type pairSource struct {
 	pair  preparedPair
 	store *recovery.Store
@@ -328,10 +329,11 @@ func (p preparedPair) savedFiles(idle bool) (string, error) {
 }
 
 // RunPairReopen asks a private copy of the pinned helper to verify both values
-// of a finished trial again. The pair can come from RunPair or RunPairIdle, in
-// the same order. The rules of RunPair for the digest and for out apply, and
-// both saved ports must be free. The child makes every check again. It boots
-// one new guest on its own copy of the disk and attaches nothing else.
+// of a finished trial again. The pair can come from RunPair, RunPairIdle or
+// RunPairSave, in the same order. The rules of RunPair for the digest and for
+// out apply, and both saved ports must be free. The child makes every check
+// again. It boots one new guest on its own copy of the disk and attaches nothing
+// else.
 //
 // It writes both private URLs to out in one Write, first the one of the first
 // checkout, and then waits for one visit to each in that order. It writes no URL

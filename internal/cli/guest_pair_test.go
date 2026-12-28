@@ -21,8 +21,9 @@ import (
 
 const (
 	guestPair        = "--guest-pair"
-	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [idle | reopen | serve 1-4 | warm 1-4] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
+	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [save | idle | reopen | serve 1-4 | warm 1-4] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
 	guestPairRefused = "stackfork: guest API pair refused, this call used neither preparation\n"
+	guestPairFailed  = "stackfork: guest API pair failed. Do not use these two preparations again\n"
 	guestPairClosed  = "stackfork: guest API pair not reopened, this call changed neither preparation\n"
 	guestPairUnread  = "stackfork: guest API pair not served, this call changed neither preparation\n"
 )
@@ -63,7 +64,8 @@ func TestGuestPairArguments(t *testing.T) {
 
 	// Each word is valid once and only before the first checkout.
 	idle, reopen := slices.Insert(slices.Clone(valid), 2, "idle"), slices.Insert(slices.Clone(valid), 2, "reopen")
-	for word, form := range map[string][]string{"idle": idle, "reopen": reopen} {
+	save := slices.Insert(slices.Clone(valid), 2, "save")
+	for word, form := range map[string][]string{"idle": idle, "reopen": reopen, "save": save} {
 		refuse(guestPairUsage, "doctor", guestPair, word)
 		refuse(guestPairUsage, form[:9]...)
 		refuse(guestPairUsage, append(slices.Clone(form), "private-input")...)
@@ -72,12 +74,13 @@ func TestGuestPairArguments(t *testing.T) {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 1, word)...)
 		refuse(guestPairUsage, slices.Insert(slices.Clone(idle), 2, word)...)
 		refuse(guestPairUsage, slices.Insert(slices.Clone(reopen), 2, word)...)
+		refuse(guestPairUsage, slices.Insert(slices.Clone(save), 2, word)...)
 		refuse(guestPairUsage, with(2, word)...)
 		badPin := slices.Clone(form)
 		badPin[8] = strings.Repeat("g", 64)
 		refuse("stackfork: invalid guest trial SHA-256\n", badPin...)
 	}
-	for _, word := range []string{"--idle", "Idle", "idle=true", "--reopen", "Reopen", "reopen=true", "warm", "", "serve", "3"} {
+	for _, word := range []string{"--idle", "Idle", "idle=true", "--reopen", "Reopen", "reopen=true", "--save", "Save", "save=true", "saved", "warm", "", "serve", "3"} {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, word)...)
 	}
 
@@ -92,6 +95,7 @@ func TestGuestPairArguments(t *testing.T) {
 		{"serve", "3", "reopen"}, {"reopen", "serve", "3"}, {"idle", "serve", "3"}, {"serve", "3", "serve", "3"}, {"reopen", "3"}, {"idle", "3"},
 		{"3", "warm"}, {"warm=3"}, {"--warm", "3"}, {"Warm", "3"}, {"warm", "--visits", "3"}, {"warm", "3", "3"}, {"warm", "3", "warm", "3"},
 		{"serve", "3", "warm"}, {"serve", "warm", "3"}, {"warm", "serve", "3"}, {"warm", "3", "serve", "3"}, {"reopen", "warm", "3"}, {"warm", "3", "idle"},
+		{"save", "3"}, {"3", "save"}, {"serve", "3", "save"}, {"serve", "save"}, {"save", "serve", "3"}, {"warm", "3", "save"}, {"save", "warm", "3"},
 	} {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, words...)...)
 	}
@@ -131,6 +135,7 @@ func TestGuestPairArguments(t *testing.T) {
 	}
 	refuse(want, valid...)
 	refuse(want, idle...)
+	refuse(want, save...)
 	refuse(closed, reopen...)
 	refuse(unread, serve...)
 	refuse(unread, warm...)
@@ -385,6 +390,64 @@ func TestGuestPairStalledOutput(t *testing.T) {
 	}
 }
 
+// guestPairSaveSource claims the first preparation like the real helper and
+// prints the result of a save. A file beside the boot inputs has what comes
+// before that line. It starts no VM.
+const guestPairSaveSource = `//go:build enginevm
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	// The arguments are pair-save-owned -boot-inputs DIR ROOT_A STATE_A ROOT_B STATE_B.
+	if len(os.Args) != 8 || os.Args[1] != "pair-save-owned" {
+		os.Exit(2)
+	}
+	files, _ := filepath.Glob(filepath.Join(os.Args[5], "*", "manifest.json"))
+	if os.Mkdir(filepath.Join(filepath.Dir(files[0]), "guest-pair"), 0700) != nil {
+		os.Exit(1)
+	}
+	before, _ := os.ReadFile(filepath.Join(os.Args[3], "before"))
+	os.Stdout.WriteString(string(before) + "both saved values verified before the first visit\n")
+}
+`
+
+// A save prints one line and never a URL, not even one that the helper prints.
+func TestGuestPairSave(t *testing.T) {
+	p := newGuestPairSample(t, guestPairSaveSource)
+	p.form = "save"
+	run := func(code int, stdout, stderr string) {
+		t.Helper()
+		cmd := p.command(t.Context(), p.bundle, p.pin)
+		var out, diagnostics bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &diagnostics
+		err := cmd.Run()
+		if cmd.ProcessState.ExitCode() != code || out.String() != stdout || diagnostics.String() != stderr {
+			t.Errorf("unexpected result: %v, %d bytes of output, %q", err, out.Len(), &diagnostics)
+		}
+	}
+	run(0, "both saved values verified before the first visit\n", "")
+	used := p.tree(t)
+	run(1, "", guestPairRefused)
+	if p.tree(t) != used {
+		t.Error("a refused save changed the files")
+	}
+	claims, err := filepath.Glob(filepath.Join(p.states[0], "*", "guest-pair"))
+	if err != nil || len(claims) != 1 {
+		t.Fatal("expected one claim", len(claims), err)
+	}
+	if err := os.Remove(claims[0]); err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/%s\n", readGuestPort(t, p.roots[0], p.states[0]), strings.Repeat("a", 32))
+	writeGuestFile(t, filepath.Join(p.inputs, "before"), []byte(url))
+	run(1, "", guestPairFailed)
+}
+
 // The stand-in knows no pair command, like an older helper. The CLI must pass
 // it only the fixed arguments and leave both preparations unused.
 func TestGuestPairOlderHelper(t *testing.T) {
@@ -412,11 +475,8 @@ func TestGuestPairOlderHelper(t *testing.T) {
 		t.Fatal("started a helper with another digest", err)
 	}
 	// Each trial has its own command, which an older helper does not know.
-	for _, verb := range []string{"pair-owned", "pair-idle-owned"} {
-		p.form = ""
-		if verb == "pair-idle-owned" {
-			p.form = "idle"
-		}
+	for form, verb := range map[string]string{"": "pair-owned", "idle": "pair-idle-owned", "save": "pair-save-owned"} {
+		p.form = form
 		run(bundle, pin)
 		data, err := os.ReadFile(seen)
 		if err != nil {

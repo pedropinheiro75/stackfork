@@ -91,7 +91,7 @@ case ${1:-} in
       run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI TestStandalonePairReopenCLI TestStandalonePairReopenCLI/plain TestStandalonePairReopenCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
         -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI|TestStandalonePairIdleCLI|TestStandalonePairReopenCLI)$' ./internal/engine/apple
-      # The trials above use most of their 15 minutes. The next two each get
+      # The trials above use most of their 15 minutes. The next three each get
       # their own.
       run_cases 'TestStandalonePairServeCLI TestStandalonePairServeCLI/plain TestStandalonePairServeCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
@@ -99,6 +99,9 @@ case ${1:-} in
       run_cases 'TestStandalonePairWarmCLI TestStandalonePairWarmCLI/plain TestStandalonePairWarmCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
         -run '^(TestStandalonePairWarmCLI)$' ./internal/engine/apple
+      run_cases 'TestStandalonePairSaveCLI TestStandalonePairSaveCLI/finished TestStandalonePairSaveCLI/unfinished' \
+        -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
+        -run '^(TestStandalonePairSaveCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
@@ -266,7 +269,21 @@ case ${1:-} in
         TestPairWarmGuestFailures/spare_read TestPairWarmGuestFailures/unclean_end TestPairWarmGuestFailures/unwritten_copy
         TestPairWarmGuestFailures/replaced_copy TestPairWarmGuestFailures/lost_guest TestPairWarmInterrupted TestPairWarmInterrupted/canceled
         TestPairWarmInterrupted/expired_visits TestPairWarmInterrupted/suspended TestPairWarmInterrupted/lost_port
-        TestPairWarmInterrupted/replaced_disk TestPairWarmInterrupted/changed_checkout' \
+        TestPairWarmInterrupted/replaced_disk TestPairWarmInterrupted/changed_checkout
+        TestPairSaveCommand TestPairSaveCommand/verified TestPairSaveCommand/failed TestPairSaveCommand/killed
+        TestPairSaveCommand/no_result TestPairSaveCommand/unfinished_line TestPairSaveCommand/extra_output TestPairSaveCommand/second_result
+        TestPairSaveCommand/diagnostics TestPairSaveCommand/urls TestPairSaveCommand/trial_result TestPairSaveCommand/refused
+        TestPairSaveCommand/older_helper TestPairSaveCommand/claimed_then_refused TestPairSaveCommand/confirmed TestPairSaveCommand/unprinted
+        TestPairSaveCommand/canceled_before_claim TestPairSaveCommand/canceled TestPairSaveCommand/deadline
+        TestPairSaveHelper TestPairSaveReads TestPairSaveReads/verified TestPairSaveReads/changed_before_the_first
+        TestPairSaveReads/failed_first TestPairSaveReads/changed_after_the_first TestPairSaveReads/changed_before_the_second
+        TestPairSaveReads/failed_second TestPairSaveReads/changed_after_the_second TestPairSaveReads/canceled TestPairSave
+        TestPairSaveRefusals TestPairSaveRefusals/earlier_trial TestPairSaveRefusals/wrong_bundle TestPairSaveRefusals/busy_first_port
+        TestPairSaveRefusals/busy_second_port TestPairSaveRefusals/changed_while_binding TestPairSaveRefusals/canceled
+        TestPairSaveGuestFailures TestPairSaveGuestFailures/first_value TestPairSaveGuestFailures/second_value
+        TestPairSaveGuestFailures/second_challenge TestPairSaveGuestFailures/lost_job TestPairSaveGuestFailures/lost_second_reply
+        TestPairSaveGuestFailures/unclean_end TestPairSaveGuestFailures/unwritten_disk TestPairSaveInterrupted
+        TestPairSaveInterrupted/canceled TestPairSaveInterrupted/lost_port TestPairSaveInterrupted/changed_checkout' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0

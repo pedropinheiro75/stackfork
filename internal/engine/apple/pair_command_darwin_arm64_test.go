@@ -31,6 +31,7 @@ const (
 	pairScriptURLs  = `printf '%s' "$urls"`
 	pairScriptDone  = `printf 'both saved values verified after a cold restart\n'`
 	pairScriptIdle  = `printf 'both saved values verified after an idle wake\n'`
+	pairScriptSave  = `printf 'both saved values verified before the first visit\n'`
 	pairScriptAgain = `printf 'both saved values verified on a private copy\n'`
 	pairScriptServe = `printf 'both saved values verified on 3 visits\n'`
 	pairScriptWarm  = `printf 'both saved values verified on 3 visits in a warm session\n'`
@@ -206,6 +207,9 @@ func (c *pairCall) checkCalled(t *testing.T) {
 	if c.idle {
 		verb = "pair-idle-owned"
 	}
+	if c.save {
+		verb = "pair-save-owned"
+	}
 	if c.reopen {
 		verb = "pair-reopen-owned"
 	}
@@ -316,6 +320,116 @@ func TestPairIdleCommand(t *testing.T) {
 			if c.prepared.current() != nil {
 				t.Fatal("the call changed a preparation")
 			}
+		})
+	}
+}
+
+// A save has its own command and prints one line. It publishes nothing, and no
+// output of another form confirms it.
+func TestPairSaveCommand(t *testing.T) {
+	const good = pairScriptClaim + "; " + pairScriptSave
+	for _, tc := range []struct {
+		name, script string
+		want         error
+	}{
+		{"verified", good, nil},
+		{"failed", good + "; exit 1", ErrPairAttempt},
+		{"killed", good + "; kill -KILL $$", ErrPairAttempt},
+		{"no_result", pairScriptClaim, ErrPairAttempt},
+		{"unfinished_line", pairScriptClaim + `; printf 'both saved values verified before the first visit'`, ErrPairAttempt},
+		{"extra_output", good + "; printf x", ErrPairAttempt},
+		{"second_result", good + "; " + pairScriptSave, ErrPairAttempt},
+		{"diagnostics", good + "; printf x >&2", ErrPairAttempt},
+		{"urls", pairScriptClaim + "; " + pairScriptURLs + "; " + pairScriptSave, ErrPairAttempt},
+		{"trial_result", pairScriptClaim + "; " + pairScriptDone, ErrPairAttempt},
+		{"refused", `printf 'guest pair refused\n' >&2; exit 1`, ErrPairRefused},
+		{"older_helper", `printf 'usage: stackfork-guest check [-boot-inputs DIR] ROOT STATE_DIR\n' >&2; exit 2`, ErrPairRefused},
+		{"claimed_then_refused", pairScriptClaim + `; printf 'guest pair refused\n' >&2; exit 1`, ErrPairAttempt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newPairCall(t, tc.script)
+			c.save = true
+			if err := c.call(); err != tc.want {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			c.checkCalled(t)
+			if len(c.sink.lines) != 0 {
+				t.Fatal("published output of the helper", len(c.sink.lines))
+			}
+			if c.prepared.current() != nil {
+				t.Fatal("the call changed a preparation")
+			}
+		})
+	}
+
+	// The line comes last, when the helper and its private copy are gone.
+	for _, name := range []string{"confirmed", "unprinted"} {
+		t.Run(name, func(t *testing.T) {
+			c := newPairCall(t, good)
+			c.save = true
+			var want error
+			c.sink.after = func(n int) (int, error) {
+				if _, err := os.Lstat(c.staged); !os.IsNotExist(err) {
+					t.Error("printed the result before the cleanup", err)
+				}
+				if name == "unprinted" {
+					return 0, errors.New("closed output")
+				}
+				return n, nil
+			}
+			if name == "unprinted" {
+				want = ErrPairUnprinted
+			}
+			if err := c.confirm(c.ctx, c.inputs, c.bundle, [32]byte{}, c.boot, c.sink); err != want {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+			c.checkCalled(t)
+			if len(c.sink.lines) != 1 || <-c.sink.lines != "both saved values verified before the first visit\n" {
+				t.Fatal("unexpected output of a save")
+			}
+		})
+	}
+
+	// The files decide whether an interrupted save used the preparations.
+	const wait = `; printf x >"$seen/ready"
+i=0; while [ "$i" -lt 400 ]; do /bin/sleep 0.05; i=$((i+1)); done`
+	for _, tc := range []struct {
+		name, script string
+		deadline     bool
+		want         error
+	}{
+		{"canceled_before_claim", "true", false, ErrPairRefused},
+		{"canceled", pairScriptClaim, false, ErrPairAttempt},
+		{"deadline", pairScriptClaim, true, ErrPairAttempt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newPairCall(t, `trap 'printf x >>"$seen/ended"; exit 1' INT; `+tc.script+wait)
+			c.save = true
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c.ctx = ctx
+			if tc.deadline {
+				c.limit = 2 * time.Second
+			} else {
+				go func() {
+					for ctx.Err() == nil {
+						if _, err := os.Lstat(filepath.Join(c.seen, "ready")); err == nil {
+							cancel()
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+				}()
+			}
+			if err := c.call(); err != tc.want {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if ended, err := os.ReadFile(filepath.Join(c.seen, "ended")); err != nil || string(ended) != "x" {
+				t.Fatal("expected one interrupt", len(ended), err)
+			}
+			if len(c.sink.lines) != 0 {
+				t.Fatal("published an interrupted save", len(c.sink.lines))
+			}
+			c.checkCalled(t)
 		})
 	}
 }
@@ -1058,6 +1172,7 @@ func TestPairOutput(t *testing.T) {
 	a, b := ports.DefaultStart, ports.DefaultStart+1
 	checkPairOutput(t, []int{a, b}, PairVerified)
 	checkPairOutput(t, []int{a, b, a}, PairIdleVerified)
+	checkPairOutput(t, nil, PairSaved)
 	checkPairOutput(t, []int{a, b}, PairReopened)
 	checkPairOutput(t, []int{a, b}, PairServed(1))
 	checkPairOutput(t, []int{a, b}, PairServed(4))
@@ -1089,11 +1204,13 @@ func checkPairOutput(t *testing.T, saved []int, verified string) {
 			t.Errorf("%s: stored %d bytes", name, len(o.data))
 		}
 	}
-	check("whole", true, true, 0, whole)
-	check("extra", true, false, 1, whole, "x", strings.Repeat("x", 1<<16))
+	// Without a URL nothing may come out at all.
+	prints := len(saved) != 0
+	check("whole", prints, true, 0, whole)
+	check("extra", prints, false, 1, whole, "x", strings.Repeat("x", 1<<16))
 	for i := range len(whole) {
-		published := i >= len(urls)
-		check(fmt.Sprint("split at ", i), true, true, 0, whole[:i], whole[i:])
+		published := prints && i >= len(urls)
+		check(fmt.Sprint("split at ", i), prints, true, 0, whole[:i], whole[i:])
 		check(fmt.Sprint("ended at ", i), published, false, 0, whole[:i])
 		check(fmt.Sprint("wrong at ", i), published, false, 1, whole[:i], "#", whole[i+1:])
 	}
