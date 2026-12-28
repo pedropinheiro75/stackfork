@@ -86,3 +86,94 @@ The view reports only a running service. It has no port mapping, health,
 exit history or Compose config hash. Use the opt-in Docker CLI command
 above with `-run TestDockerLaunch` to check that sleep makes a list fail
 instead of returning stale rows.
+
+## Run one approved job
+
+`Job` answers a single `docker run --rm <image>` with the result of a Go
+function. It starts no container, pulls no image and runs no command.
+A successful run shows only that the client protocol works. It says
+nothing about support for real containers. The product doesn't use `Job`.
+
+The owner calls `NewJob` with a context, one exact image reference and
+the function. The reference needs a registry host or namespace and a
+sha256 digest, without a tag. The function gets only a context. No value
+from the client reaches it. It returns stdout, stderr and an exit code.
+Each stream can hold up to 1 MiB.
+
+### What the client can send
+
+The accepted create body is the exact one captured from Docker CLI
+29.8.2 on API 1.51. Any other body is refused with 400, including one
+with a changed option, an extra or duplicate field or another image. A
+refused create doesn't consume the job. Another client version can send
+a different body and be refused.
+
+Only the console size can vary. The client sends `[0,0]` when its output
+is redirected and `[rows,columns]` when it runs in a terminal. A terminal
+size needs two numbers from 1 to 65535, in plain decimal without leading
+zeros. The size is checked and then dropped. The function never gets it.
+The job has no terminal of its own, so the `-t` option is still refused.
+
+The client must then attach, wait for removal and start, in that order.
+Each step is accepted once. A repeated or early request gets 409 and
+leaves the job as it was. After an accepted create, the job can't be used
+again, even if it never ran. Create a new `Job` for another run.
+
+The function runs only after the attach reply, the wait headers and the
+start reply are sent. A request that arrives before an earlier reply is
+sent can't run it early.
+
+### Limits and failures
+
+| Step | Limit |
+|---|---|
+| Receive the create body | 5 seconds |
+| From create to start | 10 seconds |
+| Run the function | 30 seconds |
+| Send the output, and each reply | 5 seconds |
+
+What the client shows depends on where the job fails:
+
+- **The create request is refused.** The client exits with 125 and prints
+  the reason for the refusal, such as
+  `unsupported container options or image`. That request can't run the
+  function.
+- **The function or its output fails, and the wait reply arrives.** The
+  client exits with 125 and prints `job failed`. The output stream closes
+  before this reply is sent. The client can already have part of the output.
+- **The wait reply is lost, or the job ends before the function runs.** The
+  client may never show `job failed`. Don't rely on its message, exit code
+  or output.
+
+The client never gets the owner's private reason. After an accepted create,
+the owner must check `Err` once `Done` closes. The exit code is sent only
+after the socket accepts the complete output. This doesn't prove that the
+client printed it.
+
+The job stops when the owner cancels the context or the client closes
+its wait connection. Before wait, a lost client can go unnoticed until
+the setup limit. The handler refuses `kill`, so Ctrl-C in the client doesn't
+reach the function. The function continues until it returns, the client
+exits or the run limit ends.
+
+`Done` closes after the job ends, every accepted request has left its
+handler and the function has returned, if it ran. A reply that the client
+doesn't read can delay `Done` until its limit in the table. If the function
+ignores cancellation, a client that is still waiting gets its error on
+time, but `Done` stays open. `Done` doesn't cover refused requests or the
+HTTP server, which can still be closing a connection.
+
+After `Done` closes, `Err` gives the reason for a failure. A nonzero exit
+code is not a failure.
+
+### Test the job
+
+Run `go test -race ./internal/engine/dockerapi` for the lifecycle and
+refusal tests. They use in-memory connections and compare the create body
+with digests of the redirected and terminal captures.
+
+Use the opt-in Docker CLI command above with `-run TestDockerJob` to run
+the installed client against a private socket and an empty configuration.
+It checks output and exit codes, refused options, a failed function and a
+killed client. Its output is redirected, so it doesn't cover a client in
+a terminal.

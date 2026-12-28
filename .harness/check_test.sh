@@ -220,8 +220,8 @@ case "$*" in
   'env GOHOSTOS') [ "$CASE" = other-os ] && echo linux || echo darwin ;;
   'env GOHOSTARCH') [ "$CASE" = other-arch ] && echo amd64 || echo arm64 ;;
   *' -tags enginecli '*)
-    for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestEngineInventory; do
-      echo "--- PASS: $name (0s)"
+    for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestEngineInventory; do
+      [ "$OMIT" = "$name" ] || echo "--- PASS: $name (0s)"
     done
     case "$CASE" in
       skip) echo '--- SKIP: TestUnavailable (0s)' ;;
@@ -368,6 +368,14 @@ for mode in skip fail; do
     echo "Accepted $mode" >&2
     exit 1
   fi
+done
+for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestEngineInventory; do
+  if OMIT="$name" sh .harness/check.sh --engine-cli >out 2>&1; then
+    echo "Accepted missing $name" >&2
+    exit 1
+  fi
+  # Match the whole line. The parent name is a prefix of its cases.
+  grep -Fqx "Missing passing test $name" out
 done
 if sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
 grep -q STACKFORK_VM_INPUTS out
