@@ -205,8 +205,9 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 // pairGuestAPI prints the private URLs while the helper runs and a fixed line
 // after every visit. With the form idle the first project also sleeps and wakes
 // once. The form save prints only the fixed line and waits for no visit. The form
-// reopen verifies the values of a finished pair on a copy, and the form serve does
-// that again for each of its visits. The form warm is a serve whose guest can stay
+// reopen verifies the values of a finished pair on a copy. The form verify does
+// that without a visit and prints only the fixed line, and the form serve does it
+// again for each of its visits. The form warm is a serve whose guest can stay
 // for the next visit. The other forms ignore visits. No message includes a URL or
 // a path. As in serveGuestStatus, the signals stay caught until the end, because
 // every write to stdout has its own limit.
@@ -225,6 +226,11 @@ func pairGuestAPI(stdout io.Writer, paths [4]string, bundle string, pin [32]byte
 	case "reopen":
 		run, verified = apple.RunPairReopen, "guest API pair reopened"
 		failure = changed + ", this call changed neither preparation"
+	case "verify":
+		// This never returns ErrPairCleanup or ErrPairUnprinted, because only the
+		// printed line may confirm the pair.
+		run, changed = apple.RunPairVerify, "guest API pair not verified"
+		failure = changed + ", this call changed neither preparation. Repeat only verify"
 	case "serve":
 		run = func(ctx context.Context, pair [2]apple.PairInput, bundle string, pin [32]byte, inputs string, out io.Writer) error {
 			return apple.RunPairServe(ctx, pair, bundle, pin, inputs, visits, out)

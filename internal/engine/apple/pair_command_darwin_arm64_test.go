@@ -213,6 +213,9 @@ func (c *pairCall) checkCalled(t *testing.T) {
 	if c.reopen {
 		verb = "pair-reopen-owned"
 	}
+	if c.verify {
+		verb = "pair-verify-owned"
+	}
 	args := []string{verb}
 	if c.turns != 0 {
 		args = []string{"pair-serve-owned", "-visits", strconv.Itoa(c.turns)}
@@ -649,6 +652,209 @@ i=0; while [ "$i" -lt 400 ]; do /bin/sleep 0.05; i=$((i+1)); done`, true)
 			t.Fatal("a canceled call changed the saved pair")
 		}
 	})
+}
+
+// A verification has its own command and prints one line. It publishes nothing, and
+// the URLs of a reopen or the line of a save never confirm it. An older helper
+// refuses it, and nothing else runs in its place.
+func TestPairVerifyCommand(t *testing.T) {
+	const change = `printf x >"$project/guest-pair/other"; `
+	for _, tc := range []struct {
+		name, script string
+		want         error
+	}{
+		{"verified", pairScriptAgain, nil},
+		{"failed", pairScriptAgain + "; exit 1", ErrPairNotReopened},
+		{"killed", pairScriptAgain + "; kill -KILL $$", ErrPairNotReopened},
+		{"no_result", "true", ErrPairNotReopened},
+		{"unfinished_line", `printf 'both saved values verified on a private copy'`, ErrPairNotReopened},
+		{"extra_output", pairScriptAgain + "; printf x", ErrPairNotReopened},
+		{"second_result", pairScriptAgain + "; " + pairScriptAgain, ErrPairNotReopened},
+		{"diagnostics", pairScriptAgain + "; printf x >&2", ErrPairNotReopened},
+		{"urls", pairScriptURLs + "; " + pairScriptAgain, ErrPairNotReopened},
+		{"save_result", pairScriptSave, ErrPairNotReopened},
+		{"refused", `printf 'guest pair not verified\n' >&2; exit 1`, ErrPairNotReopened},
+		{"older_helper", `printf 'usage: stackfork-guest check [-boot-inputs DIR] ROOT STATE_DIR\n' >&2; exit 2`, ErrPairNotReopened},
+		{"changed", change + pairScriptAgain, ErrPairChanged},
+		{"changed_and_failed", change + "exit 1", ErrPairChanged},
+		// The same bytes in another file are another snapshot.
+		{"replaced_receipt", `for f in "$project"/guest-pair/*verified.json; do /bin/cp -p "$f" "$f.new" && /bin/mv "$f.new" "$f"; done; ` + pairScriptAgain, ErrPairChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, idle := range []bool{false, true} {
+				c := newPairReopenCall(t, tc.script, idle)
+				c.verify = true
+				before := pairFiles(t, c.inputs)
+				if err := c.call(); err != tc.want {
+					t.Fatalf("idle %v: got %v, want %v", idle, err, tc.want)
+				}
+				c.checkCalled(t)
+				if len(c.sink.lines) != 0 {
+					t.Fatal("published output of the helper", idle, len(c.sink.lines))
+				}
+				if tc.want != ErrPairChanged && pairFiles(t, c.inputs) != before {
+					t.Fatal("the call changed the saved pair", idle)
+				}
+			}
+		})
+	}
+
+	// The line comes last, when the helper and its private copy are gone. A failed or
+	// canceled write confirms nothing, even if the line came out.
+	for _, name := range []string{"confirmed", "unprinted", "canceled_print"} {
+		t.Run(name, func(t *testing.T) {
+			c := newPairReopenCall(t, pairScriptAgain, false)
+			c.verify = true
+			before := pairFiles(t, c.inputs)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c.ctx = ctx
+			release := make(chan struct{})
+			defer close(release)
+			want := ErrPairNotReopened
+			if name == "confirmed" {
+				want = nil
+			}
+			c.sink.after = func(n int) (int, error) {
+				if _, err := os.Lstat(c.staged); !os.IsNotExist(err) {
+					t.Error("printed the result before the cleanup", err)
+				}
+				switch name {
+				case "unprinted":
+					return 0, errors.New("closed output")
+				case "canceled_print":
+					cancel()
+					<-release // blocked until the call has returned
+				}
+				return n, nil
+			}
+			began := time.Now()
+			if err := c.confirm(c.ctx, c.inputs, c.bundle, [32]byte{}, c.boot, c.sink); err != want {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+			// A blocked write has one minute here, so only the cancellation is faster.
+			if elapsed := time.Since(began); elapsed > 45*time.Second {
+				t.Fatal("the call waited for a blocked write", elapsed)
+			}
+			c.checkCalled(t)
+			if len(c.sink.lines) != 1 || <-c.sink.lines != "both saved values verified on a private copy\n" {
+				t.Fatal("unexpected output of a verification")
+			}
+			if pairFiles(t, c.inputs) != before {
+				t.Fatal("the call changed the saved pair")
+			}
+		})
+	}
+
+	// The helper succeeds, but nobody can remove its copy. The error keeps that
+	// warning and confirms nothing.
+	t.Run("kept_copy", func(t *testing.T) {
+		c := newPairReopenCall(t, "/bin/chmod 500 .; "+pairScriptAgain, false)
+		c.verify = true
+		t.Cleanup(func() {
+			if c.staged != "" {
+				os.Chmod(c.staged, 0700)
+				os.RemoveAll(c.staged)
+			}
+		})
+		before := pairFiles(t, c.inputs)
+		err := c.confirm(c.ctx, c.inputs, c.bundle, [32]byte{}, c.boot, c.sink)
+		if !errors.Is(err, ErrPairNotReopened) || !errors.Is(err, ErrPairLeftover) || errors.Is(err, ErrPairCleanup) {
+			t.Fatal("expected an unconfirmed verification with a leftover", err)
+		}
+		if _, err := os.Lstat(c.staged); err != nil {
+			t.Fatal("the error needs a copy that is still there", err)
+		}
+		if len(c.sink.lines) != 0 || pairFiles(t, c.inputs) != before {
+			t.Fatal("the call published a line or changed the saved pair", len(c.sink.lines))
+		}
+	})
+
+	for _, name := range []string{"canceled", "deadline"} {
+		t.Run(name, func(t *testing.T) {
+			c := newPairReopenCall(t, `trap 'printf x >>"$seen/ended"; exit 1' INT; printf x >"$seen/ready"
+i=0; while [ "$i" -lt 400 ]; do /bin/sleep 0.05; i=$((i+1)); done`, true)
+			c.verify = true
+			before := pairFiles(t, c.inputs)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c.ctx = ctx
+			if name == "deadline" {
+				c.limit = 2 * time.Second
+			} else {
+				go func() {
+					for ctx.Err() == nil {
+						if _, err := os.Lstat(filepath.Join(c.seen, "ready")); err == nil {
+							cancel()
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+				}()
+			}
+			if err := c.call(); err != ErrPairNotReopened {
+				t.Fatal("expected an unconfirmed verification", err)
+			}
+			if ended, err := os.ReadFile(filepath.Join(c.seen, "ended")); err != nil || string(ended) != "x" {
+				t.Fatal("expected one interrupt", len(ended), err)
+			}
+			c.checkCalled(t)
+			if len(c.sink.lines) != 0 || pairFiles(t, c.inputs) != before {
+				t.Fatal("an interrupted call published a line or changed the saved pair", len(c.sink.lines))
+			}
+		})
+	}
+}
+
+// The parent makes the checks of a reopen before the helper starts.
+func TestPairVerifyCommandRefusals(t *testing.T) {
+	journal := func(c *pairCall, name string) string { return filepath.Join(c.prepared.path(0, pairState), name) }
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, c *pairCall)
+	}{
+		{"unused", func(t *testing.T, c *pairCall) { c.inputs = newPairInputs(t) }},
+		{"swapped", func(_ *testing.T, c *pairCall) { c.inputs[0], c.inputs[1] = c.inputs[1], c.inputs[0] }},
+		{"unfinished", func(t *testing.T, c *pairCall) {
+			if err := os.Remove(journal(c, "verified.json")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"pending", func(t *testing.T, c *pairCall) { writePairFile(t, journal(c, "pending"), "") }},
+		{"changed_disk", func(t *testing.T, c *pairCall) {
+			disk, err := os.OpenFile(journal(c, "volume.img"), os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer disk.Close()
+			if _, err := disk.WriteAt([]byte("x"), 1<<20); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"locked", func(t *testing.T, c *pairCall) {
+			store, err := recovery.OpenCommitted(c.prepared.path(0, pairState))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { store.Close() })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newPairReopenCall(t, pairScriptAgain, false)
+			c.verify = true
+			tc.setup(t, c)
+			before := pairFiles(t, c.inputs)
+			if err := c.call(); err != ErrPairNotReopened {
+				t.Fatal("expected a refusal before the start", err)
+			}
+			if files, err := os.ReadDir(c.seen); err != nil || len(files) != 0 || len(c.sink.lines) != 0 {
+				t.Fatal("started the helper", len(files), err)
+			}
+			if pairFiles(t, c.inputs) != before {
+				t.Fatal("a refusal changed the files")
+			}
+			c.checkRemoved(t)
+		})
+	}
 }
 
 // A serve has its own command, which also gets the number of visits. The result
@@ -1173,6 +1379,7 @@ func TestPairOutput(t *testing.T) {
 	checkPairOutput(t, []int{a, b}, PairVerified)
 	checkPairOutput(t, []int{a, b, a}, PairIdleVerified)
 	checkPairOutput(t, nil, PairSaved)
+	checkPairOutput(t, nil, PairReopened)
 	checkPairOutput(t, []int{a, b}, PairReopened)
 	checkPairOutput(t, []int{a, b}, PairServed(1))
 	checkPairOutput(t, []int{a, b}, PairServed(4))

@@ -213,7 +213,7 @@ func checkUnfinished(t *testing.T, pair [2]*idleTrial, prepared preparedPair) {
 			t.Fatal("cannot release the journal of an unfinished save")
 		}
 		left := pairSavedFiles(t, pair)
-		for _, mode := range [][]string{{"save"}, nil, {"idle"}, {"reopen"}, {"serve", "1"}, {"warm", "1"}} {
+		for _, mode := range [][]string{{"save"}, nil, {"idle"}, {"reopen"}, {"verify"}, {"serve", "1"}, {"warm", "1"}} {
 			first.refusePair(t, prepared.inputs, mode...)
 		}
 		if !maps.Equal(left, pairSavedFiles(t, pair)) {
@@ -259,14 +259,15 @@ func interruptPair(t *testing.T, p *serveProcess, want string) {
 	}
 }
 
-// awaitSaveGuest returns the helper of a save and its launcher as soon as one
-// runs. By then the helper has claimed both preparations and copied the disk.
+// awaitSaveGuest returns the helper of a save or a verification and its launcher
+// as soon as one runs. By then a save has claimed both preparations, and the helper
+// has copied the disk.
 func awaitSaveGuest(t *testing.T, p *serveProcess) (helper, guest int) {
 	t.Helper()
 	for limit := time.Now().Add(pairURLLimit); time.Now().Before(limit); time.Sleep(10 * time.Millisecond) {
 		select {
 		case <-p.done:
-			t.Fatal("the save ended before its first guest", p.cmd.ProcessState.ExitCode())
+			t.Fatal("the call ended before its first guest", p.cmd.ProcessState.ExitCode())
 		default:
 		}
 		for _, helper := range childProcesses(t, p.cmd.Process.Pid) {
@@ -278,7 +279,7 @@ func awaitSaveGuest(t *testing.T, p *serveProcess) (helper, guest int) {
 			}
 		}
 	}
-	t.Fatal("the save started no guest in time")
+	t.Fatal("the call started no guest in time")
 	return 0, 0
 }
 

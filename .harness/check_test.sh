@@ -183,7 +183,28 @@ export PAIR_CASES='TestPairCommand TestPairCommand/verified TestPairCommand/spli
   TestPairSaveGuestFailures TestPairSaveGuestFailures/first_value TestPairSaveGuestFailures/second_value
   TestPairSaveGuestFailures/second_challenge TestPairSaveGuestFailures/lost_job TestPairSaveGuestFailures/lost_second_reply
   TestPairSaveGuestFailures/unclean_end TestPairSaveGuestFailures/unwritten_disk TestPairSaveInterrupted
-  TestPairSaveInterrupted/canceled TestPairSaveInterrupted/lost_port TestPairSaveInterrupted/changed_checkout'
+  TestPairSaveInterrupted/canceled TestPairSaveInterrupted/lost_port TestPairSaveInterrupted/changed_checkout
+  TestPairVerifyCommand TestPairVerifyCommand/verified TestPairVerifyCommand/failed TestPairVerifyCommand/killed
+  TestPairVerifyCommand/no_result TestPairVerifyCommand/unfinished_line TestPairVerifyCommand/extra_output
+  TestPairVerifyCommand/second_result TestPairVerifyCommand/diagnostics TestPairVerifyCommand/urls
+  TestPairVerifyCommand/save_result TestPairVerifyCommand/refused TestPairVerifyCommand/older_helper
+  TestPairVerifyCommand/changed TestPairVerifyCommand/changed_and_failed TestPairVerifyCommand/replaced_receipt
+  TestPairVerifyCommand/confirmed TestPairVerifyCommand/unprinted TestPairVerifyCommand/canceled_print
+  TestPairVerifyCommand/kept_copy TestPairVerifyCommand/canceled
+  TestPairVerifyCommand/deadline TestPairVerifyCommandRefusals TestPairVerifyCommandRefusals/unused
+  TestPairVerifyCommandRefusals/swapped TestPairVerifyCommandRefusals/unfinished TestPairVerifyCommandRefusals/pending
+  TestPairVerifyCommandRefusals/changed_disk TestPairVerifyCommandRefusals/locked TestPairVerifyHelper TestPairVerify
+  TestPairVerify/saved TestPairVerify/idle TestPairVerifyRefusals TestPairVerifyRefusals/unused
+  TestPairVerifyRefusals/swapped TestPairVerifyRefusals/wrong_bundle TestPairVerifyRefusals/unfinished
+  TestPairVerifyRefusals/changed_disk TestPairVerifyRefusals/locked TestPairVerifyRefusals/busy_first_port
+  TestPairVerifyRefusals/busy_second_port TestPairVerifyGuestFailures TestPairVerifyGuestFailures/one_job
+  TestPairVerifyGuestFailures/first_value TestPairVerifyGuestFailures/second_value
+  TestPairVerifyGuestFailures/second_challenge TestPairVerifyGuestFailures/lost_job
+  TestPairVerifyGuestFailures/lost_second_reply TestPairVerifyGuestFailures/unclean_end
+  TestPairVerifyGuestFailures/unwritten_copy TestPairVerifyGuestFailures/replaced_copy
+  TestPairVerifyGuestFailures/other_value TestPairVerifyInterrupted TestPairVerifyInterrupted/canceled
+  TestPairVerifyInterrupted/lost_port TestPairVerifyInterrupted/suspended TestPairVerifyInterrupted/replaced_disk
+  TestPairVerifyInterrupted/replaced_receipt TestPairVerifyInterrupted/changed_checkout'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
@@ -258,6 +279,17 @@ case "$*" in
       save-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       save-subtest-skip) echo '    --- SKIP: TestStandalonePairSaveCLI/unused (0s)' ;;
       save-fail) echo 'FAIL save fixture'; exit 1 ;;
+    esac ;;
+  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandalonePairVerifyCLI)$ ./internal/engine/apple')
+    echo verify >>standalone
+    [ -z "${STACKFORK_LIVE+set}" ] || exit 1
+    for name in TestStandalonePairVerifyCLI TestStandalonePairVerifyCLI/saved TestStandalonePairVerifyCLI/idle; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      verify-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      verify-subtest-skip) echo '    --- SKIP: TestStandalonePairVerifyCLI/unused (0s)' ;;
+      verify-fail) echo 'FAIL verify fixture'; exit 1 ;;
     esac ;;
   'build -o /dev/null ./internal/engine/buildstatus/testdata/stdio')
     [ "$GOOS/$GOARCH/$CGO_ENABLED" = linux/arm64/0 ] || exit 1
@@ -467,7 +499,7 @@ printf '#!/bin/sh\nexit 0\n' >bin/actionlint
 chmod +x bin/actionlint
 [ ! -e standalone ] || { echo "Ran the standalone trials before a refusal" >&2; exit 1; }
 standalone CASE=pass || { cat out >&2; exit 1; }
-printf '%s\n' run serve warm save >expected
+printf '%s\n' run serve warm save verify >expected
 diff -u expected standalone
 refuse_standalone 'An integration test was skipped' CASE=skip
 refuse_standalone 'An integration test was skipped' CASE=subtest-skip
@@ -481,10 +513,14 @@ refuse_standalone 'FAIL warm fixture' CASE=warm-fail
 refuse_standalone 'An integration test was skipped' CASE=save-skip
 refuse_standalone 'An integration test was skipped' CASE=save-subtest-skip
 refuse_standalone 'FAIL save fixture' CASE=save-fail
+refuse_standalone 'An integration test was skipped' CASE=verify-skip
+refuse_standalone 'An integration test was skipped' CASE=verify-subtest-skip
+refuse_standalone 'FAIL verify fixture' CASE=verify-fail
 for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairOutput TestStandalonePairOutput/empty TestStandalonePairOutput/short TestStandalonePairOutput/deadline TestStandalonePairOutput/closed TestStandalonePairOutput/complete TestStandalonePairCLI TestStandalonePairIdleCLI TestStandalonePairReopenCLI TestStandalonePairReopenCLI/plain TestStandalonePairReopenCLI/idle \
   TestStandalonePairServeCLI TestStandalonePairServeCLI/plain TestStandalonePairServeCLI/idle \
   TestStandalonePairWarmCLI TestStandalonePairWarmCLI/plain TestStandalonePairWarmCLI/idle \
-  TestStandalonePairSaveCLI TestStandalonePairSaveCLI/finished TestStandalonePairSaveCLI/unfinished; do
+  TestStandalonePairSaveCLI TestStandalonePairSaveCLI/finished TestStandalonePairSaveCLI/unfinished \
+  TestStandalonePairVerifyCLI TestStandalonePairVerifyCLI/saved TestStandalonePairVerifyCLI/idle; do
   refuse_standalone "Missing passing test $name" OMIT="$name"
 done
 [ ! -e live ] || { echo "The standalone check ran a live test" >&2; exit 1; }

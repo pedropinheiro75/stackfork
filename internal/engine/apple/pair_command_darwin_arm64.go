@@ -51,7 +51,8 @@ const (
 	// PairSaved is the only line of a successful save.
 	PairSaved = "both saved values verified before the first visit"
 
-	// PairReopened is the last line of a successful reopen of any trial.
+	// PairReopened is the last line of a successful reopen of any trial. It is
+	// also the only line of a successful verification.
 	PairReopened = "both saved values verified on a private copy"
 
 	// Each form is a command of its own, so that an older helper refuses it.
@@ -59,6 +60,7 @@ const (
 	pairIdleVerb   = "pair-idle-owned"
 	pairSaveVerb   = "pair-save-owned"
 	pairReopenVerb = "pair-reopen-owned"
+	pairVerifyVerb = "pair-verify-owned"
 	pairServeVerb  = "pair-serve-owned"
 	pairWarmVerb   = "pair-warm-owned"
 
@@ -205,7 +207,9 @@ func RunPairIdle(ctx context.Context, inputs [2]PairInput, bundle string, pin [3
 
 // RunPairSave is RunPair for ServePairSave. It writes no URL and waits for no
 // visit. The only output is the last line, with the same conditions. A nil error
-// means that a reopen, a serve or a warm session can read the pair later.
+// means that a reopen, a serve or a warm session can read the pair later. If the
+// result is lost, RunPairVerify can confirm that the pair is finished, but not that
+// this call finished it.
 func RunPairSave(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) error {
 	c := newPairCommand(false)
 	c.save = true
@@ -216,6 +220,7 @@ type pairCommand struct {
 	idle               bool // selects ServePairIdle
 	save               bool // selects ServePairSave, never together with another form
 	reopen             bool // selects ServePairReopen, never together with idle
+	verify             bool // with reopen, selects ServePairVerify, never together with turns
 	turns              int  // with reopen, selects ServePairDemand for this many visits
 	warm               bool // with turns, selects ServePairWarm in its place
 	stage              func(bundle, dir string, pin [32]byte) error
@@ -235,6 +240,8 @@ func (c pairCommand) verb() string {
 		return pairWarmVerb
 	case c.turns != 0:
 		return pairServeVerb
+	case c.verify:
+		return pairVerifyVerb
 	case c.reopen:
 		return pairReopenVerb
 	case c.save:
@@ -284,10 +291,10 @@ func (c pairCommand) admit(ctx context.Context, p preparedPair) (unchanged func(
 	return source.unchanged, true
 }
 
-// ports lists the saved port of each URL in the printed order. A save prints
-// none.
+// ports lists the saved port of each URL in the printed order. A save and a
+// verification print none.
 func (c pairCommand) ports(p preparedPair) []int {
-	if c.save {
+	if c.save || c.verify {
 		return nil
 	}
 	ports := []int{p.port(0), p.port(1)}
@@ -297,15 +304,22 @@ func (c pairCommand) ports(p preparedPair) []int {
 	return ports
 }
 
-// confirm runs the helper and then prints the last line.
+// confirm runs the helper and then prints the last line. Only that line confirms a
+// verification, so there an error never says that both values were verified.
 func (c pairCommand) confirm(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) error {
-	if err := c.run(ctx, inputs, bundle, pin, boot, out); err != nil {
-		return err
+	err := c.run(ctx, inputs, bundle, pin, boot, out)
+	if err == nil && printStatus(ctx, out, c.verified()+"\n", c.print) != nil {
+		err = ErrPairUnprinted
 	}
-	if err := printStatus(ctx, out, c.verified()+"\n", c.print); err != nil {
-		return ErrPairUnprinted
+	if c.verify {
+		switch {
+		case errors.Is(err, ErrPairCleanup):
+			return errors.Join(ErrPairNotReopened, ErrPairLeftover)
+		case errors.Is(err, ErrPairUnprinted):
+			return ErrPairNotReopened
+		}
 	}
-	return nil
+	return err
 }
 
 func stagePair(bundle, dir string, pin [32]byte) error {

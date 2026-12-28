@@ -21,11 +21,12 @@ import (
 
 const (
 	guestPair        = "--guest-pair"
-	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [save | idle | reopen | serve 1-4 | warm 1-4] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
+	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [save | idle | reopen | verify | serve 1-4 | warm 1-4] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
 	guestPairRefused = "stackfork: guest API pair refused, this call used neither preparation\n"
 	guestPairFailed  = "stackfork: guest API pair failed. Do not use these two preparations again\n"
 	guestPairClosed  = "stackfork: guest API pair not reopened, this call changed neither preparation\n"
 	guestPairUnread  = "stackfork: guest API pair not served, this call changed neither preparation\n"
+	guestPairUnsure  = "stackfork: guest API pair not verified, this call changed neither preparation. Repeat only verify\n"
 )
 
 func TestGuestPairArguments(t *testing.T) {
@@ -64,8 +65,8 @@ func TestGuestPairArguments(t *testing.T) {
 
 	// Each word is valid once and only before the first checkout.
 	idle, reopen := slices.Insert(slices.Clone(valid), 2, "idle"), slices.Insert(slices.Clone(valid), 2, "reopen")
-	save := slices.Insert(slices.Clone(valid), 2, "save")
-	for word, form := range map[string][]string{"idle": idle, "reopen": reopen, "save": save} {
+	save, verify := slices.Insert(slices.Clone(valid), 2, "save"), slices.Insert(slices.Clone(valid), 2, "verify")
+	for word, form := range map[string][]string{"idle": idle, "reopen": reopen, "save": save, "verify": verify} {
 		refuse(guestPairUsage, "doctor", guestPair, word)
 		refuse(guestPairUsage, form[:9]...)
 		refuse(guestPairUsage, append(slices.Clone(form), "private-input")...)
@@ -75,12 +76,13 @@ func TestGuestPairArguments(t *testing.T) {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(idle), 2, word)...)
 		refuse(guestPairUsage, slices.Insert(slices.Clone(reopen), 2, word)...)
 		refuse(guestPairUsage, slices.Insert(slices.Clone(save), 2, word)...)
+		refuse(guestPairUsage, slices.Insert(slices.Clone(verify), 2, word)...)
 		refuse(guestPairUsage, with(2, word)...)
 		badPin := slices.Clone(form)
 		badPin[8] = strings.Repeat("g", 64)
 		refuse("stackfork: invalid guest trial SHA-256\n", badPin...)
 	}
-	for _, word := range []string{"--idle", "Idle", "idle=true", "--reopen", "Reopen", "reopen=true", "--save", "Save", "save=true", "saved", "warm", "", "serve", "3"} {
+	for _, word := range []string{"--idle", "Idle", "idle=true", "--reopen", "Reopen", "reopen=true", "--save", "Save", "save=true", "saved", "--verify", "Verify", "verify=true", "verified", "warm", "", "serve", "3"} {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, word)...)
 	}
 
@@ -96,6 +98,7 @@ func TestGuestPairArguments(t *testing.T) {
 		{"3", "warm"}, {"warm=3"}, {"--warm", "3"}, {"Warm", "3"}, {"warm", "--visits", "3"}, {"warm", "3", "3"}, {"warm", "3", "warm", "3"},
 		{"serve", "3", "warm"}, {"serve", "warm", "3"}, {"warm", "serve", "3"}, {"warm", "3", "serve", "3"}, {"reopen", "warm", "3"}, {"warm", "3", "idle"},
 		{"save", "3"}, {"3", "save"}, {"serve", "3", "save"}, {"serve", "save"}, {"save", "serve", "3"}, {"warm", "3", "save"}, {"save", "warm", "3"},
+		{"verify", "3"}, {"3", "verify"}, {"serve", "3", "verify"}, {"serve", "verify"}, {"verify", "serve", "3"}, {"warm", "3", "verify"}, {"verify", "warm", "3"},
 	} {
 		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, words...)...)
 	}
@@ -129,14 +132,15 @@ func TestGuestPairArguments(t *testing.T) {
 	}
 
 	want := "stackfork: the guest API trial requires an Apple silicon Mac\n"
-	closed, unread := want, want
+	closed, unread, unsure := want, want, want
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		want, closed, unread = guestPairRefused, guestPairClosed, guestPairUnread
+		want, closed, unread, unsure = guestPairRefused, guestPairClosed, guestPairUnread, guestPairUnsure
 	}
 	refuse(want, valid...)
 	refuse(want, idle...)
 	refuse(want, save...)
 	refuse(closed, reopen...)
+	refuse(unsure, verify...)
 	refuse(unread, serve...)
 	refuse(unread, warm...)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
@@ -503,9 +507,9 @@ func TestGuestPairOlderHelper(t *testing.T) {
 		}
 	}
 
-	// Two unused preparations have nothing to reopen. The CLI sees that without
-	// a helper and never starts a trial in its place.
-	for form, message := range map[string]string{"reopen": guestPairClosed, "serve 2": guestPairUnread, "warm 2": guestPairUnread} {
+	// Two unused preparations have nothing to read. The CLI sees that without a
+	// helper and never starts a trial in its place.
+	for form, message := range map[string]string{"reopen": guestPairClosed, "verify": guestPairUnsure, "serve 2": guestPairUnread, "warm 2": guestPairUnread} {
 		p.form, want = form, message
 		run(bundle, pin)
 		if _, err := os.Lstat(seen); !os.IsNotExist(err) {
