@@ -176,6 +176,17 @@ func (h *idleTrial) peer(t *testing.T) *idleTrial {
 // launchPair puts the words of mode before the first checkout.
 func (h *idleTrial) launchPair(t *testing.T, inputs [2]PairInput, mode ...string) (*serveProcess, *os.File) {
 	t.Helper()
+	// A single trial can switch forms several times. Log only the known verb.
+	form := "plain"
+	if len(mode) > 0 {
+		switch mode[0] {
+		case "idle", "save", "reopen", "serve", "warm":
+			form = mode[0]
+		default:
+			form = "unknown"
+		}
+	}
+	t.Log("starting pair trial", form)
 	args := append([]string{"doctor", "--guest-pair"}, mode...)
 	args = append(args, inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State, h.bundle, h.pin, h.kernel)
 	return h.launch(t, pairCLILimit, "", h.cli, args...)
@@ -212,18 +223,78 @@ func readPairURLs(t *testing.T, r *os.File, p preparedPair) [2]*statusServer {
 // readPairLines takes exactly one URL line for each host.
 func readPairLines(t *testing.T, r *os.File, hosts ...string) string {
 	t.Helper()
-	if r.SetReadDeadline(time.Now().Add(pairURLLimit)) != nil {
+	start := time.Now()
+	if r.SetReadDeadline(start.Add(pairURLLimit)) != nil {
 		t.Fatal("cannot limit the wait for the URLs")
 	}
 	size := 0
 	for _, host := range hosts {
 		size += len("http://"+host+"/") + statusPathDigits + len("\n")
 	}
-	lines := make([]byte, size)
-	if n, err := io.ReadFull(r, lines); err != nil {
-		t.Fatal("the CLI did not publish every URL", n)
+	lines, err := pairURLBytes(r, size)
+	if err != nil {
+		t.Fatal(err, "after", time.Since(start).Round(time.Millisecond))
 	}
-	return string(lines)
+	return lines
+}
+
+// Neither partial URLs nor the path in a pipe error belong in the test log.
+func pairURLBytes(r io.Reader, size int) (string, error) {
+	lines := make([]byte, size)
+	n, err := io.ReadFull(r, lines)
+	if err == nil {
+		return string(lines), nil
+	}
+	reason := "read failed"
+	switch {
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		reason = "deadline expired"
+	case errors.Is(err, io.EOF):
+		reason = "EOF"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		reason = "unexpected EOF"
+	}
+	return "", fmt.Errorf("pair URLs incomplete (%s, %d of %d bytes)", reason, n, size)
+}
+
+func TestStandalonePairOutput(t *testing.T) {
+	for _, tc := range []struct{ name, data, want string }{
+		{"empty", "", "pair URLs incomplete (EOF, 0 of 8 bytes)"},
+		{"short", "private", "pair URLs incomplete (unexpected EOF, 7 of 8 bytes)"},
+		{"deadline", "", "pair URLs incomplete (deadline expired, 0 of 8 bytes)"},
+		{"closed", "", "pair URLs incomplete (read failed, 0 of 8 bytes)"},
+		{"complete", "12345678!", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, w := servePipe(t)
+			if _, err := w.WriteString(tc.data); err != nil {
+				t.Fatal("cannot write test data")
+			}
+			var err error
+			switch tc.name {
+			case "deadline":
+				err = r.SetReadDeadline(time.Now().Add(-time.Second))
+			case "closed":
+				err = r.Close()
+			default:
+				err = w.Close()
+			}
+			if err != nil {
+				t.Fatal("cannot prepare test pipe")
+			}
+			got, err := pairURLBytes(r, 8)
+			if tc.want != "" {
+				if got != "" || err == nil || err.Error() != tc.want {
+					t.Fatal("expected a redacted failure", tc.want)
+				}
+				return
+			}
+			if err != nil || got != "12345678" {
+				t.Fatal("expected exactly eight bytes")
+			}
+			checkRest(t, r, "!")
+		})
+	}
 }
 
 // quietly is expect without the reply in its message.
