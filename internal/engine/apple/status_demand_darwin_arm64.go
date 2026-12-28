@@ -215,6 +215,10 @@ type statusOffer struct {
 	busy         atomic.Bool
 	admitted     chan statusVisit
 
+	// first is set for another URL of the same owner. Both then share the busy
+	// and the admitted of first, so one request at a time gets into either.
+	first *statusOffer
+
 	// mu makes a claim and its handoff one step for retire. Nobody replies
 	// to a client while holding it.
 	mu sync.Mutex
@@ -265,21 +269,31 @@ func (o *statusOffer) serve(ctx context.Context, _ forward.Route, conn net.Conn)
 	}
 }
 
+// gate is the offer that admits the requests for this URL.
+func (o *statusOffer) gate() *statusOffer {
+	if o.first != nil {
+		return o.first
+	}
+	return o
+}
+
 // enter admits one exact GET and hands its visit to the owner.
 func (o *statusOffer) enter(req *http.Request, visit statusVisit) int {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	gate := o.gate()
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
 	code := o.admit(req)
 	if code == http.StatusOK {
 		// The owner took the previous visit before it cleared busy, so this
 		// buffered send has room.
-		o.admitted <- visit
+		gate.admitted <- visit
 	}
 	return code
 }
 
 // retire ends admission and returns the visit that was already admitted, if
-// the owner has not taken it yet. Every later request is refused as busy.
+// the owner has not taken it yet. Every later request is refused as busy. Call
+// it only on an offer without first.
 func (o *statusOffer) retire() *statusVisit {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -306,7 +320,7 @@ func (o *statusOffer) admit(req *http.Request) int {
 			return http.StatusNotFound
 		}
 	}
-	if !o.busy.CompareAndSwap(false, true) {
+	if !o.gate().busy.CompareAndSwap(false, true) {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusOK
@@ -345,6 +359,13 @@ func (o *statusOffer) finish(ctx context.Context, visit statusVisit, failure err
 // is followed by awaitPeerClose, within the same limit. The returned time is
 // the end of the write, before that wait.
 func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string) (time.Time, error) {
+	return sendStatusReply(ctx, conn, code, body, nil)
+}
+
+// sendStatusReply is writeStatusReply with a call of sent, if it is set, between
+// a whole 200 reply and awaitPeerClose. After a failed, short or canceled write
+// it never calls sent.
+func sendStatusReply(ctx context.Context, conn net.Conn, code int, body string, sent func()) (time.Time, error) {
 	limit := time.Now().Add(statusRequestLimit)
 	if end, ok := ctx.Deadline(); ok && end.Before(limit) {
 		limit = end
@@ -369,6 +390,9 @@ func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string)
 	}
 	err = errors.Join(ctx.Err(), err)
 	if code == http.StatusOK && err == nil && n == len(reply) {
+		if sent != nil {
+			sent()
+		}
 		awaitPeerClose(ctx, conn, limit)
 	}
 	return written, err

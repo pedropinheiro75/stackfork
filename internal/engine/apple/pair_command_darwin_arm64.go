@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -54,6 +55,7 @@ const (
 	pairVerb       = "pair-owned"
 	pairIdleVerb   = "pair-idle-owned"
 	pairReopenVerb = "pair-reopen-owned"
+	pairServeVerb  = "pair-serve-owned"
 
 	// pairState is the name of the trial in both project directories. The
 	// first one gets the journal and the second one a claim file.
@@ -199,6 +201,7 @@ func RunPairIdle(ctx context.Context, inputs [2]PairInput, bundle string, pin [3
 type pairCommand struct {
 	idle               bool // selects ServePairIdle
 	reopen             bool // selects ServePairReopen, never together with idle
+	turns              int  // with reopen, selects ServePairDemand for this many visits
 	stage              func(bundle, dir string, pin [32]byte) error
 	limit, stop, print time.Duration
 }
@@ -212,6 +215,8 @@ func newPairCommand(idle bool) pairCommand {
 // verb is the only command of the helper that this call may start.
 func (c pairCommand) verb() string {
 	switch {
+	case c.turns != 0:
+		return pairServeVerb
 	case c.reopen:
 		return pairReopenVerb
 	case c.idle:
@@ -223,6 +228,8 @@ func (c pairCommand) verb() string {
 // verified is the last line of a successful call.
 func (c pairCommand) verified() string {
 	switch {
+	case c.turns != 0:
+		return PairServed(c.turns)
 	case c.reopen:
 		return PairReopened
 	case c.idle:
@@ -329,7 +336,11 @@ func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string
 	}
 	output := newPairOutput(c.ports(p), c.verified(), publish, cancel)
 	var stderr statusOutput
-	args := []string{c.verb(), "-boot-inputs", boot, inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State}
+	args := []string{c.verb()}
+	if c.turns != 0 {
+		args = append(args, "-visits", strconv.Itoa(c.turns))
+	}
+	args = append(args, "-boot-inputs", boot, inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State)
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), args...)
 	cmd.Dir, cmd.Env = dir, []string{}
 	cmd.Stdout, cmd.Stderr = output, &stderr

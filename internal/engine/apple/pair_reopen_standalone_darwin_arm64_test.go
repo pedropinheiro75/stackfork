@@ -41,7 +41,15 @@ func TestStandalonePairReopenCLI(t *testing.T) {
 		t.Fatal("a reopen changed two unused preparations")
 	}
 	t.Log("the CLI refused to reopen a pair that never ran")
+	eachFinishedPair(t, pair, prepared, func(t *testing.T) { checkReopened(t, pair, prepared) })
+}
 
+// eachFinishedPair finishes one plain and one idle trial of these preparations
+// through the CLI. After each of them it runs check and removes the files of the
+// trial.
+func eachFinishedPair(t *testing.T, pair [2]*idleTrial, prepared preparedPair, check func(t *testing.T)) {
+	t.Helper()
+	first := pair[0]
 	for _, form := range []struct {
 		name, receipt, verified string
 		mode                    []string
@@ -69,9 +77,9 @@ func TestStandalonePairReopenCLI(t *testing.T) {
 			}
 			first.succeeded(t, p)
 			checkRest(t, r, form.verified)
-			t.Log("finished the pair that the next processes reopen")
+			t.Log("finished the pair that the next processes read")
 
-			checkReopened(t, pair, prepared)
+			check(t)
 
 			// The guests have ended, so the files of the trial are no longer
 			// needed. Without them both preparations are unused again.

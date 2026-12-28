@@ -215,6 +215,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, put `reopen` before `ROOT_A` in `stackfork doctor --guest-pair` to verify both values of a finished pair again. A new process boots one new VM on a private copy of the saved disk and prints one new private address for each project. It works after both forms of the trial and as often as you like. It never writes to the checkouts or to the saved files, also after a failure. Every reopen reads the same saved state, so it cannot continue the pair or recover an interrupted one. This needs a helper bundle from the same revision, and an older one refuses the command. Docker remains the default.
 
+- On Apple silicon, put `serve N` before `ROOT_A` in `stackfork doctor --guest-pair` to read a finished pair on demand. `N` is one digit from 1 to 4. The command prints one private address for each project and starts no VM until a visit. The addresses take `N` visits in total, in any order. Each visit boots a new VM on a private copy of the saved disk, verifies both values and gets its reply after that VM has shut down. Another request in the meantime is refused and uses no visit. The session ends after 90 seconds, even if visits are left. It never writes to the checkouts or to the saved files. This needs a helper bundle from the same revision, and an older one refuses the command. Docker remains the default.
+
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.

@@ -204,21 +204,30 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 
 // pairGuestAPI prints the private URLs while the helper runs and a fixed line
 // after every visit. With the form idle the first project also sleeps and wakes
-// once. The form reopen verifies the values of a finished pair on a copy. No
-// message includes a URL or a path. As in serveGuestStatus, the signals stay
-// caught until the end, because every write to stdout has its own limit.
-func pairGuestAPI(stdout io.Writer, paths [4]string, bundle string, pin [32]byte, inputs, form string) (int, error) {
+// once. The form reopen verifies the values of a finished pair on a copy, and the
+// form serve does that again for each of its visits. The other forms ignore
+// visits. No message includes a URL or a path. As in serveGuestStatus, the
+// signals stay caught until the end, because every write to stdout has its own
+// limit.
+func pairGuestAPI(stdout io.Writer, paths [4]string, bundle string, pin [32]byte, inputs, form string, visits int) (int, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 	defer stop()
 	pair := [2]apple.PairInput{{Root: paths[0], State: paths[1]}, {Root: paths[2], State: paths[3]}}
 	run, verified := apple.RunPair, "guest API pair verified"
 	failure := "guest API pair refused, this call used neither preparation"
+	changed := "guest API pair not reopened"
 	switch form {
 	case "idle":
 		run = apple.RunPairIdle
 	case "reopen":
 		run, verified = apple.RunPairReopen, "guest API pair reopened"
-		failure = "guest API pair not reopened, this call changed neither preparation"
+		failure = changed + ", this call changed neither preparation"
+	case "serve":
+		run = func(ctx context.Context, pair [2]apple.PairInput, bundle string, pin [32]byte, inputs string, out io.Writer) error {
+			return apple.RunPairServe(ctx, pair, bundle, pin, inputs, visits, out)
+		}
+		verified, changed = "guest API pair verified on "+apple.StatusVisits(visits), "guest API pair not served"
+		failure = changed + ", this call changed neither preparation"
 	}
 	err := run(ctx, pair, bundle, pin, inputs, stdout)
 	switch {
@@ -229,7 +238,7 @@ func pairGuestAPI(stdout io.Writer, paths [4]string, bundle string, pin [32]byte
 	case errors.Is(err, apple.ErrPairUnprinted):
 		failure = verified + ", but the result was not printed"
 	case errors.Is(err, apple.ErrPairChanged):
-		failure = "guest API pair not reopened. A checkout or a saved file changed during the call"
+		failure = changed + ". A checkout or a saved file changed during the call"
 	case errors.Is(err, apple.ErrPairAttempt):
 		failure = "guest API pair failed. Do not use these two preparations again"
 	}

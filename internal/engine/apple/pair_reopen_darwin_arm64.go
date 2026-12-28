@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	// ErrPairNotReopened reports a reopen without a confirmed result. The call
-	// changed nothing, so the caller can correct the cause and repeat it.
+	// ErrPairNotReopened reports a reopen or a serve without a confirmed result.
+	// The call changed nothing, so the caller can correct the cause and repeat it.
 	ErrPairNotReopened = errors.New("saved guest pair not reopened")
 
 	// ErrPairChanged reports a checkout or a saved file that changed while the
@@ -27,7 +27,33 @@ var (
 	ErrPairChanged = errors.New("saved guest pair changed during a reopen")
 
 	errPairEvidence = errors.New("no matching finished guest pair")
+	errPairVisits   = errors.New("invalid number of guest pair visits")
 )
+
+// pairVisitsMax bounds the boots of one serve. All of them share the time of one
+// call, so it does not promise that this many fit.
+const pairVisitsMax = 4
+
+// ParsePairVisits accepts only one ASCII digit in the range of a serve.
+func ParsePairVisits(value string) (int, error) {
+	visits, err := ParseStatusVisits(value)
+	if err != nil || checkPairVisits(visits) != nil {
+		return 0, errPairVisits
+	}
+	return visits, nil
+}
+
+func checkPairVisits(visits int) error {
+	if visits < 1 || visits > pairVisitsMax {
+		return errPairVisits
+	}
+	return nil
+}
+
+// PairServed is the last line of a successful serve of this many visits.
+func PairServed(visits int) string {
+	return "both saved values verified on " + StatusVisits(visits)
+}
 
 // The files of the journal, next to one record for each volume and the disk.
 const (
@@ -320,5 +346,20 @@ func RunPairReopen(ctx context.Context, inputs [2]PairInput, bundle string, pin 
 	c := newPairCommand(false)
 	c.reopen = true
 	c.stage = stageProbe // a reopen needs no blank disk
+	return c.confirm(ctx, inputs, bundle, pin, boot, out)
+}
+
+// RunPairServe is RunPairReopen for ServePairDemand. The helper starts no guest
+// before a visit. The two URLs take this many visits together, from one to four,
+// in any order. Each visit gets its reply after a new guest verified both values
+// on a new copy and shut down. The last line names the number of visits, so a
+// helper that served another number fails the call.
+func RunPairServe(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, visits int, out io.Writer) error {
+	if checkPairVisits(visits) != nil {
+		return ErrPairNotReopened
+	}
+	c := newPairCommand(false)
+	c.reopen, c.turns = true, visits
+	c.stage = stageProbe // as for a reopen
 	return c.confirm(ctx, inputs, bundle, pin, boot, out)
 }

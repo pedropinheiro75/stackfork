@@ -30,6 +30,7 @@ const (
 
 	pairCLIRefused     = "stackfork: guest API pair refused, this call used neither preparation\n"
 	pairCLINotReopened = "stackfork: guest API pair not reopened, this call changed neither preparation\n"
+	pairCLINotServed   = "stackfork: guest API pair not served, this call changed neither preparation\n"
 
 	// Spelled out, so that a fault in the shared wording cannot hide.
 	pairCLIVerified = "both saved values verified after a cold restart\n"
@@ -186,6 +187,8 @@ func (h *idleTrial) refusePair(t *testing.T, inputs [2]PairInput, mode ...string
 	want := pairCLIRefused
 	if slices.Contains(mode, "reopen") {
 		want = pairCLINotReopened
+	} else if slices.Contains(mode, "serve") {
+		want = pairCLINotServed
 	}
 	p, r := h.launchPair(t, inputs, mode...)
 	select {

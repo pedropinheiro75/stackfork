@@ -36,6 +36,7 @@ type pairReopening struct {
 	prepared                preparedPair
 	bundle, kernel, journal string
 	phase                   string
+	turns                   int       // visits of a demand session, or zero for a reopen
 	hosts                   [2]string // of the last call
 	sink                    demandSink
 	cancel                  context.CancelFunc
@@ -81,7 +82,15 @@ func openPairReopening(t *testing.T, p preparedPair, bundle, kernel string, idle
 	return r
 }
 
-// start runs one reopen in the background. The test must call wait.
+// call makes the one call that turns selects.
+func (r *pairReopening) call(ctx context.Context, out io.Writer) error {
+	if r.turns != 0 {
+		return r.demand(ctx, r.inputs, r.bundle, r.kernel, r.turns, out)
+	}
+	return r.reopen(ctx, r.inputs, r.bundle, r.kernel, out)
+}
+
+// start runs one call in the background. The test must call wait.
 func (r *pairReopening) start(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -89,7 +98,7 @@ func (r *pairReopening) start(t *testing.T) {
 	r.sink, r.cancel, r.done = make(demandSink, 4), cancel, done
 	go func() {
 		defer close(done)
-		r.err = r.reopen(ctx, r.inputs, r.bundle, r.kernel, r.sink)
+		r.err = r.call(ctx, r.sink)
 	}()
 	// Join the owner before the test's files and boot pins go away.
 	t.Cleanup(func() {
@@ -253,7 +262,7 @@ func (r *pairReopening) refuse(t *testing.T, name string) error {
 		t.Error("a refused reopen reached the launcher", name)
 		return steadyPower()
 	}
-	err := quiet.pairTrial.reopen(t.Context(), r.inputs, r.bundle, r.kernel, writerFunc(func(p []byte) (int, error) {
+	err := quiet.call(t.Context(), writerFunc(func(p []byte) (int, error) {
 		t.Error("a refused reopen published URLs", name)
 		return len(p), nil
 	}))

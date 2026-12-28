@@ -265,7 +265,16 @@ func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel 
 	return state.WritePrivate(filepath.Join(journal, pairJournal(t.idle)[1]), p.receipt(t.idle, generations, values, disk.start))
 }
 
-func (t pairTrial) reopen(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer) (result error) {
+func (t pairTrial) reopen(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer) error {
+	return t.serveSaved(ctx, inputs, bundle, kernel, out, func(ctx context.Context, source *pairSource, server *pairServer) error {
+		return t.readCopy(ctx, source, bundle, kernel, server.serve)
+	})
+}
+
+// serveSaved holds the journal and both ports of a finished trial while serve
+// runs. It checks the saved files before and after that. The server has the
+// routes of every copy, because all copies start from the same generations.
+func (t pairTrial) serveSaved(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer, serve func(ctx context.Context, source *pairSource, server *pairServer) error) (result error) {
 	ctx, cancel := context.WithTimeout(ctx, t.limit)
 	defer cancel()
 	p, err := readPair(inputs)
@@ -296,7 +305,11 @@ func (t pairTrial) reopen(ctx context.Context, inputs [2]PairInput, bundle, kern
 	if err := source.check(work); err != nil {
 		return err
 	}
-	if err := t.readCopy(work, source, ports, bundle, kernel, out); err != nil {
+	server := &pairServer{ports: ports, current: func() error { return source.check(work) }, out: out}
+	for i, generation := range pairGenerations(source.saved.idle) {
+		server.routes[i] = forward.Route{Service: p.service(i), Generation: generation + 1}
+	}
+	if err := serve(work, source, server); err != nil {
 		return err
 	}
 	if err := release(); err != nil {
@@ -305,9 +318,9 @@ func (t pairTrial) reopen(ctx context.Context, inputs [2]PairInput, bundle, kern
 	return source.check(ctx)
 }
 
-// readCopy boots one private copy of the saved disk and serves both reads. It
-// removes the copy in every case.
-func (t pairTrial) readCopy(ctx context.Context, source *pairSource, ports [2]pairPort, bundle, kernel string, out io.Writer) (result error) {
+// readCopy boots one private copy of the saved disk. serve must read both values
+// once, in the order of the guest. The copy is gone on return in every case.
+func (t pairTrial) readCopy(ctx context.Context, source *pairSource, bundle, kernel string, serve func(ctx context.Context, read func(ctx context.Context, i int) error) error) (result error) {
 	// The process ID tells a leftover copy apart from one still in use.
 	dir, err := os.MkdirTemp(t.temp, fmt.Sprintf("sf-reopen-%d-", os.Getpid()))
 	if err != nil {
@@ -319,15 +332,12 @@ func (t pairTrial) readCopy(ctx context.Context, source *pairSource, ports [2]pa
 	if err != nil {
 		return err
 	}
-	current := func() error { return source.check(ctx) }
-	server := pairServer{ports: ports, current: current, out: out}
 	var owners probe.PairDisk
 	for i, generation := range pairGenerations(saved.idle) {
 		// The guest requires the saved generations on the disk and moves the
 		// copy to these ones.
 		owners[i].Project, owners[i].Volume = p.owner(i), uint32(i+1)
 		owners[i].Generation, owners[i].Proof = generation+1, saved.values[i]
-		server.routes[i] = forward.Route{Service: p.service(i), Generation: generation + 1}
 	}
 	phase := probe.PairReopen
 	if saved.idle {
@@ -335,7 +345,7 @@ func (t pairTrial) readCopy(ctx context.Context, source *pairSource, ports [2]pa
 	}
 	launch := pairLaunch{
 		phase: phase, owners: owners, disk: disk, bundle: bundle, kernel: kernel,
-		power: t.power, current: current, serve: server.serve, visits: t.visits,
+		power: t.power, current: func() error { return source.check(ctx) }, serve: serve, visits: t.visits,
 		// The journal describes the saved disk, which stays stopped.
 		save: func(recovery.Phase) error { return nil },
 	}

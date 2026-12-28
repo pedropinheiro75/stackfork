@@ -91,6 +91,10 @@ case ${1:-} in
       run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI TestStandalonePairReopenCLI TestStandalonePairReopenCLI/plain TestStandalonePairReopenCLI/idle' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
         -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI|TestStandalonePairIdleCLI|TestStandalonePairReopenCLI)$' ./internal/engine/apple
+      # The trials above use most of their 15 minutes. This one gets its own.
+      run_cases 'TestStandalonePairServeCLI TestStandalonePairServeCLI/plain TestStandalonePairServeCLI/idle' \
+        -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
+        -run '^(TestStandalonePairServeCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
@@ -218,7 +222,27 @@ case ${1:-} in
         TestPairReopenGuestFailures/other_value TestPairReopenInterrupted TestPairReopenInterrupted/canceled_boot TestPairReopenInterrupted/canceled_visits
         TestPairReopenInterrupted/expired_visits TestPairReopenInterrupted/suspended TestPairReopenInterrupted/lost_port
         TestPairReopenInterrupted/replaced_disk TestPairReopenInterrupted/replaced_receipt TestPairReopenInterrupted/changed_checkout
-        TestPairReopenInterrupted/pending_update TestPairReopenPhase' \
+        TestPairReopenInterrupted/pending_update TestPairReopenPhase
+        TestPairDemandCommand TestPairDemandCommand/verified TestPairDemandCommand/failed TestPairDemandCommand/extra_output
+        TestPairDemandCommand/diagnostics TestPairDemandCommand/no_result TestPairDemandCommand/other_number TestPairDemandCommand/reopen_result
+        TestPairDemandCommand/result_only TestPairDemandCommand/older_helper TestPairDemandCommand/changed TestPairDemandCommand/changed_while_waiting
+        TestPairDemandCommand/canceled TestPairDemandVisits TestPairDemandServe TestPairDemandServe/0 TestPairDemandServe/1 TestPairDemandServe/1_1
+        TestPairDemandServe/1_0 TestPairDemandServe/0_1_0 TestPairDemandServe/1_1_0_1 TestPairDemandRequests TestPairDemandAdmission
+        TestPairDemandBlockedReply TestPairDemandBlockedReply/first TestPairDemandBlockedReply/second TestPairDemandUnsentReply TestPairDemandUnsentReply/failed
+        TestPairDemandUnsentReply/short TestPairDemandUnsentReply/short_without_an_error TestPairDemandUnsentReply/late_error
+        TestPairDemandUnsentReply/canceled TestPairDemandUnsentReply/canceled_after_the_write
+        TestPairDemandBusy TestPairDemandBusy/1 TestPairDemandBusy/4 TestPairDemandFailures TestPairDemandFailures/failed_boot
+        TestPairDemandFailures/changed_before_visit TestPairDemandFailures/changed_during_visit TestPairDemandFailures/deadline
+        TestPairDemandFailures/canceled_while_idle TestPairDemandFailures/canceled_during_visit TestPairDemandFailures/lost_client
+        TestPairDemandPublication TestPairDemandPublication/short TestPairDemandPublication/failed TestPairDemandPublication/changed
+        TestPairDemandPublication/closed_port TestPairDemandPublication/stale_route TestPairDemand TestPairDemand/plain TestPairDemand/idle
+        TestPairDemandRefusals TestPairDemandGuestFailures TestPairDemandGuestFailures/one_job TestPairDemandGuestFailures/crossed_value
+        TestPairDemandGuestFailures/stale_challenge TestPairDemandGuestFailures/lost_job TestPairDemandGuestFailures/lost_reply
+        TestPairDemandGuestFailures/unclean_end TestPairDemandGuestFailures/unwritten_copy TestPairDemandGuestFailures/replaced_copy
+        TestPairDemandGuestFailures/other_value TestPairDemandInterrupted TestPairDemandInterrupted/canceled_boot
+        TestPairDemandInterrupted/canceled_while_idle TestPairDemandInterrupted/deadline TestPairDemandInterrupted/suspended
+        TestPairDemandInterrupted/lost_port TestPairDemandInterrupted/replaced_disk TestPairDemandInterrupted/changed_checkout
+        TestPairDemandInterrupted/pending_update' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0
