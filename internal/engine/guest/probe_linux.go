@@ -44,6 +44,12 @@ func (s *Supervisor) StartRestoredProbe(budget Budget, ready *os.File) (*Child, 
 	return s.startProbe(budget, ready, "api:restore", VolumeA)
 }
 
+// StartSecondRestoredProbe allows the same repeated reads only on the lease of
+// the second paired checkout.
+func (s *Supervisor) StartSecondRestoredProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
+	return s.startProbe(budget, ready, "api:restore", VolumeB)
+}
+
 // StartPartialProbe leaves the next replacement unfinished on a fresh checkout.
 func (s *Supervisor) StartPartialProbe(budget Budget, ready *os.File) (*Child, *[3]*Probe, error) {
 	return s.startProbe(budget, ready, "api:partial", VolumeA)

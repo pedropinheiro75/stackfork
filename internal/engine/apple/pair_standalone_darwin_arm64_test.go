@@ -187,7 +187,7 @@ func (h *idleTrial) refusePair(t *testing.T, inputs [2]PairInput, mode ...string
 	want := pairCLIRefused
 	if slices.Contains(mode, "reopen") {
 		want = pairCLINotReopened
-	} else if slices.Contains(mode, "serve") {
+	} else if slices.Contains(mode, "serve") || slices.Contains(mode, "warm") {
 		want = pairCLINotServed
 	}
 	p, r := h.launchPair(t, inputs, mode...)

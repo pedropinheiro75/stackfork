@@ -228,9 +228,13 @@ func main() {
 	var companion, forced *guest.Child
 	var restart func() *guest.Child
 	var jobs [2]pairedJob
+	var reads *pairedReads
 	target := probe.WakeTarget(string(phase))
 	if paired {
 		jobs = exercisePair(supervisor, budget, owners, string(phase))
+		if probe.Warms(string(phase)) {
+			reads = newPairedReads(owners, jobs)
+		}
 		companion, forced = jobs[0].child, jobs[1].child
 		if target >= 0 {
 			companion, forced = jobs[1-target].child, jobs[target].child
@@ -255,6 +259,9 @@ func main() {
 		respond = func(ctx context.Context) error {
 			if target >= 0 {
 				return servePairWake(ctx, link, owners, &jobs, target, transitions)
+			}
+			if reads != nil {
+				return servePairedReads(ctx, link, owners, jobs)
 			}
 			if string(phase) == probe.PairHTTP || string(phase) == probe.PairVerify || probe.Reopens(string(phase)) {
 				return servePaired(ctx, link, owners, jobs)
@@ -491,6 +498,9 @@ func main() {
 			if paired {
 				if cycle != nil {
 					cycle.verify()
+				}
+				if reads != nil {
+					reads.verify()
 				}
 				if companion.Status.Signal() != syscall.SIGKILL {
 					panic("unexpected paired API exit")

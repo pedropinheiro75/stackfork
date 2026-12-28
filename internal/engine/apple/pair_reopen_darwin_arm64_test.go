@@ -37,6 +37,7 @@ type pairReopening struct {
 	bundle, kernel, journal string
 	phase                   string
 	turns                   int       // visits of a demand session, or zero for a reopen
+	stay                    bool      // with turns, a warm session
 	hosts                   [2]string // of the last call
 	sink                    demandSink
 	cancel                  context.CancelFunc
@@ -84,6 +85,9 @@ func openPairReopening(t *testing.T, p preparedPair, bundle, kernel string, idle
 
 // call makes the one call that turns selects.
 func (r *pairReopening) call(ctx context.Context, out io.Writer) error {
+	if r.stay {
+		return r.warm(ctx, r.inputs, r.bundle, r.kernel, r.turns, out)
+	}
 	if r.turns != 0 {
 		return r.demand(ctx, r.inputs, r.bundle, r.kernel, r.turns, out)
 	}

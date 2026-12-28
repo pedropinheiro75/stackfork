@@ -22,11 +22,22 @@ const (
 	// of these contains the name of another phase.
 	PairReopen     = "pair-reopen-plain"
 	PairReopenIdle = "pair-reopen-idle"
+
+	// The same boots with repeated reads. The rule above applies here too.
+	PairWarm     = "pair-warm-plain"
+	PairWarmIdle = "pair-warm-idle"
 )
 
 // Reopens reports a boot on a private copy of the disk of a finished trial.
-// PairReopen follows PairHTTP, and PairReopenIdle follows PairIdle.
-func Reopens(phase string) bool { return phase == PairReopen || phase == PairReopenIdle }
+// PairReopen and PairWarm follow PairHTTP. PairReopenIdle and PairWarmIdle
+// follow PairIdle.
+func Reopens(phase string) bool {
+	return phase == PairReopen || phase == PairReopenIdle || Warms(phase)
+}
+
+// Warms reports a boot on such a copy with relay.ProjectReads reads of each
+// project. Neither project sleeps or advances in it.
+func Warms(phase string) bool { return phase == PairWarm || phase == PairWarmIdle }
 
 func PairRoutes(phase string) bool {
 	return WakeTarget(phase) >= 0 || Reopens(phase) || phase == PairVerify || phase == PairHTTP || phase == PairConcurrent || phase == PairStopMain || phase == PairStopTopic
@@ -44,9 +55,13 @@ func WakeTarget(phase string) int {
 }
 
 // Open binds the sleeping project to the relay slot that permits a successor.
+// Repeated reads have a profile without any successor.
 func (p PairDisk) Open(phase string, wire relay.Wire, role relay.Role, key relay.Key) (*relay.Projects, error) {
 	if i := WakeTarget(phase); i >= 0 {
 		return relay.OpenProjectCycle(wire, role, p.Route(1-i), p.Route(i), key)
+	}
+	if Warms(phase) {
+		return relay.OpenProjectReads(wire, role, p.Route(0), p.Route(1), key)
 	}
 	return relay.OpenProjects(wire, role, p.Route(0), p.Route(1), key)
 }
@@ -101,14 +116,14 @@ func DecodePair(phase string, data []byte) (PairDisk, error) {
 		gen = 9
 	case PairVerify:
 		gen = 11
-	case PairReopen, PairReopenIdle:
+	case PairReopen, PairReopenIdle, PairWarm, PairWarmIdle:
 		gen = 5
 	default:
 		return PairDisk{}, errLaunch
 	}
 	for i, item := range p {
 		want := gen
-		if (phase == PairWakeTopic || phase == PairReopenIdle) && i == 0 {
+		if (phase == PairWakeTopic || phase == PairReopenIdle || phase == PairWarmIdle) && i == 0 {
 			// The first project already advanced once during the preceding boot.
 			want++
 		}

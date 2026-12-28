@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -73,10 +74,31 @@ func startPaired(s *guest.Supervisor, budget guest.Budget, v guest.Volume, fresh
 	} else if v != guest.VolumeA {
 		panic("unknown checkout")
 	}
+	return awaitPaired(s, budget, v, fresh, func(ready *os.File) (*guest.Child, *[3]*guest.Probe, error) {
+		return start(budget, ready, fresh)
+	})
+}
+
+// startPairedReads starts the job that can read its saved value repeatedly. Its
+// write pipe is closed before anybody can use the job.
+func startPairedReads(s *guest.Supervisor, budget guest.Budget, v guest.Volume) pairedJob {
+	start := s.StartRestoredProbe
+	if v == guest.VolumeB {
+		start = s.StartSecondRestoredProbe
+	} else if v != guest.VolumeA {
+		panic("unknown checkout")
+	}
+	return awaitPaired(s, budget, v, false, func(ready *os.File) (*guest.Child, *[3]*guest.Probe, error) {
+		return start(budget, ready)
+	})
+}
+
+// awaitPaired requires a ready job with its own identity and an exclusive lease.
+func awaitPaired(s *guest.Supervisor, budget guest.Budget, v guest.Volume, fresh bool, start func(ready *os.File) (*guest.Child, *[3]*guest.Probe, error)) pairedJob {
 	r, w, err := os.Pipe()
 	check(err)
 	defer r.Close()
-	c, pipes, err := start(budget, w, fresh)
+	c, pipes, err := start(w)
 	check(w.Close())
 	check(err)
 	check(r.SetReadDeadline(time.Now().Add(time.Second)))
@@ -125,6 +147,59 @@ func servePaired(ctx context.Context, link *relay.Projects, owners probe.PairDis
 	return nil
 }
 
+// Each job accepts more reads than the relay has calls, so its last frame is
+// never due. The rest of them ends with the pipes of the job.
+const _ = uint(guest.RestoredReads - relay.ProjectReads - 1)
+
+// servePairedReads answers the fixed number of reads of each project and then
+// returns nil. The host always asks for both projects in turn. It finishes the
+// series itself before a shutdown, so a read that is missing here fails the boot.
+func servePairedReads(ctx context.Context, link *relay.Projects, owners probe.PairDisk, jobs [2]pairedJob) error {
+	for range relay.ProjectReads {
+		if err := servePaired(ctx, link, owners, jobs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pairedReads holds what a boot with repeated reads may not change.
+type pairedReads struct {
+	owners probe.PairDisk
+	jobs   [2]pairedJob
+	saved  [2]os.FileInfo
+}
+
+func newPairedReads(owners probe.PairDisk, jobs [2]pairedJob) *pairedReads {
+	p := &pairedReads{owners: owners, jobs: jobs}
+	for i, path := range pairValues {
+		info, err := os.Lstat(path)
+		check(err)
+		p.saved[i] = info
+	}
+	return p
+}
+
+// verify runs after both jobs have been reaped and before the unmount.
+func (p *pairedReads) verify() {
+	expect("/volumes/pair/value", pairRecord(p.owners, false))
+	for i, path := range pairValues {
+		old := p.saved[i]
+		now, err := os.Lstat(path)
+		check(err)
+		if !os.SameFile(old, now) || now.Size() != 32 || now.ModTime() != old.ModTime() || now.Sys().(*syscall.Stat_t).Ctim != old.Sys().(*syscall.Stat_t).Ctim {
+			panic("paired read changed the saved file")
+		}
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(path), "pending")); !os.IsNotExist(err) {
+			panic("paired read staged a write")
+		}
+		// The supervisor closed the pipes with the job, so no spare read is left.
+		if _, err := p.jobs[i].read.Exchange(context.Background(), challenge()); err == nil {
+			panic("paired read outlived its job")
+		}
+	}
+}
+
 // Hold the old namespace open so the kernel cannot reuse its inode.
 // The survivor must answer on its original pipe before the restart.
 func restartPaired(s *guest.Supervisor, budget guest.Budget, volume guest.Volume, old, survivor pairedJob, request func()) pairedJob {
@@ -149,6 +224,12 @@ func restartPaired(s *guest.Supervisor, budget guest.Budget, volume guest.Volume
 }
 
 func exercisePair(s *guest.Supervisor, budget guest.Budget, p probe.PairDisk, phase string) [2]pairedJob {
+	if probe.Warms(phase) {
+		a := startPairedReads(s, budget, guest.VolumeA)
+		b := startPairedReads(s, budget, guest.VolumeB)
+		assertPeers(a.child, b.child)
+		return [2]pairedJob{a, b}
+	}
 	fresh := phase == probe.PairCreate
 	a := startPaired(s, budget, guest.VolumeA, fresh)
 	b := startPaired(s, budget, guest.VolumeB, fresh)

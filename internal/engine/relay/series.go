@@ -35,7 +35,8 @@ func newSeries(role Role) *series {
 }
 
 type series struct {
-	first     *series // Only the shared wake profile also gives slot 1 a series.
+	first     *series // The shared wake and the fixed profile also give slot 1 a series.
+	fixed     bool    // With first, neither slot ever gets a successor.
 	primary   Route   // The original primary route on that profile.
 	retry     bool    // Turn 3 is the only turn for the first successor.
 	limit     byte

@@ -18,7 +18,8 @@ import (
 )
 
 var (
-	// ErrPairNotReopened reports a reopen or a serve without a confirmed result.
+	// ErrPairNotReopened reports a reopen, a serve or a warm session without a
+	// confirmed result.
 	// The call changed nothing, so the caller can correct the cause and repeat it.
 	ErrPairNotReopened = errors.New("saved guest pair not reopened")
 
@@ -54,6 +55,11 @@ func checkPairVisits(visits int) error {
 func PairServed(visits int) string {
 	return "both saved values verified on " + StatusVisits(visits)
 }
+
+// PairWarmed is the last line of a successful warm session of this many visits.
+// It differs from every other last line, because its replies came before the end
+// of a guest.
+func PairWarmed(visits int) string { return PairServed(visits) + " in a warm session" }
 
 // The files of the journal, next to one record for each volume and the disk.
 const (
@@ -360,6 +366,20 @@ func RunPairServe(ctx context.Context, inputs [2]PairInput, bundle string, pin [
 	}
 	c := newPairCommand(false)
 	c.reopen, c.turns = true, visits
+	c.stage = stageProbe // as for a reopen
+	return c.confirm(ctx, inputs, bundle, pin, boot, out)
+}
+
+// RunPairWarm is RunPairServe for ServePairWarm. A visit that comes soon after a
+// reply can get the guest of that one, so a reply confirms no shutdown. The last
+// line does, for every guest, and it differs from the one of RunPairServe. The
+// helper has another command for this too, so an older one refuses it.
+func RunPairWarm(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, visits int, out io.Writer) error {
+	if checkPairVisits(visits) != nil {
+		return ErrPairNotReopened
+	}
+	c := newPairCommand(false)
+	c.reopen, c.turns, c.warm = true, visits, true
 	c.stage = stageProbe // as for a reopen
 	return c.confirm(ctx, inputs, bundle, pin, boot, out)
 }
