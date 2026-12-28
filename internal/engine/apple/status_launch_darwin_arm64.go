@@ -36,6 +36,9 @@ type statusLaunch struct {
 	power          func() (powerState, error)
 	current        func() error
 	save           func(recovery.Phase) error
+
+	// burst is set for the restore phase and for no other one.
+	burst *statusBurst
 }
 
 // run boots the disk once from a new private directory. It returns the
@@ -136,11 +139,16 @@ func (l statusLaunch) pack(ctx context.Context, dir string, service relay.Key, b
 // generations count boots of the record. The saved journal has its own.
 func (l statusLaunch) route() (relay.Route, error) {
 	route := relay.Route{Project: l.session.identity(), Service: 1}
+	if (l.burst != nil) != (l.session.phase == "status:restore") {
+		return relay.Route{}, errStatusSession
+	}
 	switch l.session.phase {
 	case "status:create":
 		route.Generation = 1
 	case "status:resume":
 		route.Generation = 2
+	case "status:restore":
+		route.Generation = 3
 	default:
 		return relay.Route{}, errStatusSession
 	}
@@ -223,8 +231,11 @@ func (l statusLaunch) socket(route relay.Route, interrupt func()) (*powerConn, *
 }
 
 // converse authenticates the guest, runs the calls of this phase once and
-// asks for shutdown. The caller must still wait for the launcher.
+// asks for shutdown. A burst makes those calls itself. The caller must still
+// wait for the launcher.
 func (l statusLaunch) converse(ctx context.Context, wire *powerConn, dir string, service relay.Key, key control.Key) error {
+	// The launcher has just started, and with it the 15 seconds that it has.
+	began := time.Now()
 	link, err := probe.OpenStatus(l.session.phase, l.session.identity(), wire, relay.Host, service)
 	if err != nil {
 		return err
@@ -255,11 +266,19 @@ func (l statusLaunch) converse(ctx context.Context, wire *powerConn, dir string,
 	if err := l.save(recovery.Ready); err != nil {
 		return err
 	}
-	if err := l.current(); err != nil {
-		return err
-	}
-	if err := l.session.exchange(ctx, link); err != nil {
-		return err
+	if l.burst != nil {
+		// It checks the source before and after each visit.
+		live := &statusGuest{session: l.session, link: link, job: check, source: l.current, until: began.Add(l.burst.life)}
+		if err := l.burst.serve(ctx, live); err != nil {
+			return err
+		}
+	} else {
+		if err := l.current(); err != nil {
+			return err
+		}
+		if err := l.session.exchange(ctx, link); err != nil {
+			return err
+		}
 	}
 	if err := check(); err != nil {
 		return err

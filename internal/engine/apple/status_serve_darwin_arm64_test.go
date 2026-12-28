@@ -23,7 +23,7 @@ import (
 
 const (
 	serveUsage     = "usage: stackfork-guest serve-status -boot-inputs DIR ROOT STATE_DIR\n"
-	ownedUsage     = "usage: stackfork-guest serve-status-owned [-visits N] [-wait-port] -boot-inputs DIR ROOT STATE_DIR\n"
+	ownedUsage     = "usage: stackfork-guest serve-status-owned [-visits N] [-wait-port] [-warm] -boot-inputs DIR ROOT STATE_DIR\n"
 	serveRefused   = "status record not served\n"
 	servePortBusy  = "status port is busy\n"
 	serveDone      = "status record verified on two visits\n"
@@ -69,6 +69,15 @@ func (h serveHelper) waitArgs(values ...string) []string {
 	args := h.args("serve-status-owned")
 	for _, value := range values {
 		args = slices.Insert(args, 1, "-wait-port"+value)
+	}
+	return args
+}
+
+// warmArgs asks the owned command to keep a guest between visits.
+func (h serveHelper) warmArgs(values ...string) []string {
+	args := h.args("serve-status-owned")
+	for _, value := range values {
+		args = slices.Insert(args, 1, "-warm"+value)
 	}
 	return args
 }
@@ -291,6 +300,7 @@ func testStatusServe(t *testing.T, h serveHelper) {
 		// Only the owned command takes a number of visits.
 		refuse(2, serveUsage, h.entry, h.visitArgs("serve-status", "2")...)
 		refuse(2, serveUsage, h.entry, slices.Insert(h.args("serve-status"), 1, "-wait-port")...)
+		refuse(2, serveUsage, h.entry, slices.Insert(h.args("serve-status"), 1, "-warm")...)
 		refuse(1, serveRefused, "", h.args("serve-status")...)
 		refuse(1, serveRefused, h.entry+"\n", h.args("serve-status")...)
 		refuse(1, serveRefused, h.entry, "serve-status", "-boot-inputs", h.work, h.root, h.base)
@@ -423,6 +433,9 @@ func testStatusServe(t *testing.T, h serveHelper) {
 				h.waitArgs("", ""),
 				h.waitArgs("=false"),
 				append(h.args("serve-status-owned"), "-wait-port"),
+				h.warmArgs("", ""),
+				h.warmArgs("=false"),
+				append(h.args("serve-status-owned"), "-warm"),
 			} {
 				p, r = none.open(t, h.entry, wrong...)
 				p.wait(t, 2, ownedUsage)
@@ -563,6 +576,50 @@ func testStatusServe(t *testing.T, h serveHelper) {
 		if err := owner.Close(); err != nil {
 			t.Fatal(err)
 		}
+		fresh.checkStored(t, h.entry)
+		if fresh.evidence(t) != before {
+			t.Fatal("serve-status-owned changed the preparation")
+		}
+	})
+
+	// Two visits in a row share a guest, and a later one gets another.
+	t.Run("serve owned warm", func(t *testing.T) {
+		fresh, before := store(t)
+		o, owner := fresh.owned(t)
+		p, r := o.open(t, h.entry, slices.Insert(fresh.warmArgs(""), 1, "-visits", "3")...)
+		s := fresh.published(t, r)
+		s.done = p.done
+		checkWarmVisits(t, fresh, s, func() []string { return helperCopies(t, p.cmd) })
+		p.wait(t, 0, "")
+		checkRest(t, r, "status record verified on 3 visits\n")
+		if err := owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		fresh.checkStored(t, h.entry)
+		if fresh.evidence(t) != before {
+			t.Fatal("serve-status-owned changed the preparation")
+		}
+	})
+
+	// A helper that loses its owner must also end a guest that is idle.
+	t.Run("serve owned warm lost", func(t *testing.T) {
+		fresh, before := store(t)
+		o, owner := fresh.owned(t)
+		p, r := o.open(t, h.entry, fresh.warmArgs("")...)
+		s := fresh.published(t, r)
+		fresh.visit(t, s, demandVerified)
+		if len(helperCopies(t, p.cmd)) != 1 {
+			t.Fatal("the guest did not stay for another visit")
+		}
+		lost := time.Now()
+		if err := owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+		p.wait(t, 1, serveRefused)
+		if elapsed := time.Since(lost); elapsed > 5*time.Second {
+			t.Fatal("the idle guest outlived its owner", elapsed)
+		}
+		checkRest(t, r, "")
 		fresh.checkStored(t, h.entry)
 		if fresh.evidence(t) != before {
 			t.Fatal("serve-status-owned changed the preparation")

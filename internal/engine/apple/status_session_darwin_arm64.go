@@ -85,20 +85,9 @@ func (s statusSession) exchange(ctx context.Context, link *relay.Link) error {
 	if link == nil {
 		return errStatusSession
 	}
-	call := func(slot byte, token string) error {
-		body, err := link.Call(ctx, slot, []byte(token))
-		if err != nil {
-			return err
-		}
-		got, err := buildstatus.ParseReply(body, token)
-		if err != nil || got != s.record {
-			return errStatusReply
-		}
-		return ctx.Err()
-	}
 	if s.phase == "status:create" {
 		// A lost reply leaves the outcome unknown. Never retry the write.
-		if err := call(1, record); err != nil {
+		if err := s.call(ctx, link, 1, record); err != nil {
 			return err
 		}
 	}
@@ -107,11 +96,31 @@ func (s statusSession) exchange(ctx context.Context, link *relay.Link) error {
 		count = buildstatus.SeriesLimit
 	}
 	for range count {
-		var token [16]byte
-		rand.Read(token[:])
-		if err := call(2, hex.EncodeToString(token[:])); err != nil {
+		if err := s.read(ctx, link); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// read makes one call with a fresh challenge. The link decides how many of
+// them the phase allows.
+func (s statusSession) read(ctx context.Context, link *relay.Link) error {
+	var token [16]byte
+	rand.Read(token[:])
+	return s.call(ctx, link, 2, hex.EncodeToString(token[:]))
+}
+
+// call requires the record of this session in the reply to exactly this
+// token.
+func (s statusSession) call(ctx context.Context, link *relay.Link, slot byte, token string) error {
+	body, err := link.Call(ctx, slot, []byte(token))
+	if err != nil {
+		return err
+	}
+	got, err := buildstatus.ParseReply(body, token)
+	if err != nil || got != s.record {
+		return errStatusReply
+	}
+	return ctx.Err()
 }

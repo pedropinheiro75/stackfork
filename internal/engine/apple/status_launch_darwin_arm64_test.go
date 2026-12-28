@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -40,12 +42,17 @@ const (
 	// Added to a mode, this stores the record normally and applies the
 	// mode when a later boot reads it.
 	fakeOnRead uint32 = 100
+
+	// Each of these moves the fault of a read boot one read later. Only a
+	// warm guest has more than one read.
+	fakeLater uint32 = 1000
 )
 
 const (
 	fakeReceived = "received"    // launcher PID, in the boot directory once the first call arrives
 	fakeFault    = "guest-fault" // only for test output, in the journal or beside fakeReads
 	fakeReads    = "guest-reads" // challenges of read boots, beside their private copies
+	fakeWarm     = "guest-warm"  // launcher PIDs of warm boots, beside fakeReads
 )
 
 // The test binary also acts as the pinned launcher. This exercises the
@@ -57,7 +64,7 @@ func init() {
 	dir := filepath.Dir(os.Args[0])
 	if err := fakeStatusGuest(dir, os.Args[2]); err != nil {
 		where := filepath.Dir(dir)
-		if os.Args[2] == "status:resume" {
+		if os.Args[2] != "status:create" {
 			where = filepath.Dir(where) // the private copy goes away
 		}
 		os.WriteFile(filepath.Join(where, fakeFault), []byte(err.Error()), 0600)
@@ -72,7 +79,12 @@ func guestFault(s statusTrial) string {
 }
 
 func fakeStatusGuest(dir, phase string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	limit, reads := 10*time.Second, 1
+	if phase == "status:restore" {
+		// Like guest init, serve the whole series. The limit is the real one.
+		limit, reads = 15*time.Second, buildstatus.SeriesLimit
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	// The keys may exist only inside the boot archive.
 	for _, name := range []string{"boot-key", "status-trial"} {
@@ -121,7 +133,7 @@ func fakeStatusGuest(dir, phase string) error {
 	if err != nil {
 		return err
 	}
-	mode, creating := record.Build, phase == "status:create"
+	mode, faulty, creating := record.Build%fakeLater, int(record.Build/fakeLater), phase == "status:create"
 	switch {
 	case creating && mode > fakeOnRead:
 		mode = fakeStored
@@ -144,11 +156,15 @@ func fakeStatusGuest(dir, phase string) error {
 	}
 	defer link.Close()
 	volume := filepath.Join(dir, "volume.img")
-	// The first call of a boot carries the selected fault.
-	first := func(call context.Context, request []byte) ([]byte, error) {
-		if err := os.WriteFile(filepath.Join(dir, fakeReceived), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
-			return nil, err
+	pid := []byte(strconv.Itoa(os.Getpid()))
+	received := func() error { return os.WriteFile(filepath.Join(dir, fakeReceived), pid, 0600) }
+	if reads > 1 {
+		if err := appendFakeLine(filepath.Join(dir, "..", "..", fakeWarm), pid); err != nil {
+			return err
 		}
+	}
+	// The first call of a boot carries the selected fault, or a later read.
+	fault := func(call context.Context, request []byte) ([]byte, error) {
 		switch mode {
 		case fakeSilent:
 			<-call.Done()
@@ -160,6 +176,7 @@ func fakeStatusGuest(dir, phase string) error {
 		}
 		return buildstatus.Reply(string(request), record)
 	}
+	var answered atomic.Int32
 	serve := func() error {
 		if creating {
 			err := link.Respond(ctx, 1, func(call context.Context, request []byte) ([]byte, error) {
@@ -171,32 +188,48 @@ func fakeStatusGuest(dir, phase string) error {
 						return nil, err
 					}
 				}
-				return first(call, request)
+				if err := received(); err != nil {
+					return nil, err
+				}
+				return fault(call, request)
 			})
 			if err != nil {
 				return err
 			}
 		}
 		// A read boot serves only this slot, so any write request fails.
-		return link.Respond(ctx, 2, func(call context.Context, request []byte) ([]byte, error) {
-			if string(request) == entry {
-				return nil, errors.New("read without a fresh challenge")
+		for turn := range reads {
+			err := link.Respond(ctx, 2, func(call context.Context, request []byte) ([]byte, error) {
+				defer answered.Add(1)
+				if string(request) == entry {
+					return nil, errors.New("read without a fresh challenge")
+				}
+				if creating {
+					return buildstatus.Reply(string(request), record)
+				}
+				if turn == 0 {
+					if err := mountFakeDisk(volume, entry, mode != fakeUnwritten); err != nil {
+						return nil, err
+					}
+				}
+				if err := appendFakeLine(filepath.Join(dir, "..", "..", fakeReads), request); err != nil {
+					return nil, err
+				}
+				if turn == 0 {
+					if err := received(); err != nil {
+						return nil, err
+					}
+				}
+				if turn != faulty {
+					return buildstatus.Reply(string(request), record)
+				}
+				return fault(call, request)
+			})
+			if err != nil {
+				return err
 			}
-			if creating {
-				return buildstatus.Reply(string(request), record)
-			}
-			if err := mountFakeDisk(volume, entry, mode != fakeUnwritten); err != nil {
-				return nil, err
-			}
-			if err := appendFakeRead(filepath.Join(dir, "..", "..", fakeReads), request); err != nil {
-				return nil, err
-			}
-			return first(call, request)
-		})
-	}
-	running := uint32(1)
-	if mode == fakeExtraJob {
-		running = 2
+		}
+		return nil
 	}
 	var served chan error
 	err = control.Serve(ctx, link, control.Key(key), func() control.Status {
@@ -204,6 +237,10 @@ func fakeStatusGuest(dir, phase string) error {
 		if served == nil {
 			served = make(chan error, 1)
 			go func() { served <- serve() }()
+		}
+		running := uint32(1)
+		if mode == fakeExtraJob && int(answered.Load()) >= faulty {
+			running = 2
 		}
 		return control.Status{Running: running, MemoryBytes: 1 << 20}
 	})
@@ -256,12 +293,12 @@ func mountFakeDisk(volume, entry string, touch bool) error {
 	return errors.Join(err, disk.Close())
 }
 
-func appendFakeRead(path string, challenge []byte) error {
+func appendFakeLine(path string, line []byte) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(append(challenge, '\n'))
+	_, err = file.Write(append(slices.Clone(line), '\n'))
 	return errors.Join(err, file.Close())
 }
 
@@ -637,7 +674,13 @@ func TestStatusCreateHelper(t *testing.T) {
 // still has.
 func helperCopies(t *testing.T, cmd *exec.Cmd) []string {
 	t.Helper()
-	left, err := filepath.Glob("/private/tmp/sf-read-" + strconv.Itoa(cmd.Process.Pid) + "-*")
+	return processCopies(t, cmd.Process.Pid)
+}
+
+// processCopies is helperCopies for a helper that another process started.
+func processCopies(t *testing.T, pid int) []string {
+	t.Helper()
+	left, err := filepath.Glob("/private/tmp/sf-read-" + strconv.Itoa(pid) + "-*")
 	if err != nil {
 		t.Fatal(err)
 	}
