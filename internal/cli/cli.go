@@ -226,17 +226,19 @@ func runGuestPair(stdout, stderr io.Writer, args []string) int {
 	return code
 }
 
-// startGuestPair accepts two fixed forms, because it has two preparations and
-// only the word idle as an option. The helper gets only the paths.
+// startGuestPair accepts three fixed forms, because it has two preparations and
+// only one of the words idle and reopen as an option. The helper gets only the
+// paths.
 func startGuestPair(stdout io.Writer, args []string) (int, error) {
-	invalid := errors.New("usage: stackfork doctor --guest-pair [idle] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS")
+	invalid := errors.New("usage: stackfork doctor --guest-pair [idle | reopen] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS")
 	if len(args) < 2 || args[0] != "doctor" || args[1] != "--guest-pair" {
 		return 2, invalid
 	}
 	args = args[2:]
-	// ROOT_A must be absolute, so it can never be this word.
-	idle := len(args) > 0 && args[0] == "idle"
-	if idle {
+	// ROOT_A must be absolute, so it can never be one of these words.
+	var form string
+	if len(args) > 0 && (args[0] == "idle" || args[0] == "reopen") {
+		form = args[0]
 		args = args[1:]
 	}
 	if len(args) != 7 || len(args[5]) != 64 {
@@ -251,7 +253,7 @@ func startGuestPair(stdout io.Writer, args []string) (int, error) {
 	if err != nil {
 		return 2, errors.New("invalid guest trial SHA-256")
 	}
-	return pairGuestAPI(stdout, [4]string(args[:4]), args[4], [32]byte(pin), args[6], idle)
+	return pairGuestAPI(stdout, [4]string(args[:4]), args[4], [32]byte(pin), args[6], form)
 }
 
 func run(args []string, stdout, stderr io.Writer) (int, error) {

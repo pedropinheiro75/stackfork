@@ -5,7 +5,6 @@ package apple
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,33 +21,6 @@ import (
 )
 
 var errPairState = errors.New("guest pair preparation already used or changed")
-
-// The files of the journal, next to one record for each volume and the disk.
-const (
-	pairClaimFile   = "claim"
-	pairReceiptFile = "verified.json"
-
-	// The idle trial has another name, so nobody can take one for the other.
-	pairIdleReceiptFile = "idle-verified.json"
-)
-
-// pairReceipt is the last file of a finished trial. It says that the guest
-// returned both values after the disk was detached twice, and that it then
-// released this disk. It never spells out a value.
-type pairReceipt struct {
-	Version    int       `json:"version"`
-	Manifests  [2]string `json:"manifest_sha256"`
-	Values     [2]string `json:"value_sha256"`
-	DiskSize   int64     `json:"disk_size"`
-	DiskSHA256 string    `json:"disk_sha256"`
-}
-
-// pairIdleReceipt also has the last generation of each project. The first one
-// slept and woke once in the third boot. The second one kept its generation.
-type pairIdleReceipt struct {
-	pairReceipt
-	Generations [2]uint64 `json:"generations"`
-}
 
 // ServePair boots two prepared API samples together three times on one new
 // private disk. The first boot stores one random value for each project, the
@@ -78,17 +50,33 @@ func ServePairIdle(ctx context.Context, inputs [2]PairInput, bundle, kernel stri
 	return t.run(ctx, inputs, bundle, kernel, out)
 }
 
+// ServePairReopen verifies both values of a finished trial of either form once
+// more. It checks every saved file, holds the journal lock to the end and boots
+// one new guest on a private copy of the detached disk. The guest gets only the
+// digests of the values. Each project returns its value for one visit to a new
+// private URL on its saved port, in the same way as in ServePair.
+//
+// The call never attaches the saved disk and writes nothing under either
+// preparation, whatever the outcome. The copy also gets the next generations,
+// so no call continues another one. It returns nil only after both verified
+// replies, a clean end of the guest, the detached and removed copy, both closed
+// ports and a last check of the saved files.
+func ServePairReopen(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer) error {
+	return newPairTrial().reopen(ctx, inputs, bundle, kernel, out)
+}
+
 type pairTrial struct {
 	limit, visits time.Duration
 	power         func() (powerState, error)
 	reserve       func(forward.Service, int) (pairPort, error)
+	temp          string // gets the private copy of a reopen
 
 	idle  bool          // the third boot is PairIdle
 	quiet time.Duration // the time without a visit before the sleep
 }
 
 func newPairTrial() pairTrial {
-	return pairTrial{limit: pairLimit, visits: pairVisitLimit, power: macPower, reserve: reservePairPort, quiet: pairQuiet}
+	return pairTrial{limit: pairLimit, visits: pairVisitLimit, power: macPower, reserve: reservePairPort, temp: "/private/tmp", quiet: pairQuiet}
 }
 
 func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer) (result error) {
@@ -126,32 +114,10 @@ func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel 
 			result = errors.Join(ErrPairAttempt, result)
 		}
 	}()
-	ports, err := t.take(p)
+	ports, work, release, err := t.hold(ctx, p)
 	if err != nil {
 		return err
 	}
-	// A listener failure frees its port, so it must interrupt the work.
-	work, interrupt := context.WithCancel(ctx)
-	defer interrupt()
-	waited := make(chan error, len(ports))
-	for _, port := range ports {
-		go func() {
-			err := port.Wait()
-			interrupt()
-			waited <- err
-		}()
-	}
-	// Close drains the handlers. They return as soon as it cancels them.
-	release := sync.OnceValue(func() error {
-		var err error
-		for _, port := range ports {
-			err = errors.Join(err, port.Close(context.Background()))
-		}
-		for range ports {
-			err = errors.Join(err, <-waited)
-		}
-		return err
-	})
 	defer func() { result = errors.Join(result, release()) }()
 	if err := p.private(); err != nil {
 		return err
@@ -291,19 +257,98 @@ func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel 
 	if err := errors.Join(current(), ctx.Err()); err != nil {
 		return err
 	}
-	receipt := pairReceipt{Version: 1, DiskSize: disk.start.Size, DiskSHA256: hex.EncodeToString(disk.start.SHA256[:])}
-	for i, app := range p.apps {
-		receipt.Manifests[i] = app.manifestHash
-		receipt.Values[i] = hex.EncodeToString(owners[i].Proof[:])
+	var generations [2]uint64
+	var values [2][32]byte
+	for i, record := range records {
+		generations[i], values[i] = record.Generation, owners[i].Proof
 	}
-	if t.idle {
-		idle := pairIdleReceipt{pairReceipt: receipt}
-		for i, record := range records {
-			idle.Generations[i] = record.Generation
-		}
-		return state.WritePrivate(filepath.Join(journal, pairIdleReceiptFile), idle)
+	return state.WritePrivate(filepath.Join(journal, pairJournal(t.idle)[1]), p.receipt(t.idle, generations, values, disk.start))
+}
+
+func (t pairTrial) reopen(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer) (result error) {
+	ctx, cancel := context.WithTimeout(ctx, t.limit)
+	defer cancel()
+	p, err := readPair(inputs)
+	if err != nil {
+		return err
 	}
-	return state.WritePrivate(filepath.Join(journal, pairReceiptFile), receipt)
+	if kernel == "" {
+		return errBootFile
+	}
+	if !p.apart(bundle, kernel) {
+		return composeplan.ErrIdentity
+	}
+	if err := CheckBundle(bundle, kernel); err != nil {
+		return err
+	}
+	source, err := openPairSource(ctx, p)
+	if err != nil {
+		return err
+	}
+	// This runs last, after both ports have closed.
+	defer func() { result = errors.Join(result, source.close()) }()
+	ports, work, release, err := t.hold(ctx, p)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, release()) }()
+	// The files may have changed while the ports were taken.
+	if err := source.check(work); err != nil {
+		return err
+	}
+	if err := t.readCopy(work, source, ports, bundle, kernel, out); err != nil {
+		return err
+	}
+	if err := release(); err != nil {
+		return err
+	}
+	return source.check(ctx)
+}
+
+// readCopy boots one private copy of the saved disk and serves both reads. It
+// removes the copy in every case.
+func (t pairTrial) readCopy(ctx context.Context, source *pairSource, ports [2]pairPort, bundle, kernel string, out io.Writer) (result error) {
+	// The process ID tells a leftover copy apart from one still in use.
+	dir, err := os.MkdirTemp(t.temp, fmt.Sprintf("sf-reopen-%d-", os.Getpid()))
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, os.RemoveAll(dir)) }()
+	p, saved := source.pair, source.saved
+	disk, err := newStatusDisk(ctx, filepath.Join(p.path(0, pairState), pairDiskFile), dir, saved.disk)
+	if err != nil {
+		return err
+	}
+	current := func() error { return source.check(ctx) }
+	server := pairServer{ports: ports, current: current, out: out}
+	var owners probe.PairDisk
+	for i, generation := range pairGenerations(saved.idle) {
+		// The guest requires the saved generations on the disk and moves the
+		// copy to these ones.
+		owners[i].Project, owners[i].Volume = p.owner(i), uint32(i+1)
+		owners[i].Generation, owners[i].Proof = generation+1, saved.values[i]
+		server.routes[i] = forward.Route{Service: p.service(i), Generation: generation + 1}
+	}
+	phase := probe.PairReopen
+	if saved.idle {
+		phase = probe.PairReopenIdle
+	}
+	launch := pairLaunch{
+		phase: phase, owners: owners, disk: disk, bundle: bundle, kernel: kernel,
+		power: t.power, current: current, serve: server.serve, visits: t.visits,
+		// The journal describes the saved disk, which stays stopped.
+		save: func(recovery.Phase) error { return nil },
+	}
+	stored, err := launch.run(ctx, filepath.Join(dir, "boot"))
+	if err != nil {
+		return err
+	}
+	// The boot saves both generations. The same bytes would mean that the guest
+	// never used this copy.
+	if stored == saved.disk {
+		return recovery.ErrInvalid
+	}
+	return nil
 }
 
 // private requires that both state directories, both project directories and
@@ -333,6 +378,39 @@ func (t pairTrial) take(p preparedPair) ([2]pairPort, error) {
 	return [2]pairPort{first, second}, nil
 }
 
+// hold takes both saved ports for the rest of the call. work ends with ctx, with
+// a listener failure or with release. release closes both ports once and
+// returns every error of the listeners.
+func (t pairTrial) hold(ctx context.Context, p preparedPair) (ports [2]pairPort, work context.Context, release func() error, err error) {
+	ports, err = t.take(p)
+	if err != nil {
+		return ports, nil, nil, err
+	}
+	// A listener failure frees its port, so it must interrupt the work.
+	work, interrupt := context.WithCancel(ctx)
+	waited := make(chan error, len(ports))
+	for _, port := range ports {
+		go func() {
+			err := port.Wait()
+			interrupt()
+			waited <- err
+		}()
+	}
+	// Close drains the handlers. They return as soon as it cancels them.
+	release = sync.OnceValue(func() error {
+		defer interrupt()
+		var err error
+		for _, port := range ports {
+			err = errors.Join(err, port.Close(context.Background()))
+		}
+		for range ports {
+			err = errors.Join(err, <-waited)
+		}
+		return err
+	})
+	return ports, work, release, nil
+}
+
 // pairClaim is the same private text in the journal and under the second
 // preparation. It names both manifests and one random trial, so neither
 // preparation can belong to another pair at the same time.
@@ -346,7 +424,7 @@ type pairClaim struct {
 // failure on the second, because the journal is already used.
 func (p preparedPair) claim(journal string) (pairClaim, error) {
 	c := pairClaim{
-		text:  fmt.Sprintf("stackfork/pair-claim/v1\n%s\n%s\n%s\n", p.apps[0].manifestHash, p.apps[1].manifestHash, newTrialToken()),
+		text:  p.claimText(newTrialToken()),
 		paths: [2]string{filepath.Join(journal, pairClaimFile), p.path(1, pairState)},
 	}
 	for i, path := range c.paths {

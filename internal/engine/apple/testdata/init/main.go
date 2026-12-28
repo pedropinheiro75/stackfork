@@ -256,7 +256,7 @@ func main() {
 			if target >= 0 {
 				return servePairWake(ctx, link, owners, &jobs, target, transitions)
 			}
-			if string(phase) == probe.PairHTTP || string(phase) == probe.PairVerify {
+			if string(phase) == probe.PairHTTP || string(phase) == probe.PairVerify || probe.Reopens(string(phase)) {
 				return servePaired(ctx, link, owners, jobs)
 			}
 			return serveConcurrent(ctx, link, owners, jobs, probe.Withdrawn(string(phase)))

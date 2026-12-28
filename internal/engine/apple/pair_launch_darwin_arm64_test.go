@@ -45,7 +45,7 @@ const (
 	fakePairNoWake = "nowake" // exits in place of a wake
 )
 
-// fakePairBoots has one line with the phase of each boot, in the journal.
+// fakePairBoots has one line with the phase of each boot, in fakePairHome.
 const fakePairBoots = "guest-boots"
 
 // The test binary also acts as the pinned launcher, as for the build status
@@ -57,10 +57,20 @@ func init() {
 	}
 	dir := filepath.Dir(os.Args[0])
 	if err := fakePairGuest(dir, os.Args[2]); err != nil {
-		os.WriteFile(filepath.Join(dir, "..", fakeFault), []byte(err.Error()), 0600)
+		os.WriteFile(filepath.Join(fakePairHome(dir, os.Args[2]), fakeFault), []byte(err.Error()), 0600)
 		os.Exit(3)
 	}
 	os.Exit(0)
+}
+
+// fakePairHome is where the fake guest leaves its notes. That is the journal for
+// a trial. The private copy of a reopen goes away, so its notes stay beside it.
+func fakePairHome(dir, phase string) string {
+	home := filepath.Dir(dir)
+	if probe.Reopens(phase) {
+		home = filepath.Dir(home)
+	}
+	return home
 }
 
 // fakePairBundle adds the real API program to the placeholder boot files.
@@ -118,8 +128,8 @@ func (j *fakePairJobs) retire(ctx context.Context) error {
 	}
 }
 
-// fakePairGuest follows guest init for every boot of both pair trials. The
-// disk has the saved generations at 4096 and the two values at 8192.
+// fakePairGuest follows guest init for every boot of both pair trials and of a
+// reopen. The disk has the saved generations at 4096 and the two values at 8192.
 func fakePairGuest(dir, phase string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -145,7 +155,7 @@ func fakePairGuest(dir, phase string) error {
 	}
 	// Tests interrupt the boot once they see this line. An earlier one would
 	// let cpio outlive the killed launcher and write into the removed directory.
-	if err := appendFakeLine(filepath.Join(dir, "..", fakePairBoots), []byte(phase)); err != nil {
+	if err := appendFakeLine(filepath.Join(fakePairHome(dir, phase), fakePairBoots), []byte(phase)); err != nil {
 		return err
 	}
 	for name := range kernelFiles(true) {
@@ -220,6 +230,10 @@ func fakePairGuest(dir, phase string) error {
 		return link.Respond(ctx, owners.Route(i), func(_ context.Context, token []byte) ([]byte, error) {
 			defer answered.Add(1)
 			value := values[i]
+			// Like guest init, compare the digest only when a visit asks for it.
+			if sha256.Sum256(value) != owners[i].Proof {
+				return nil, errors.New("wrong paired application value")
+			}
 			switch fault {
 			case fakePairLostReply:
 				os.Exit(0)
@@ -243,9 +257,15 @@ func fakePairGuest(dir, phase string) error {
 			switch {
 			case want == "wake" && fault == fakePairNoWake:
 				os.Exit(0)
-			case want == "wake" && fault != fakePairAsleep:
-				jobs.set(2)
-			case want != "wake" && fault != fakePairAwake:
+			case want == "wake":
+				// Like guest init, save the next generation before the new job.
+				if err := wakeFakePair(volume, owners); err != nil {
+					return nil, err
+				}
+				if fault != fakePairAsleep {
+					jobs.set(2)
+				}
+			case fault != fakePairAwake:
 				if err := jobs.retire(ctx); err != nil {
 					return nil, err
 				}
@@ -317,35 +337,24 @@ func fakePairGuest(dir, phase string) error {
 }
 
 // mountFakePair stores both values on the first boot. Later it requires the
-// previous generations and the digests that the host sent.
+// previous generations. Like guest init, it checks both digests before the
+// first status only in the second boot. Every later boot checks one at each read.
 func mountFakePair(volume, phase string, owners probe.PairDisk, write bool) (values [2][]byte, err error) {
 	disk, err := os.OpenFile(volume, os.O_RDWR, 0)
 	if err != nil {
 		return values, err
 	}
 	defer func() { err = errors.Join(err, disk.Close()) }()
-	record := func(previous bool) []byte {
-		var b []byte
-		for _, owner := range owners {
-			generation := owner.Generation
-			if previous {
-				generation--
-			}
-			b = binary.BigEndian.AppendUint32(append(b, owner.Project[:]...), owner.Volume)
-			b = binary.BigEndian.AppendUint64(b, generation)
-		}
-		return b
+	previous := owners
+	for i := range previous {
+		previous[i].Generation--
 	}
-	want := record(true)
+	want := fakePairRecord(previous)
 	if phase == probe.PairCreate {
 		want = make([]byte, len(want))
 	}
-	got := make([]byte, len(want))
-	if _, err := disk.ReadAt(got, 4096); err != nil {
+	if err := checkFakePairRecord(disk, want); err != nil {
 		return values, err
-	}
-	if !bytes.Equal(got, want) {
-		return values, errors.New("disk with other generations")
 	}
 	for i := range values {
 		offset := int64(8192 + 32*i)
@@ -359,32 +368,85 @@ func mountFakePair(volume, phase string, owners probe.PairDisk, write bool) (val
 		if _, err := disk.ReadAt(values[i], offset); err != nil {
 			return values, err
 		}
-		if sha256.Sum256(values[i]) != owners[i].Proof {
+		if phase == probe.PairResume && sha256.Sum256(values[i]) != owners[i].Proof {
 			return values, errors.New("disk with another value")
 		}
 	}
 	if write {
-		_, err = disk.WriteAt(record(false), 4096)
+		_, err = disk.WriteAt(fakePairRecord(owners), 4096)
 	}
 	return values, err
 }
 
+// wakeFakePair saves the generation that the first project gets when it wakes.
+// It requires the generations of the running boot on the disk before that.
+func wakeFakePair(volume string, owners probe.PairDisk) (err error) {
+	disk, err := os.OpenFile(volume, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, disk.Close()) }()
+	asleep := owners
+	asleep[0].Generation--
+	if err := checkFakePairRecord(disk, fakePairRecord(asleep)); err != nil {
+		return err
+	}
+	_, err = disk.WriteAt(fakePairRecord(owners), 4096)
+	return err
+}
+
+// fakePairRecord has the project, a volume of 4 bytes and a generation of 8
+// for each slot.
+func fakePairRecord(owners probe.PairDisk) []byte {
+	var b []byte
+	for _, owner := range owners {
+		b = binary.BigEndian.AppendUint32(append(b, owner.Project[:]...), owner.Volume)
+		b = binary.BigEndian.AppendUint64(b, owner.Generation)
+	}
+	return b
+}
+
+func checkFakePairRecord(disk *os.File, want []byte) error {
+	got := make([]byte, len(want))
+	if _, err := disk.ReadAt(got, 4096); err != nil {
+		return err
+	}
+	if !bytes.Equal(got, want) {
+		return errors.New("disk with other generations")
+	}
+	return nil
+}
+
 // fakePairDigests hashes the value of each project straight from the detached
-// disk, in the order of the manifests. Only mountFakePair writes this layout,
-// so never use it on the disk of a real guest.
+// disk, in the order of the manifests. It also requires the projects and the
+// generations of the journal on that disk. Only the fake guest writes this
+// layout, so never use it on the disk of a real guest.
 func fakePairDigests(t *testing.T, p preparedPair) (digests [2]string) {
 	t.Helper()
-	disk, err := os.Open(filepath.Join(p.path(0, pairState), "volume.img"))
+	journal := p.path(0, pairState)
+	store, err := recovery.OpenCommitted(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	disk, err := os.Open(filepath.Join(journal, "volume.img"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer disk.Close()
-	for i := range digests {
-		// Each record has the project, a volume of 4 bytes and a generation of 8.
-		owner, got, value := p.owner(i), make([]byte, 32), make([]byte, 32)
-		if _, err := disk.ReadAt(got, int64(4096+44*i)); err != nil || !bytes.Equal(got, owner[:]) {
-			t.Fatal("wrong project on the fake disk", i, err)
+	var owners probe.PairDisk
+	for i := range owners {
+		record, err := store.Load(recovery.Key{Project: p.owner(i), Volume: uint32(i + 1)})
+		if err != nil {
+			t.Fatal(err)
 		}
+		owners[i].Project, owners[i].Volume, owners[i].Generation = record.Project, record.Volume, record.Generation
+	}
+	if err := checkFakePairRecord(disk, fakePairRecord(owners)); err != nil {
+		t.Fatal("the fake disk does not match the journal", err)
+	}
+	for i := range digests {
+		value := make([]byte, 32)
 		if _, err := disk.ReadAt(value, int64(8192+32*i)); err != nil {
 			t.Fatal(err)
 		}
@@ -405,16 +467,21 @@ func pairOwners(generation uint64) probe.PairDisk {
 	return owners
 }
 
-// A launch refuses anything but the phases of the two trials, each with its own
-// generation. It checks this before it creates its boot directory.
+// A launch refuses anything but the phases of the two trials and of a reopen,
+// each with its own generations. It checks this before it creates its boot
+// directory.
 func TestPairLaunchPolicy(t *testing.T) {
 	serve := func(context.Context, func(context.Context, int) error) error { return nil }
 	idle := func(context.Context, pairIdleGuest) error { return nil }
+	advanced := pairOwners(5)
+	advanced[0].Generation++
 	for _, l := range []pairLaunch{
 		{phase: probe.PairCreate, owners: pairOwners(2)},
 		{phase: probe.PairResume, owners: pairOwners(3)},
 		{phase: probe.PairHTTP, owners: pairOwners(4), serve: serve},
 		{phase: probe.PairIdle, owners: pairOwners(4), idle: idle},
+		{phase: probe.PairReopen, owners: pairOwners(5), serve: serve},
+		{phase: probe.PairReopenIdle, owners: advanced, serve: serve},
 	} {
 		data, err := l.payload()
 		if err != nil {
@@ -452,6 +519,11 @@ func TestPairLaunchPolicy(t *testing.T) {
 		"idle wake phase": {pairLaunch{phase: probe.PairWakeMain, owners: pairOwners(8), idle: idle}, errPairLaunch},
 		"early idle":      {pairLaunch{phase: probe.PairIdle, owners: pairOwners(3), idle: idle}, errSlots},
 		"late idle":       {pairLaunch{phase: probe.PairIdle, owners: pairOwners(8), idle: idle}, errSlots},
+		"unserved reopen": {pairLaunch{phase: probe.PairReopen, owners: pairOwners(5)}, errPairLaunch},
+		"reopen as idle":  {pairLaunch{phase: probe.PairReopenIdle, owners: advanced, idle: idle}, errPairLaunch},
+		"saved plain":     {pairLaunch{phase: probe.PairReopen, owners: pairOwners(4), serve: serve}, errSlots},
+		"crossed plain":   {pairLaunch{phase: probe.PairReopen, owners: advanced, serve: serve}, errSlots},
+		"crossed idle":    {pairLaunch{phase: probe.PairReopenIdle, owners: pairOwners(5), serve: serve}, errSlots},
 		"order": {pairLaunch{phase: probe.PairCreate, owners: change(func(p *probe.PairDisk) {
 			p[0], p[1] = p[1], p[0]
 		})}, errSlots},
