@@ -171,6 +171,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, add `--wait-port` to `doctor --guest-status-serve` to wait up to 35 seconds for the saved port after an earlier session. Put it after `--visits N`, if you use both. The wait is part of the same one-minute session, so less time is left for the reads. Without the option a busy port is still refused at once. An older helper bundle refuses the option.
 
+- On Apple silicon, `stackfork doctor --guest-status-serve` now gives the client up to 20 ms to close the connection after each complete verified reply. A client such as `curl` can then close first, so the next session is less likely to find the saved port busy. It can still be busy, for example after a refused request or a client that waits for the helper to close. Use `--wait-port` for that. The replies, the number of visits and the one-minute session do not change. This needs a helper bundle from the same revision.
+
 - `stackfork doctor --guest-status-record` prepares the record for those commands from a short revision, a build number and a result on standard input. It works offline on every platform and does not check that the build ran.
 
 - On Apple silicon, preparing either guest sample now skips recently closed ports that the guest cannot reserve. Existing preparations keep their saved ports.

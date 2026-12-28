@@ -559,7 +559,14 @@ Know these limits before you build on it:
 - A reply has two seconds, or less when the minute ends first. A
   cancellation interrupts it. The call then returns an error, even if the
   client got the whole reply.
-- After a session, macOS can refuse the port for a while. By default the
+- After each complete `status record verified` reply, the call keeps the
+  connection open for up to 20 ms, so that the client can close first. The wait
+  also ends at the limit of the reply or of the minute, or when the client
+  sends more data. Nothing during the wait changes the result of the visit. A
+  cancellation does not cut it short. The next valid GET can enter during the
+  wait, but its boot starts only afterward. No other reply gets this time.
+- After a session, macOS can still
+  [refuse the port for a while](#let-the-client-close-first). By default the
   call does not wait for it. The one-shot read does not need the port.
 - With a wait, the call tries the same port again for up to 35 seconds of its
   minute. It keeps `guest-status` locked and checks the checkout and the
@@ -676,9 +683,9 @@ port must be free, or [free soon](#wait-for-the-saved-port).
 
 If you know how many reads you need, choose that number instead of starting
 another session after two. A new session needs the saved port again, and macOS
-can refuse it [for a while](#wait-for-the-saved-port). All visits still share one
-minute. Eight is a limit on the work of one session. It does not promise that
-eight boots fit.
+can refuse it [for a while](#let-the-client-close-first). All visits still
+share one minute. Eight is a limit on the work of one session. It does not
+promise that eight boots fit.
 
 Require the URL, the exact last line and exit status zero together. The URL
 alone proves no visit. After an error, treat the URL as withdrawn, even if it
@@ -771,12 +778,47 @@ The serve never writes to the preparation. You can repeat it or use the
 [read option](#read-a-record-with-the-normal-cli) afterward. No other command
 starts this serve, and `stackfork up` still uses Docker.
 
+#### Let the client close first
+
+On macOS, the side that closes a TCP connection first keeps it in TIME_WAIT
+for a while. If that side is the helper, the next session can find the saved
+port busy.
+
+After each complete `status record verified` reply, the helper therefore
+waits up to 20 ms for the client to close. The wait is shorter if the reply
+reaches its two-second limit or the session reaches its minute. `curl` stops
+at `Content-Length` and needs no change. The wait applies to every visit, also
+the last one. It never changes the result of a visit.
+
+This makes a busy port less likely. It does not promise a free one. The port
+can still be busy in these cases:
+
+- The client reads until EOF, or takes longer than the wait to close. It gets
+  the complete reply, but the helper closes first.
+- The client sends more data after its request. That ends the wait.
+- The helper refuses a request. The empty 404, 503 and 500 replies have no
+  wait. A malformed request, or a connection above the limit of 64, gets no
+  reply and no wait. A browser can cause a 404 when it asks for an icon.
+- The helper cannot send the whole reply, or an interrupt or the end of the
+  minute comes before the reply is complete.
+- A connection without a complete request is still open when it reaches its
+  two-second limit or the session ends.
+- Another program uses the port, or an older connection still holds it.
+
+One such connection is enough. Send only the GET requests that you need, and
+use `--wait-port` to start another session on the same port. It gets a new URL.
+
+The helper contains this wait, so build the bundle from the revision of the
+CLI. An older helper closes without waiting for the client.
+
 #### Wait for the saved port
 
 After a session, macOS can refuse the saved port although no program listens
 on it. In two trials this lasted about half a minute. The time can differ, and
-the trials did not show the cause. To reopen the URL during that time, add
-`--wait-port`. Without it the command refuses a busy port at once.
+the trials did not show the cause. The helper now
+[lets the client close first](#let-the-client-close-first), but the port can
+still be busy. To wait for the port, add `--wait-port`. Without it the command
+refuses a busy port at once.
 
 1. Put `--wait-port` directly after `--guest-status-serve`. With `--visits N`,
    put it after the number. No other order works.
@@ -2918,7 +2960,8 @@ the connection.
   while the last session shuts down, so stop polling after your last read.
 
 One such connection is enough. Keep the 90 seconds in your own time limits.
-Other trials, and the read after a `resume`, close as before.
+Other API trials, and the read after a `resume`, close as before. A build
+status session has [its own wait](#let-the-client-close-first).
 
 ### Check an unused checkpoint
 
