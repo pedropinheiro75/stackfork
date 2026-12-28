@@ -48,10 +48,40 @@ for tool in actionlint gitleaks node docker docker-compose; do
   printf '#!/bin/sh\nexit 0\n' >"bin/$tool"
   chmod +x "bin/$tool"
 done
+# The stub prints these names and the --engine-vm refusals omit each one.
+export WARM_CASES='TestStatusCreateHelper/passed/serve_owned_warm TestStatusCreateHelper/passed/serve_owned_warm_lost
+  TestStatusCommandServeWarm
+  TestStatusCommandServeWarm/2/false/served TestStatusCommandServeWarm/2/false/failed_end_after_the_visits TestStatusCommandServeWarm/2/false/busy_port
+  TestStatusCommandServeWarm/2/false/older_helper TestStatusCommandServeWarm/2/false/older_helper_without_the_option
+  TestStatusCommandServeWarm/2/true/served TestStatusCommandServeWarm/2/true/failed_end_after_the_visits TestStatusCommandServeWarm/2/true/busy_port
+  TestStatusCommandServeWarm/2/true/older_helper TestStatusCommandServeWarm/2/true/older_helper_without_the_option
+  TestStatusCommandServeWarm/3/false/served TestStatusCommandServeWarm/3/false/failed_end_after_the_visits TestStatusCommandServeWarm/3/false/busy_port
+  TestStatusCommandServeWarm/3/false/older_helper TestStatusCommandServeWarm/3/false/older_helper_without_the_option
+  TestStatusCommandServeWarm/3/true/served TestStatusCommandServeWarm/3/true/failed_end_after_the_visits TestStatusCommandServeWarm/3/true/busy_port
+  TestStatusCommandServeWarm/3/true/older_helper TestStatusCommandServeWarm/3/true/older_helper_without_the_option
+  TestStatusWarmLimits TestStatusWarmRoute TestStatusWarmSeries TestStatusWarm TestStatusWarmOldGuest
+  TestStatusWarmCutoff TestStatusWarmCutoff/in_time TestStatusWarmCutoff/idle TestStatusWarmCutoff/old
+  TestStatusWarmLateOwner TestStatusWarmLateOwner/idle TestStatusWarmLateOwner/old
+  TestStatusWarmCarried TestStatusWarmHandoff TestStatusWarmClosed TestStatusWarmSleepBetween
+  TestStatusWarmWake TestStatusWarmWake/clean_end TestStatusWarmWake/unclean_end
+  TestStatusWarmFailures TestStatusWarmFailures/first_read TestStatusWarmFailures/later_read TestStatusWarmFailures/lost_reply
+  TestStatusWarmFailures/extra_job TestStatusWarmFailures/spare_read TestStatusWarmFailures/last_spare_read TestStatusWarmFailures/unclean_exit
+  TestStatusWarmFailures/replaced_copy TestStatusWarmFailures/changed_checkout TestStatusWarmFailures/changed_checkout_while_idle
+  TestStatusWarmFailures/replaced_source TestStatusWarmFailures/replaced_source_while_idle TestStatusWarmFailures/suspend
+  TestStatusWarmFailures/suspend_while_idle TestStatusWarmFailures/lost_guest TestStatusWarmFailures/lost_port
+  TestStatusWarmFailures/canceled TestStatusWarmFailures/deadline
+  TestStatusWarmVM TestStatusWarmVM/owner TestStatusWarmVM/CLI'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
 #!/bin/sh
+# Only the VM package gets 20 minutes.
+case "$*" in
+  'test -v -count=1 -race -timeout 20m -tags enginevm ./internal/engine/apple') ;;
+  *' -timeout 20m '*|*' -tags enginevm '*)
+    echo "Unexpected package timeout: $*"
+    exit 1 ;;
+esac
 case "$*" in
   'env GOHOSTOS') [ "$CASE" = other-os ] && echo linux || echo darwin ;;
   'env GOHOSTARCH') [ "$CASE" = other-arch ] && echo amd64 || echo arm64 ;;
@@ -94,7 +124,7 @@ case "$*" in
       session-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       session-fail) exit 1 ;;
     esac ;;
-  *' -tags enginevm '*)
+  'test -v -count=1 -race -timeout 20m -tags enginevm ./internal/engine/apple')
     for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore \
         TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded \
         TestStatusRelay/series TestStatusRelay/owner TestStatusRelay/generation TestStatusRelay/cancel_create \
@@ -133,9 +163,15 @@ case "$*" in
         TestStatusDemandReplyDeadline TestStatusDemandReplyDeadline/owner TestStatusDemandReplyDeadline/connection \
         TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed \
         TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot \
-        TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM; do
+        TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM \
+        $WARM_CASES; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
-    done ;;
+    done
+    case "$CASE" in
+      vm-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      vm-subtest-skip) echo '    --- SKIP: TestStatusWarmVM/unused (0s)' ;;
+      vm-timeout) echo 'panic: test timed out after 20m0s'; exit 1 ;;
+    esac ;;
   *' -run '*)
     [ "$STACKFORK_LIVE" = 1 ] || exit 1
     name="$*"
@@ -164,6 +200,29 @@ for mode in build-fail session-skip session-fail; do
     exit 1
   fi
 done
+refuse_vm() {
+  message=$1
+  script=$2
+  if CASE="$3" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh "$script" --engine-vm >out 2>&1; then
+    echo "Accepted VM tests with $3" >&2
+    exit 1
+  fi
+  grep -q "$message" out || { echo "Unexpected result for $3" >&2; cat out >&2; exit 1; }
+}
+# Every required case has passed in these runs.
+refuse_vm 'An integration test was skipped' .harness/check.sh vm-skip
+refuse_vm 'An integration test was skipped' .harness/check.sh vm-subtest-skip
+refuse_vm 'test timed out after 20m0s' .harness/check.sh vm-timeout
+# The stub must notice a check that drops or shortens the package timeout.
+for timeout in '' '-timeout 15m '; do
+  sed "s/-race -timeout 20m -tags enginevm /-race $timeout-tags enginevm /" .harness/check.sh >.harness/changed.sh
+  if cmp -s .harness/check.sh .harness/changed.sh; then
+    echo "The package timeout did not change" >&2
+    exit 1
+  fi
+  refuse_vm 'Unexpected package timeout' .harness/changed.sh "timeout '$timeout'"
+done
+rm .harness/changed.sh
 for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner TestRejectOwner/uid TestRejectOwner/gid TestSupervisorSession \
   TestGuestControl TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore \
     TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded \
@@ -203,7 +262,8 @@ for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate 
     TestStatusDemandReplyDeadline TestStatusDemandReplyDeadline/owner TestStatusDemandReplyDeadline/connection \
     TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed \
     TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot \
-    TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM; do
+    TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM \
+    $WARM_CASES; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1

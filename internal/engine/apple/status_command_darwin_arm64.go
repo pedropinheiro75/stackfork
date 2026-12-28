@@ -106,6 +106,9 @@ type statusOperation struct {
 
 	// waitPort goes to the helper as a flag too. An older helper refuses it.
 	waitPort bool
+
+	// warm goes to the helper as a flag, and an older one refuses it as well.
+	warm bool
 }
 
 var (
@@ -116,13 +119,13 @@ var (
 
 // serveStatusOn is statusServe for this number of visits. A helper that
 // ends with the result for another number fails the call. waitPort asks the
-// helper to wait for a busy port.
-func serveStatusOn(visits int, waitPort bool) (statusOperation, error) {
+// helper to wait for a busy port, and warm to keep a guest between visits.
+func serveStatusOn(visits int, waitPort, warm bool) (statusOperation, error) {
 	if err := checkStatusVisits(visits); err != nil {
 		return statusOperation{}, err
 	}
 	op := statusServe
-	op.waitPort = waitPort
+	op.waitPort, op.warm = waitPort, warm
 	if visits != statusVisits {
 		op.visits = strconv.Itoa(visits)
 		op.done = "status record verified on " + StatusVisits(visits) + "\n"
@@ -139,6 +142,9 @@ func (op statusOperation) args(inputs, root, base string) []string {
 	}
 	if op.waitPort {
 		args = append(args, "-wait-port")
+	}
+	if op.warm {
+		args = append(args, "-warm")
 	}
 	return append(args, "-boot-inputs", inputs, root, base)
 }
@@ -179,7 +185,9 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 // saved port. The number of visits is one to eight. The rules of
 // RunStatusRead apply, but the port must be free. With waitPort the helper
 // waits a limited time for a port that is in use but has no listener. The wait
-// is part of the helper's minute and leaves less time for the visits.
+// is part of the helper's minute and leaves less time for the visits. With
+// warm the helper can answer visits within one second of each other with the
+// same guest, and a client gets its reply before that guest ends.
 //
 // It writes the URL line to out while the helper waits for the visits. It
 // writes the last line only after the helper reported exactly these visits,
@@ -191,7 +199,8 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 // return.
 //
 // A nil error means that out got both lines. ErrStatusCleanup and
-// ErrStatusUnprinted mean that all visits were verified. Any other error
+// ErrStatusUnprinted mean that all visits were verified and that every guest
+// ended cleanly. Any other error
 // leaves the visits unconfirmed. If out got the URL, a client may already
 // have a verified reply. ErrStatusPortBusy means that out got nothing because
 // the port was in use. ErrStatusLeftover adds to any of these errors that a
@@ -199,8 +208,8 @@ func RunStatusRead(ctx context.Context, root, base, bundle string, pin [32]byte,
 //
 // If this process dies, the helper withdraws the URL and exits on its own.
 // Its private copy then stays on disk.
-func RunStatusServe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, visits int, waitPort bool, in io.Reader, out io.Writer) error {
-	op, err := serveStatusOn(visits, waitPort)
+func RunStatusServe(ctx context.Context, root, base, bundle string, pin [32]byte, inputs string, visits int, waitPort, warm bool, in io.Reader, out io.Writer) error {
+	op, err := serveStatusOn(visits, waitPort, warm)
 	if err != nil {
 		return err
 	}

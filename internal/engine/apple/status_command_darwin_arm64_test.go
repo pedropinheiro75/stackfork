@@ -164,6 +164,9 @@ func (s *commandTrial) checkCall(t *testing.T) {
 	if s.op.waitPort {
 		call = append(call, "-wait-port")
 	}
+	if s.op.warm {
+		call = append(call, "-warm")
+	}
 	args := strings.Join(append(call, "-boot-inputs", s.inputs, s.root, s.base), "\n") + "\n"
 	for name, want := range map[string]string{"args": args, "input": commandRecord} {
 		if got, err := os.ReadFile(filepath.Join(s.seen, name)); err != nil || string(got) != want {
@@ -479,7 +482,7 @@ func checkServeBytes(t *testing.T, done string) {
 // serveOn returns the operation for a valid number of visits.
 func serveOn(t *testing.T, visits int) statusOperation {
 	t.Helper()
-	op, err := serveStatusOn(visits, false)
+	op, err := serveStatusOn(visits, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +524,7 @@ func TestStatusCommandVisitCount(t *testing.T) {
 	for _, visits := range []int{-1, 0, 9, 256 + 3} {
 		in := strings.NewReader(commandRecord)
 		out := &commandSink{lines: make(chan string, 4)}
-		if err := RunStatusServe(t.Context(), "", "", "", [32]byte{}, "", visits, visits == 0, in, out); err != errStatusVisits {
+		if err := RunStatusServe(t.Context(), "", "", "", [32]byte{}, "", visits, visits == 0, visits == 9, in, out); err != errStatusVisits {
 			t.Errorf("%d visits: %v", visits, err)
 		}
 		if in.Len() != len(commandRecord) || len(out.lines) != 0 {
@@ -597,7 +600,7 @@ done
 `
 	for _, visits := range []int{2, 3} {
 		plain := serveOn(t, visits)
-		waiting, err := serveStatusOn(visits, true)
+		waiting, err := serveStatusOn(visits, true, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -626,6 +629,54 @@ done
 				s.checkCall(t)
 				s.checkPublished(t, tc.published)
 			})
+		}
+	}
+}
+
+// A warm session has the same result line, so only the flag tells the helper.
+// One from before the flag must not serve with a boot for each visit instead.
+func TestStatusCommandServeWarm(t *testing.T) {
+	const older = `for arg; do
+	[ "$arg" != -warm ] || { printf 'usage: stackfork-guest serve-status-owned [-visits N] [-wait-port] -boot-inputs DIR ROOT STATE_DIR\n' >&2; exit 2; }
+done
+`
+	for _, visits := range []int{2, 3} {
+		for _, waitPort := range []bool{false, true} {
+			plain, err := serveStatusOn(visits, waitPort, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			warm, err := serveStatusOn(visits, waitPort, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := plain
+			want.warm = true
+			if plain.warm || warm != want {
+				t.Fatal("the option must change only its own flag", plain.warm, warm.warm)
+			}
+			served := commandURL + "; printf 'status record verified on " + StatusVisits(visits) + "\\n'"
+			for _, tc := range []struct {
+				name, script string
+				op           statusOperation
+				want         error
+				published    bool
+			}{
+				{"served", served, warm, nil, true},
+				{"failed end after the visits", commandURL + "; " + commandUnserved + "; exit 1", warm, ErrStatusUnknown, true},
+				{"busy port", commandPortBusy + "; exit 1", warm, ErrStatusPortBusy, false},
+				{"older helper", older + served, warm, ErrStatusUnknown, false},
+				{"older helper without the option", older + served, plain, nil, true},
+			} {
+				t.Run(fmt.Sprintf("%d/%t/%s", visits, waitPort, tc.name), func(t *testing.T) {
+					s := newCommandTrial(t, tc.op, tc.script)
+					if err := s.call(); err != tc.want {
+						t.Errorf("got %v, want %v", err, tc.want)
+					}
+					s.checkCall(t)
+					s.checkPublished(t, tc.published)
+				})
+			}
 		}
 	}
 }

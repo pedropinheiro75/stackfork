@@ -117,10 +117,10 @@ func readGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte, 
 // line after the last visit. No message includes the URL. The signals stay
 // caught until the end, because every write to stdout has its own limit.
 // After a failure stdout may still hold a blocked write, so leave it alone.
-func serveGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string, visits int, waitPort bool) (int, error) {
+func serveGuestStatus(stdout io.Writer, root, base, bundle string, pin [32]byte, inputs string, visits int, waitPort, warm bool) (int, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 	defer stop()
-	err := apple.RunStatusServe(ctx, root, base, bundle, pin, inputs, visits, waitPort, os.Stdin, stdout)
+	err := apple.RunStatusServe(ctx, root, base, bundle, pin, inputs, visits, waitPort, warm, os.Stdin, stdout)
 	served := "guest status record verified on " + apple.StatusVisits(visits)
 	switch {
 	case errors.Is(err, apple.ErrStatusCleanup):

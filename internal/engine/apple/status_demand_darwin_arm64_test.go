@@ -313,7 +313,7 @@ func TestStatusDemandVisits(t *testing.T) {
 		})
 		// The number is wrong before anything else is looked at.
 		for _, visits := range []int{-1, 0, 9} {
-			if err := ServeStatus(t.Context(), "", "", "", "", "", visits, visits == 0, silent); err != errStatusVisits {
+			if err := ServeStatus(t.Context(), "", "", "", "", "", visits, visits == 0, visits == 9, silent); err != errStatusVisits {
 				t.Errorf("%d visits: %v", visits, err)
 			}
 		}
@@ -649,7 +649,7 @@ func bindPort(t *testing.T, port int) (release func()) {
 // bind and one more after a bind that succeeded.
 func (r statusReader) waiting(at func(ctx context.Context, check int)) (statusDemand, *atomic.Int32) {
 	checks := new(atomic.Int32)
-	d := newStatusDemand(statusVisits, true)
+	d := newStatusDemand(statusVisits, true, false)
 	d.temp, d.power, d.reserve = r.temp, r.power, nil
 	d.reclaim = func(ctx context.Context, service forward.Service, port int, validate func() error) (demandPort, error) {
 		return reclaimDemand(ctx, service, port, func() error {
@@ -711,11 +711,11 @@ func TestStatusDemandWait(t *testing.T) {
 
 // The wait is an option with a fixed limit inside the minute of the call.
 func TestStatusDemandWaitLimit(t *testing.T) {
-	if d := newStatusDemand(3, false); d.wait != 0 || d.visits != 3 || d.limit != time.Minute {
-		t.Error("changed the default call", d.wait, d.visits, d.limit)
+	if d := newStatusDemand(3, false, false); d.wait != 0 || d.visits != 3 || d.limit != time.Minute || d.idle != 0 || d.life != 0 {
+		t.Error("changed the default call", d.wait, d.visits, d.limit, d.idle, d.life)
 	}
-	if d := newStatusDemand(3, true); d.wait != 35*time.Second || d.visits != 3 || d.limit != time.Minute {
-		t.Error("wrong limits for a wait", d.wait, d.visits, d.limit)
+	if d := newStatusDemand(3, true, false); d.wait != 35*time.Second || d.visits != 3 || d.limit != time.Minute || d.idle != 0 {
+		t.Error("wrong limits for a wait", d.wait, d.visits, d.limit, d.idle)
 	}
 }
 
@@ -1015,7 +1015,7 @@ func TestStatusDemandTakeover(t *testing.T) {
 	r := newStatusReader(t, bundle, kernel, fakeStored)
 	before := r.evidence(t)
 	first := startDemand(t, r, func(ctx context.Context, root, base, bundle, kernel, entry string, out io.Writer) error {
-		return ServeStatus(ctx, root, base, bundle, kernel, entry, statusVisits, false, out)
+		return ServeStatus(ctx, root, base, bundle, kernel, entry, statusVisits, false, false, out)
 	})
 	first.cancel()
 	if err := first.wait(t); !errors.Is(err, context.Canceled) {
@@ -1421,9 +1421,10 @@ func TestStatusDemandFailures(t *testing.T) {
 	}
 }
 
-// Build the real status files, store a record and wake two real guests
-// through one URL. Another owner then reads the same disk.
-func TestStatusDemandVM(t *testing.T) {
+// newStatusVM builds the real status files and stores a record in a real
+// guest. The caller sets power before it reads the record.
+func newStatusVM(t *testing.T) statusReader {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	kernel, err := filepath.EvalSymlinks(os.Getenv("STACKFORK_VM_INPUTS"))
@@ -1457,9 +1458,12 @@ func TestStatusDemandVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.checkStored(t, r.entry)
-	before := r.evidence(t)
+	return r
+}
 
-	// Every boot samples the host power state beside its own private copy.
+// countBoots makes this reader record every private copy that a boot samples
+// the host power state beside. The result returns their number so far.
+func (r *statusReader) countBoots(t *testing.T) func() int {
 	var mu sync.Mutex
 	copies := map[string]bool{}
 	r.power = func() (powerState, error) {
@@ -1474,13 +1478,25 @@ func TestStatusDemandVM(t *testing.T) {
 		}
 		return macPower()
 	}
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(copies)
+	}
+}
+
+// Wake two real guests through one URL. Another owner then reads the same
+// disk.
+func TestStatusDemandVM(t *testing.T) {
+	r := newStatusVM(t)
+	before := r.evidence(t)
+
+	boots := r.countBoots(t)
 	checkBoots := func(want int) {
 		t.Helper()
 		r.checkRemoved(t)
-		mu.Lock()
-		defer mu.Unlock()
-		if len(copies) != want {
-			t.Fatal("wrong number of guests", len(copies), want)
+		if got := boots(); got != want {
+			t.Fatal("wrong number of guests", got, want)
 		}
 	}
 	s := startDemand(t, r, r.demand().serve)
@@ -1508,7 +1524,7 @@ func TestStatusDemandVM(t *testing.T) {
 	if r.evidence(t) != before {
 		t.Fatal("a visit changed the preparation")
 	}
-	if err := ReadStatus(ctx, r.root, r.base, bundle, kernel, r.entry); err != nil {
+	if err := ReadStatus(t.Context(), r.root, r.base, r.bundle, r.kernel, r.entry); err != nil {
 		t.Fatal("source not readable by the next owner", err)
 	}
 	if r.evidence(t) != before {

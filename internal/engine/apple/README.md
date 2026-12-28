@@ -509,10 +509,13 @@ behind the `enginevm` tag. Only the
 [serve-status trial](#serve-a-stored-record-with-the-helper) calls it. The
 normal CLI can run that helper, but does not contain this code. It repeats the
 [read trial](#read-a-stored-build-status-record) for one to eight GET requests
-to one private URL, with a new VM and a new copy of the disk each time.
+to one private URL, with a new VM and a new copy of the disk each time. A
+caller can ask for [warm visits](#keep-the-guest-between-visits) instead. The
+steps below are the ones without them.
 
 The caller supplies the record, the same paths as `ReadStatus`, the number of
-visits, whether to wait for the port, and a writer for the URL. The call runs
+visits, whether to wait for the port, whether to keep a guest between visits,
+and a writer for the URL. The call runs
 in the foreground. It refuses any other number before it looks at the files.
 
 1. It makes every check of the read trial and locks `guest-status`.
@@ -584,6 +587,14 @@ visit. It needs the VM inputs. The other cases use the stand-in launcher.
 go test -race -tags enginevm -count=1 -run '^TestStatusDemand' ./internal/engine/apple
 ```
 
+`TestStatusWarmVM` does the same for warm visits, in the test process and
+through the built CLI. The other `TestStatusWarm` cases use the stand-in
+launcher.
+
+```sh
+go test -race -tags enginevm -count=1 -v -run '^TestStatusWarm' ./internal/engine/apple
+```
+
 ### Serve a stored record with the helper
 
 This internal trial runs the [operation above](#verify-a-stored-record-on-request)
@@ -620,7 +631,7 @@ It does not change the flags of an inherited pipe. Stopping a VM and removing
 its copy can add a short time.
 
 The number of visits is always two here, and a busy port is refused at once.
-A `-visits` or `-wait-port` flag is a wrong command line.
+A `-visits`, `-wait-port` or `-warm` flag is a wrong command line.
 
 - `status record not served` with exit status 1 covers a refused input, a
   busy port, a failed visit, the time limit, a signal and a URL that was not
@@ -656,8 +667,8 @@ port must be free, or [free soon](#wait-for-the-saved-port).
 
 1. Set `record` to the 32 characters that you stored.
 2. Send exactly 32 bytes and EOF within five seconds. Use absolute
-   physical paths, in this order. The only other flags are `--visits` and
-   `--wait-port`.
+   physical paths, in this order. The only other flags are `--visits`,
+   `--wait-port` and [`--warm`](#keep-the-guest-between-visits).
 
    ```sh
    printf '%s' "$record" |
@@ -769,7 +780,8 @@ adds `-visits N`. The helper then confirms that number in its last line. The
 CLI accepts no other number. An older helper refuses the flag, so the
 session fails before it prints a URL. The CLI never falls back to two visits.
 For `--wait-port` it adds `-wait-port`. An older helper refuses that flag too,
-and the CLI never falls back to a session without the wait.
+and the CLI never falls back to a session without the wait. The same applies
+to `--warm` and `-warm`.
 
 Build the CLI and the bundle from the same revision. The direct commands never
 look at descriptor 3.
@@ -854,6 +866,69 @@ read the record without the port, let the command end first or interrupt it.
 The CLI and the bundle must both know the option. With an older bundle the
 command ends with `guest status record not served` and prints no URL. Rebuild
 the bundle from the revision of the CLI, or leave out `--wait-port`.
+
+#### Keep the guest between visits
+
+By default each visit boots a VM and gets its reply after that VM has shut
+down. With `--warm`, a guest stays after a reply and can answer the next visit
+too. This is an experiment for reads that follow each other closely.
+
+1. Put `--warm` after `--visits N` and `--wait-port`, if you use them. No other
+   order works.
+
+   ```sh
+   printf '%s' "$record" |
+     stackfork doctor --guest-status-serve --visits 3 --warm "$root" "$state" "$status" "$pin" "$inputs"
+   ```
+
+2. Send two GET requests, one right after the other. The first boots a VM. The
+   second uses the same VM if it arrives within one second of the first reply.
+3. Wait a few seconds and send the third request to the same URL. It boots a
+   new VM on a new copy of the original disk.
+4. Expect the same last line as without the option, and exit status zero.
+
+A reply and the last line prove different things:
+
+- A reply `status record verified` means that the running guest returned the
+  record for a new random challenge. The helper checked the guest's job after
+  that, and the saved files and the checkout before and after. The guest has
+  not shut down yet, so the reply does not cover its shutdown.
+- The guest program reads the record from the private copy when it starts. A
+  later visit to the same guest shows that this program still has the record.
+  It does not read the disk again. The helper never stores or repeats a reply.
+- The last line with exit status zero also means that every guest shut down
+  cleanly and released its disk copy, the saved files did not change, and the
+  copies are gone. If any of this fails, the session ends with
+  `guest status record not served`, even after good replies to all visits.
+
+Know the limits:
+
+- The second counts from the end of the last reply, even if the client keeps its
+  connection open. A guest also gets no new visit ten seconds after its launch,
+  however busy it is. The rest of its 15 seconds is for the visit in progress
+  and the shutdown.
+- The helper checks both limits when it takes up a request. On a busy Mac, a
+  request that arrived in time can therefore still get a new VM.
+- A guest in this mode shuts down cleanly only after exactly 32 reads. Before
+  the shutdown the helper makes the reads that no visit used. Each has its own
+  challenge and must return the record. They add work to every shutdown, do not
+  count as visits and never appear in a reply.
+- A valid request that arrives during a shutdown waits for it and then gets a
+  new VM. Another request at that time gets an empty 503. If the shutdown fails,
+  the waiting request gets an empty 500 and the session ends.
+- A changed file, a lost guest or a failed read ends the whole session. So does
+  a Mac that sleeps while a guest runs. Nothing is retried on another guest.
+- The helper does not notice a sleep while no guest runs, such as after an idle
+  shutdown. That sleep does not end the session by itself. If the session still
+  has time, the next visit gets a new VM. The same applies between two visits
+  without `--warm`.
+- The whole session still has one minute, and the number of visits stays the
+  same. A request that is not valid never starts a VM or keeps one running.
+- While a guest is idle, its VM and its 32 MiB copy of the disk stay on the Mac.
+
+Both the CLI and the bundle must know the option. With an older bundle the
+command ends with `guest status record not served` and prints no URL. To go
+back, leave out `--warm`. The default session is the same as before.
 
 ### Run the whole cycle without Docker
 

@@ -97,6 +97,8 @@ case ${1:-} in
       GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./internal/engine/buildstatus/testdata/stdio
       run_cases 'TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner TestRejectOwner/uid TestRejectOwner/gid TestSupervisorSession' \
         -race ./internal/engine/apple/testdata/status
+      # This package boots many guests, one after another. Give it more than
+      # Go's default 10 minutes. The tests keep their own shorter deadlines.
       run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore
         TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded
         TestStatusRelay/series TestStatusRelay/owner TestStatusRelay/generation TestStatusRelay/cancel_create
@@ -135,8 +137,30 @@ case ${1:-} in
         TestStatusDemandReplyDeadline TestStatusDemandReplyDeadline/owner TestStatusDemandReplyDeadline/connection
         TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed
         TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot
-        TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM' \
-        -race -tags enginevm ./internal/engine/apple
+        TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM
+        TestStatusCreateHelper/passed/serve_owned_warm TestStatusCreateHelper/passed/serve_owned_warm_lost
+        TestStatusCommandServeWarm
+        TestStatusCommandServeWarm/2/false/served TestStatusCommandServeWarm/2/false/failed_end_after_the_visits TestStatusCommandServeWarm/2/false/busy_port
+        TestStatusCommandServeWarm/2/false/older_helper TestStatusCommandServeWarm/2/false/older_helper_without_the_option
+        TestStatusCommandServeWarm/2/true/served TestStatusCommandServeWarm/2/true/failed_end_after_the_visits TestStatusCommandServeWarm/2/true/busy_port
+        TestStatusCommandServeWarm/2/true/older_helper TestStatusCommandServeWarm/2/true/older_helper_without_the_option
+        TestStatusCommandServeWarm/3/false/served TestStatusCommandServeWarm/3/false/failed_end_after_the_visits TestStatusCommandServeWarm/3/false/busy_port
+        TestStatusCommandServeWarm/3/false/older_helper TestStatusCommandServeWarm/3/false/older_helper_without_the_option
+        TestStatusCommandServeWarm/3/true/served TestStatusCommandServeWarm/3/true/failed_end_after_the_visits TestStatusCommandServeWarm/3/true/busy_port
+        TestStatusCommandServeWarm/3/true/older_helper TestStatusCommandServeWarm/3/true/older_helper_without_the_option
+        TestStatusWarmLimits TestStatusWarmRoute TestStatusWarmSeries TestStatusWarm TestStatusWarmOldGuest
+        TestStatusWarmCutoff TestStatusWarmCutoff/in_time TestStatusWarmCutoff/idle TestStatusWarmCutoff/old
+        TestStatusWarmLateOwner TestStatusWarmLateOwner/idle TestStatusWarmLateOwner/old
+        TestStatusWarmCarried TestStatusWarmHandoff TestStatusWarmClosed TestStatusWarmSleepBetween
+        TestStatusWarmWake TestStatusWarmWake/clean_end TestStatusWarmWake/unclean_end
+        TestStatusWarmFailures TestStatusWarmFailures/first_read TestStatusWarmFailures/later_read TestStatusWarmFailures/lost_reply
+        TestStatusWarmFailures/extra_job TestStatusWarmFailures/spare_read TestStatusWarmFailures/last_spare_read TestStatusWarmFailures/unclean_exit
+        TestStatusWarmFailures/replaced_copy TestStatusWarmFailures/changed_checkout TestStatusWarmFailures/changed_checkout_while_idle
+        TestStatusWarmFailures/replaced_source TestStatusWarmFailures/replaced_source_while_idle TestStatusWarmFailures/suspend
+        TestStatusWarmFailures/suspend_while_idle TestStatusWarmFailures/lost_guest TestStatusWarmFailures/lost_port
+        TestStatusWarmFailures/canceled TestStatusWarmFailures/deadline
+        TestStatusWarmVM TestStatusWarmVM/owner TestStatusWarmVM/CLI' \
+        -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0
     ;;

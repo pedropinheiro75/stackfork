@@ -130,7 +130,19 @@ func (s *statusSource) check(ctx context.Context) error {
 // read boots one private copy of the disk in temp with a fresh challenge.
 // It returns nil only after a clean guest exit, an unchanged source and the
 // removal of the copy.
-func (s *statusSource) read(ctx context.Context, temp string, power func() (powerState, error)) (result error) {
+func (s *statusSource) read(ctx context.Context, temp string, power func() (powerState, error)) error {
+	return s.boot(ctx, temp, power, nil)
+}
+
+// boot is read for a nil burst. Otherwise the burst decides how long the
+// guest stays and replies to its visits before the checks at the end.
+func (s *statusSource) boot(ctx context.Context, temp string, power func() (powerState, error), burst *statusBurst) (result error) {
+	session := s.session
+	if burst != nil {
+		// Only the profile of a restored copy has more than one read. Its
+		// disk needs the same owner and record.
+		session.phase = "status:restore"
+	}
 	// The process ID tells a leftover copy apart from one still in use.
 	dir, err := os.MkdirTemp(temp, fmt.Sprintf("sf-read-%d-", os.Getpid()))
 	if err != nil {
@@ -142,8 +154,8 @@ func (s *statusSource) read(ctx context.Context, temp string, power func() (powe
 		return err
 	}
 	launch := statusLaunch{
-		session: s.session, disk: disk, bundle: s.bundle, kernel: s.kernel,
-		power: power,
+		session: session, disk: disk, bundle: s.bundle, kernel: s.kernel,
+		power: power, burst: burst,
 		// The journal describes the original disk, which stays stopped.
 		save: func(recovery.Phase) error { return nil },
 		// The launch calls this right before it starts the launcher and

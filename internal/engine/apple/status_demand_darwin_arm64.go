@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -37,8 +38,8 @@ var errStatusPublish = errors.New("build status URL not published")
 
 // ServeStatus verifies the record in entry once for each visit, a request to
 // one private URL on the saved port. The number of visits is one to eight.
-// Every verification is a ReadStatus boot on a new copy of the disk. No VM or
-// copy exists between requests.
+// Without warm, every verification is a ReadStatus boot on a new copy of the
+// disk, and no VM or copy exists between requests.
 //
 // The call checks everything that ReadStatus checks, takes the port, checks
 // the saved files again and then writes the URL and a newline to out in one
@@ -54,20 +55,32 @@ var errStatusPublish = errors.New("build status URL not published")
 // same minute. It keeps the journal locked and refuses a changed preparation
 // before every try. A listener on the port ends the wait at once.
 //
+// With warm a guest stays after a reply and also answers a visit that comes
+// within one second. It gets no visit later than ten seconds after its
+// launch. Each visit has its own challenge and its own checks of the guest's
+// job and of the saved files, but its reply comes before the guest ends. Only
+// a nil result covers the clean shutdown of every guest, the detached copies,
+// the last check of the saved files and the removal of the copies. A visit
+// after that second gets a new guest at the same URL. A host suspend ends the
+// call only if a guest is live at that time.
+//
 // ErrStatusPortBusy means that the last attempt found the port taken. After a
 // wait the port may be free by now. No URL was written then, and the journal
 // is free again.
-func ServeStatus(ctx context.Context, root, base, bundle, kernel, entry string, visits int, waitPort bool, out io.Writer) error {
-	return newStatusDemand(visits, waitPort).serve(ctx, root, base, bundle, kernel, entry, out)
+func ServeStatus(ctx context.Context, root, base, bundle, kernel, entry string, visits int, waitPort, warm bool, out io.Writer) error {
+	return newStatusDemand(visits, waitPort, warm).serve(ctx, root, base, bundle, kernel, entry, out)
 }
 
-func newStatusDemand(visits int, waitPort bool) statusDemand {
+func newStatusDemand(visits int, waitPort, warm bool) statusDemand {
 	d := statusDemand{
 		temp: "/private/tmp", limit: statusDemandLimit, visits: visits, power: macPower,
 		reserve: reserveDemand, reclaim: reclaimDemand,
 	}
 	if waitPort {
 		d.wait = statusPortWait
+	}
+	if warm {
+		d.idle, d.life = statusWarmIdle, statusWarmLife
 	}
 	return d
 }
@@ -98,6 +111,10 @@ type statusDemand struct {
 	// long to take the port.
 	wait    time.Duration
 	reclaim func(ctx context.Context, service forward.Service, port int, validate func() error) (demandPort, error)
+
+	// A zero idle boots one guest for each visit. Otherwise a guest waits this
+	// long for another visit and takes none once it is older than life.
+	idle, life time.Duration
 }
 
 // serve owns the source, the port and every boot. Connection handlers only
@@ -144,6 +161,10 @@ func (d statusDemand) serve(ctx context.Context, root, base, bundle, kernel, ent
 		return errors.Join(errStatusPublish, err)
 	}
 
+	if d.idle > 0 {
+		burst := &statusBurst{offer: offer, left: d.visits, idle: d.idle, life: d.life}
+		return burst.run(work, source, d.temp, d.power)
+	}
 	for left := d.visits; left > 0; left-- {
 		select {
 		case <-work.Done():
@@ -193,6 +214,14 @@ type statusOffer struct {
 	host, target string
 	busy         atomic.Bool
 	admitted     chan statusVisit
+
+	// mu makes a claim and its handoff one step for retire. Nobody replies
+	// to a client while holding it.
+	mu sync.Mutex
+
+	// replied is when the last write of a verified reply returned. Only the
+	// owner uses it.
+	replied time.Time
 }
 
 // statusVisit is an admitted connection. The owner replies on it and then
@@ -220,22 +249,46 @@ func (o *statusOffer) serve(ctx context.Context, _ forward.Route, conn net.Conn)
 			return
 		}
 	}
+	visit := statusVisit{conn: conn, done: make(chan struct{})}
 	code := http.StatusNotFound
 	// Bytes after the header are a body without a length or another request.
 	if in.Buffered() == 0 {
-		code = o.admit(req)
+		code = o.enter(req, visit)
 	}
 	if code != http.StatusOK {
-		_ = writeStatusReply(ctx, conn, code, "")
+		_, _ = writeStatusReply(ctx, conn, code, "")
 		return
 	}
-	visit := statusVisit{conn: conn, done: make(chan struct{})}
-	// The owner took the previous visit before it cleared busy, so this
-	// buffered send has room.
-	o.admitted <- visit
 	select {
 	case <-visit.done:
 	case <-ctx.Done():
+	}
+}
+
+// enter admits one exact GET and hands its visit to the owner.
+func (o *statusOffer) enter(req *http.Request, visit statusVisit) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	code := o.admit(req)
+	if code == http.StatusOK {
+		// The owner took the previous visit before it cleared busy, so this
+		// buffered send has room.
+		o.admitted <- visit
+	}
+	return code
+}
+
+// retire ends admission and returns the visit that was already admitted, if
+// the owner has not taken it yet. Every later request is refused as busy.
+func (o *statusOffer) retire() *statusVisit {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.busy.Store(true)
+	select {
+	case visit := <-o.admitted:
+		return &visit
+	default:
+		return nil
 	}
 }
 
@@ -259,15 +312,15 @@ func (o *statusOffer) admit(req *http.Request) int {
 	return http.StatusOK
 }
 
-// finish answers one visit and releases its handler. The read is over and
-// its copy is gone, so the next request may enter before this client can
-// see the reply and send it. A canceled owner sends nothing and admits
-// nobody. If the cancellation comes during the reply, it still returns an
-// error, even when the client got the whole reply.
+// finish answers one visit and releases its handler. The read is over, so the
+// next request may enter before this client can see the reply and send it.
+// Only a warm guest can still be there with its copy. A canceled owner sends
+// nothing and admits nobody. If the cancellation comes during the reply, it
+// still returns an error, even when the client got the whole reply.
 //
 // After a whole verified reply the client gets a short time to close first.
 // The owner keeps the port for that time, and nothing in it changes the
-// result.
+// result. It is not part of replied.
 func (o *statusOffer) finish(ctx context.Context, visit statusVisit, failure error, again bool) error {
 	defer close(visit.done)
 	// Removing the copy does not depend on ctx, so check it again here.
@@ -275,26 +328,29 @@ func (o *statusOffer) finish(ctx context.Context, visit statusVisit, failure err
 		return errors.Join(failure, err)
 	}
 	if failure != nil {
-		_ = writeStatusReply(ctx, visit.conn, http.StatusInternalServerError, "")
+		_, _ = writeStatusReply(ctx, visit.conn, http.StatusInternalServerError, "")
 		return failure
 	}
 	if again {
 		o.busy.Store(false)
 	}
-	return writeStatusReply(ctx, visit.conn, http.StatusOK, statusVerifiedLine)
+	var err error
+	o.replied, err = writeStatusReply(ctx, visit.conn, http.StatusOK, statusVerifiedLine)
+	return err
 }
 
 // writeStatusReply sends only fixed text. It gives up at the limit of the
 // connection or the deadline of ctx, whichever is earlier. A cancellation
 // interrupts it, and it then returns the error of ctx. Only a whole 200 reply
-// is followed by awaitPeerClose, within the same limit.
-func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string) error {
+// is followed by awaitPeerClose, within the same limit. The returned time is
+// the end of the write, before that wait.
+func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string) (time.Time, error) {
 	limit := time.Now().Add(statusRequestLimit)
 	if end, ok := ctx.Deadline(); ok && end.Before(limit) {
 		limit = end
 	}
 	if err := conn.SetWriteDeadline(limit); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	// Register this only now, so that the limit cannot replace the past
 	// deadline that ends the write.
@@ -306,6 +362,7 @@ func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string)
 	reply := fmt.Appendf(nil, "HTTP/1.1 %d %s\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 		code, http.StatusText(code), len(body), body)
 	n, err := conn.Write(reply)
+	written := time.Now()
 	if !stop() {
 		// Leave the connection alone once this returns.
 		<-interrupted
@@ -314,5 +371,5 @@ func writeStatusReply(ctx context.Context, conn net.Conn, code int, body string)
 	if code == http.StatusOK && err == nil && n == len(reply) {
 		awaitPeerClose(ctx, conn, limit)
 	}
-	return err
+	return written, err
 }
