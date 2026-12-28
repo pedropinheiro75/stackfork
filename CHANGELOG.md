@@ -211,6 +211,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - On Apple silicon, the experimental `stackfork doctor --guest-pair ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS` runs two prepared API samples in one VM. It stores a random value for each project, restarts the VM and prints one private address for each project on its own saved port. Read the two addresses in the printed order. The replies confirm the saved values without showing them. It requires a trusted local build and two new preparations, and it refuses preparations that another trial has used. An older helper bundle refuses the command. Docker remains the default.
 
+- On Apple silicon, put `idle` before `ROOT_A` in `stackfork doctor --guest-pair` to let the first project sleep after half a second without a visit. The second project answers alone in the same VM. A third private address wakes only the first project and confirms its original value. Read the three addresses in the printed order. The form without `idle` does not change. This needs a helper bundle from the same revision, and an older one refuses the command. It is one scripted trial of the pinned API sample. `stackfork up` does not use it.
+
 - When Docker replaces a container, the dashboard waits for a reading from the new container before showing its CPU and memory.
 
 - The Project page now shows a dash for missing CPU and memory readings and incomplete totals, including just after a branch wakes.

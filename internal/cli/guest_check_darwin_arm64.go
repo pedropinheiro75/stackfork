@@ -202,15 +202,19 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 	return 0, nil
 }
 
-// pairGuestAPI prints both private URLs while the helper runs and a fixed line
-// after both visits. No message includes a URL or a path. As in
-// serveGuestStatus, the signals stay caught until the end, because every write
-// to stdout has its own limit.
-func pairGuestAPI(stdout io.Writer, paths [4]string, bundle string, pin [32]byte, inputs string) (int, error) {
+// pairGuestAPI prints the private URLs while the helper runs and a fixed line
+// after every visit. With idle the first project also sleeps and wakes once. No
+// message includes a URL or a path. As in serveGuestStatus, the signals stay
+// caught until the end, because every write to stdout has its own limit.
+func pairGuestAPI(stdout io.Writer, paths [4]string, bundle string, pin [32]byte, inputs string, idle bool) (int, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 	defer stop()
 	pair := [2]apple.PairInput{{Root: paths[0], State: paths[1]}, {Root: paths[2], State: paths[3]}}
-	err := apple.RunPair(ctx, pair, bundle, pin, inputs, stdout)
+	run := apple.RunPair
+	if idle {
+		run = apple.RunPairIdle
+	}
+	err := run(ctx, pair, bundle, pin, inputs, stdout)
 	failure := "guest API pair refused, this call used neither preparation"
 	switch {
 	case err == nil:

@@ -88,9 +88,9 @@ case ${1:-} in
     elif [ "$1" = --engine-standalone ]; then
       # These tags also build the live Docker handoff. Name each test in full,
       # so that the pattern can never select a test that needs a daemon.
-      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI' \
+      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
-        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI)$' ./internal/engine/apple
+        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI|TestStandalonePairIdleCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
@@ -186,7 +186,20 @@ case ${1:-} in
         TestPairTrialGuestFailures/stale_challenge TestPairTrialGuestFailures/lost_job TestPairTrialGuestFailures/lost_reply
         TestPairTrialGuestFailures/unclean_end TestPairTrialInterrupted TestPairTrialInterrupted/canceled_boot TestPairTrialInterrupted/suspended_boot
         TestPairTrialInterrupted/lost_port TestPairTrialInterrupted/expired_visits TestPairTrialInterrupted/changed_checkout
-        TestPairTrialInterrupted/replaced_claim TestPairTrialInterrupted/other_trial TestPairTrialInterrupted/shared_state TestPairTrialInterrupted/shared_journal TestPairClaim' \
+        TestPairTrialInterrupted/replaced_claim TestPairTrialInterrupted/other_trial TestPairTrialInterrupted/shared_state TestPairTrialInterrupted/shared_journal TestPairClaim
+        TestPairIdleCommand TestPairIdleCommand/verified TestPairIdleCommand/failed TestPairIdleCommand/extra_output TestPairIdleCommand/no_result
+        TestPairIdleCommand/other_result TestPairIdleCommand/two_urls TestPairIdleCommand/first_path_again TestPairIdleCommand/second_path_again TestPairIdleCommand/older_helper
+        TestPairIdleServe TestPairIdleServeEarly TestPairIdleServeReplay TestPairIdleServeFailures TestPairIdleServeFailures/first_read
+        TestPairIdleServeFailures/failed_sleep TestPairIdleServeFailures/job_after_sleep TestPairIdleServeFailures/failed_advance TestPairIdleServeFailures/second_read
+        TestPairIdleServeFailures/failed_wake TestPairIdleServeFailures/no_job_after_wake TestPairIdleServeFailures/slow_wake TestPairIdleServeFailures/changed_value
+        TestPairIdleServeFailures/failed_stop TestPairIdleServeFailures/job_after_stop TestPairIdleServeFailures/waiting_visit
+        TestPairIdleServeAsleep TestPairIdleServeAsleep/changed TestPairIdleServeAsleep/lost_peer TestPairIdleServeAsleep/stopped TestPairIdleServeAsleep/canceled
+        TestPairIdleServeCanceled TestPairIdleServeCanceled/before_a_visit TestPairIdleServeCanceled/before_the_sleep TestPairIdleServeCanceled/deadline TestPairIdlePhase
+        TestPairIdleTrial TestPairIdleTrialGuestFailures TestPairIdleTrialGuestFailures/one_job TestPairIdleTrialGuestFailures/lost_job TestPairIdleTrialGuestFailures/crossed_value
+        TestPairIdleTrialGuestFailures/stale_challenge TestPairIdleTrialGuestFailures/job_after_sleep TestPairIdleTrialGuestFailures/lost_in_wake
+        TestPairIdleTrialGuestFailures/no_job_after_wake TestPairIdleTrialGuestFailures/value_after_wake TestPairIdleTrialGuestFailures/unclean_end
+        TestPairIdleTrialInterrupted TestPairIdleTrialInterrupted/canceled TestPairIdleTrialInterrupted/expired_visits TestPairIdleTrialInterrupted/suspended
+        TestPairIdleTrialInterrupted/lost_port TestPairIdleTrialInterrupted/changed_checkout' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0

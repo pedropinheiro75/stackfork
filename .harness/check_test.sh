@@ -98,7 +98,20 @@ export PAIR_CASES='TestPairCommand TestPairCommand/verified TestPairCommand/spli
   TestPairTrialGuestFailures/stale_challenge TestPairTrialGuestFailures/lost_job TestPairTrialGuestFailures/lost_reply
   TestPairTrialGuestFailures/unclean_end TestPairTrialInterrupted TestPairTrialInterrupted/canceled_boot TestPairTrialInterrupted/suspended_boot
   TestPairTrialInterrupted/lost_port TestPairTrialInterrupted/expired_visits TestPairTrialInterrupted/changed_checkout
-  TestPairTrialInterrupted/replaced_claim TestPairTrialInterrupted/other_trial TestPairTrialInterrupted/shared_state TestPairTrialInterrupted/shared_journal TestPairClaim'
+  TestPairTrialInterrupted/replaced_claim TestPairTrialInterrupted/other_trial TestPairTrialInterrupted/shared_state TestPairTrialInterrupted/shared_journal TestPairClaim
+  TestPairIdleCommand TestPairIdleCommand/verified TestPairIdleCommand/failed TestPairIdleCommand/extra_output TestPairIdleCommand/no_result
+  TestPairIdleCommand/other_result TestPairIdleCommand/two_urls TestPairIdleCommand/first_path_again TestPairIdleCommand/second_path_again TestPairIdleCommand/older_helper
+  TestPairIdleServe TestPairIdleServeEarly TestPairIdleServeReplay TestPairIdleServeFailures TestPairIdleServeFailures/first_read
+  TestPairIdleServeFailures/failed_sleep TestPairIdleServeFailures/job_after_sleep TestPairIdleServeFailures/failed_advance TestPairIdleServeFailures/second_read
+  TestPairIdleServeFailures/failed_wake TestPairIdleServeFailures/no_job_after_wake TestPairIdleServeFailures/slow_wake TestPairIdleServeFailures/changed_value
+  TestPairIdleServeFailures/failed_stop TestPairIdleServeFailures/job_after_stop TestPairIdleServeFailures/waiting_visit
+  TestPairIdleServeAsleep TestPairIdleServeAsleep/changed TestPairIdleServeAsleep/lost_peer TestPairIdleServeAsleep/stopped TestPairIdleServeAsleep/canceled
+  TestPairIdleServeCanceled TestPairIdleServeCanceled/before_a_visit TestPairIdleServeCanceled/before_the_sleep TestPairIdleServeCanceled/deadline TestPairIdlePhase
+  TestPairIdleTrial TestPairIdleTrialGuestFailures TestPairIdleTrialGuestFailures/one_job TestPairIdleTrialGuestFailures/lost_job TestPairIdleTrialGuestFailures/crossed_value
+  TestPairIdleTrialGuestFailures/stale_challenge TestPairIdleTrialGuestFailures/job_after_sleep TestPairIdleTrialGuestFailures/lost_in_wake
+  TestPairIdleTrialGuestFailures/no_job_after_wake TestPairIdleTrialGuestFailures/value_after_wake TestPairIdleTrialGuestFailures/unclean_end
+  TestPairIdleTrialInterrupted TestPairIdleTrialInterrupted/canceled TestPairIdleTrialInterrupted/expired_visits TestPairIdleTrialInterrupted/suspended
+  TestPairIdleTrialInterrupted/lost_port TestPairIdleTrialInterrupted/changed_checkout'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
@@ -130,10 +143,10 @@ case "$*" in
     for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed cycle/handoff cycle/handoff-recover cycle/read-admission cycle/handoff-reads cycle/handoff-reads-session cycle/handoff-reads-session-recover cycle/handoff-reads-renew cycle/handoff-reads-renew-stop cycle/handoff-reads-renew-changed cycle/handoff-reads-recover cycle/handoff-reads-stop cycle/loss cycle/loss-stop cycle/phases cycle/repeat cycle/repeat-warm-stop cycle/repeat-stop cycle/repeat-changed cycle/repeat-idle cycle/repeat-active cycle/repeat-idle-stop cycle/repeat-recover cycle/repeat-cancel cycle/repeat-manual cycle/repeat-failed-stop cycle/receipt cycle/checkpoint cycle/handoff-reads-checkpoint cycle/handoff-reads-cancel cycle/warm-admission topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
       [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
     done ;;
-  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI)$ ./internal/engine/apple')
+  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI|TestStandalonePairIdleCLI)$ ./internal/engine/apple')
     echo run >>standalone
     [ -z "${STACKFORK_LIVE+set}" ] || exit 1
-    for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI; do
+    for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done
     case "$CASE" in
@@ -354,7 +367,7 @@ diff -u expected standalone
 refuse_standalone 'An integration test was skipped' CASE=skip
 refuse_standalone 'An integration test was skipped' CASE=subtest-skip
 refuse_standalone 'FAIL fixture' CASE=fail
-for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI; do
+for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI; do
   refuse_standalone "Missing passing test $name" OMIT="$name"
 done
 [ ! -e live ] || { echo "The standalone check ran a live test" >&2; exit 1; }

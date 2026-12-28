@@ -21,7 +21,7 @@ import (
 
 const (
 	guestPair        = "--guest-pair"
-	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
+	guestPairUsage   = "stackfork: usage: stackfork doctor --guest-pair [idle] ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS\n"
 	guestPairRefused = "stackfork: guest API pair refused, this call used neither preparation\n"
 )
 
@@ -59,6 +59,23 @@ func TestGuestPairArguments(t *testing.T) {
 	refuse(guestPairUsage, with(7, "bad")...)
 	refuse("stackfork: invalid guest trial SHA-256\n", with(7, strings.Repeat("g", 64))...)
 
+	// The word is valid once and only before the first checkout.
+	idle := slices.Insert(slices.Clone(valid), 2, "idle")
+	refuse(guestPairUsage, "doctor", guestPair, "idle")
+	refuse(guestPairUsage, idle[:9]...)
+	refuse(guestPairUsage, append(slices.Clone(idle), "private-input")...)
+	refuse(guestPairUsage, append(slices.Clone(valid), "idle")...)
+	refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 4, "idle")...)
+	refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 1, "idle")...)
+	refuse(guestPairUsage, slices.Insert(slices.Clone(idle), 2, "idle")...)
+	refuse(guestPairUsage, with(2, "idle")...)
+	for _, word := range []string{"--idle", "Idle", "idle=true", "warm", ""} {
+		refuse(guestPairUsage, slices.Insert(slices.Clone(valid), 2, word)...)
+	}
+	badPin := slices.Clone(idle)
+	badPin[8] = strings.Repeat("g", 64)
+	refuse("stackfork: invalid guest trial SHA-256\n", badPin...)
+
 	// Every other guest option keeps its own usage error.
 	for _, other := range []string{
 		"--guest-prepare", "--guest-check", "--guest-probe", "--guest-idle", "--guest-recoverable", "--guest-recover",
@@ -75,6 +92,7 @@ func TestGuestPairArguments(t *testing.T) {
 		want = guestPairRefused
 	}
 	refuse(want, valid...)
+	refuse(want, idle...)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("refusal wrote files: %v %v", entries, err)
 	}
@@ -100,6 +118,7 @@ func TestGuestPairErrorLimit(t *testing.T) {
 type guestPairSample struct {
 	roots, states             [2]string
 	home, inputs, bundle, pin string
+	idle                      bool // run the idle trial
 }
 
 // newGuestPairSample uses the stand-in of the build status trials if source is
@@ -158,8 +177,12 @@ func (p *guestPairSample) tree(t *testing.T) string {
 }
 
 func (p *guestPairSample) command(ctx context.Context, bundle, pin string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, os.Args[0], "doctor", guestPair,
-		p.roots[0], p.states[0], p.roots[1], p.states[1], bundle, pin, p.inputs)
+	args := []string{"doctor", guestPair}
+	if p.idle {
+		args = append(args, "idle")
+	}
+	args = append(args, p.roots[0], p.states[0], p.roots[1], p.states[1], bundle, pin, p.inputs)
+	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	cmd.Env = append(os.Environ(), guestStatusProcess+"=1", "STACKFORK_TEST_CANARY=private")
 	return cmd
 }
@@ -349,32 +372,36 @@ func TestGuestPairOlderHelper(t *testing.T) {
 	if _, err := os.Lstat(seen); !os.IsNotExist(err) {
 		t.Fatal("started a helper with another digest", err)
 	}
-	run(bundle, pin)
-	data, err := os.ReadFile(seen)
-	if err != nil {
-		t.Fatal("the helper did not start", err)
-	}
-	var call struct {
-		Args, Env        []string
-		Input, Dir, Mode string
-	}
-	if err := json.Unmarshal(data, &call); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"pair-owned", "-boot-inputs", inputs, p.roots[0], p.states[0], p.roots[1], p.states[1]}
-	if !slices.Equal(call.Args, want) || len(call.Env) != 0 || call.Input != "" {
-		t.Errorf("helper input: %q %d %q", call.Args, len(call.Env), call.Input)
-	}
-	if filepath.Dir(call.Dir) != "/private/tmp" || !strings.HasPrefix(filepath.Base(call.Dir), "sf-pair-") || call.Mode != "drwx------" {
-		t.Errorf("helper ran in %s with mode %s", call.Dir, call.Mode)
-	} else if _, err := os.Lstat(call.Dir); !os.IsNotExist(err) {
-		t.Error("kept the private helper copy", err)
+	// Each trial has its own command, which an older helper does not know.
+	for _, verb := range []string{"pair-owned", "pair-idle-owned"} {
+		p.idle = verb == "pair-idle-owned"
+		run(bundle, pin)
+		data, err := os.ReadFile(seen)
+		if err != nil {
+			t.Fatal("the helper did not start", err)
+		}
+		var call struct {
+			Args, Env        []string
+			Input, Dir, Mode string
+		}
+		if err := json.Unmarshal(data, &call); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{verb, "-boot-inputs", inputs, p.roots[0], p.states[0], p.roots[1], p.states[1]}
+		if !slices.Equal(call.Args, want) || len(call.Env) != 0 || call.Input != "" {
+			t.Errorf("helper input: %q %d %q", call.Args, len(call.Env), call.Input)
+		}
+		if filepath.Dir(call.Dir) != "/private/tmp" || !strings.HasPrefix(filepath.Base(call.Dir), "sf-pair-") || call.Mode != "drwx------" {
+			t.Errorf("helper ran in %s with mode %s", call.Dir, call.Mode)
+		} else if _, err := os.Lstat(call.Dir); !os.IsNotExist(err) {
+			t.Error("kept the private helper copy", err)
+		}
+		if err := os.Remove(seen); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// A status bundle has no API program, whatever its digest is.
-	if err := os.Remove(seen); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Rename(filepath.Join(bundle, "api"), filepath.Join(bundle, "status")); err != nil {
 		t.Fatal(err)
 	}

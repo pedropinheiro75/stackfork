@@ -10,6 +10,7 @@ const (
 	PairCreate     = "pair-create"
 	PairResume     = "pair-resume"
 	PairHTTP       = "pair-http"
+	PairIdle       = "pair-idle"
 	PairConcurrent = "pair-concurrent"
 	PairStopMain   = "pair-stop-main"
 	PairStopTopic  = "pair-stop-topic"
@@ -25,7 +26,7 @@ func PairRoutes(phase string) bool {
 // WakeTarget returns the index of the only project that may advance.
 func WakeTarget(phase string) int {
 	switch phase {
-	case PairWakeMain:
+	case PairWakeMain, PairIdle:
 		return 0
 	case PairWakeTopic:
 		return 1
@@ -77,7 +78,7 @@ func DecodePair(phase string, data []byte) (PairDisk, error) {
 		gen = 2
 	case PairResume:
 		gen = 3
-	case PairHTTP:
+	case PairHTTP, PairIdle:
 		gen = 4
 	case PairConcurrent:
 		gen = 5

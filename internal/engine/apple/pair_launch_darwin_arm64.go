@@ -50,9 +50,11 @@ type pairLaunch struct {
 	current        func() error
 	save           func(recovery.Phase) error
 
-	// serve is set for the last phase and for no other one. Its context ends
-	// when the time for the visits is over.
+	// serve is set for PairHTTP and idle for PairIdle. Every other phase has
+	// neither. Their context ends when the time for the visits is over. idle
+	// saves every record itself and leaves the guest ready for a shutdown.
 	serve  func(ctx context.Context, read func(ctx context.Context, i int) error) error
+	idle   func(ctx context.Context, guest pairIdleGuest) error
 	visits time.Duration
 }
 
@@ -90,11 +92,11 @@ func (l pairLaunch) run(ctx context.Context, dir string) (stored recovery.Disk, 
 // guest makes. On creation it contains both values, so keep it private.
 func (l pairLaunch) payload() ([]byte, error) {
 	switch l.phase {
-	case probe.PairCreate, probe.PairResume, probe.PairHTTP:
+	case probe.PairCreate, probe.PairResume, probe.PairHTTP, probe.PairIdle:
 	default:
 		return nil, errPairLaunch
 	}
-	if (l.serve != nil) != (l.phase == probe.PairHTTP) {
+	if (l.serve != nil) != (l.phase == probe.PairHTTP) || (l.idle != nil) != (l.phase == probe.PairIdle) {
 		return nil, errPairLaunch
 	}
 	data, err := binary.Append(nil, binary.BigEndian, l.owners)
@@ -107,6 +109,9 @@ func (l pairLaunch) payload() ([]byte, error) {
 	}
 	return data, nil
 }
+
+// routed reports whether this boot has a relay for the two projects.
+func (l pairLaunch) routed() bool { return l.serve != nil || l.idle != nil }
 
 // pack writes only verified bytes and fixed names. It never passes an
 // original path to cpio or the launcher.
@@ -145,7 +150,7 @@ func (l pairLaunch) pack(ctx context.Context, dir string, payload []byte, servic
 		}
 	}
 	secrets := []appFile{{"boot-key", boot[:]}, {"pair", payload}}
-	if l.serve != nil {
+	if l.routed() {
 		secrets = append(secrets, appFile{"relay", service[:]})
 	}
 	for _, file := range append(secrets, appFile{"phase", []byte(l.phase)}) {
@@ -202,7 +207,13 @@ func (l pairLaunch) boot(ctx context.Context, dir string, service relay.Key, key
 	}
 	// Only the launcher may hold the guest end. Its exit must end the link.
 	peer.Close()
-	if err := wire.boot.Run(ctx, l.owners.Route(0), func(call context.Context) error {
+	// This operation lasts for the whole boot, and the session replaces only a
+	// route without one. The second project never changes its route.
+	outer := l.owners.Route(0)
+	if l.idle != nil {
+		outer = l.owners.Route(1)
+	}
+	if err := wire.boot.Run(ctx, outer, func(call context.Context) error {
 		return l.converse(call, wire, dir, service, key, began)
 	}); err != nil {
 		cancel()
@@ -255,7 +266,7 @@ func (l pairLaunch) socket(interrupt func()) (*powerConn, *os.File, error) {
 func (l pairLaunch) converse(ctx context.Context, wire *powerConn, dir string, service relay.Key, key control.Key, began time.Time) error {
 	var stream control.Stream = wire
 	var link *relay.Projects
-	if l.serve != nil {
+	if l.routed() {
 		var err error
 		link, err = l.owners.Open(l.phase, wire, relay.Host, service)
 		if err != nil {
@@ -269,23 +280,21 @@ func (l pairLaunch) converse(ctx context.Context, wire *powerConn, dir string, s
 		return err
 	}
 	defer client.Close()
-	// Guest init checks the executables of both jobs on each request.
-	jobs := func(ctx context.Context) error {
-		status, err := client.Status(ctx)
-		if err != nil {
-			return err
-		}
-		if status.Running != 2 || status.MemoryBytes == 0 || status.MemoryBytes > 512<<20 {
-			return errPairJobs
-		}
-		return nil
-	}
+	jobs := func(ctx context.Context) error { return pairJobs(ctx, client, 2) }
 	if err := jobs(ctx); err != nil {
 		return err
 	}
 	// The guest has its keys. Remove the only other copy.
 	if err := os.Remove(filepath.Join(dir, "initrd")); err != nil {
 		return err
+	}
+	if l.idle != nil {
+		visits, done := context.WithDeadline(ctx, began.Add(l.visits))
+		defer done()
+		if err := l.idle(visits, &pairSession{launch: l, boot: wire.boot, link: link, client: client}); err != nil {
+			return err
+		}
+		return client.Shutdown(ctx)
 	}
 	if err := l.save(recovery.Ready); err != nil {
 		return err
@@ -318,7 +327,32 @@ func (l pairLaunch) converse(ctx context.Context, wire *powerConn, dir string, s
 	return client.Shutdown(ctx)
 }
 
-// read uses the only relay turn of one project. The guest answers with the
+// pairRunning returns the number of running jobs in one authenticated status.
+// Guest init checks the executable of each of them on every request.
+func pairRunning(ctx context.Context, client *control.Client) (uint32, error) {
+	status, err := client.Status(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if status.MemoryBytes == 0 || status.MemoryBytes > 512<<20 {
+		return 0, errPairJobs
+	}
+	return status.Running, nil
+}
+
+// pairJobs requires exactly this number of running jobs.
+func pairJobs(ctx context.Context, client *control.Client, want uint32) error {
+	running, err := pairRunning(ctx, client)
+	if err != nil {
+		return err
+	}
+	if running != want {
+		return errPairJobs
+	}
+	return nil
+}
+
+// read uses one relay turn of one project. The guest answers with the
 // value from the disk and a fresh challenge. Only its digest is known here.
 func (l pairLaunch) read(ctx context.Context, boot *session.Boot, link *relay.Projects, i int) error {
 	route := l.owners.Route(i)

@@ -122,10 +122,16 @@ func (r *pairRun) checkFree(t *testing.T) {
 // this generation, no boot files and no receipt. A new trial must refuse it.
 func (r *pairRun) checkUnconfirmed(t *testing.T, generation uint64) {
 	t.Helper()
+	r.checkUnconfirmedAt(t, generation, generation)
+}
+
+// checkUnconfirmedAt is checkUnconfirmed for two different generations.
+func (r *pairRun) checkUnconfirmedAt(t *testing.T, first, second uint64) {
+	t.Helper()
 	r.checkFree(t)
-	checkPairJournal(t, r.prepared, generation)
+	checkPairRecords(t, r.prepared, first, second)
 	checkPairClaims(t, r.prepared)
-	for _, name := range []string{"boot", pairReceiptFile} {
+	for _, name := range []string{"boot", pairReceiptFile, pairIdleReceiptFile} {
 		if _, err := os.Lstat(filepath.Join(r.journal, name)); !os.IsNotExist(err) {
 			t.Fatal("unexpected file after a failure", name, err)
 		}
@@ -136,12 +142,13 @@ func (r *pairRun) checkUnconfirmed(t *testing.T, generation uint64) {
 	r.refuseAgain(t)
 }
 
-// refuseAgain runs the same pair once more. It must change nothing.
+// refuseAgain runs the same pair once more in both trials. It must change
+// nothing.
 func (r *pairRun) refuseAgain(t *testing.T) {
 	t.Helper()
 	before := pairFiles(t, r.inputs)
 	next := newPairTrial()
-	next.reserve = func(forward.Service, int) (demandPort, error) {
+	next.reserve = func(forward.Service, int) (pairPort, error) {
 		t.Error("a used pair reached the ports")
 		return nil, net.ErrClosed
 	}
@@ -149,9 +156,12 @@ func (r *pairRun) refuseAgain(t *testing.T) {
 		t.Error("a used pair published URLs")
 		return len(p), nil
 	})
-	for _, inputs := range [][2]PairInput{r.inputs, {r.inputs[1], r.inputs[0]}} {
-		if err := next.run(t.Context(), inputs, r.bundle, r.kernel, silent); err == nil || errors.Is(err, ErrPairAttempt) {
-			t.Fatal("accepted a used pair", err)
+	for _, idle := range []bool{false, true} {
+		next.idle = idle
+		for _, inputs := range [][2]PairInput{r.inputs, {r.inputs[1], r.inputs[0]}} {
+			if err := next.run(t.Context(), inputs, r.bundle, r.kernel, silent); err == nil || errors.Is(err, ErrPairAttempt) {
+				t.Fatal("accepted a used pair", idle, err)
+			}
 		}
 	}
 	if pairFiles(t, r.inputs) != before {
@@ -221,7 +231,13 @@ func checkPairReceipt(t *testing.T, p preparedPair) [2]string {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal("invalid pair receipt")
 	}
-	path := filepath.Join(journal, "volume.img")
+	return comparePairReceipt(t, p, got)
+}
+
+// comparePairReceipt checks the part that both trials save.
+func comparePairReceipt(t *testing.T, p preparedPair, got pairReceipt) [2]string {
+	t.Helper()
+	path := filepath.Join(p.path(0, pairState), "volume.img")
 	disk, err := recovery.InspectDisk(t.Context(), path)
 	if err != nil {
 		t.Fatal("cannot verify the detached pair disk")
@@ -314,28 +330,28 @@ func TestPairTrialRefusals(t *testing.T) {
 		{"busy_first_port", func(t *testing.T, r *pairRun) { hold(t, r.prepared.port(0)) }, nil},
 		{"busy_second_port", func(t *testing.T, r *pairRun) { hold(t, r.prepared.port(1)) }, nil},
 		{"failed_second_port", func(t *testing.T, r *pairRun) {
-			r.reserve = func(service forward.Service, port int) (demandPort, error) {
+			r.reserve = func(service forward.Service, port int) (pairPort, error) {
 				if service == r.prepared.service(1) {
 					return nil, errPort
 				}
-				return reserveDemand(service, port)
+				return reservePairPort(service, port)
 			}
 		}, errPort},
 		// The checks after the reservations see a change made during them.
 		{"changed_while_binding", func(t *testing.T, r *pairRun) {
-			r.reserve = func(service forward.Service, port int) (demandPort, error) {
+			r.reserve = func(service forward.Service, port int) (pairPort, error) {
 				if service == r.prepared.service(1) {
 					writePairFile(t, filepath.Join(r.inputs[0].Root, "compose.yaml"), "services: {}\n")
 				}
-				return reserveDemand(service, port)
+				return reservePairPort(service, port)
 			}
 		}, errPairState},
 		{"shared_while_binding", func(t *testing.T, r *pairRun) {
-			r.reserve = func(service forward.Service, port int) (demandPort, error) {
+			r.reserve = func(service forward.Service, port int) (pairPort, error) {
 				if service == r.prepared.service(1) {
 					sharePairDir(t, r.inputs[1].State)
 				}
-				return reserveDemand(service, port)
+				return reservePairPort(service, port)
 			}
 		}, composeplan.ErrIdentity},
 	} {
@@ -365,7 +381,7 @@ func TestPairTrialRefusals(t *testing.T) {
 				if tc.name == "busy_first_port" && i == 0 || tc.name == "busy_second_port" && i == 1 {
 					continue
 				}
-				port, err := reserveDemand(r.prepared.service(i), r.prepared.port(i))
+				port, err := reservePairPort(r.prepared.service(i), r.prepared.port(i))
 				if err != nil {
 					t.Fatal("a refused trial kept a port", i, err)
 				}
@@ -477,7 +493,7 @@ func (r *pairRun) awaitPairBoot(t *testing.T, phase string) {
 
 // pairLostPort is a reservation whose listener fails when the test says so.
 type pairLostPort struct {
-	demandPort
+	pairPort
 	lost chan struct{}
 }
 
@@ -527,8 +543,8 @@ func TestPairTrialInterrupted(t *testing.T) {
 		setPairFault(t, kernel, fakePairHang+"@pair-create")
 		r := newPairRun(t, bundle, kernel)
 		lost := make(chan struct{})
-		r.reserve = func(service forward.Service, port int) (demandPort, error) {
-			p, err := reserveDemand(service, port)
+		r.reserve = func(service forward.Service, port int) (pairPort, error) {
+			p, err := reservePairPort(service, port)
 			if err != nil || service != r.prepared.service(1) {
 				return p, err
 			}

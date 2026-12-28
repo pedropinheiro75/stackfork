@@ -37,7 +37,7 @@ func newPairSite(t *testing.T) *pairSite {
 	s := &pairSite{sink: make(demandSink, 4), result: make(chan error, 1)}
 	for i := range s.ports {
 		service := forward.Service{Project: [32]byte{byte(i + 1)}, Slot: 1}
-		port, err := reserveDemand(service, 0)
+		port, err := reservePairPort(service, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
