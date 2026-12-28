@@ -93,3 +93,34 @@ service, target and host port. The planner checks the host port as a
 decimal string and returns the same service plan as the random profile.
 Reserve the validated host port separately. If it is busy, stop before
 launch. The random profile still rejects published ports.
+
+## Plan a prepared project with dependencies
+
+Use `PlanPrepared` for a project of up to 16 services prepared with
+stable ports. It combines the snapshot reader with the dependency checks
+of `PlanLaunch`. It only plans. No launcher uses it yet, and
+`stackfork up` still uses Docker.
+
+1. Check the source files, manifest identity and saved digest.
+2. Supply the snapshot, a nonzero generation and all port allocations
+   from the manifest. Their order does not matter.
+3. Keep the returned value with the jobs for that attempt. `Bindings`
+   lists each approved service with its host port, in name order.
+   `Launch` returns the dependency graph for that generation.
+4. Before a launch, check the image policy, then reserve the budget and
+   every host port. If a port is busy, stop. Never pick another one.
+5. Call `Check` on the graph before each start, as described in
+   [Evaluate dependencies offline](#evaluate-dependencies-offline).
+
+Every service needs exactly one allocation and one mapping. The service,
+target and host port must all match. Services can share a target, but not
+a host port. A missing, extra, repeated or stale allocation rejects the
+whole project. So does a service without a published port. The planner
+never fills in a port or drops a mapping that has no match.
+
+Health check commands remain unsupported in the model, so a trusted
+observer must supply health. Stable ports outside Stackfork's allocation
+range are not refused here. A caller that needs that range must check it.
+
+Run `go test -run TestPrepared ./internal/engine/composeplan` to exercise
+these checks offline.
