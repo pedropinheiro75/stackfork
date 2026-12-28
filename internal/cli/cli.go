@@ -213,6 +213,38 @@ func runGuestTrial(stdout io.Writer, args []string, mode string) (int, error) {
 	return probeGuestAPI(stdout, args[0], args[1], args[2], [32]byte(pin), args[4], trial)
 }
 
+// runGuestPair prints its own error, because stderr can be a stalled pipe, even
+// the one that already stalled stdout. By then the helper has exited and the
+// signals work as usual again. A blocked write loses the message, but never
+// the exit status.
+func runGuestPair(stdout, stderr io.Writer, args []string) int {
+	code, err := startGuestPair(stdout, args)
+	if err != nil {
+		writeGuestStatus(stderr, "stackfork: "+err.Error()+"\n")
+		return 1
+	}
+	return code
+}
+
+// startGuestPair accepts one fixed form, because it has two preparations and
+// no options. The helper gets only these paths.
+func startGuestPair(stdout io.Writer, args []string) (int, error) {
+	invalid := errors.New("usage: stackfork doctor --guest-pair ROOT_A STATE_A ROOT_B STATE_B BUNDLE SHA256 BOOT_INPUTS")
+	if len(args) != 9 || args[0] != "doctor" || args[1] != "--guest-pair" || len(args[7]) != 64 {
+		return 2, invalid
+	}
+	for i, path := range args[2:] {
+		if i != 5 && !filepath.IsAbs(path) { // the digest is not a path
+			return 2, invalid
+		}
+	}
+	pin, err := hex.DecodeString(args[7])
+	if err != nil {
+		return 2, errors.New("invalid guest trial SHA-256")
+	}
+	return pairGuestAPI(stdout, [4]string(args[2:6]), args[6], [32]byte(pin), args[8])
+}
+
 func run(args []string, stdout, stderr io.Writer) (int, error) {
 	top := flag.NewFlagSet("stackfork", flag.ContinueOnError)
 	rootFlag, npmrcFlag, stateDirFlag, legacyStateDirFlag, profileDirFlag, secretFlag, instanceFlag := registerTopFlags(top)
@@ -286,6 +318,12 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 				return runGuestTrial(stdout, args, mode)
 			}
 		}
+	}
+	if action == "doctor" && slices.ContainsFunc(args, func(arg string) bool {
+		name, _, _ := strings.Cut(arg, "=")
+		return name == "--guest-pair"
+	}) {
+		return runGuestPair(stdout, stderr, args), nil
 	}
 	if err := top.Parse(globalArgs); err != nil {
 		return 2, fmt.Errorf("%s", err.Error())

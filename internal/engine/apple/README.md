@@ -1027,7 +1027,7 @@ other checkout or Stackfork state.
 
 ### Check the CLI trials together
 
-One opt-in project check runs these eight tests and no others:
+One opt-in project check runs these nine tests and no others:
 
 - `TestStandaloneBuildIsolation` checks that the private builds ignore your
   settings and shell startup files.
@@ -1041,6 +1041,7 @@ One opt-in project check runs these eight tests and no others:
 - `TestStandaloneRecoveryCLI` is the [recovery trial](#check-the-recovery-without-docker).
 - `TestStandaloneRecoveryReadURLCLI` is the
   [recovery trial with one read URL](#check-the-shared-read-url-and-its-receipt-without-docker).
+- `TestStandalonePairCLI` is the [trial of two projects](#check-the-pair-without-docker).
 
 You need the [prerequisites of the build status cycle](#run-the-whole-cycle-without-docker)
 and the preflight tools: Node.js, actionlint and Gitleaks. Docker and
@@ -1052,20 +1053,20 @@ root.
 .harness/check.sh --engine-standalone
 ```
 
-Expect exit status zero and a `--- PASS` line for each of the eight tests. A
+Expect exit status zero and a `--- PASS` line for each of the nine tests. A
 missing input, a failed test or a missing or skipped test fails the check. The
-test output appears only after all eight tests end.
+test output appears only after all nine tests end.
 
 Know the limits:
 
-- The eight tests share one limit of 15 minutes. The limits of their builds,
+- The nine tests share one limit of 15 minutes. The limits of their builds,
   boots, blocked lines and port waits add up to more than that. Each of the two
   recoveries and the two resumes can wait up to 90 seconds for its port. So a
   slow run can reach the shared limit without a fault in one step. No cleanup runs then. Never count
   such a run as a pass.
 - The check does not run the [live Docker handoff](#live-docker-handoff), and it
   ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the
-  six CLI trials.
+  seven CLI trials.
 - The trials run only the fixed build status program and the pinned API from
   this source tree. A pass does not cover your own project. In regular use,
   `stackfork up` starts your Compose services with Docker, and the CLI never
@@ -1075,7 +1076,8 @@ The check adds no cleanup of its own. If a trial fails or the check is killed,
 follow the cleanup steps of the [build status cycle](#run-the-whole-cycle-without-docker),
 of the [idle trial](#check-both-idle-wakes-without-docker) and of the
 [recovery trial](#check-the-recovery-without-docker). The recovery trial with one
-read URL and the idle trial with a checkpoint have the same steps.
+read URL and the idle trial with a checkpoint have the same steps. The trial of
+two projects has [its own](#check-the-pair-without-docker).
 
 ## Live Docker handoff
 
@@ -3087,6 +3089,188 @@ If the command fails, the stop may already be saved even if the verifier
 remains. Do not assume the checkpoint is still usable. Follow the steps for
 [a missing confirmation](#if-a-receipt-confirmation-is-not-printed). Discard
 the disposable trial after a storage failure.
+
+### Run two projects in one guest
+
+`--guest-pair` runs two prepared API samples together in one VM. Each project
+has its own job, disk directory and quota, saved value and loopback port. The
+trial checks that both values survive a cold restart. It uses only the pinned
+API from this source tree and needs no Docker or Git.
+
+You need:
+
+- Two separate checkouts of the pinned
+  [Compose file](../composeplan/testdata/compose.yaml) on `main`, and a new
+  preparation of each one. No other trial may have used either preparation.
+- A trusted [disk build](#keep-one-value-across-idle-shutdown) with its digest,
+  and the pinned boot inputs. Build the CLI and the bundle from the same
+  revision. An older bundle refuses the command.
+- Both saved ports free. Keep other writers out of both checkouts and both state
+  directories until the command exits.
+
+Keep both checkouts, both state directories, the bundle and the boot inputs apart.
+None of them may be inside another one. Use absolute physical paths.
+
+```bash
+set -eo pipefail
+state_a=$(stackfork doctor --guest-prepare "$root_a")
+state_b=$(stackfork doctor --guest-prepare "$root_b")
+stackfork doctor --guest-pair "$root_a" "$state_a" "$root_b" "$state_b" "$bundle" "$pin" "$inputs" |
+  {
+    read -r first
+    read -r second
+    /usr/bin/curl -q --noproxy '*' -fsS "$first"
+    /usr/bin/curl -q --noproxy '*' -fsS "$second"
+    read -r result
+    test "$result" = 'both saved values verified after a cold restart'
+  }
+```
+
+The command does this in order:
+
+1. It checks both preparations and reserves both ports. If one port is busy, it
+   releases the other one and creates no state.
+2. It claims both preparations and copies the blank image once.
+3. The first boot stores a new random value for each project. The guest then
+   replaces each job while the other one keeps running, and reads both values
+   back.
+4. The second boot gets only the SHA-256 digests of the values. The guest checks
+   both saved values against them.
+5. The third boot starts both jobs again. The command then prints two private
+   URLs, first the one of `ROOT_A` and then the one of `ROOT_B`.
+6. Each URL takes one GET. The host sends the guest a fresh challenge and
+   compares the digest of the returned value. The reply is
+   `saved value verified`. It never contains the value.
+
+Every boot must have two live jobs in the authenticated status, shut down
+cleanly, end its launcher and release the disk.
+
+Start a reader before you run the command, because the first two boots print
+nothing. Send the GET requests in the printed order, and wait for the first reply
+before you send the second. The time for both ends 11 seconds after the third
+launch, and the boot is part of that time. Have the client ready. The second URL
+answers 503 until the first value is verified, and each URL answers 503 after its
+visit. A request with another method, path or host gets a 404. None of these
+refusals uses a visit. A failed read is never repeated.
+
+The URLs are the only credentials, so keep them out of logs. A reply alone does not
+confirm the trial. Success needs exit status zero and the last line
+`both saved values verified after a cold restart`. That line comes only after the
+last shutdown, with the disk detached, both ports closed and the private helper copy
+removed.
+
+The helper has 90 seconds for its checks, all three boots and both visits. The CLI
+adds time of its own. It first checks the preparations and copies the build. Then
+it gives the helper 100 seconds, interrupts it and kills it if it has not exited
+eight seconds later. Removing the copy and printing the result also take time. To
+end the trial earlier, interrupt the command and wait for it to exit. If the CLI is
+killed, its helper stops the guest and exits. A `/private/tmp/sf-pair-*` directory
+with a copy of the local build can then stay on disk.
+
+The error message says what happened to the preparations:
+
+| Message | Meaning |
+|---|---|
+| `guest API pair refused, this call used neither preparation` | Correct the cause and run the command again. The cause can be a busy port, one project given twice, a changed or used preparation, or a wrong bundle. |
+| `guest API pair failed. Do not use these two preparations again` | The trial claimed a preparation, and no result is confirmed. Prepare both checkouts again for another trial. |
+| `guest API pair verified, but the result was not printed` | Both values were verified and everything ended cleanly. |
+| `guest API pair verified, but the private helper copy was not removed` | As above. Remove the `sf-pair-*` directory of this call. |
+
+The CLI waits up to five seconds for stderr to take the message. If nobody reads a
+full pipe, it then exits with status 1 and the message is lost. Without a message,
+do not use the two preparations again.
+
+The two preparations belong together from the claim on:
+
+- The project directory of `ROOT_A` gets a `guest-pair` directory with the disk,
+  one journal record for each project and a `claim` file. A finished trial also
+  has `verified.json` with the digests of both manifests, both values and the
+  disk.
+- The project directory of `ROOT_B` gets one `guest-pair` file with the same
+  claim.
+
+`--guest-pair` refuses a preparation with any of these files or with files of
+another trial, in both orders. It never removes or replaces them, and it never
+changes the prepared files or the checkouts. After a failure they stay for
+inspection. The other trial commands do not look for a claim, so do not use a
+claimed preparation with them.
+
+Both state directories and everything in them must stay private to your account.
+The helper checks the owner and the mode of the directories again after it has
+both ports, around each boot and around each visit. A change before the claim
+refuses the pair. A later one ends the trial without a receipt.
+
+To clean up, check that the CLI, the helper and the launcher have exited. Then
+remove both state directories when you no longer need them. Never remove only one
+claim to use a preparation again.
+
+If both checkouts get the same saved port, the command refuses the pair. Move one
+checkout to another path and prepare it again.
+
+Know the limits. The trial covers two copies of one fixed API that trust each
+other's source. It does not isolate untrusted applications. Both projects start
+and stop together. One cannot sleep or wake while the other one serves. It does
+not run your own Compose project, and `stackfork up` still uses Docker.
+
+#### Check the pair without Docker
+
+`TestStandalonePairCLI` runs the trial once with the ordinary CLI. It has the same
+prerequisites as the
+[build status cycle](#run-the-whole-cycle-without-docker). Export
+`STACKFORK_VM_INPUTS` and `STACKFORK_VM_MKE2FS` as absolute paths and run this
+command from the repository root.
+
+```sh
+go test -race -count=1 -timeout 15m -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandalonePairCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass.
+
+The test builds the CLI and the API bundle, makes two checkouts and prepares each
+one with `--guest-prepare`. It then requires that:
+
+1. The CLI refuses one project given twice, crossed state directories and each
+   busy port, and changes nothing.
+2. The CLI prints two URLs with different paths on the two saved ports.
+3. Requests that mix the two projects get a 404. An early request to the second
+   URL and a repeated request to the first one get a 503.
+4. One GET to each URL, in order, gets `saved value verified`.
+5. The CLI prints the last line and exits with status zero. Both ports are closed
+   and both journal records are stopped at generation 4.
+6. The receipt matches the detached disk and has two different value digests. The
+   checkouts and the prepared files are unchanged.
+7. The CLI refuses a second trial in both orders and changes nothing.
+
+The `-v` output has a fixed line for each finished part, with the time to the URLs
+and to the end. It never shows a URL, a value, a digest or a state directory.
+
+What stays on disk after a failure depends on how far the test got:
+
+- Until step 1 is complete, no trial has started. The test removes each
+  preparation that is unchanged and holds only its original files. It keeps any
+  other one and says so with a message that starts with `kept`. If a checkout has
+  no preparation yet, the message starts with `found no guest state`.
+- From the start of the trial in step 2 until step 7 is complete, the test keeps
+  both state directories. The message starts with `kept`.
+- After step 7, the test removes the files of the trial and then both
+  preparations. If it finds an unexpected file or cannot remove one, it keeps the
+  rest with the same kind of message.
+
+If something was kept, follow the cleanup steps of the
+[idle trial](#check-both-idle-wakes-without-docker). Look for `sf-pair-*` in place
+of `sf-probe-*`, and for up to two `sf-guest-state-*` directories.
+
+To check the refusals and failures without a VM, run this command on Apple silicon.
+A second copy of the test program takes the place of the guest. The tests use
+synthetic checkouts and prepare them in `/private/tmp`.
+
+```sh
+go test -race -count=1 -tags enginevm -v -run '^TestPair' ./internal/engine/apple
+```
+
+`.harness/check.sh --engine-vm` also runs these tests.
 
 ## Prepared checkouts
 

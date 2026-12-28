@@ -88,9 +88,9 @@ case ${1:-} in
     elif [ "$1" = --engine-standalone ]; then
       # These tags also build the live Docker handoff. Name each test in full,
       # so that the pattern can never select a test that needs a daemon.
-      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI' \
+      run_cases 'TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI' \
         -race -timeout 15m -tags enginevm,enginecli,enginehandoff \
-        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI)$' ./internal/engine/apple
+        -run '^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairCLI)$' ./internal/engine/apple
     else
       # Go's package wildcards skip testdata. Build the offline Linux control
       # and check the status pipes on the host before booting the API.
@@ -159,7 +159,34 @@ case ${1:-} in
         TestStatusWarmFailures/replaced_source TestStatusWarmFailures/replaced_source_while_idle TestStatusWarmFailures/suspend
         TestStatusWarmFailures/suspend_while_idle TestStatusWarmFailures/lost_guest TestStatusWarmFailures/lost_port
         TestStatusWarmFailures/canceled TestStatusWarmFailures/deadline
-        TestStatusWarmVM TestStatusWarmVM/owner TestStatusWarmVM/CLI' \
+        TestStatusWarmVM TestStatusWarmVM/owner TestStatusWarmVM/CLI
+        TestPairCommand TestPairCommand/verified TestPairCommand/split_lines TestPairCommand/no_result TestPairCommand/failed TestPairCommand/killed
+        TestPairCommand/extra_output TestPairCommand/long_output TestPairCommand/diagnostics TestPairCommand/one_url TestPairCommand/result_only
+        TestPairCommand/silent TestPairCommand/refused TestPairCommand/older_helper TestPairCommand/claimed_then_refused TestPairCommand/crossed_urls
+        TestPairCommandRefusals TestPairCommandRefusals/same_project TestPairCommandRefusals/same_checkout TestPairCommandRefusals/same_state
+        TestPairCommandRefusals/crossed_states TestPairCommandRefusals/same_port TestPairCommandRefusals/linked_root TestPairCommandRefusals/linked_state
+        TestPairCommandRefusals/unclean_state TestPairCommandRefusals/nested_checkout TestPairCommandRefusals/relative_bundle
+        TestPairCommandRefusals/linked_bundle TestPairCommandRefusals/bundle_in_checkout TestPairCommandRefusals/bundle_in_state
+        TestPairCommandRefusals/checkout_in_bundle TestPairCommandRefusals/relative_inputs TestPairCommandRefusals/inputs_in_checkout
+        TestPairCommandRefusals/inputs_in_state TestPairCommandRefusals/inputs_as_bundle TestPairCommandRefusals/earlier_pair
+        TestPairCommandRefusals/earlier_claim TestPairCommandRefusals/earlier_probe TestPairCommandRefusals/earlier_idle
+        TestPairCommandRefusals/changed_source TestPairCommandRefusals/other_branch TestPairCommandRefusals/canceled TestPairCommandRefusals/failed_stage
+        TestPairCommandRefusals/changed_while_staging TestPairCommandRefusals/used_while_staging TestPairCommandCancel TestPairCommandCancel/canceled
+        TestPairCommandCancel/deadline TestPairCommandCancel/lost_output TestPairOutput TestPairLaunchPolicy TestPairedValue TestPairServe
+        TestPairServeRequests TestPairServeReplay TestPairServeFailures TestPairServeFailures/failed_read TestPairServeFailures/changed_before_visit
+        TestPairServeFailures/changed_during_visit TestPairServeFailures/deadline TestPairServeFailures/canceled TestPairServePublication
+        TestPairServePublication/short TestPairServePublication/failed TestPairServePublication/changed TestPairServePublication/closed_port
+        TestPairServePublication/stale_route TestPairServePublication/crossed_routes TestPairTrial TestPairTrialRefusals TestPairTrialRefusals/same_project
+        TestPairTrialRefusals/crossed_states TestPairTrialRefusals/same_port TestPairTrialRefusals/earlier_trial TestPairTrialRefusals/shared_state
+        TestPairTrialRefusals/no_kernel TestPairTrialRefusals/wrong_kernel TestPairTrialRefusals/wrong_bundle TestPairTrialRefusals/bundle_in_state
+        TestPairTrialRefusals/busy_first_port TestPairTrialRefusals/busy_second_port TestPairTrialRefusals/failed_second_port
+        TestPairTrialRefusals/changed_while_binding TestPairTrialRefusals/shared_while_binding TestPairTrialRefusals/canceled TestPairTrialGuestFailures TestPairTrialGuestFailures/one_job
+        TestPairTrialGuestFailures/unclean_create TestPairTrialGuestFailures/replaced_disk TestPairTrialGuestFailures/unwritten_disk
+        TestPairTrialGuestFailures/unclean_resume TestPairTrialGuestFailures/one_job_after_restart TestPairTrialGuestFailures/crossed_value
+        TestPairTrialGuestFailures/stale_challenge TestPairTrialGuestFailures/lost_job TestPairTrialGuestFailures/lost_reply
+        TestPairTrialGuestFailures/unclean_end TestPairTrialInterrupted TestPairTrialInterrupted/canceled_boot TestPairTrialInterrupted/suspended_boot
+        TestPairTrialInterrupted/lost_port TestPairTrialInterrupted/expired_visits TestPairTrialInterrupted/changed_checkout
+        TestPairTrialInterrupted/replaced_claim TestPairTrialInterrupted/other_trial TestPairTrialInterrupted/shared_state TestPairTrialInterrupted/shared_journal TestPairClaim' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0
