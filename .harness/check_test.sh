@@ -169,7 +169,21 @@ export PAIR_CASES='TestPairCommand TestPairCommand/verified TestPairCommand/spli
   TestPairWarmGuestFailures/spare_read TestPairWarmGuestFailures/unclean_end TestPairWarmGuestFailures/unwritten_copy
   TestPairWarmGuestFailures/replaced_copy TestPairWarmGuestFailures/lost_guest TestPairWarmInterrupted TestPairWarmInterrupted/canceled
   TestPairWarmInterrupted/expired_visits TestPairWarmInterrupted/suspended TestPairWarmInterrupted/lost_port TestPairWarmInterrupted/replaced_disk
-  TestPairWarmInterrupted/changed_checkout'
+  TestPairWarmInterrupted/changed_checkout
+  TestPairSaveCommand TestPairSaveCommand/verified TestPairSaveCommand/failed TestPairSaveCommand/killed
+  TestPairSaveCommand/no_result TestPairSaveCommand/unfinished_line TestPairSaveCommand/extra_output TestPairSaveCommand/second_result
+  TestPairSaveCommand/diagnostics TestPairSaveCommand/urls TestPairSaveCommand/trial_result TestPairSaveCommand/refused
+  TestPairSaveCommand/older_helper TestPairSaveCommand/claimed_then_refused TestPairSaveCommand/confirmed TestPairSaveCommand/unprinted
+  TestPairSaveCommand/canceled_before_claim TestPairSaveCommand/canceled TestPairSaveCommand/deadline
+  TestPairSaveHelper TestPairSaveReads TestPairSaveReads/verified TestPairSaveReads/changed_before_the_first
+  TestPairSaveReads/failed_first TestPairSaveReads/changed_after_the_first TestPairSaveReads/changed_before_the_second
+  TestPairSaveReads/failed_second TestPairSaveReads/changed_after_the_second TestPairSaveReads/canceled TestPairSave
+  TestPairSaveRefusals TestPairSaveRefusals/earlier_trial TestPairSaveRefusals/wrong_bundle TestPairSaveRefusals/busy_first_port
+  TestPairSaveRefusals/busy_second_port TestPairSaveRefusals/changed_while_binding TestPairSaveRefusals/canceled
+  TestPairSaveGuestFailures TestPairSaveGuestFailures/first_value TestPairSaveGuestFailures/second_value
+  TestPairSaveGuestFailures/second_challenge TestPairSaveGuestFailures/lost_job TestPairSaveGuestFailures/lost_second_reply
+  TestPairSaveGuestFailures/unclean_end TestPairSaveGuestFailures/unwritten_disk TestPairSaveInterrupted
+  TestPairSaveInterrupted/canceled TestPairSaveInterrupted/lost_port TestPairSaveInterrupted/changed_checkout'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
@@ -233,6 +247,17 @@ case "$*" in
       warm-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       warm-subtest-skip) echo '    --- SKIP: TestStandalonePairWarmCLI/unused (0s)' ;;
       warm-fail) echo 'FAIL warm fixture'; exit 1 ;;
+    esac ;;
+  'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandalonePairSaveCLI)$ ./internal/engine/apple')
+    echo save >>standalone
+    [ -z "${STACKFORK_LIVE+set}" ] || exit 1
+    for name in TestStandalonePairSaveCLI TestStandalonePairSaveCLI/finished TestStandalonePairSaveCLI/unfinished; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      save-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      save-subtest-skip) echo '    --- SKIP: TestStandalonePairSaveCLI/unused (0s)' ;;
+      save-fail) echo 'FAIL save fixture'; exit 1 ;;
     esac ;;
   'build -o /dev/null ./internal/engine/buildstatus/testdata/stdio')
     [ "$GOOS/$GOARCH/$CGO_ENABLED" = linux/arm64/0 ] || exit 1
@@ -442,7 +467,7 @@ printf '#!/bin/sh\nexit 0\n' >bin/actionlint
 chmod +x bin/actionlint
 [ ! -e standalone ] || { echo "Ran the standalone trials before a refusal" >&2; exit 1; }
 standalone CASE=pass || { cat out >&2; exit 1; }
-printf '%s\n' run serve warm >expected
+printf '%s\n' run serve warm save >expected
 diff -u expected standalone
 refuse_standalone 'An integration test was skipped' CASE=skip
 refuse_standalone 'An integration test was skipped' CASE=subtest-skip
@@ -453,9 +478,13 @@ refuse_standalone 'FAIL serve fixture' CASE=serve-fail
 refuse_standalone 'An integration test was skipped' CASE=warm-skip
 refuse_standalone 'An integration test was skipped' CASE=warm-subtest-skip
 refuse_standalone 'FAIL warm fixture' CASE=warm-fail
+refuse_standalone 'An integration test was skipped' CASE=save-skip
+refuse_standalone 'An integration test was skipped' CASE=save-subtest-skip
+refuse_standalone 'FAIL save fixture' CASE=save-fail
 for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneIdleCleanup TestStandaloneIdleCLI TestStandaloneIdleReadURLCLI TestStandaloneCheckpointCLI TestStandaloneRecoveryCLI TestStandaloneRecoveryReadURLCLI TestStandalonePairCLI TestStandalonePairIdleCLI TestStandalonePairReopenCLI TestStandalonePairReopenCLI/plain TestStandalonePairReopenCLI/idle \
   TestStandalonePairServeCLI TestStandalonePairServeCLI/plain TestStandalonePairServeCLI/idle \
-  TestStandalonePairWarmCLI TestStandalonePairWarmCLI/plain TestStandalonePairWarmCLI/idle; do
+  TestStandalonePairWarmCLI TestStandalonePairWarmCLI/plain TestStandalonePairWarmCLI/idle \
+  TestStandalonePairSaveCLI TestStandalonePairSaveCLI/finished TestStandalonePairSaveCLI/unfinished; do
   refuse_standalone "Missing passing test $name" OMIT="$name"
 done
 [ ! -e live ] || { echo "The standalone check ran a live test" >&2; exit 1; }

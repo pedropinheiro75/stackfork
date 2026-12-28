@@ -204,11 +204,12 @@ func probeGuestAPI(stdout io.Writer, root, base, bundle string, pin [32]byte, in
 
 // pairGuestAPI prints the private URLs while the helper runs and a fixed line
 // after every visit. With the form idle the first project also sleeps and wakes
-// once. The form reopen verifies the values of a finished pair on a copy, and the
-// form serve does that again for each of its visits. The form warm is a serve
-// whose guest can stay for the next visit. The other forms ignore visits. No
-// message includes a URL or a path. As in serveGuestStatus, the signals stay
-// caught until the end, because every write to stdout has its own limit.
+// once. The form save prints only the fixed line and waits for no visit. The form
+// reopen verifies the values of a finished pair on a copy, and the form serve does
+// that again for each of its visits. The form warm is a serve whose guest can stay
+// for the next visit. The other forms ignore visits. No message includes a URL or
+// a path. As in serveGuestStatus, the signals stay caught until the end, because
+// every write to stdout has its own limit.
 func pairGuestAPI(stdout io.Writer, paths [4]string, bundle string, pin [32]byte, inputs, form string, visits int) (int, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
 	defer stop()
@@ -219,6 +220,8 @@ func pairGuestAPI(stdout io.Writer, paths [4]string, bundle string, pin [32]byte
 	switch form {
 	case "idle":
 		run = apple.RunPairIdle
+	case "save":
+		run, verified = apple.RunPairSave, "guest API pair saved"
 	case "reopen":
 		run, verified = apple.RunPairReopen, "guest API pair reopened"
 		failure = changed + ", this call changed neither preparation"

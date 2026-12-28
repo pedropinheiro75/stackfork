@@ -142,7 +142,7 @@ func (r *pairRun) checkUnconfirmedAt(t *testing.T, first, second uint64) {
 	r.refuseAgain(t)
 }
 
-// refuseAgain runs the same pair once more in both trials. It must change
+// refuseAgain runs the same pair once more in every trial. It must change
 // nothing.
 func (r *pairRun) refuseAgain(t *testing.T) {
 	t.Helper()
@@ -156,11 +156,11 @@ func (r *pairRun) refuseAgain(t *testing.T) {
 		t.Error("a used pair published URLs")
 		return len(p), nil
 	})
-	for _, idle := range []bool{false, true} {
-		next.idle = idle
+	for _, form := range []string{"plain", "idle", "save"} {
+		next.idle, next.save = form == "idle", form == "save"
 		for _, inputs := range [][2]PairInput{r.inputs, {r.inputs[1], r.inputs[0]}} {
 			if err := next.run(t.Context(), inputs, r.bundle, r.kernel, silent); err == nil || errors.Is(err, ErrPairAttempt) {
-				t.Fatal("accepted a used pair", idle, err)
+				t.Fatal("accepted a used pair", form, err)
 			}
 		}
 	}

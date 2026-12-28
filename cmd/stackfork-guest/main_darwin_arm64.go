@@ -121,7 +121,7 @@ func main() {
 		return
 	}
 	counted := command == "pair-serve-owned" || command == "pair-warm-owned"
-	if command == "pair-owned" || command == "pair-idle-owned" || command == "pair-reopen-owned" || counted {
+	if command == "pair-owned" || command == "pair-idle-owned" || command == "pair-save-owned" || command == "pair-reopen-owned" || counted {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 4 || counted && visits == 0 {
 			form := command
 			if counted {
@@ -134,6 +134,11 @@ func main() {
 		switch command {
 		case "pair-idle-owned":
 			serve, verified = apple.ServePairIdle, apple.PairIdleVerified
+		case "pair-save-owned":
+			serve = func(ctx context.Context, inputs [2]apple.PairInput, bundle, kernel string, _ io.Writer) error {
+				return apple.ServePairSave(ctx, inputs, bundle, kernel)
+			}
+			verified = apple.PairSaved
 		case "pair-reopen-owned":
 			serve, verified, refusal, claims = apple.ServePairReopen, apple.PairReopened, "guest pair not reopened\n", false
 		case "pair-serve-owned":
@@ -379,9 +384,9 @@ func serveStatus(root, base, kernel string) int {
 }
 
 // ownerPipe is the inherited read end of a pipe. The process that started
-// serve-status-owned, pair-owned, pair-idle-owned, pair-reopen-owned,
-// pair-serve-owned or pair-warm-owned holds the only write end. No other command
-// uses it.
+// serve-status-owned, pair-owned, pair-idle-owned, pair-save-owned,
+// pair-reopen-owned, pair-serve-owned or pair-warm-owned holds the only write
+// end. No other command uses it.
 const ownerPipe = 3
 
 // ownerContext ends when the caller dies, because the system then closes the
@@ -415,9 +420,10 @@ func serveOwnedStatus(root, base, kernel string, visits int, waitPort, warm bool
 
 // serveOwnedPair runs two prepared API samples in one guest for a caller that
 // may die. It returns the exit code. The URLs on stdout are private, so no
-// message includes them. The last line is verified. It comes only after every
-// visit and the clean end of every guest, with the ports and the journal
-// released. refusal is the message of every failure that uses no preparation.
+// message includes them. A save has none. The last line is verified. It comes
+// only after every visit or read and the clean end of every guest, with the ports
+// and the journal released. refusal is the message of every failure that uses no
+// preparation.
 // claims is set for a trial. A reopen or a serve has no other failure.
 func serveOwnedPair(args []string, kernel string, serve func(ctx context.Context, inputs [2]apple.PairInput, bundle, kernel string, out io.Writer) error, verified, refusal string, claims bool) int {
 	ctx, cancel := ownerContext()

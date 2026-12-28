@@ -48,12 +48,16 @@ const (
 	// PairIdleVerified is the last line of a successful idle trial.
 	PairIdleVerified = "both saved values verified after an idle wake"
 
-	// PairReopened is the last line of a successful reopen of either trial.
+	// PairSaved is the only line of a successful save.
+	PairSaved = "both saved values verified before the first visit"
+
+	// PairReopened is the last line of a successful reopen of any trial.
 	PairReopened = "both saved values verified on a private copy"
 
 	// Each form is a command of its own, so that an older helper refuses it.
 	pairVerb       = "pair-owned"
 	pairIdleVerb   = "pair-idle-owned"
+	pairSaveVerb   = "pair-save-owned"
 	pairReopenVerb = "pair-reopen-owned"
 	pairServeVerb  = "pair-serve-owned"
 	pairWarmVerb   = "pair-warm-owned"
@@ -199,8 +203,18 @@ func RunPairIdle(ctx context.Context, inputs [2]PairInput, bundle string, pin [3
 	return newPairCommand(true).confirm(ctx, inputs, bundle, pin, boot, out)
 }
 
+// RunPairSave is RunPair for ServePairSave. It writes no URL and waits for no
+// visit. The only output is the last line, with the same conditions. A nil error
+// means that a reopen, a serve or a warm session can read the pair later.
+func RunPairSave(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) error {
+	c := newPairCommand(false)
+	c.save = true
+	return c.confirm(ctx, inputs, bundle, pin, boot, out)
+}
+
 type pairCommand struct {
 	idle               bool // selects ServePairIdle
+	save               bool // selects ServePairSave, never together with another form
 	reopen             bool // selects ServePairReopen, never together with idle
 	turns              int  // with reopen, selects ServePairDemand for this many visits
 	warm               bool // with turns, selects ServePairWarm in its place
@@ -223,6 +237,8 @@ func (c pairCommand) verb() string {
 		return pairServeVerb
 	case c.reopen:
 		return pairReopenVerb
+	case c.save:
+		return pairSaveVerb
 	case c.idle:
 		return pairIdleVerb
 	}
@@ -238,6 +254,8 @@ func (c pairCommand) verified() string {
 		return PairServed(c.turns)
 	case c.reopen:
 		return PairReopened
+	case c.save:
+		return PairSaved
 	case c.idle:
 		return PairIdleVerified
 	}
@@ -266,8 +284,12 @@ func (c pairCommand) admit(ctx context.Context, p preparedPair) (unchanged func(
 	return source.unchanged, true
 }
 
-// ports lists the saved port of each URL in the printed order.
+// ports lists the saved port of each URL in the printed order. A save prints
+// none.
 func (c pairCommand) ports(p preparedPair) []int {
+	if c.save {
+		return nil
+	}
 	ports := []int{p.port(0), p.port(1)}
 	if c.idle {
 		ports = append(ports, p.port(0))
@@ -393,7 +415,8 @@ func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string
 // pairOutput checks the helper's stdout byte by byte and publishes all URL
 // lines together. The first wrong byte or a failed publication stops the
 // helper, because the call can no longer succeed. It keeps reading until the
-// helper exits and stores no more than the only valid output.
+// helper exits and stores no more than the only valid output. Without a port it
+// publishes nothing and accepts only the last line.
 type pairOutput struct {
 	want    string // a question mark stands for one lowercase hex digit
 	urls    int    // the length of all URL lines
