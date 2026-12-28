@@ -25,19 +25,36 @@ func FromStableSnapshot(data []byte, root, branch string, available guest.Budget
 }
 
 func fromSnapshot(data []byte, root, branch string, available guest.Budget, port *state.PortAlloc) (Plan, error) {
+	model, err := decodeSnapshot(data)
+	if err != nil {
+		return Plan{}, err
+	}
+	if port != nil {
+		services, _ := model["services"].(object)
+		if len(services) != 1 || !unpublish(services, *port) {
+			return Plan{}, ErrUnsupported
+		}
+	}
+	return FromIsolated(model, root, branch, available)
+}
+
+// decodeSnapshot reads canonical JSON and removes only the defaults that
+// Compose adds when it renders a project. It does not validate the model.
+// A document that is not an object returns nil, which planners refuse.
+func decodeSnapshot(data []byte) (object, error) {
 	if len(data) > 1<<20 {
-		return Plan{}, ErrUnsupported
+		return nil, ErrUnsupported
 	}
 	raw, err := compose.DecodeJSON(data)
 	if err != nil {
-		return Plan{}, ErrUnsupported
+		return nil, ErrUnsupported
 	}
 	// Compare without indentation so deeply nested invalid input cannot
 	// expand during formatting. Reject duplicate keys and trailing data.
 	var compact bytes.Buffer
 	canonical, err := json.Marshal(raw)
 	if err != nil || json.Compact(&compact, data) != nil || !bytes.Equal(canonical, compact.Bytes()) {
-		return Plan{}, ErrUnsupported
+		return nil, ErrUnsupported
 	}
 	model, _ := raw.(object)
 	networks, _ := model["networks"].(object)
@@ -46,24 +63,9 @@ func fromSnapshot(data []byte, root, branch string, available guest.Budget, port
 		delete(network, "ipam")
 	}
 
-	services, _ := model["services"].(object)
-	if port != nil {
-		s, _ := services[port.Service].(object)
-		ports, _ := s["ports"].([]any)
-		if len(services) != 1 || len(ports) != 1 || port.Host < 1 || port.Host > 65535 {
-			return Plan{}, ErrUnsupported
-		}
-		mapping, _ := ports[0].(object)
-		if mapping["published"] != strconv.Itoa(port.Host) || int(number(mapping["target"], 16)) != port.Target {
-			return Plan{}, ErrUnsupported
-		}
-		// Only remove the matched publication. FromIsolated still checks
-		// the address, protocol, target and all other fields.
-		delete(mapping, "published")
-	}
-
 	// Compose config can spell omitted commands as null and render memory
 	// in bytes. An empty command array is an override and must be refused.
+	services, _ := model["services"].(object)
 	for _, value := range services {
 		s, _ := value.(object)
 		for _, key := range []string{"command", "entrypoint"} {
@@ -78,5 +80,22 @@ func fromSnapshot(data []byte, root, branch string, available guest.Budget, port
 			}
 		}
 	}
-	return FromIsolated(model, root, branch, available)
+	return model, nil
+}
+
+// unpublish removes the host port of a service's only mapping when it
+// matches the trusted allocation exactly. FromIsolated still checks the
+// address, protocol, target and all other fields.
+func unpublish(services object, port state.PortAlloc) bool {
+	s, _ := services[port.Service].(object)
+	ports, _ := s["ports"].([]any)
+	if len(ports) != 1 || port.Host < 1 || port.Host > 65535 {
+		return false
+	}
+	mapping, _ := ports[0].(object)
+	if mapping["published"] != strconv.Itoa(port.Host) || int(number(mapping["target"], 16)) != port.Target {
+		return false
+	}
+	delete(mapping, "published")
+	return true
 }
