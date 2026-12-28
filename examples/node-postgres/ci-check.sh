@@ -1,65 +1,236 @@
 #!/bin/bash
-# Exercises this example's own README quick start for real: two worktrees
-# of the same checkout running side by side via the stackfork CLI, with
-# independently counting Postgres data (task 11.1's check). Run from
-# anywhere; it builds its own scratch state and cleans up after itself.
+# Runs this example's quick start with the stackfork on PATH and real Docker:
+# learn once, start two worktrees, and check that each one counts its own
+# visits. It copies the example into a temporary Git repository, so it never
+# changes the checkout it runs from. Run it from any directory.
 set -euo pipefail
 
+for tool in curl docker git python3 stackfork; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "Install $tool to run this check." >&2; exit 1; }
+done
+stackfork_bin="$(command -v stackfork)"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+composefile="examples/node-postgres/docker-compose.yml"
+
+# Ignore the caller's Git repository (a hook sets GIT_DIR) and Git settings,
+# and every stackfork setting. HOME and DOCKER_* stay: the Docker client needs
+# them to find its context, credentials and plugins.
+# shellcheck disable=SC2046 # a list of variable names
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+for name in ${!STACKFORK_@}; do unset "$name"; done
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+# Every step must reach the same Docker, and cleanup most of all. An explicit
+# DOCKER_HOST or DOCKER_CONTEXT stays as it is. Without one, keep the current
+# context by name, so "docker context use" in another terminal changes nothing.
+# The messages here leave out the address: it can hold a user name or a password.
+selected="$(docker context inspect --format '{{.Name}} {{.Endpoints.docker.Host}}' 2>/dev/null)" ||
+  fail "Docker could not read its current context."
+case "${selected#* }" in
+  unix://* | npipe://*) ;;
+  *) fail "This check only uses a local Docker. Select a local context first." ;;
+esac
+if [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ]; then
+  export DOCKER_CONTEXT="${selected%% *}"
+fi
+
+# The same context or socket can lead to another Docker later. The ID tells.
+engine_id() {
+  docker info --format '{{.ID}}' 2>/dev/null
+}
+engine="$(engine_id)" || engine=""
+[ -n "$engine" ] || fail "Docker does not answer. Start it, then run this check again."
+
 scratch="$(mktemp -d)"
 state="$scratch/state"
 legacy_state="$scratch/legacy-state"
-trap 'rm -rf "$scratch"' EXIT
+export STACKFORK_CONFIG_DIR="$scratch/config"
+# No container has this name, so the check never reloads a proxy that
+# already runs on this machine.
+export STACKFORK_PROXY_NAME="stackfork-proxy-check-${scratch##*.}"
 
-sf() { stackfork --state-dir "$state" --legacy-state-dir "$legacy_state" "$@"; }
+projects="" # prepared here, so cleanup must remove them
+passed=""   # set by the last check, reported after the cleanup
 
-cd "$script_dir"
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
-  echo "not inside a Git checkout; the example needs one for worktree add" >&2
-  exit 1
+sf() {
+  "$stackfork_bin" --state-dir "$state" --legacy-state-dir "$legacy_state" "$@" </dev/null
 }
-repo1="$(git rev-parse --show-toplevel)"
-branch="$(git rev-parse --abbrev-ref HEAD)"
-repo2="$scratch/worktree-2"
-git -C "$repo1" worktree add -q --detach "$repo2" "$branch"
 
-composefile="examples/node-postgres/docker-compose.yml"
+cleanup() {
+  status=$?
+  trap - EXIT
+  trap : HUP INT TERM # an interrupted removal counts as a failed one
+  set +e
+  failed=""
+  for p in $projects; do
+    # On another Docker, down finds nothing, succeeds and forgets the stack.
+    if [ "$(engine_id)" != "$engine" ]; then
+      echo "The Docker that has $p does not answer, or another one took its place." >&2
+      failed="$failed $p"
+    elif ! sf --instance "$p" down --volumes --forget; then
+      failed="$failed $p"
+    fi
+  done
+  if [ -n "$failed" ]; then
+    recovery_steps >&2
+    [ "$status" -ne 0 ] || status=1
+  elif ! rm -rf "$scratch"; then
+    {
+      echo
+      echo "No stack is left, but this check could not delete its folder. Fix the error above, then run:"
+      printf '  rm -rf %q\n' "$scratch"
+    } >&2
+    [ "$status" -ne 0 ] || status=1
+  elif [ "$status" -eq 0 ] && [ -n "$passed" ]; then
+    echo "PASS: two worktrees of node-postgres ran side by side with their own ports and data"
+  fi
+  exit "$status"
+}
 
-port_of() { docker port "$1" 3000/tcp | head -1 | sed 's/.*://'; }
-visits() { curl -sf "http://127.0.0.1:$1/"; }
+# recovery_steps prints how to remove the stacks in $failed by hand.
+recovery_steps() {
+  context=""
+  [ -n "${DOCKER_HOST:-}" ] || context="$(printf 'DOCKER_CONTEXT=%q ' "$DOCKER_CONTEXT")"
+  echo
+  echo "Cleanup failed. These stacks can still have containers and data:$failed"
+  echo "Their state is in $scratch. Do not delete it yet."
+  echo "Fix the error above. Set the same DOCKER_* variables as for this run, if you set any."
+  echo "First check that you reach the same Docker. This must print $engine:"
+  printf "  %sdocker info --format '{{.ID}}'\n" "$context"
+  echo "Only then run:"
+  for p in $failed; do
+    printf '  %sSTACKFORK_CONFIG_DIR=%q STACKFORK_PROXY_NAME=%q %q --state-dir %q --legacy-state-dir %q --instance %q down --volumes --forget\n' \
+      "$context" "$STACKFORK_CONFIG_DIR" "$STACKFORK_PROXY_NAME" "$stackfork_bin" "$state" "$legacy_state" "$p"
+  done
+  echo "When every command succeeds, delete the folder:"
+  printf '  rm -rf %q\n' "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# --force: the checkout has no recorded startup plan (learn), and a fresh
-# runner has nobody to record one.
-cd "$repo1"
-sf --root "$repo1" prepare --force -f "$composefile" --hostname node-postgres-ci-1.localhost
-sf --root "$repo1" up --build --wait-timeout 120
-cd "$repo2"
-sf --root "$repo2" prepare --force -f "$composefile" --hostname node-postgres-ci-2.localhost
-sf --root "$repo2" up --build --wait-timeout 120
+# require_none PROJECT WHAT ARGS... runs a docker list command and stops
+# unless it succeeds and finds nothing.
+require_none() {
+  owner="$1" what="$2"
+  shift 2
+  found="$(docker "$@")" || fail "could not list the $what of $owner, so this check leaves it alone"
+  [ -z "$found" ] || fail "Docker already has $what of $owner, so this check leaves it alone"
+}
 
-p1="$(sf --root "$repo1" where | python3 -c 'import json,sys;print(json.load(sys.stdin)["project"])')"
-p2="$(sf --root "$repo2" where | python3 -c 'import json,sys;print(json.load(sys.stdin)["project"])')"
+# require_unused PROJECT stops when Docker already has something with the label
+# or the names of the project. Startup could replace it and cleanup could
+# delete it. A name filter also matches a part of a name, which only makes
+# this stricter.
+require_unused() {
+  label="label=com.docker.compose.project=$1"
+  require_none "$1" containers ps -aq --filter "$label"
+  require_none "$1" containers ps -aq --filter "name=$1-"
+  require_none "$1" volumes volume ls -q --filter "$label"
+  require_none "$1" volumes volume ls -q --filter "name=$1_"
+  require_none "$1" networks network ls -q --filter "$label"
+  require_none "$1" networks network ls -q --filter "name=$1_"
+  require_none "$1" images image ls -aq --filter "$label"
+  require_none "$1" images image ls -q --filter "reference=$1-*:dev"
+}
 
-port1="$(port_of "${p1}-app-1")"
-port2="$(port_of "${p2}-app-1")"
+# prepare_stack ROOT HOSTNAME prepares a checkout and sets $project.
+prepare_stack() {
+  sf --root "$1" prepare -f "$composefile" --hostname "$2"
+  project="$(sf --root "$1" where | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["project"])')"
+  require_unused "$project" # before cleanup can touch it
+  projects="$projects $project"
+}
 
-v1a="$(visits "$port1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["visits"])')"
-v2a="$(visits "$port2" | python3 -c 'import json,sys;print(json.load(sys.stdin)["visits"])')"
-v1b="$(visits "$port1" | python3 -c 'import json,sys;print(json.load(sys.stdin)["visits"])')"
+# app_port PROJECT prints the host port that Docker published for the app.
+app_port() {
+  sf --instance "$1" status | python3 -I -c '
+import json, sys
+rows = [json.loads(line) for line in sys.stdin if line.strip()]
+ports = {p["PublishedPort"] for r in rows if r["Service"] == "app"
+         for p in r["Publishers"] if p["TargetPort"] == 3000}
+if len(ports) != 1:
+    sys.exit("expected one published port for app:3000, got %s" % sorted(ports))
+print(ports.pop())'
+}
 
-if [ "$v1b" != "$((v1a + 1))" ]; then
-  echo "expected instance 1's own count to increment independently, got $v1a then $v1b" >&2
-  exit 1
-fi
-if [ "$v2a" -gt 1 ]; then
-  echo "expected instance 2 to start from its own empty database, got $v2a" >&2
-  exit 1
-fi
+# wait_for_app PROJECT waits until the app listens. Every HTTP request counts
+# as a visit, so this only opens a TCP connection. It does that inside the
+# container, because Docker can accept a connection on the published port
+# before the app listens.
+connect_js='
+const s = require("node:net").connect(3000, "127.0.0.1");
+s.setTimeout(2000, () => { console.error("no answer in 2 seconds"); process.exit(1); });
+s.on("connect", () => process.exit(0));
+s.on("error", (e) => { console.error(e.message); process.exit(1); });
+'
+wait_for_app() {
+  deadline=$((SECONDS + 60))
+  while :; do
+    if last="$(sf --instance "$1" exec app node -e "$connect_js" 2>&1)"; then
+      return 0
+    fi
+    [ "$SECONDS" -lt "$deadline" ] || break
+    sleep 1
+  done
+  echo "Last answer: $last" >&2
+  sf --instance "$1" logs app --tail 50 >&2 || true
+  fail "the app of $1 did not listen within 60 seconds"
+}
 
-echo "PASS: two worktrees of node-postgres ran side by side with independent ports and data"
+# visit PORT sends exactly one request and prints the count. No retry, no
+# .curlrc (-q must come first) and no HTTP proxy.
+visit() {
+  body="$(curl -q --silent --show-error --fail --noproxy '*' --max-time 10 "http://127.0.0.1:$1/")" || return
+  printf '%s' "$body" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["visits"])'
+}
 
-cd "$repo1"
-sf --root "$repo1" down --volumes
-cd "$repo2"
-sf --root "$repo2" down --volumes
-git -C "$repo1" worktree remove --force "$repo2"
+# The sample has the same paths as this repository, and only the files that
+# the example needs. Its recorded .stackfork folder stays out, so learn has to
+# do its part as in a fresh clone.
+sample="$scratch/sample"
+root1="$scratch/worktree-1"
+root2="$scratch/worktree-2"
+mkdir -p "$sample/examples/node-postgres"
+for file in Dockerfile docker-compose.yml package.json server.js; do
+  cp "$script_dir/$file" "$sample/examples/node-postgres/"
+done
+git init -q --template= "$sample"
+git -C "$sample" add examples
+git -C "$sample" -c user.name="Example check" -c user.email=check@example.invalid \
+  commit -q -m "Add the node-postgres example"
+git -C "$sample" worktree add -q -b worktree-1 "$root1"
+git -C "$sample" worktree add -q -b worktree-2 "$root2"
+
+# Once per repository: both worktrees use what the main checkout learned.
+sf --root "$sample" learn
+
+prepare_stack "$root1" node-postgres-ci-1.localhost
+project1="$project"
+sf --instance "$project1" up --build --wait-timeout 120
+
+prepare_stack "$root2" node-postgres-ci-2.localhost
+project2="$project"
+sf --instance "$project2" up --build --wait-timeout 120
+
+[ "$project1" != "$project2" ] || fail "both worktrees got the project $project1"
+port1="$(app_port "$project1")"
+port2="$(app_port "$project2")"
+[ "$port1" != "$port2" ] || fail "both worktrees got the port $port1"
+
+wait_for_app "$project1"
+wait_for_app "$project2"
+
+first="$(visit "$port1")"
+other="$(visit "$port2")"
+second="$(visit "$port1")"
+[ "$first $other $second" = "1 1 2" ] ||
+  fail "expected the counts 1, 1 and 2 (worktree 1, worktree 2, worktree 1), got $first, $other and $second"
+
+passed=1 # cleanup reports it
