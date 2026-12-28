@@ -129,8 +129,8 @@ default offline suite separately. Missing or skipped cases fail the check.
 - Run `.harness/check.sh --engine-standalone` with the same Mac and guest
   inputs as `--engine-vm`. It needs no Docker client or daemon. It runs the
   [twelve standalone CLI trials](internal/engine/apple/README.md#check-the-cli-trials-together)
-  and their isolation and cleanup tests. The trials use only fixed samples
-  from this source tree. `stackfork up` still uses Docker.
+  and three tests for build isolation, cleanup and URL output. The trials use
+  only fixed samples from this source tree. `stackfork up` still uses Docker.
 
 The separate [live Docker handoff](internal/engine/apple/README.md#live-docker-handoff)
 requires an explicit local Docker socket on an Apple silicon Mac. It checks

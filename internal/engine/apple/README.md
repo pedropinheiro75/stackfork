@@ -1027,7 +1027,7 @@ other checkout or Stackfork state.
 
 ### Check the CLI trials together
 
-One opt-in project check runs these fourteen tests and no others:
+The standalone check runs fifteen tests in four groups.
 
 - `TestStandaloneBuildIsolation` checks that the private builds ignore your
   settings and shell startup files.
@@ -1041,6 +1041,8 @@ One opt-in project check runs these fourteen tests and no others:
 - `TestStandaloneRecoveryCLI` is the [recovery trial](#check-the-recovery-without-docker).
 - `TestStandaloneRecoveryReadURLCLI` is the
   [recovery trial with one read URL](#check-the-shared-read-url-and-its-receipt-without-docker).
+- `TestStandalonePairOutput` checks the errors for missing or incomplete URL
+  lines and verifies that the next byte stays available to the caller.
 - `TestStandalonePairCLI` is the [trial of two projects](#check-the-pair-without-docker).
 - `TestStandalonePairIdleCLI` is the
   [trial of two projects with one idle wake](#check-the-idle-pair-without-docker).
@@ -1063,14 +1065,15 @@ root.
 .harness/check.sh --engine-standalone
 ```
 
-Expect exit status zero and a `--- PASS` line for each of the fourteen tests. A
+Expect exit status zero and a `--- PASS` line for each of the fifteen tests.
+The check also requires all five cases of `TestStandalonePairOutput`. A
 missing input, a failed test or a missing or skipped test fails the check. The
-check runs the last three tests on their own, one after the other, after the first
-eleven. The output of each of the four parts appears only when that part ends.
+first group runs twelve tests. Each of the last three tests runs separately.
+The check prints the output of each group when it ends.
 
 Know the limits:
 
-- The first eleven tests share one limit of 15 minutes, and each of the last three
+- The first twelve tests share one limit of 15 minutes, and each of the last three
   has its own 15 minutes. In the first part, the limits of the builds, boots, blocked
   lines and port waits add up to more than that. Each of the two recoveries and
   the two resumes can wait up to 90 seconds for its port. So a slow run can reach
