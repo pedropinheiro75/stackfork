@@ -1027,7 +1027,7 @@ other checkout or Stackfork state.
 
 ### Check the CLI trials together
 
-One opt-in project check runs these nine tests and no others:
+One opt-in project check runs these ten tests and no others:
 
 - `TestStandaloneBuildIsolation` checks that the private builds ignore your
   settings and shell startup files.
@@ -1042,6 +1042,8 @@ One opt-in project check runs these nine tests and no others:
 - `TestStandaloneRecoveryReadURLCLI` is the
   [recovery trial with one read URL](#check-the-shared-read-url-and-its-receipt-without-docker).
 - `TestStandalonePairCLI` is the [trial of two projects](#check-the-pair-without-docker).
+- `TestStandalonePairIdleCLI` is the
+  [trial of two projects with one idle wake](#check-the-idle-pair-without-docker).
 
 You need the [prerequisites of the build status cycle](#run-the-whole-cycle-without-docker)
 and the preflight tools: Node.js, actionlint and Gitleaks. Docker and
@@ -1053,20 +1055,20 @@ root.
 .harness/check.sh --engine-standalone
 ```
 
-Expect exit status zero and a `--- PASS` line for each of the nine tests. A
+Expect exit status zero and a `--- PASS` line for each of the ten tests. A
 missing input, a failed test or a missing or skipped test fails the check. The
-test output appears only after all nine tests end.
+test output appears only after all ten tests end.
 
 Know the limits:
 
-- The nine tests share one limit of 15 minutes. The limits of their builds,
+- The ten tests share one limit of 15 minutes. The limits of their builds,
   boots, blocked lines and port waits add up to more than that. Each of the two
   recoveries and the two resumes can wait up to 90 seconds for its port. So a
   slow run can reach the shared limit without a fault in one step. No cleanup runs then. Never count
   such a run as a pass.
 - The check does not run the [live Docker handoff](#live-docker-handoff), and it
   ignores `STACKFORK_LIVE`. No other `.harness/check.sh` mode runs the
-  seven CLI trials.
+  eight CLI trials.
 - The trials run only the fixed build status program and the pinned API from
   this source tree. A pass does not cover your own project. In regular use,
   `stackfork up` starts your Compose services with Docker, and the CLI never
@@ -1076,8 +1078,8 @@ The check adds no cleanup of its own. If a trial fails or the check is killed,
 follow the cleanup steps of the [build status cycle](#run-the-whole-cycle-without-docker),
 of the [idle trial](#check-both-idle-wakes-without-docker) and of the
 [recovery trial](#check-the-recovery-without-docker). The recovery trial with one
-read URL and the idle trial with a checkpoint have the same steps. The trial of
-two projects has [its own](#check-the-pair-without-docker).
+read URL and the idle trial with a checkpoint have the same steps. Both trials of
+two projects have [their own](#check-the-pair-without-docker).
 
 ## Live Docker handoff
 
@@ -3209,8 +3211,67 @@ checkout to another path and prepare it again.
 
 Know the limits. The trial covers two copies of one fixed API that trust each
 other's source. It does not isolate untrusted applications. Both projects start
-and stop together. One cannot sleep or wake while the other one serves. It does
-not run your own Compose project, and `stackfork up` still uses Docker.
+and stop together. To let one sleep while the other one serves, use the
+[idle form](#let-one-project-sleep-and-wake). The trial does not run your own
+Compose project, and `stackfork up` still uses Docker.
+
+#### Let one project sleep and wake
+
+Put `idle` before `ROOT_A` to add one sleep and one wake to the third boot. The
+preparations, the bundle and the other rules stay as above. The CLI and the bundle
+must come from the same revision. An older bundle refuses the command and leaves
+both preparations unused. The two forms share the claim, so a preparation works
+for only one of them, once.
+
+```bash
+stackfork doctor --guest-pair idle "$root_a" "$state_a" "$root_b" "$state_b" "$bundle" "$pin" "$inputs" |
+  {
+    read -r first
+    read -r second
+    read -r third
+    /usr/bin/curl -q --noproxy '*' -fsS "$first"
+    /usr/bin/curl -q --noproxy '*' -fsS "$second"
+    /usr/bin/curl -q --noproxy '*' -fsS "$third"
+    read -r result
+    test "$result" = 'both saved values verified after an idle wake'
+  }
+```
+
+The first two boots are the same. The third boot then does this:
+
+1. The command prints three private URLs together. The first one and the third one
+   are on the port of `ROOT_A`. The second one is on the port of `ROOT_B`.
+2. A GET to the first URL verifies the value of `ROOT_A`.
+3. After half a second without a visit, the command saves the sleep of `ROOT_A` in
+   the journal, closes its route and ends its job. The status from the guest must
+   then show one running job.
+4. A GET to the second URL verifies the value of `ROOT_B` while that project runs
+   alone. You can send it as soon as you have the first reply. It waits until
+   `ROOT_A` sleeps.
+5. A GET to the third URL wakes `ROOT_A` in the same guest. The project moves from
+   generation 4 to 5. The guest must report two jobs before the command verifies
+   the original value again. `ROOT_B` keeps its job and generation 4.
+6. The command stops `ROOT_A` and checks that `ROOT_B` still runs alone. Then it
+   shuts the guest down.
+
+Send each GET only after the previous reply. All three share the limit of 11
+seconds after the third launch, and the boot and the quiet time are part of it. The
+second URL answers 503 before its turn. The third URL answers 404 while `ROOT_A`
+is awake for the first visit, and 503 while it sleeps and the second value is not
+verified. A used URL answers 503 or 404. While a route changes, and after the last
+visit, the port can close a connection without a reply. None of these requests uses
+a visit or wakes the project. Nothing is tried again after a failure.
+
+Success needs exit status zero and the last line
+`both saved values verified after an idle wake`. The journal directory then has
+`idle-verified.json` in place of `verified.json`. It also has the last generation of
+each project. The error messages and the cleanup are the same as above. After a
+failure, use neither preparation again.
+
+Know the limits of this form too. It covers one scripted sleep and one wake of the
+pinned API. The first project always sleeps, and the second one always stays awake.
+The VM keeps running, so the trial says nothing about the memory or energy that a
+sleep saves.
 
 #### Check the pair without Docker
 
@@ -3271,6 +3332,43 @@ go test -race -count=1 -tags enginevm -v -run '^TestPair' ./internal/engine/appl
 ```
 
 `.harness/check.sh --engine-vm` also runs these tests.
+
+#### Check the idle pair without Docker
+
+`TestStandalonePairIdleCLI` runs the idle form once with the ordinary CLI. It has
+the same prerequisites as the [trial above](#check-the-pair-without-docker). Run
+this command from the repository root.
+
+```sh
+go test -race -count=1 -timeout 15m -tags enginevm,enginecli,enginehandoff \
+  -v -run '^TestStandalonePairIdleCLI$' ./internal/engine/apple
+```
+
+A missing input fails the test. It never skips. Do not accept
+`no tests to run` as a pass.
+
+The test requires that:
+
+1. The CLI refuses one project given twice, crossed state directories and each
+   busy port, and changes nothing.
+2. The CLI prints three URLs with different paths on the two saved ports. Both
+   journal records are ready at generation 4.
+3. Crossed and early requests get a 404 or a 503 and use no visit.
+4. The second visit, sent right after the first reply, gets its reply only after
+   the quiet time. The journal then has the first project asleep and the second one
+   ready, both at generation 4.
+5. Used and crossed requests leave the first project asleep. One GET to the third
+   URL gets `saved value verified`.
+6. The CLI prints the last line and exits with status zero. Both ports are closed.
+   The records are stopped at generations 5 and 4.
+7. The receipt matches the detached disk and has two different value digests. The
+   checkouts and the prepared files are unchanged.
+8. The CLI refuses both forms in both orders and changes nothing.
+
+The `-v` output has a fixed line for each finished part, with the times. It never
+shows a URL, a value, a digest or a state directory. After a failure, the
+[same rules](#check-the-pair-without-docker) decide what stays on disk. The trial
+starts in step 2, and the test removes the files only after step 8.
 
 ## Prepared checkouts
 

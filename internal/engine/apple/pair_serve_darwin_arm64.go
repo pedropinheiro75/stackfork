@@ -18,10 +18,20 @@ var errPairPublish = errors.New("guest pair URLs not published")
 // pairVisitReply confirms one value to its caller without repeating it.
 const pairVisitReply = "saved value verified\n"
 
+// pairPort can also withdraw one route and stay reserved for the next one.
+type pairPort interface {
+	demandPort
+	Retire(context.Context, forward.Route) error
+}
+
+func reservePairPort(service forward.Service, port int) (pairPort, error) {
+	return forward.Reserve(service, port)
+}
+
 // pairServer admits one visit to each of two private URLs, in the fixed order
 // of the guest. The owner reserved both ports before the first boot.
 type pairServer struct {
-	ports   [2]demandPort
+	ports   [2]pairPort
 	routes  [2]forward.Route
 	current func() error // refuses changed preparations, claims or records
 	out     io.Writer
@@ -35,22 +45,14 @@ type pairServer struct {
 // ports, which ends every connection that is still open.
 func (s *pairServer) serve(ctx context.Context, read func(ctx context.Context, i int) error) error {
 	var offers [2]*statusOffer
-	var lines strings.Builder
 	for i, port := range s.ports {
-		offers[i] = &statusOffer{host: port.Address(), target: "/" + newTrialToken(), admitted: make(chan statusVisit, 1)}
-		offers[i].busy.Store(true)
+		offers[i] = s.offer(i)
 		if err := port.Activate(s.routes[i], offers[i].serve); err != nil {
 			return err
 		}
-		fmt.Fprintf(&lines, "http://%s%s\n", offers[i].host, offers[i].target)
 	}
-	// The files may have changed while the guest started.
-	if err := errors.Join(s.current(), ctx.Err()); err != nil {
+	if err := s.publish(ctx, offers[:]...); err != nil {
 		return err
-	}
-	offers[0].busy.Store(false)
-	if n, err := io.WriteString(s.out, lines.String()); err != nil || n != lines.Len() {
-		return errors.Join(errPairPublish, err)
 	}
 
 	for i, offer := range offers {
@@ -68,6 +70,31 @@ func (s *pairServer) serve(ctx context.Context, read func(ctx context.Context, i
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// offer makes a new private URL on one port. It refuses every visit until its
+// owner clears busy.
+func (s *pairServer) offer(i int) *statusOffer {
+	offer := &statusOffer{host: s.ports[i].Address(), target: "/" + newTrialToken(), admitted: make(chan statusVisit, 1)}
+	offer.busy.Store(true)
+	return offer
+}
+
+// publish opens the first URL and writes all of them in one Write.
+func (s *pairServer) publish(ctx context.Context, offers ...*statusOffer) error {
+	// The files may have changed while the guest started.
+	if err := errors.Join(s.current(), ctx.Err()); err != nil {
+		return err
+	}
+	var lines strings.Builder
+	for _, offer := range offers {
+		fmt.Fprintf(&lines, "http://%s%s\n", offer.host, offer.target)
+	}
+	offers[0].busy.Store(false)
+	if n, err := io.WriteString(s.out, lines.String()); err != nil || n != lines.Len() {
+		return errors.Join(errPairPublish, err)
 	}
 	return nil
 }

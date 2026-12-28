@@ -38,26 +38,8 @@ const (
 // guest inputs, but no Docker client or daemon. No message here includes a
 // URL, a digest or a private path.
 func TestStandalonePairCLI(t *testing.T) {
-	inputs, formatter := os.Getenv("STACKFORK_VM_INPUTS"), os.Getenv("STACKFORK_VM_MKE2FS")
-	if !filepath.IsAbs(inputs) || !filepath.IsAbs(formatter) {
-		t.Fatal("set STACKFORK_VM_INPUTS and STACKFORK_VM_MKE2FS to absolute paths")
-	}
-	first := newIdleTrial(t, inputs, formatter)
-	second := first.peer(t)
-	pair := [2]*idleTrial{first, second}
-	first.prepare(t)
-	// Two project names can lead to one port. Only a busy one gives the next
-	// preparation another.
-	func() {
-		held := holdPairPort(t, first.port)
-		defer held.Close()
-		second.prepare(t)
-	}()
-	prepared, err := readPair([2]PairInput{{first.root, first.base}, {second.root, second.base}})
-	if err != nil {
-		t.Fatal("the CLI prepared an invalid pair")
-	}
-	t.Log("prepared two checkouts with their own state directories and ports")
+	pair, prepared := newPairTrials(t)
+	first, second := pair[0], pair[1]
 
 	var checkouts [2]string
 	for i, h := range pair {
@@ -107,6 +89,9 @@ func TestStandalonePairCLI(t *testing.T) {
 	}
 	checkPairJournal(t, prepared, 4)
 	checkPairReceipt(t, prepared)
+	if _, err := os.Lstat(filepath.Join(prepared.path(0, pairState), pairIdleReceiptFile)); !os.IsNotExist(err) {
+		t.Fatal("the trial left a receipt of the idle trial")
+	}
 	t.Log("both ports are closed, and the receipt matches the detached disk and two different values")
 
 	used := pairSavedFiles(t, pair)
@@ -119,10 +104,36 @@ func TestStandalonePairCLI(t *testing.T) {
 
 	// The guest has ended, so its files are no longer needed. The shared
 	// cleanup then requires two unused preparations.
-	if err := removePairFiles(prepared); err != nil {
+	if err := removePairFiles(prepared, pairReceiptFile); err != nil {
 		t.Fatal(err)
 	}
 	first.use, second.use = idleUnused, idleUnused
+}
+
+// newPairTrials builds the CLI and the API bundle once and prepares two
+// checkouts with different ports. It needs the guest inputs.
+func newPairTrials(t *testing.T) (pair [2]*idleTrial, prepared preparedPair) {
+	t.Helper()
+	inputs, formatter := os.Getenv("STACKFORK_VM_INPUTS"), os.Getenv("STACKFORK_VM_MKE2FS")
+	if !filepath.IsAbs(inputs) || !filepath.IsAbs(formatter) {
+		t.Fatal("set STACKFORK_VM_INPUTS and STACKFORK_VM_MKE2FS to absolute paths")
+	}
+	first := newIdleTrial(t, inputs, formatter)
+	second := first.peer(t)
+	first.prepare(t)
+	// Two project names can lead to one port. Only a busy one gives the next
+	// preparation another.
+	func() {
+		held := holdPairPort(t, first.port)
+		defer held.Close()
+		second.prepare(t)
+	}()
+	prepared, err := readPair([2]PairInput{{first.root, first.base}, {second.root, second.base}})
+	if err != nil {
+		t.Fatal("the CLI prepared an invalid pair")
+	}
+	t.Log("prepared two checkouts with their own state directories and ports")
+	return [2]*idleTrial{first, second}, prepared
 }
 
 // peer clones the committed sample to another checkout for the same CLI and
@@ -159,16 +170,18 @@ func (h *idleTrial) peer(t *testing.T) *idleTrial {
 	return second
 }
 
-func (h *idleTrial) launchPair(t *testing.T, inputs [2]PairInput) (*serveProcess, *os.File) {
+// launchPair puts the words of mode before the first checkout.
+func (h *idleTrial) launchPair(t *testing.T, inputs [2]PairInput, mode ...string) (*serveProcess, *os.File) {
 	t.Helper()
-	return h.launch(t, pairCLILimit, "", h.cli, "doctor", "--guest-pair",
-		inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State, h.bundle, h.pin, h.kernel)
+	args := append([]string{"doctor", "--guest-pair"}, mode...)
+	args = append(args, inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State, h.bundle, h.pin, h.kernel)
+	return h.launch(t, pairCLILimit, "", h.cli, args...)
 }
 
 // refusePair requires the fixed refusal and no output.
-func (h *idleTrial) refusePair(t *testing.T, inputs [2]PairInput) {
+func (h *idleTrial) refusePair(t *testing.T, inputs [2]PairInput, mode ...string) {
 	t.Helper()
-	p, r := h.launchPair(t, inputs)
+	p, r := h.launchPair(t, inputs, mode...)
 	select {
 	case <-p.done:
 	case <-time.After(30 * time.Second):
@@ -183,19 +196,25 @@ func (h *idleTrial) refusePair(t *testing.T, inputs [2]PairInput) {
 // readPairURLs takes only the bytes of the two URL lines.
 func readPairURLs(t *testing.T, r *os.File, p preparedPair) [2]*statusServer {
 	t.Helper()
+	hosts := [2]string{pairHost(p.port(0)), pairHost(p.port(1))}
+	return splitPairURLs(t, readPairLines(t, r, hosts[:]...), hosts)
+}
+
+// readPairLines takes exactly one URL line for each host.
+func readPairLines(t *testing.T, r *os.File, hosts ...string) string {
+	t.Helper()
 	if r.SetReadDeadline(time.Now().Add(pairURLLimit)) != nil {
 		t.Fatal("cannot limit the wait for the URLs")
 	}
-	hosts, size := [2]string{}, 0
-	for i := range hosts {
-		hosts[i] = fmt.Sprintf("127.0.0.1:%d", p.port(i))
-		size += len("http://"+hosts[i]+"/") + statusPathDigits + len("\n")
+	size := 0
+	for _, host := range hosts {
+		size += len("http://"+host+"/") + statusPathDigits + len("\n")
 	}
 	lines := make([]byte, size)
 	if n, err := io.ReadFull(r, lines); err != nil {
-		t.Fatal("the CLI did not publish both URLs", n)
+		t.Fatal("the CLI did not publish every URL", n)
 	}
-	return splitPairURLs(t, string(lines), hosts)
+	return string(lines)
 }
 
 // quietly is expect without the reply in its message.
@@ -223,10 +242,11 @@ func pairSavedFiles(t *testing.T, pair [2]*idleTrial) map[string]string {
 }
 
 // removePairFiles removes only the exact files of a finished trial, one by
-// one. Its errors never include a path.
-func removePairFiles(p preparedPair) error {
+// one. The receipt has another name in each trial. The errors never include a
+// path.
+func removePairFiles(p preparedPair, receipt string) error {
 	journal := p.path(0, pairState)
-	names := []string{pairClaimFile, pairReceiptFile, "volume-00000001", "volume-00000002", "volume.img"}
+	names := []string{pairClaimFile, receipt, "volume-00000001", "volume-00000002", "volume.img"}
 	if !p.holds(pairState) || !holdsOnly(journal, names...) {
 		return errors.New("kept a finished pair with unexpected files")
 	}

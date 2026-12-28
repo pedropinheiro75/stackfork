@@ -111,12 +111,16 @@ func main() {
 		}
 		return
 	}
-	if command == "pair-owned" {
+	if command == "pair-owned" || command == "pair-idle-owned" {
 		if check.Parse(os.Args[2:]) != nil || kernel == "" || check.NArg() != 4 {
-			_ = writeBounded(context.Background(), os.Stderr, "usage: stackfork-guest pair-owned -boot-inputs DIR ROOT_A STATE_A ROOT_B STATE_B\n")
+			_ = writeBounded(context.Background(), os.Stderr, "usage: stackfork-guest "+command+" -boot-inputs DIR ROOT_A STATE_A ROOT_B STATE_B\n")
 			os.Exit(2)
 		}
-		os.Exit(serveOwnedPair(check.Args(), kernel))
+		serve, verified := apple.ServePair, apple.PairVerified
+		if command == "pair-idle-owned" {
+			serve, verified = apple.ServePairIdle, apple.PairIdleVerified
+		}
+		os.Exit(serveOwnedPair(check.Args(), kernel, serve, verified))
 	}
 	switch command {
 	case "probe", "cycle", "repeat", "handoff", "rehearse-loss", "recover", "verify-recovery", "cancel-recovery", "resume", "verify-checkpoint", "cancel-checkpoint":
@@ -348,8 +352,8 @@ func serveStatus(root, base, kernel string) int {
 }
 
 // ownerPipe is the inherited read end of a pipe. The process that started
-// serve-status-owned or pair-owned holds the only write end. No other command
-// uses it.
+// serve-status-owned, pair-owned or pair-idle-owned holds the only write end.
+// No other command uses it.
 const ownerPipe = 3
 
 // ownerContext ends when the caller dies, because the system then closes the
@@ -383,9 +387,10 @@ func serveOwnedStatus(root, base, kernel string, visits int, waitPort, warm bool
 
 // serveOwnedPair runs two prepared API samples in one guest for a caller that
 // may die. It returns the exit code. The URLs on stdout are private, so no
-// message includes them. The last line comes only after both verified visits
-// and the clean end of every guest, with the ports and the journal released.
-func serveOwnedPair(args []string, kernel string) int {
+// message includes them. The last line is verified. It comes only after every
+// visit and the clean end of every guest, with the ports and the journal
+// released.
+func serveOwnedPair(args []string, kernel string, serve func(ctx context.Context, inputs [2]apple.PairInput, bundle, kernel string, out io.Writer) error, verified string) int {
 	ctx, cancel := ownerContext()
 	defer cancel()
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGPIPE)
@@ -393,7 +398,7 @@ func serveOwnedPair(args []string, kernel string) int {
 	exe, err := os.Executable()
 	if err == nil {
 		pair := [2]apple.PairInput{{Root: args[0], State: args[1]}, {Root: args[2], State: args[3]}}
-		err = apple.ServePair(ctx, pair, filepath.Dir(exe), kernel, boundedOutput{ctx, os.Stdout})
+		err = serve(ctx, pair, filepath.Dir(exe), kernel, boundedOutput{ctx, os.Stdout})
 		if err == nil && ctx.Err() != nil {
 			// A stop that comes this late still leaves the result unconfirmed.
 			err = apple.ErrPairAttempt
@@ -407,7 +412,7 @@ func serveOwnedPair(args []string, kernel string) int {
 		_ = writeBounded(context.Background(), os.Stderr, message)
 		return 1
 	}
-	if writeBounded(context.Background(), os.Stdout, apple.PairVerified+"\n") != nil {
+	if writeBounded(context.Background(), os.Stdout, verified+"\n") != nil {
 		return 1
 	}
 	return 0
@@ -443,7 +448,7 @@ func serveStatusFor(ctx context.Context, root, base, kernel string, visits int, 
 // outputLimit applies to each line that a serve, a recover, a resume or an idle
 // trial with idleOutput prints, and to the final line of a receipt check or
 // cancellation. The first two lines of the idle trial share one limit. A pair
-// prints both of its URLs in one write, which has this limit too.
+// prints all of its URLs in one write, which has this limit too.
 const outputLimit = 3 * time.Second
 
 // errOutput marks a line that boundedOutput gave up on or could not write.

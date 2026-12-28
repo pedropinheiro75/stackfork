@@ -27,6 +27,7 @@ const (
 	pairScriptClaim = `/bin/mkdir "$project/guest-pair"`
 	pairScriptURLs  = `printf '%s' "$urls"`
 	pairScriptDone  = `printf 'both saved values verified after a cold restart\n'`
+	pairScriptIdle  = `printf 'both saved values verified after an idle wake\n'`
 )
 
 // newPairCheckout writes a synthetic main checkout of the pinned API sample.
@@ -154,7 +155,7 @@ func newPairCall(t *testing.T, script string) *pairCall {
 	}
 	c.pairCommand = pairCommand{limit: time.Minute, stop: 5 * time.Second, print: time.Minute, stage: func(_, staged string, _ [32]byte) error {
 		c.staged = staged
-		header := fmt.Sprintf("#!/bin/sh\nseen='%s'\nproject='%s'\nurls='%s'\n", c.seen, c.prepared.path(0, ""), c.urls("a", "b"))
+		header := fmt.Sprintf("#!/bin/sh\nseen='%s'\nproject='%s'\nurls='%s'\n", c.seen, c.prepared.path(0, ""), c.published())
 		// Append, so that a second call would show.
 		header += "printf '%s\\n' \"$@\" >>\"$seen/args\"\n"
 		header += "[ -z \"${STACKFORK_TEST_CANARY+set}\" ] && [ -p /dev/fd/3 ] || exit 9\n"
@@ -167,6 +168,15 @@ func newPairCall(t *testing.T, script string) *pairCall {
 func (c *pairCall) urls(first, second string) string {
 	return fmt.Sprintf("http://127.0.0.1:%d/%s\nhttp://127.0.0.1:%d/%s\n",
 		c.prepared.port(0), strings.Repeat(first, 32), c.prepared.port(1), strings.Repeat(second, 32))
+}
+
+// published is the only valid publication of the trial that c runs.
+func (c *pairCall) published() string {
+	lines := c.urls("a", "b")
+	if c.idle {
+		lines += fmt.Sprintf("http://127.0.0.1:%d/%s\n", c.prepared.port(0), strings.Repeat("c", 32))
+	}
+	return lines
 }
 
 func (c *pairCall) call() error {
@@ -186,7 +196,11 @@ func (c *pairCall) checkRemoved(t *testing.T) {
 // checkCalled requires one call with exactly the paths of both projects.
 func (c *pairCall) checkCalled(t *testing.T) {
 	t.Helper()
-	want := strings.Join([]string{"pair-owned", "-boot-inputs", c.boot,
+	verb := "pair-owned"
+	if c.idle {
+		verb = "pair-idle-owned"
+	}
+	want := strings.Join([]string{verb, "-boot-inputs", c.boot,
 		c.inputs[0].Root, c.inputs[0].State, c.inputs[1].Root, c.inputs[1].State}, "\n") + "\n"
 	if got, err := os.ReadFile(filepath.Join(c.seen, "args")); err != nil || string(got) != want {
 		t.Errorf("helper arguments: %q %v", got, err)
@@ -249,6 +263,45 @@ func TestPairCommand(t *testing.T) {
 			c.checkRemoved(t)
 		}
 	})
+}
+
+// The idle trial has its own command, a third URL and another last line. The
+// output of the other trial never confirms it.
+func TestPairIdleCommand(t *testing.T) {
+	const good = pairScriptClaim + "; " + pairScriptURLs + "; " + pairScriptIdle
+	repeat := func(third string) string {
+		return `printf '%s' "${urls%c*}" | /usr/bin/tr c ` + third + `; printf '` + third + `\n'; ` + pairScriptIdle
+	}
+	for _, tc := range []struct {
+		name, script string
+		want         error
+		published    bool
+	}{
+		{"verified", good, nil, true},
+		{"failed", good + "; exit 1", ErrPairAttempt, true},
+		{"extra_output", good + "; printf x", ErrPairAttempt, true},
+		{"no_result", pairScriptClaim + "; " + pairScriptURLs, ErrPairAttempt, true},
+		{"other_result", pairScriptClaim + "; " + pairScriptURLs + "; " + pairScriptDone, ErrPairAttempt, true},
+		{"two_urls", pairScriptClaim + `; printf '%s\n' "$urls" | /usr/bin/head -n 2; ` + pairScriptIdle, ErrPairAttempt, false},
+		{"first_path_again", repeat("a"), ErrPairRefused, false},
+		{"second_path_again", repeat("b"), ErrPairRefused, false},
+		{"older_helper", `printf 'usage: stackfork-guest check [-boot-inputs DIR] ROOT STATE_DIR\n' >&2; exit 2`, ErrPairRefused, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newPairCall(t, tc.script)
+			c.idle = true
+			if err := c.call(); err != tc.want {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			c.checkCalled(t)
+			if (len(c.sink.lines) == 1) != tc.published || tc.published && <-c.sink.lines != c.published() {
+				t.Fatal("unexpected publication", len(c.sink.lines))
+			}
+			if c.prepared.current() != nil {
+				t.Fatal("the call changed a preparation")
+			}
+		})
+	}
 }
 
 // Every refusal comes before the helper starts and changes nothing.
@@ -434,16 +487,25 @@ i=0; while [ "$i" -lt 400 ]; do /bin/sleep 0.05; i=$((i+1)); done`
 }
 
 // Put a wrong byte at every place of the only valid output and end it there.
-// Both URLs must come out together, once and only as whole lines.
+// All URLs must come out together, once and only as whole lines.
 func TestPairOutput(t *testing.T) {
-	saved := [2]int{ports.DefaultStart, ports.DefaultStart + 1}
-	urls := fmt.Sprintf("http://127.0.0.1:%d/%s\nhttp://127.0.0.1:%d/%s\n", saved[0], strings.Repeat("0a", 16), saved[1], strings.Repeat("9f", 16))
-	whole := urls + "both saved values verified after a cold restart\n"
+	a, b := ports.DefaultStart, ports.DefaultStart+1
+	checkPairOutput(t, []int{a, b}, PairVerified)
+	checkPairOutput(t, []int{a, b, a}, PairIdleVerified)
+}
+
+func checkPairOutput(t *testing.T, saved []int, verified string) {
+	t.Helper()
+	var urls string
+	for i, port := range saved {
+		urls += fmt.Sprintf("http://127.0.0.1:%d/%s\n", port, strings.Repeat([]string{"0a", "9f", "5c"}[i], 16))
+	}
+	whole := urls + verified + "\n"
 	check := func(name string, published, complete bool, stops int, parts ...string) {
 		t.Helper()
 		var lines []string
 		stopped := 0
-		o := newPairOutput(saved, func(line string) error { lines = append(lines, line); return nil }, func() { stopped++ })
+		o := newPairOutput(saved, verified, func(line string) error { lines = append(lines, line); return nil }, func() { stopped++ })
 		for _, part := range parts {
 			if n, err := o.Write([]byte(part)); n != len(part) || err != nil {
 				t.Fatal("stopped reading the helper", name, n, err)

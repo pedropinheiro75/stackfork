@@ -44,14 +44,18 @@ const (
 	// PairVerified is the last line of a successful trial.
 	PairVerified = "both saved values verified after a cold restart"
 
-	// pairVerb is a command of its own, so that an older helper refuses it.
-	pairVerb = "pair-owned"
+	// PairIdleVerified is the last line of a successful idle trial.
+	PairIdleVerified = "both saved values verified after an idle wake"
+
+	// Each trial is a command of its own, so that an older helper refuses it.
+	pairVerb     = "pair-owned"
+	pairIdleVerb = "pair-idle-owned"
 
 	// pairState is the name of the trial in both project directories. The
 	// first one gets the journal and the second one a claim file.
 	pairState = "guest-pair"
 
-	// pairLimit covers the checks, all three boots and both visits.
+	// pairLimit covers the checks, all three boots and every visit.
 	pairLimit = 90 * time.Second
 )
 
@@ -178,21 +182,62 @@ func (p preparedPair) unused() bool { return p.current() == nil && p.holds() }
 // only for inspection. The helper has exited in every case. If this process
 // dies, the helper stops its guest and exits on its own.
 func RunPair(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) error {
-	// Leave ten seconds beyond the helper's own deadline. Once interrupted, it
-	// has to stop the launcher, detach the disk and close both ports.
-	command := pairCommand{stage: stagePair, limit: pairLimit + 10*time.Second, stop: 8 * time.Second, print: statusPrintLimit}
-	if err := command.run(ctx, inputs, bundle, pin, boot, out); err != nil {
-		return err
-	}
-	if err := printStatus(ctx, out, PairVerified+"\n", statusPrintLimit); err != nil {
-		return ErrPairUnprinted
-	}
-	return nil
+	return newPairCommand(false).confirm(ctx, inputs, bundle, pin, boot, out)
+}
+
+// RunPairIdle is RunPair for ServePairIdle. It writes three URLs and waits for
+// one visit to each in the printed order. The first and the third one belong
+// to the first checkout.
+func RunPairIdle(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) error {
+	return newPairCommand(true).confirm(ctx, inputs, bundle, pin, boot, out)
 }
 
 type pairCommand struct {
+	idle               bool // selects ServePairIdle
 	stage              func(bundle, dir string, pin [32]byte) error
 	limit, stop, print time.Duration
+}
+
+func newPairCommand(idle bool) pairCommand {
+	// Leave ten seconds beyond the helper's own deadline. Once interrupted, it
+	// has to stop the launcher, detach the disk and close both ports.
+	return pairCommand{idle: idle, stage: stagePair, limit: pairLimit + 10*time.Second, stop: 8 * time.Second, print: statusPrintLimit}
+}
+
+// verb is the only command of the helper that this call may start.
+func (c pairCommand) verb() string {
+	if c.idle {
+		return pairIdleVerb
+	}
+	return pairVerb
+}
+
+// verified is the last line of the trial.
+func (c pairCommand) verified() string {
+	if c.idle {
+		return PairIdleVerified
+	}
+	return PairVerified
+}
+
+// ports lists the saved port of each URL in the printed order.
+func (c pairCommand) ports(p preparedPair) []int {
+	ports := []int{p.port(0), p.port(1)}
+	if c.idle {
+		ports = append(ports, p.port(0))
+	}
+	return ports
+}
+
+// confirm runs the helper and then prints the last line.
+func (c pairCommand) confirm(ctx context.Context, inputs [2]PairInput, bundle string, pin [32]byte, boot string, out io.Writer) error {
+	if err := c.run(ctx, inputs, bundle, pin, boot, out); err != nil {
+		return err
+	}
+	if err := printStatus(ctx, out, c.verified()+"\n", c.print); err != nil {
+		return ErrPairUnprinted
+	}
+	return nil
 }
 
 func stagePair(bundle, dir string, pin [32]byte) error {
@@ -234,9 +279,9 @@ func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string
 
 	ctx, cancel := context.WithTimeout(ctx, c.limit)
 	defer cancel()
-	output := newPairOutput([2]int{p.port(0), p.port(1)}, func(lines string) error { return printStatus(ctx, out, lines, c.print) }, cancel)
+	output := newPairOutput(c.ports(p), c.verified(), func(lines string) error { return printStatus(ctx, out, lines, c.print) }, cancel)
 	var stderr statusOutput
-	args := []string{pairVerb, "-boot-inputs", boot, inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State}
+	args := []string{c.verb(), "-boot-inputs", boot, inputs[0].Root, inputs[0].State, inputs[1].Root, inputs[1].State}
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, probeCommand), args...)
 	cmd.Dir, cmd.Env = dir, []string{}
 	cmd.Stdout, cmd.Stderr = output, &stderr
@@ -269,25 +314,25 @@ func (c pairCommand) run(ctx context.Context, inputs [2]PairInput, bundle string
 	return ErrPairAttempt
 }
 
-// pairOutput checks the helper's stdout byte by byte and publishes both URL
+// pairOutput checks the helper's stdout byte by byte and publishes all URL
 // lines together. The first wrong byte or a failed publication stops the
 // helper, because the call can no longer succeed. It keeps reading until the
 // helper exits and stores no more than the only valid output.
 type pairOutput struct {
 	want    string // a question mark stands for one lowercase hex digit
-	urls    int    // the length of both URL lines
+	urls    int    // the length of all URL lines
 	data    []byte
 	publish func(lines string) error
 	stop    func()
 	failed  bool
 }
 
-func newPairOutput(ports [2]int, publish func(string) error, stop func()) *pairOutput {
+func newPairOutput(ports []int, verified string, publish func(string) error, stop func()) *pairOutput {
 	var urls strings.Builder
 	for _, port := range ports {
 		fmt.Fprintf(&urls, "http://127.0.0.1:%d/%s\n", port, strings.Repeat("?", statusPathDigits))
 	}
-	return &pairOutput{want: urls.String() + PairVerified + "\n", urls: urls.Len(), publish: publish, stop: stop}
+	return &pairOutput{want: urls.String() + verified + "\n", urls: urls.Len(), publish: publish, stop: stop}
 }
 
 func (o *pairOutput) Write(p []byte) (int, error) {
@@ -323,12 +368,19 @@ func (o *pairOutput) expects(b byte) bool {
 	return '0' <= b && b <= '9' || 'a' <= b && b <= 'f'
 }
 
-// repeated reports one private path for both projects. Call it with exactly
-// the two URL lines.
+// repeated reports one private path in two URLs. Call it with exactly the URL
+// lines.
 func (o *pairOutput) repeated() bool {
-	first, second, _ := strings.Cut(string(o.data), "\n")
-	second = strings.TrimSuffix(second, "\n")
-	return first[len(first)-statusPathDigits:] == second[len(second)-statusPathDigits:]
+	var seen []string
+	for line := range strings.Lines(string(o.data)) {
+		line = strings.TrimSuffix(line, "\n")
+		path := line[len(line)-statusPathDigits:]
+		if slices.Contains(seen, path) {
+			return true
+		}
+		seen = append(seen, path)
+	}
+	return false
 }
 
 // complete is safe to call once the helper's output has ended. The helper can

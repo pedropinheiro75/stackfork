@@ -128,7 +128,7 @@ default offline suite separately. Missing or skipped cases fail the check.
   recovery through each branch's loopback URL.
 - Run `.harness/check.sh --engine-standalone` with the same Mac and guest
   inputs as `--engine-vm`. It needs no Docker client or daemon. It runs the
-  [seven standalone CLI trials](internal/engine/apple/README.md#check-the-cli-trials-together)
+  [eight standalone CLI trials](internal/engine/apple/README.md#check-the-cli-trials-together)
   and their isolation and cleanup tests. The trials use only fixed samples
   from this source tree. `stackfork up` still uses Docker.
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,12 @@ const (
 	fakePairCrossed   = "crossed"   // answers for the other project
 	fakePairStale     = "stale"     // answers an earlier challenge
 	fakePairLostReply = "lost"      // exits before the first reply
+
+	// These show up only in the idle boot.
+	fakePairAwake  = "awake"  // confirms a sleep while both jobs run
+	fakePairAsleep = "asleep" // confirms a wake without a second job
+	fakePairForgot = "forgot" // wakes with the value of the other project
+	fakePairNoWake = "nowake" // exits in place of a wake
 )
 
 // fakePairBoots has one line with the phase of each boot, in the journal.
@@ -74,7 +81,44 @@ func setPairFault(t *testing.T, kernel, fault string) {
 	diskModules[module] = digest(data)
 }
 
-// fakePairGuest follows guest init for the three phases of a pair trial. The
+// fakePairJobs counts the running jobs of a fake guest. Like guest init, it
+// confirms the end of a job only after a status that shows it.
+type fakePairJobs struct {
+	mu      sync.Mutex
+	running uint32
+	retired chan struct{} // waits for that status, if set
+}
+
+func (j *fakePairJobs) sample() uint32 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.retired != nil {
+		close(j.retired)
+		j.retired = nil
+	}
+	return j.running
+}
+
+func (j *fakePairJobs) set(running uint32) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.running = running
+}
+
+func (j *fakePairJobs) retire(ctx context.Context) error {
+	sampled := make(chan struct{})
+	j.mu.Lock()
+	j.running, j.retired = 1, sampled
+	j.mu.Unlock()
+	select {
+	case <-sampled:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// fakePairGuest follows guest init for every boot of both pair trials. The
 // disk has the saved generations at 4096 and the two values at 8192.
 func fakePairGuest(dir, phase string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -123,7 +167,7 @@ func fakePairGuest(dir, phase string) error {
 		return errors.New("wrong boot files")
 	}
 	key, err := os.ReadFile(filepath.Join(root, "relay"))
-	if phase == probe.PairHTTP {
+	if probe.PairRoutes(phase) {
 		if err != nil || len(key) != 32 {
 			return errors.New("wrong relay key")
 		}
@@ -162,7 +206,7 @@ func fakePairGuest(dir, phase string) error {
 
 	var stream control.Stream = conn
 	var link *relay.Projects
-	if phase == probe.PairHTTP {
+	if probe.PairRoutes(phase) {
 		link, err = owners.Open(phase, conn, relay.Guest, relay.Key(key))
 		if err != nil {
 			return err
@@ -171,22 +215,65 @@ func fakePairGuest(dir, phase string) error {
 		stream = link
 	}
 	var answered atomic.Int32
-	serve := func() error {
-		for i := range owners {
-			err := link.Respond(ctx, owners.Route(i), func(_ context.Context, token []byte) ([]byte, error) {
-				defer answered.Add(1)
-				value := values[i]
-				switch fault {
-				case fakePairLostReply:
-					os.Exit(0)
-				case fakePairCrossed:
+	jobs := &fakePairJobs{running: 2}
+	read := func(i int) error {
+		return link.Respond(ctx, owners.Route(i), func(_ context.Context, token []byte) ([]byte, error) {
+			defer answered.Add(1)
+			value := values[i]
+			switch fault {
+			case fakePairLostReply:
+				os.Exit(0)
+			case fakePairCrossed:
+				value = values[1-i]
+			case fakePairStale:
+				token = bytes.Repeat([]byte("0"), len(token))
+			case fakePairForgot:
+				if owners[i].Generation == 5 {
 					value = values[1-i]
-				case fakePairStale:
-					token = bytes.Repeat([]byte("0"), len(token))
 				}
-				return slices.Concat([]byte("api:"), token, []byte(":"), value), nil
-			})
-			if err != nil {
+			}
+			return slices.Concat([]byte("api:"), token, []byte(":"), value), nil
+		})
+	}
+	change := func(want string) error {
+		return link.Respond(ctx, owners.Route(0), func(ctx context.Context, action []byte) ([]byte, error) {
+			if string(action) != want {
+				return nil, relay.ErrProtocol
+			}
+			switch {
+			case want == "wake" && fault == fakePairNoWake:
+				os.Exit(0)
+			case want == "wake" && fault != fakePairAsleep:
+				jobs.set(2)
+			case want != "wake" && fault != fakePairAwake:
+				if err := jobs.retire(ctx); err != nil {
+					return nil, err
+				}
+			}
+			return action, nil
+		})
+	}
+	// The order of guest init. A boot with a wake target has more turns.
+	steps := []func() error{
+		func() error { return read(0) },
+		func() error { return read(1) },
+	}
+	if phase == probe.PairIdle {
+		steps = []func() error{
+			func() error { return read(0) },
+			func() error { return change("sleep") },
+			func() error { return read(1) },
+			func() error {
+				owners[0].Generation++
+				return change("wake")
+			},
+			func() error { return read(0) },
+			func() error { return change("stop") },
+		}
+	}
+	serve := func() error {
+		for _, step := range steps {
+			if err := step(); err != nil {
 				return err
 			}
 		}
@@ -199,7 +286,7 @@ func fakePairGuest(dir, phase string) error {
 			served = make(chan error, 1)
 			go func() { served <- serve() }()
 		}
-		running := uint32(2)
+		running := jobs.sample()
 		if fault == fakePairOneJob || fault == fakePairLostJob && answered.Load() > 0 {
 			running = 1
 		}
@@ -207,7 +294,7 @@ func fakePairGuest(dir, phase string) error {
 	})
 	cancel()
 	if served != nil {
-		// Like guest init, refuse a shutdown before both replies.
+		// Like guest init, refuse a shutdown before the last reply.
 		err = errors.Join(err, <-served)
 	}
 	if err != nil {
@@ -318,14 +405,16 @@ func pairOwners(generation uint64) probe.PairDisk {
 	return owners
 }
 
-// A launch refuses anything but the first three phases of the guest, each with
-// its own generation. It checks this before it creates its boot directory.
+// A launch refuses anything but the phases of the two trials, each with its own
+// generation. It checks this before it creates its boot directory.
 func TestPairLaunchPolicy(t *testing.T) {
 	serve := func(context.Context, func(context.Context, int) error) error { return nil }
+	idle := func(context.Context, pairIdleGuest) error { return nil }
 	for _, l := range []pairLaunch{
 		{phase: probe.PairCreate, owners: pairOwners(2)},
 		{phase: probe.PairResume, owners: pairOwners(3)},
 		{phase: probe.PairHTTP, owners: pairOwners(4), serve: serve},
+		{phase: probe.PairIdle, owners: pairOwners(4), idle: idle},
 	} {
 		data, err := l.payload()
 		if err != nil {
@@ -356,6 +445,13 @@ func TestPairLaunchPolicy(t *testing.T) {
 		"unserved visits": {pairLaunch{phase: probe.PairHTTP, owners: pairOwners(4)}, errPairLaunch},
 		"early visits":    {pairLaunch{phase: probe.PairResume, owners: pairOwners(3), serve: serve}, errPairLaunch},
 		"generation":      {pairLaunch{phase: probe.PairResume, owners: pairOwners(2)}, errSlots},
+		"idle as visits":  {pairLaunch{phase: probe.PairHTTP, owners: pairOwners(4), idle: idle}, errPairLaunch},
+		"visits as idle":  {pairLaunch{phase: probe.PairIdle, owners: pairOwners(4), serve: serve}, errPairLaunch},
+		"both servers":    {pairLaunch{phase: probe.PairIdle, owners: pairOwners(4), serve: serve, idle: idle}, errPairLaunch},
+		"unserved idle":   {pairLaunch{phase: probe.PairIdle, owners: pairOwners(4)}, errPairLaunch},
+		"idle wake phase": {pairLaunch{phase: probe.PairWakeMain, owners: pairOwners(8), idle: idle}, errPairLaunch},
+		"early idle":      {pairLaunch{phase: probe.PairIdle, owners: pairOwners(3), idle: idle}, errSlots},
+		"late idle":       {pairLaunch{phase: probe.PairIdle, owners: pairOwners(8), idle: idle}, errSlots},
 		"order": {pairLaunch{phase: probe.PairCreate, owners: change(func(p *probe.PairDisk) {
 			p[0], p[1] = p[1], p[0]
 		})}, errSlots},
@@ -408,13 +504,19 @@ func pairBoots(t *testing.T, journal string) []string {
 // checkPairJournal requires both stopped records at one generation.
 func checkPairJournal(t *testing.T, p preparedPair, generation uint64) {
 	t.Helper()
+	checkPairRecords(t, p, generation, generation)
+}
+
+// checkPairRecords requires a stopped record for each project.
+func checkPairRecords(t *testing.T, p preparedPair, generations ...uint64) {
+	t.Helper()
 	store, err := recovery.OpenCommitted(p.path(0, pairState))
 	if err != nil {
 		t.Fatal("the pair journal is missing, locked or unfinished", err)
 	}
 	defer store.Close()
 	for i := range p.apps {
-		want := recovery.Record{Key: recovery.Key{Project: p.owner(i), Volume: uint32(i + 1)}, Generation: generation, Phase: recovery.Stopped}
+		want := recovery.Record{Key: recovery.Key{Project: p.owner(i), Volume: uint32(i + 1)}, Generation: generations[i], Phase: recovery.Stopped}
 		if got, err := store.Load(want.Key); err != nil || got != want {
 			t.Fatal("wrong pair record", i, got.Generation, got.Phase, err)
 		}

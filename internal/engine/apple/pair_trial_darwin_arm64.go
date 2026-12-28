@@ -27,6 +27,9 @@ var errPairState = errors.New("guest pair preparation already used or changed")
 const (
 	pairClaimFile   = "claim"
 	pairReceiptFile = "verified.json"
+
+	// The idle trial has another name, so nobody can take one for the other.
+	pairIdleReceiptFile = "idle-verified.json"
 )
 
 // pairReceipt is the last file of a finished trial. It says that the guest
@@ -38,6 +41,13 @@ type pairReceipt struct {
 	Values     [2]string `json:"value_sha256"`
 	DiskSize   int64     `json:"disk_size"`
 	DiskSHA256 string    `json:"disk_sha256"`
+}
+
+// pairIdleReceipt also has the last generation of each project. The first one
+// slept and woke once in the third boot. The second one kept its generation.
+type pairIdleReceipt struct {
+	pairReceipt
+	Generations [2]uint64 `json:"generations"`
 }
 
 // ServePair boots two prepared API samples together three times on one new
@@ -55,14 +65,30 @@ func ServePair(ctx context.Context, inputs [2]PairInput, bundle, kernel string, 
 	return newPairTrial().run(ctx, inputs, bundle, kernel, out)
 }
 
+// ServePairIdle is ServePair with another third boot. It writes three URLs, one
+// for each project and then a new one for the first project on the same port.
+// After the first visit it lets that project sleep. The second visit gets its
+// reply while the second project runs alone. Only the third visit wakes the
+// first project, once and in the same guest, and its reply confirms the value
+// from before the sleep. The call then stops that project and checks that the
+// second one still runs before it shuts the guest down.
+func ServePairIdle(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer) error {
+	t := newPairTrial()
+	t.idle = true
+	return t.run(ctx, inputs, bundle, kernel, out)
+}
+
 type pairTrial struct {
 	limit, visits time.Duration
 	power         func() (powerState, error)
-	reserve       func(forward.Service, int) (demandPort, error)
+	reserve       func(forward.Service, int) (pairPort, error)
+
+	idle  bool          // the third boot is PairIdle
+	quiet time.Duration // the time without a visit before the sleep
 }
 
 func newPairTrial() pairTrial {
-	return pairTrial{limit: pairLimit, visits: pairVisitLimit, power: macPower, reserve: reserveDemand}
+	return pairTrial{limit: pairLimit, visits: pairVisitLimit, power: macPower, reserve: reservePairPort, quiet: pairQuiet}
 }
 
 func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel string, out io.Writer) (result error) {
@@ -174,7 +200,8 @@ func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel 
 		}
 		// The launcher has exited. Without the receipt a stop confirms nothing.
 		for _, record := range records {
-			if record.Phase == recovery.Starting || record.Phase == recovery.Ready {
+			switch record.Phase {
+			case recovery.Starting, recovery.Ready, recovery.Sleeping:
 				_, err := store.Update(record, recovery.Stopped)
 				result = errors.Join(result, err)
 			}
@@ -210,7 +237,11 @@ func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel 
 		owners[i].Project, owners[i].Volume = p.owner(i), uint32(i+1)
 		copy(owners[i].Proof[:], newTrialToken())
 	}
-	for _, phase := range []string{probe.PairCreate, probe.PairResume, probe.PairHTTP} {
+	last := probe.PairHTTP
+	if t.idle {
+		last = probe.PairIdle
+	}
+	for _, phase := range []string{probe.PairCreate, probe.PairResume, last} {
 		if err := current(); err != nil {
 			return err
 		}
@@ -228,12 +259,17 @@ func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel 
 			phase: phase, owners: owners, disk: disk, bundle: bundle, kernel: kernel,
 			power: t.power, current: current, save: save, visits: t.visits,
 		}
-		if phase == probe.PairHTTP {
-			server := &pairServer{ports: ports, current: current, out: out}
+		if phase == last {
+			server := pairServer{ports: ports, current: current, out: out}
 			for i := range server.routes {
 				server.routes[i] = forward.Route{Service: p.service(i), Generation: records[i].Generation}
 			}
-			launch.serve = server.serve
+			if t.idle {
+				idle := &pairIdleServer{pairServer: server, store: store, records: &records, quiet: t.quiet, startup: pairWakeLimit}
+				launch.idle = idle.serve
+			} else {
+				launch.serve = server.serve
+			}
 		}
 		stored, err := launch.run(work, filepath.Join(journal, "boot"))
 		if err != nil {
@@ -260,6 +296,13 @@ func (t pairTrial) run(ctx context.Context, inputs [2]PairInput, bundle, kernel 
 		receipt.Manifests[i] = app.manifestHash
 		receipt.Values[i] = hex.EncodeToString(owners[i].Proof[:])
 	}
+	if t.idle {
+		idle := pairIdleReceipt{pairReceipt: receipt}
+		for i, record := range records {
+			idle.Generations[i] = record.Generation
+		}
+		return state.WritePrivate(filepath.Join(journal, pairIdleReceiptFile), idle)
+	}
 	return state.WritePrivate(filepath.Join(journal, pairReceiptFile), receipt)
 }
 
@@ -278,16 +321,16 @@ func (p preparedPair) private(others ...string) error {
 
 // take reserves both saved ports or none. Without a route the listeners close
 // every connection.
-func (t pairTrial) take(p preparedPair) ([2]demandPort, error) {
+func (t pairTrial) take(p preparedPair) ([2]pairPort, error) {
 	first, err := t.reserve(p.service(0), p.port(0))
 	if err != nil {
-		return [2]demandPort{}, err
+		return [2]pairPort{}, err
 	}
 	second, err := t.reserve(p.service(1), p.port(1))
 	if err != nil {
-		return [2]demandPort{}, errors.Join(err, first.Close(context.Background()))
+		return [2]pairPort{}, errors.Join(err, first.Close(context.Background()))
 	}
-	return [2]demandPort{first, second}, nil
+	return [2]pairPort{first, second}, nil
 }
 
 // pairClaim is the same private text in the journal and under the second
