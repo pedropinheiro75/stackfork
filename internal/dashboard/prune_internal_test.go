@@ -30,11 +30,13 @@ type group struct {
 	dir      string
 	projects map[string]string // by the short name
 	short    *strings.Replacer
+	calls    func() string
 }
 
 func groupServer(t *testing.T) *group {
 	t.Helper()
 	g := &group{t: t, dir: t.TempDir(), projects: map[string]string{}}
+	g.calls = dockerCalls(t, g.dir)
 	testsupport.FakeExe(t, filepath.Join(g.dir, "docker"), `#!/bin/sh
 cd "$DOCKER_TEST_DIR" || exit 1
 all=$*
@@ -128,9 +130,7 @@ func (g *group) set(name, text string) {
 
 // asked is what docker took away since the last time.
 func (g *group) asked() string {
-	b, _ := os.ReadFile(filepath.Join(g.dir, "asked"))
-	os.Remove(filepath.Join(g.dir, "asked"))
-	return g.short.Replace(strings.Join(strings.Split(strings.TrimSpace(string(b)), "\n"), ", "))
+	return g.short.Replace(strings.ReplaceAll(strings.TrimSpace(g.calls()), "\n", ", "))
 }
 
 // runs is a container of each, as `docker ps` lists it.
