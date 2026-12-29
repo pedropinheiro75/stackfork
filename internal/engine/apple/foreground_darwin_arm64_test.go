@@ -2,6 +2,7 @@ package apple
 
 import (
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -139,6 +140,78 @@ func TestGuestIdleTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage(false)
+}
+
+// byteCount counts what a copy writes and keeps none of it.
+type byteCount int64
+
+func (n *byteCount) Write(b []byte) (int, error) {
+	*n += byteCount(len(b))
+	return len(b), nil
+}
+
+// A source passes every check while it opens and then changes in place. Count
+// what the copy reads, because a later check can refuse the same file.
+func TestGuestProbeFile(t *testing.T) {
+	const limit = 64 << 20
+	resize := func(size int64) func(string) error {
+		return func(path string) error { return os.Truncate(path, size) }
+	}
+	for _, tc := range []struct {
+		name, file string
+		mode       os.FileMode
+		size       int64
+		late       bool // It changes only after the copy has its size.
+		change     func(path string) error
+		copied     byteCount
+		reason     error
+	}{
+		{"limit", "job", 0700, 5, false, resize(limit), limit, nil},
+		{"grown", "job", 0700, 5, false, resize(limit + 1), 0, errProbeBundle},
+		{"grown_late", "job", 0700, 5, true, resize(limit + 1), 6, errJobSource},
+		{"mode", "job", 0700, 5, false, func(path string) error { return os.Chmod(path, 0755) }, 0, errProbeBundle},
+		{"template", "blank.img", 0600, 32 << 20, false, resize(32<<20 + 1), 0, errProbeBundle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := physicalJobDir(t)
+			path := filepath.Join(bundle, tc.file)
+			if err := errors.Join(os.WriteFile(path, nil, tc.mode), os.Truncate(path, tc.size)); err != nil {
+				t.Fatal(err)
+			}
+			var src *os.File
+			open := func() (*os.File, int64, error) {
+				var err error
+				if src, err = openBounded(path, false, probeFileLimit); err != nil {
+					return nil, 0, err
+				}
+				if !tc.late {
+					if err := tc.change(path); err != nil {
+						t.Error("cannot change the source", err)
+					}
+				}
+				file, size, err := checkProbeFile(src, tc.file)
+				if tc.late {
+					if err := tc.change(path); err != nil {
+						t.Error("cannot change the source", err)
+					}
+				}
+				return file, size, err
+			}
+			var copied byteCount
+			if err := copySource(t.Context(), open, &copied); !errors.Is(err, tc.reason) {
+				t.Error("unexpected result of the copy:", err)
+			}
+			if copied != tc.copied {
+				t.Error("copied", copied, "bytes")
+			}
+			if src == nil {
+				t.Fatal("never opened the source")
+			}
+			if _, err := src.Stat(); !errors.Is(err, os.ErrClosed) {
+				t.Error("left the source open")
+			}
+		})
+	}
 }
 
 func TestGuestRecoveryCommands(t *testing.T) {

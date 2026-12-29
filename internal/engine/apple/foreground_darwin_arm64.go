@@ -238,8 +238,14 @@ func openProbeFile(bundle, name string) (*os.File, int64, error) {
 	if err != nil {
 		return nil, 0, errProbeBundle
 	}
+	return checkProbeFile(src, name)
+}
+
+// checkProbeFile takes over an open source file and returns its expected size.
+// The file can grow after openBounded, so this size must be within the limit too.
+func checkProbeFile(src *os.File, name string) (*os.File, int64, error) {
 	info, err := src.Stat()
-	valid := err == nil && info.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid())
+	valid := err == nil && info.Size() <= probeFileLimit && info.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid())
 	if name == "blank.img" {
 		valid = valid && info.Mode() == 0600 && info.Size() == 32<<20
 	} else {
