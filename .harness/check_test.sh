@@ -205,6 +205,17 @@ export PAIR_CASES='TestPairCommand TestPairCommand/verified TestPairCommand/spli
   TestPairVerifyGuestFailures/other_value TestPairVerifyInterrupted TestPairVerifyInterrupted/canceled
   TestPairVerifyInterrupted/lost_port TestPairVerifyInterrupted/suspended TestPairVerifyInterrupted/replaced_disk
   TestPairVerifyInterrupted/replaced_receipt TestPairVerifyInterrupted/changed_checkout'
+# The same for the one-shot job: its exchange on the host, its guest boots and
+# the Docker client.
+export JOB_EXCHANGE_CASES='TestJobExchange TestJobExchange/output TestJobExchange/limit TestJobExchange/silent TestJobRequestRefusals TestJobRequestRefusals/image
+  TestJobRequestRefusals/key TestJobRequestRefusals/bytes TestJobReplyRefusals TestJobReplyRefusals/version TestJobReplyRefusals/exit
+  TestJobReplyRefusals/reserved TestJobReplyRefusals/split TestJobReplyRefusals/length TestJobReplyRefusals/stdout TestJobReplyRefusals/stderr
+  TestJobReplyRefusals/mac TestJobReplyRefusals/truncated TestJobReplyRefusals/empty TestJobReplyRefusals/replayed TestJobInterrupted
+  TestJobInterrupted/failed_run TestJobInterrupted/large_output TestJobInterrupted/canceled TestJobInterrupted/extra_input'
+export JOB_VM_CASES='TestJobImage TestJobImage/valid TestJobImage/entrypoint TestJobImage/program TestJobImage/extra TestJobImage/missing TestJobImage/config
+  TestJobImage/layer TestJobImage/api_as_job TestJobImage/job_as_api TestGuestJob TestGuestJob/exit TestGuestJob/changed_image
+  TestGuestJob/canceled TestGuestJob/lost_helper'
+export JOB_CLI_CASES='TestDockerGuestJob TestDockerGuestJob/exit TestDockerGuestJob/changed_image TestDockerGuestJob/killed_client'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
@@ -236,6 +247,16 @@ case "$*" in
     for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed cycle/handoff cycle/handoff-recover cycle/read-admission cycle/handoff-reads cycle/handoff-reads-session cycle/handoff-reads-session-recover cycle/handoff-reads-renew cycle/handoff-reads-renew-stop cycle/handoff-reads-renew-changed cycle/handoff-reads-recover cycle/handoff-reads-stop cycle/loss cycle/loss-stop cycle/phases cycle/repeat cycle/repeat-warm-stop cycle/repeat-stop cycle/repeat-changed cycle/repeat-idle cycle/repeat-active cycle/repeat-idle-stop cycle/repeat-recover cycle/repeat-cancel cycle/repeat-manual cycle/repeat-failed-stop cycle/receipt cycle/checkpoint cycle/handoff-reads-checkpoint cycle/handoff-reads-cancel cycle/warm-admission topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
       [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
     done ;;
+  'test -v -count=1 -race -timeout 5m -tags enginevm,enginecli -run ^TestDockerGuestJob$ ./internal/engine/apple')
+    echo job >>guestjob
+    for name in $JOB_CLI_CASES; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      job-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      job-subtest-skip) echo '    --- SKIP: TestDockerGuestJob/unused (0s)' ;;
+      job-fail) echo 'FAIL job fixture'; exit 1 ;;
+    esac ;;
   'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairOutput|TestStandalonePairCLI|TestStandalonePairIdleCLI|TestStandalonePairReopenCLI)$ ./internal/engine/apple')
     echo run >>standalone
     [ -z "${STACKFORK_LIVE+set}" ] || exit 1
@@ -302,6 +323,14 @@ case "$*" in
       session-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       session-fail) exit 1 ;;
     esac ;;
+  'test -v -count=1 -race ./internal/engine/apple/testdata/probe')
+    for name in $JOB_EXCHANGE_CASES; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      exchange-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      exchange-fail) exit 1 ;;
+    esac ;;
   'test -v -count=1 -race -timeout 20m -tags enginevm ./internal/engine/apple')
     for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore \
         TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded \
@@ -342,7 +371,7 @@ case "$*" in
         TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed \
         TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot \
         TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM \
-        $WARM_CASES $PAIR_CASES; do
+        $WARM_CASES $PAIR_CASES $JOB_VM_CASES; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
     done
     case "$CASE" in
@@ -380,7 +409,7 @@ done
 if sh .harness/check.sh --engine-vm >out 2>&1; then exit 1; fi
 grep -q STACKFORK_VM_INPUTS out
 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out
-for mode in build-fail session-skip session-fail; do
+for mode in build-fail session-skip session-fail exchange-skip exchange-fail; do
   if CASE="$mode" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
     echo "Accepted $mode" >&2
     exit 1
@@ -449,14 +478,32 @@ for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate 
     TestStatusDemandBlockedReply TestStatusDemandBlockedReply/verified TestStatusDemandBlockedReply/failed \
     TestStatusDemandFailures/replaced_before_launch TestStatusDemandFailures/replaced_journal TestStatusDemandFailures/replaced_during_boot \
     TestStatusDemandFailures/unclean_exit TestStatusDemandFailures/lost_client TestStatusDemandVM \
-    $WARM_CASES $PAIR_CASES; do
+    $WARM_CASES $PAIR_CASES $JOB_VM_CASES $JOB_EXCHANGE_CASES; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-vm >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1
   fi
   grep -q "Missing passing test $name" out
 done
+# The other modes must not start the Docker client against a guest.
+[ ! -e guestjob ] || { echo "Another mode ran the Docker guest job" >&2; exit 1; }
 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out
+[ "$(cat guestjob)" = job ] || { echo "The checkout check must run the Docker guest job once" >&2; exit 1; }
+for mode in job-skip job-subtest-skip job-fail; do
+  if CASE="$mode" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
+    echo "Accepted $mode" >&2
+    exit 1
+  fi
+done
+for name in $JOB_CLI_CASES; do
+  if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
+    echo "Accepted missing $name" >&2
+    exit 1
+  fi
+  # Match the whole line. The parent name is a prefix of its cases.
+  grep -Fqx "Missing passing test $name" out
+done
+rm guestjob
 for name in TestDormantView TestPairDiskAdmission TestReadSession TestReadRenewal; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
     echo "Accepted missing $name" >&2
@@ -532,3 +579,4 @@ for name in TestStandaloneBuildIsolation TestStandaloneStatusCLI TestStandaloneI
   refuse_standalone "Missing passing test $name" OMIT="$name"
 done
 [ ! -e live ] || { echo "The standalone check ran a live test" >&2; exit 1; }
+[ ! -e guestjob ] || { echo "Another mode ran the Docker guest job" >&2; exit 1; }

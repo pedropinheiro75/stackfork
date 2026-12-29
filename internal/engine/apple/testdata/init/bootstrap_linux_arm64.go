@@ -9,13 +9,19 @@ const probeFD = 100
 const badReadyPipe = 78
 
 // bootstrap runs inside the job's root and cgroup with its final identity.
-// Only the dedicated pipe job can enter the pinned application.
+// Only the dedicated pipe job can enter the pinned application. The one-shot
+// job is the only one that gets pipes as its standard output and error.
 func bootstrap(mode string) {
 	if os.Getpid() != 1 || os.Getppid() != 0 || os.Getuid() != 1001 || os.Getgid() != 1001 {
 		panic("unexpected bootstrap identity")
 	}
 	dropCapabilities()
-	for fd := 0; fd < 3; fd++ {
+	nullFiles := 3
+	if mode == "job" {
+		nullFiles = 1
+		assertOutputPipes()
+	}
+	for fd := 0; fd < nullFiles; fd++ {
 		var st syscall.Stat_t
 		check(syscall.Fstat(fd, &st))
 		if st.Mode&syscall.S_IFMT != syscall.S_IFCHR || st.Rdev != 0x103 { // Linux /dev/null, major 1 minor 3
@@ -45,6 +51,10 @@ func bootstrap(mode string) {
 		panic(errno)
 	}
 	restrictFixture()
+	if mode == "job" {
+		check(syscall.Exec("/job", []string{"/job"}, []string{"GOMAXPROCS=1"}))
+		panic("job exec returned")
+	}
 	if status {
 		check(syscall.Exec("/status", []string{"/status", mode}, []string{"GOMAXPROCS=1"}))
 		panic("status exec returned")
@@ -65,6 +75,20 @@ func assertProbePipes() {
 		!pipeEnd(6, syscall.O_RDONLY) || !pipeEnd(7, syscall.O_WRONLY) ||
 		!pipeEnd(8, syscall.O_RDONLY) || !pipeEnd(9, syscall.O_WRONLY) {
 		panic("invalid API pipes")
+	}
+}
+
+// Each output pipe is separate from the other and from the readiness pipe.
+func assertOutputPipes() {
+	var pipes [3]syscall.Stat_t
+	for i := range pipes {
+		if !pipeEnd(i+1, syscall.O_WRONLY) {
+			panic("invalid output pipe")
+		}
+		check(syscall.Fstat(i+1, &pipes[i]))
+	}
+	if pipes[0].Ino == pipes[1].Ino || pipes[0].Ino == pipes[2].Ino || pipes[1].Ino == pipes[2].Ino {
+		panic("shared output pipe")
 	}
 }
 

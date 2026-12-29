@@ -22,6 +22,7 @@ const root = "/sys/fs/cgroup"
 type Supervisor struct {
 	statusMode string
 	expected   buildstatus.Record
+	jobOnly    bool // Set for a boot that only runs the one-shot job.
 	free       Budget
 	sequence   uint64
 	children   map[int]*Child
@@ -44,7 +45,7 @@ type Child struct {
 // New assumes a fresh cgroup v2 mount in the two-core, 512 MiB guest.
 // The trusted caller supplies a verified, non-executable sample file.
 func New(sample []byte, app Application) (*Supervisor, error) {
-	return newSupervisor(sample, app, StatusImage{})
+	return newSupervisor(sample, app, StatusImage{}, JobImage{})
 }
 
 // NewStatusSupervisor admits only the selected status operation in this boot.
@@ -55,7 +56,7 @@ func NewStatusSupervisor(sample []byte, image StatusImage, mode string, expected
 	if _, err := expected.Encode(); err != nil {
 		return nil, err
 	}
-	s, err := newSupervisor(sample, Application{}, image)
+	s, err := newSupervisor(sample, Application{}, image, JobImage{})
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +64,7 @@ func NewStatusSupervisor(sample []byte, image StatusImage, mode string, expected
 	return s, nil
 }
 
-func newSupervisor(sample []byte, app Application, image StatusImage) (*Supervisor, error) {
+func newSupervisor(sample []byte, app Application, status StatusImage, job JobImage) (*Supervisor, error) {
 	if len(sample) == 0 || len(sample) > 4096 {
 		return nil, errors.New("invalid guest sample size")
 	}
@@ -78,7 +79,7 @@ func newSupervisor(sample []byte, app Application, image StatusImage) (*Supervis
 	if err := os.WriteFile(root+"/cgroup.subtree_control", []byte("+cpu +memory +pids"), 0); err != nil {
 		return nil, err
 	}
-	if err := prepareBase(sample, app, image); err != nil {
+	if err := prepareBase(sample, app, status, job); err != nil {
 		return nil, err
 	}
 	s := &Supervisor{
@@ -100,6 +101,10 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Vo
 }
 
 func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (*Child, error) {
+	// The one-shot job has its own path through RunJob.
+	if s.jobOnly || mode == "job" {
+		return nil, syscall.EINVAL
+	}
 	// The fixture splits disk phases at the first colon. Never let a
 	// suffixed mode select the API job without its dedicated pipes.
 	if s.statusMode != "" {
@@ -118,6 +123,12 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 	} else if mode == "api" || strings.HasPrefix(mode, "api:") {
 		return nil, syscall.EINVAL
 	}
+	return s.place(mode, budget, ready, volume, secret, ends, nil)
+}
+
+// place starts an admitted process in its own group. Only the one-shot job
+// has output pipes. The others write to /dev/null.
+func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds) (*Child, error) {
 	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
 		return nil, errors.New("cannot start guest process")
 	}
@@ -139,7 +150,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 		return nil, err
 	}
 	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
-	pid, err := s.launch(child, mode, ready, volume, secret, ends)
+	pid, err := s.launch(child, mode, ready, volume, secret, ends, output)
 	if err != nil {
 		// The process never started, so no budget was deducted.
 		child.budget = Budget{}
@@ -155,7 +166,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 	return child, nil
 }
 
-func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (int, error) {
+func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds) (int, error) {
 	for name, value := range map[string]string{
 		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
 		"memory.max":       fmt.Sprint(c.budget.Memory),
@@ -185,7 +196,16 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 		return 0, err
 	}
 	defer null.Close()
-	if err := c.fs.mount(ends != nil, s.statusMode != "", volume != NoVolume); err != nil {
+	program := ""
+	switch {
+	case output != nil:
+		program = jobBase
+	case ends != nil && s.statusMode != "":
+		program = statusBase
+	case ends != nil:
+		program = apiBase
+	}
+	if err := c.fs.mount(program, volume != NoVolume); err != nil {
 		return 0, err
 	}
 	if volume != NoVolume {
@@ -203,6 +223,9 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	const capSetPCAP = 8
 	mapping := []syscall.SysProcIDMap{{ContainerID: localID, HostID: int(c.UID), Size: 1}}
 	files := []uintptr{null.Fd(), null.Fd(), null.Fd(), ready.Fd()}
+	if output != nil {
+		files[1], files[2] = output[0].Fd(), output[1].Fd()
+	}
 	if ends != nil {
 		for _, pair := range ends {
 			files = append(files, pair.input.Fd(), pair.output.Fd())
@@ -231,6 +254,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	})
 	runtime.KeepAlive(ready)
 	runtime.KeepAlive(ends)
+	runtime.KeepAlive(output)
 	return pid, err
 }
 

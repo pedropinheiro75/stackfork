@@ -4482,6 +4482,92 @@ pipes, filter, capability bounds and mount flags. PID 1 checks the
 running executable against the
 file in the job root. This fixture cannot run user-supplied images.
 
+## One guest job from the Docker client
+
+`TestDockerGuestJob` connects a real `docker run --rm` to one process in a
+disposable VM. The client gets the bytes that the process wrote and its
+own exit code. This covers one fixed image. It says nothing about other
+images, Compose or general Docker support. The product has no listener
+for it, and `stackfork up` still uses Docker.
+
+You need an Apple silicon Mac, Go 1.26.10, the Swift compiler, the kernel
+and module inputs from the start of this page, and the Docker CLI. The
+accepted request matches
+[Docker CLI 29.8.2](../dockerapi/README.md#what-the-client-can-send).
+Docker doesn't need to be running.
+
+1. Run the test from the repository root:
+
+   ```sh
+   STACKFORK_VM_INPUTS="$input_dir" go test -race -tags enginevm,enginecli \
+     -count=1 -v -run '^TestDockerGuestJob$' ./internal/engine/apple
+   ```
+
+2. Check that these three cases pass:
+
+   | Case | What it checks |
+   |---|---|
+   | `exit` | The client prints both streams byte for byte and exits with 43. One guest starts. The same command again is refused. |
+   | `changed_image` | One byte of the layer differs under the approved name. The guest refuses it. The client exits with 125 and writes nothing to stdout. Its stderr has a Docker error that contains `job failed`. |
+   | `killed_client` | The client is killed after the launcher starts. The owner gets an error and stops the launcher. |
+
+The client uses a private socket and an empty configuration in a temporary
+directory. The test compares the list of its requests, except for pings.
+Each case also checks that the launcher has exited and that the boot files
+and the socket are gone.
+
+`.harness/check.sh --engine-checkout` runs this test. The VM check runs
+`TestJobImage`, `TestGuestJob` and the exchange tests in `testdata/probe`,
+which need no Docker client.
+
+### What runs in the guest
+
+The program is `testdata/job/main.go`. It checks its own isolation, writes
+196,615 bytes to stdout and 131,077 bytes to stderr, then exits with 43.
+Each stream is larger than a pipe, and the program switches between them.
+Reading one stream to its end first would block it.
+
+The image has one layer with one file. `JobPin` covers the manifest and
+`JobSHA256` covers the program. The host approves `JobPin` for the client.
+Guest init checks both before it can start anything. The API and status
+images keep their own pins. No value from the client reaches the guest: no
+command, environment, path, address or limit. If a pin check fails, review
+the source, the toolchain and the generated layer before you change it.
+
+A boot with a job key has no disk and admits this program once. It refuses
+the fixtures, the API and a second run. The job gets the same limits,
+namespaces, capability drop and system call filter as the API jobs. Only
+its descriptors differ:
+
+- stdin is `/dev/null`.
+- stdout and stderr are two separate write-only pipes.
+- Descriptor 3 is the readiness pipe. The program closes it before it
+  writes any output.
+
+The supervisor reads both pipes from the start of the job. Each stream can
+hold 1 MiB. More output, a lost host or the five-second limit stops the
+job. Only a job that exits on its own can give a result. A signal or an
+out-of-memory kill can't. The supervisor kills what is left in the group,
+removes the group and the mounts, and requires both streams to end. It
+then checks for cancellation and the time limit again. A run that was
+canceled or too late gives no result, even if the job had finished. It
+also uses up the boot, even if the job never started.
+
+### How the result reaches the host
+
+The host packs a fresh job key into each boot. Before the control session
+starts, it sends a random challenge on the launcher's private connection.
+The guest starts the job after it has checked this request. Its one reply
+holds the exit code and both streams. An HMAC covers the reply, the
+challenge and the image digest. The reply isn't encrypted. Each side
+clears its key after one attempt.
+
+The host then checks that no job is running and asks for shutdown on the
+usual control session. It releases the result only after the launcher exits
+with status zero and the boot files are removed. An error before that point
+means that the outcome is unknown. The host never retries the job. Prepare
+a new boot for another run.
+
 ## Two projects on one connection
 
 Run the tagged test `TestSharedProjects` with the diskless inputs.

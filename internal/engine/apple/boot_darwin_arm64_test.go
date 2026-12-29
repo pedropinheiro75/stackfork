@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -49,10 +50,7 @@ func runGuestDisk(t *testing.T, disconnect bool, disk, phase string, gate *readi
 }
 
 func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness, paired *pairBoot, status *statusBoot) {
-	source := os.Getenv("STACKFORK_VM_INPUTS")
-	if source == "" {
-		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
-	}
+	source := bootInputs(t)
 	private := t.TempDir()
 	must := func(err error) {
 		t.Helper()
@@ -122,8 +120,6 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 		entries = append(entries, "relay")
 	}
 	entries = append(entries, sampleImage(t, private)...)
-	source, err := filepath.EvalSymlinks(source)
-	must(err)
 	if disk != "" {
 		if gate != nil {
 			wantMode := probe.Normal
@@ -153,41 +149,12 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 		must(os.WriteFile(filepath.Join(private, "phase"), []byte(phase), 0600))
 		entries = append(entries, "phase")
 	}
-	for name, pin := range kernelFiles(disk != "") {
-		b, err := pinnedFile(source, name, pin)
-		if err != nil {
-			t.Fatalf("invalid boot input %s", name)
-		}
-		must(os.WriteFile(filepath.Join(private, name), b, 0600))
-		if name != "Image" {
-			entries = append(entries, name)
-		}
-	}
-	build := func(cmd *exec.Cmd) {
-		t.Helper()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", cmd.Path, err, out)
-		}
-	}
-	init := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(private, "init"), "./testdata/init")
-	init.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
-	build(init)
-	launcher := filepath.Join(private, "launcher")
-	build(exec.Command("/usr/bin/swiftc", "-swift-version", "5", "testdata/launch.swift", "-o", launcher))
-	build(exec.Command("/usr/bin/codesign", "--sign", "-", "--entitlements", "testdata/entitlement.plist", launcher))
+	entries = append(entries, copyKernel(t, source, private, disk != "")...)
+	launcher := buildGuest(t, private)
 	key := control.NewKey()
 	keyPath := filepath.Join(private, "boot-key")
 	must(os.WriteFile(keyPath, key[:], 0600))
-	ramdisk := filepath.Join(private, "initrd")
-	archive, err := os.OpenFile(ramdisk, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	must(err)
-	pack := exec.Command("/usr/bin/cpio", "-o", "-H", "newc")
-	pack.Dir = private
-	pack.Stdin = strings.NewReader(strings.Join(entries, "\n") + "\n")
-	pack.Stdout = archive
-	err = pack.Run()
-	must(archive.Close())
-	must(err)
+	ramdisk := packRamdisk(t, private, entries)
 	must(os.Remove(keyPath))
 	if status != nil {
 		must(os.Remove(filepath.Join(private, "status-trial")))
@@ -444,6 +411,73 @@ func runBoot(t *testing.T, disconnect bool, disk, phase string, gate *readiness,
 	if gate != nil && gate.suspend {
 		gate.resume(t, ctx)
 	}
+}
+
+func bootInputs(t *testing.T) string {
+	t.Helper()
+	source := os.Getenv("STACKFORK_VM_INPUTS")
+	if source == "" {
+		t.Fatal("set STACKFORK_VM_INPUTS to the verified kernel and module directory")
+	}
+	source, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+// copyKernel returns the names of the modules that belong in the ramdisk.
+func copyKernel(t *testing.T, source, private string, disk bool) []string {
+	t.Helper()
+	var modules []string
+	for name, pin := range kernelFiles(disk) {
+		b, err := pinnedFile(source, name, pin)
+		if err != nil {
+			t.Fatalf("invalid boot input %s", name)
+		}
+		if err := os.WriteFile(filepath.Join(private, name), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name != "Image" {
+			modules = append(modules, name)
+		}
+	}
+	return modules
+}
+
+// buildGuest compiles guest init and returns the path of the signed launcher.
+func buildGuest(t *testing.T, private string) string {
+	t.Helper()
+	build := func(cmd *exec.Cmd) {
+		t.Helper()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", cmd.Path, err, out)
+		}
+	}
+	init := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(private, "init"), "./testdata/init")
+	init.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
+	build(init)
+	launcher := filepath.Join(private, "launcher")
+	build(exec.Command("/usr/bin/swiftc", "-swift-version", "5", "testdata/launch.swift", "-o", launcher))
+	build(exec.Command("/usr/bin/codesign", "--sign", "-", "--entitlements", "testdata/entitlement.plist", launcher))
+	return launcher
+}
+
+func packRamdisk(t *testing.T, private string, entries []string) string {
+	t.Helper()
+	path := filepath.Join(private, "initrd")
+	archive, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := exec.Command("/usr/bin/cpio", "-o", "-H", "newc")
+	pack.Dir = private
+	pack.Stdin = strings.NewReader(strings.Join(entries, "\n") + "\n")
+	pack.Stdout = archive
+	if err := errors.Join(pack.Run(), archive.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func (g *readiness) awaitInterruption(t *testing.T, ctx context.Context) {
