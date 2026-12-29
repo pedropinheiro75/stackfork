@@ -19,8 +19,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/apple"
 )
 
-// Only the explicit status build selects the status commands. It has no
-// API commands, and the API build has none of these.
+// Only the explicit status and job builds select their own commands. Neither
+// has the API commands, and the API build has none of theirs.
 var workload = "api"
 
 func main() {
@@ -37,6 +37,10 @@ func main() {
 	var command string
 	if len(os.Args) > 1 {
 		command = os.Args[1]
+	}
+	if workload == "job" {
+		valid := command != "" && check.Parse(os.Args[2:]) == nil
+		os.Exit(runJob(command, valid, kernel, check.Args()))
 	}
 	var visits int
 	var waitPort, warm bool
@@ -390,8 +394,8 @@ func serveStatus(root, base, kernel string) int {
 
 // ownerPipe is the inherited read end of a pipe. The process that started
 // serve-status-owned, pair-owned, pair-idle-owned, pair-save-owned,
-// pair-reopen-owned, pair-verify-owned, pair-serve-owned or pair-warm-owned
-// holds the only write end. No other command uses it.
+// pair-reopen-owned, pair-verify-owned, pair-serve-owned, pair-warm-owned or
+// serve-job-owned holds the only write end. No other command uses it.
 const ownerPipe = 3
 
 // ownerContext ends when the caller dies, because the system then closes the

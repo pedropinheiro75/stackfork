@@ -185,9 +185,8 @@ func stageProbe(bundle, dir string, pin [32]byte) error {
 // private copy gets execute permission. The owner reads its three pinned
 // boot files beside its own executable. The program names the workload.
 func stageBundle(bundle, dir, program string, pin [32]byte) error {
-	info, err := os.Lstat(bundle)
-	if err != nil || info.Mode() != os.ModeDir|0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return errProbeBundle
+	if err := checkBundleDir(bundle); err != nil {
+		return err
 	}
 	for _, name := range []string{probeCommand, "init", "launcher", program} {
 		if err := copyProbeFile(bundle, dir, name, pin); err != nil {
@@ -195,7 +194,28 @@ func stageBundle(bundle, dir, program string, pin [32]byte) error {
 		}
 	}
 	path := filepath.Join(dir, probeCommand)
-	build, err := buildinfo.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return errProbeBundle
+	}
+	defer file.Close()
+	if err := checkProbeBuild(file); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0500)
+}
+
+func checkBundleDir(bundle string) error {
+	info, err := os.Lstat(bundle)
+	if err != nil || info.Mode() != os.ModeDir|0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return errProbeBundle
+	}
+	return nil
+}
+
+// checkProbeBuild requires the helper program with its tag for this platform.
+func checkProbeBuild(helper io.ReaderAt) error {
+	build, err := buildinfo.Read(helper)
 	if err != nil || build.Path != "github.com/pedropinheiro75/stackfork/cmd/stackfork-guest" {
 		return errProbeBundle
 	}
@@ -207,34 +227,44 @@ func stageBundle(bundle, dir, program string, pin [32]byte) error {
 		settings["CGO_ENABLED"] != "0" || settings["-tags"] != "enginevm" {
 		return errProbeBundle
 	}
-	return os.Chmod(path, 0500)
+	return nil
+}
+
+const probeFileLimit = 64 << 20
+
+// openProbeFile opens one checked source file of a bundle.
+func openProbeFile(bundle, name string) (*os.File, int64, error) {
+	src, err := openBounded(filepath.Join(bundle, name), false, probeFileLimit)
+	if err != nil {
+		return nil, 0, errProbeBundle
+	}
+	info, err := src.Stat()
+	valid := err == nil && info.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid())
+	if name == "blank.img" {
+		valid = valid && info.Mode() == 0600 && info.Size() == 32<<20
+	} else {
+		valid = valid && info.Mode() == 0700
+	}
+	if !valid {
+		src.Close()
+		return nil, 0, errProbeBundle
+	}
+	return src, info.Size(), nil
 }
 
 func copyProbeFile(bundle, dir, name string, pin [32]byte) error {
-	const limit = 64 << 20
-	src, err := openBounded(filepath.Join(bundle, name), false, limit)
+	src, size, err := openProbeFile(bundle, name)
 	if err != nil {
-		return errProbeBundle
+		return err
 	}
 	defer src.Close()
-	info, err := src.Stat()
-	if err != nil || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return errProbeBundle
-	}
-	if name == "blank.img" {
-		if info.Mode() != 0600 || info.Size() != 32<<20 {
-			return errProbeBundle
-		}
-	} else if info.Mode() != 0700 {
-		return errProbeBundle
-	}
 	dst, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, limit+1))
-	if err = errors.Join(err, dst.Close()); err != nil || n != info.Size() || n == 0 ||
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, probeFileLimit+1))
+	if err = errors.Join(err, dst.Close()); err != nil || n != size || n == 0 ||
 		(name == probeCommand && [32]byte(h.Sum(nil)) != pin) {
 		return errProbeBundle
 	}

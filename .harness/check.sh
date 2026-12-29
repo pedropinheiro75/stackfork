@@ -86,8 +86,21 @@ case ${1:-} in
         -race -timeout 15m -tags enginevm,enginecli \
         -run '^(TestDormantView|TestPairDiskAdmission|TestReadSession|TestReadRenewal|TestPreparedCheckouts)$' ./internal/engine/apple
       # The Docker client runs one approved guest job here. It needs no daemon.
-      run_cases 'TestDockerGuestJob TestDockerGuestJob/exit TestDockerGuestJob/changed_image TestDockerGuestJob/killed_client' \
-        -race -timeout 5m -tags enginevm,enginecli -run '^TestDockerGuestJob$' ./internal/engine/apple
+      run_cases 'TestDockerGuestJob TestDockerGuestJob/exit TestDockerGuestJob/changed_image TestDockerGuestJob/killed_client
+        TestDockerJobEndpoint TestDockerJobEndpoint/delivered TestDockerJobEndpoint/failed TestDockerJobEndpoint/canceled TestDockerJobEndpoint/stopped_client
+        TestDockerJobDiagnostics TestDockerJobDiagnostics/requests TestDockerJobDiagnostics/output TestDockerJobDiagnostics/refusal
+        TestDockerJobDiagnostics/owner TestDockerJobDiagnostics/client TestDockerJobDiagnostics/cli TestDockerJobDiagnostics/cli_output' \
+        -race -timeout 5m -tags enginevm,enginecli -run '^(TestDockerGuestJob|TestDockerJobEndpoint|TestDockerJobDiagnostics)$' ./internal/engine/apple
+      # The ordinary command refuses other arguments, and no failed check of it
+      # reports what it printed.
+      run_cases 'TestEngineArguments TestEngineHelp TestEngineDiagnostics TestEngineDiagnostics/stdout TestEngineDiagnostics/stderr TestEngineDiagnostics/code' \
+        -race -timeout 2m -run '^(TestEngineArguments|TestEngineHelp|TestEngineDiagnostics)$' ./internal/cli
+      # The same client uses the ordinary Stackfork executable. Its builds and
+      # guest boots get a limit of their own.
+      run_cases 'TestBuiltDockerJob TestBuiltDockerJob/refused TestBuiltDockerJob/exit TestBuiltDockerJob/wrong_image TestBuiltDockerJob/interrupted_idle
+        TestBuiltDockerJob/interrupted TestBuiltDockerJob/killed_client TestBuiltDockerJob/killed_helper TestBuiltDockerJob/killed_cli
+        TestBuiltDockerJob/replaced_socket TestBuiltDockerJob/replaced_copy TestBuiltDockerJob/replaced_boot' \
+        -race -timeout 10m -tags enginevm,enginecli -run '^TestBuiltDockerJob$' ./internal/engine/apple
     elif [ "$1" = --engine-standalone ]; then
       # These tags also build the live Docker handoff. Name each test in full,
       # so that the pattern can never select a test that needs a daemon.
@@ -319,7 +332,39 @@ case ${1:-} in
         TestPairVerifyInterrupted/replaced_receipt TestPairVerifyInterrupted/changed_checkout
         TestJobImage TestJobImage/valid TestJobImage/entrypoint TestJobImage/program TestJobImage/extra TestJobImage/missing TestJobImage/config
         TestJobImage/layer TestJobImage/api_as_job TestJobImage/job_as_api TestGuestJob TestGuestJob/exit TestGuestJob/changed_image
-        TestGuestJob/canceled TestGuestJob/lost_helper' \
+        TestGuestJob/canceled TestGuestJob/lost_helper
+        TestJobEndpointDirectory TestJobEndpointRemove TestJobEndpointRemove/unchanged TestJobEndpointRemove/socket_removed
+        TestJobEndpointRemove/directory_removed TestJobEndpointRemove/other_socket TestJobEndpointRemove/other_file TestJobEndpointRemove/extra_file
+        TestJobEndpointRemove/other_directory TestJobEndpointServe TestJobEndpointServe/canceled TestJobEndpointServe/canceled_before
+        TestJobEndpointServe/unused TestJobEndpointServe/unpublished TestJobEndpointServe/busy_name TestJobEndpointServe/other_requests
+        TestJobEndpointServe/silent_clients TestJobEndpointServe/long_header
+        TestJobCommand TestJobCommand/delivered TestJobCommand/no_result TestJobCommand/failed TestJobCommand/refused_after_url TestJobCommand/unused
+        TestJobCommand/unused_with_result TestJobCommand/unused_without_failure TestJobCommand/extra_output TestJobCommand/long_output
+        TestJobCommand/diagnostics TestJobCommand/killed TestJobCommand/killed_after_result TestJobCommand/result_only TestJobCommand/no_socket
+        TestJobCommand/other_socket TestJobCommand/silent TestJobCommand/refused TestJobCommand/older_helper
+        TestJobCommandReplaced TestJobCommandReplaced/delivered TestJobCommandReplaced/failed TestJobCommandStopped TestJobCommandStopped/canceled
+        TestJobCommandStopped/deadline TestJobCommandStopped/lost_output TestJobCommandStopped/blocked_output TestJobCommandStopped/ignored_interrupt
+        TestJobCommandRefusals TestJobCommandRefusals/relative_bundle TestJobCommandRefusals/unclean_bundle TestJobCommandRefusals/relative_inputs
+        TestJobCommandRefusals/unclean_inputs TestJobCommandRefusals/missing_bundle TestJobCommandRefusals/canceled TestJobCommandRefusals/failed_stage
+        TestJobHelper TestJobHelper/arguments TestJobHelper/inputs TestJobHelper/changed_files TestJobHelper/no_owner TestJobHelper/used_endpoint
+        TestJobHelper/lost_owner TestJobHelper/interrupted
+        TestJobRecord TestJobEndpointServe/early_client TestJobEndpointServe/refused_client
+        TestJobCommandIdentity TestJobCommandIdentity/copy TestJobCommandIdentity/copy_file TestJobCommandIdentity/copy_extra TestJobCommandIdentity/boot
+        TestJobCommandIdentity/boot_file TestJobCommandIdentity/boot_extra TestJobCommandIdentity/moved_file TestJobCommandIdentity/delivered
+        TestJobCommandIdentity/executable TestJobCommandIdentity/executable_content TestJobCommandIdentity/copy_before_start
+        TestJobCommandHandoff TestJobCommandHandoff/replaced_socket TestJobCommandHandoff/replaced_endpoint TestJobCommandHandoff/replaced_boot
+        TestJobCommandHandoff/replaced_boot_file TestJobCommandHandoff/replaced_copy_file TestJobCommandHandoff/lost_socket
+        TestJobCommandHandoff/killed_before TestJobCommandHandoff/bad_record TestJobCommandStopped/canceled_output
+        TestJobCommandBudget TestJobCommandBudget/canceled_before TestJobCommandBudget/canceled_stage TestJobCommandBudget/stage_deadline
+        TestJobCommandBudget/helper_deadline TestJobCommandBudget/handoff_deadline TestJobCommandBudget/ended_preparation
+        TestJobFilesRemove TestJobFilesRemove/unchanged TestJobFilesRemove/directory_removed TestJobFilesRemove/file_removed TestJobFilesRemove/folder_removed
+        TestJobFilesRemove/other_file TestJobFilesRemove/other_part TestJobFilesRemove/other_folder TestJobFilesRemove/linked_folder
+        TestJobFilesRemove/extra_file TestJobFilesRemove/moved_file TestJobFilesRemove/moved_directory TestJobFilesRemove/other_directory
+        TestJobFilesRemove/file_for_directory TestJobFilesStart TestJobFilesStart/unchanged TestJobFilesStart/program TestJobFilesStart/program_content
+        TestJobFilesStart/other_content TestJobFilesStart/directory TestJobFilesStart/late_change TestJobFilesStart/late_directory TestJobFilesOpen TestJobCopySource
+        TestJobHelper/no_handoff TestJobHelper/not_admitted TestJobHelper/replaced_boot TestJobArchive
+        TestJobBootIdentity TestJobBootIdentity/directory TestJobBootIdentity/launcher TestJobBootIdentity/launcher_content TestJobBootIdentity/kernel
+        TestJobBootIdentity/archive TestJobBootIdentity/discard TestJobBootIdentity/late TestJobBootIdentity/late_content TestJobBootIdentity/canceled_before' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0

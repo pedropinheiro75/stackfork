@@ -7,18 +7,13 @@ import (
 	"context"
 	_ "embed"
 	"errors"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/pedropinheiro75/stackfork/internal/engine/apple/testdata/probe"
-	"github.com/pedropinheiro75/stackfork/internal/engine/control"
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
@@ -31,8 +26,6 @@ var jobSource []byte
 const (
 	jobPackage  = "./internal/engine/apple/testdata/job"
 	jobExitCode = 43
-	// The launcher exits on its own after 15 seconds.
-	jobLifetime = 20 * time.Second
 )
 
 func compileJob(ctx context.Context) (program []byte, err error) {
@@ -149,127 +142,51 @@ func TestJobImage(t *testing.T) {
 	}
 }
 
-// jobBoot is one prepared diskless VM for one run of the approved image.
-// Its run method needs no test, so a Docker job can call it.
-type jobBoot struct {
-	dir, launcher string
-	key           probe.JobKey
-	control       control.Key
-	starts        atomic.Int32
-	launched      chan struct{} // Closes once the helper process runs.
-	cmd           *exec.Cmd     // Read it only after launched closes.
-}
-
-// prepareJob does the slow work: it builds the guest files and packs them
-// with fresh keys. A changed image keeps the approved name.
+// prepareJob builds the guest files and packs them the way the product does. A
+// changed image keeps the approved name.
 func prepareJob(t *testing.T, changed bool) *jobBoot {
 	t.Helper()
-	source := bootInputs(t)
-	b := &jobBoot{dir: filepath.Join(t.TempDir(), "job"), key: probe.NewJobKey(), control: control.NewKey(), launched: make(chan struct{})}
-	if err := os.Mkdir(b.dir, 0700); err != nil {
+	kernel, bundle := bootInputs(t), physicalTemp(t)
+	if err := os.Chmod(bundle, 0700); err != nil {
 		t.Fatal(err)
 	}
-	entries, pin := applicationImage(t, b.dir, []appFile{{"job", buildJob(t)}}, "/job")
-	if pin != guest.JobPin {
-		t.Fatalf("unexpected job image %s, check the pinned toolchain", pin)
+	if err := os.WriteFile(filepath.Join(bundle, "job"), buildJob(t), 0700); err != nil {
+		t.Fatal(err)
 	}
+	buildGuest(t, bundle)
+	pins := [...]string{initPin, launcherPin}
+	defer func() { initPin, launcherPin = pins[0], pins[1] }()
+	for name, pin := range map[string]*string{"init": &initPin, "launcher": &launcherPin} {
+		data, err := os.ReadFile(filepath.Join(bundle, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		*pin = digest(data)
+	}
+	image := writeJobImage
 	if changed {
-		damage(t, filepath.Join(b.dir, entries[1]))
-	}
-	entries = append(entries, sampleImage(t, b.dir)...)
-	entries = append(entries, copyKernel(t, source, b.dir, false)...)
-	b.launcher = buildGuest(t, b.dir)
-	keys := map[string][]byte{"boot-key": b.control[:], "job-key": b.key[:]}
-	for name, key := range keys {
-		if err := os.WriteFile(filepath.Join(b.dir, name), key, 0600); err != nil {
-			t.Fatal(err)
+		// Only the copy in the archive changes, so that the guest has to see it.
+		image = func(boot *jobDir, program []byte) ([]appFile, error) {
+			entries, err := writeJobImage(boot, program)
+			if err == nil {
+				entries[1].body[len(entries[1].body)/2] ^= 1
+			}
+			return entries, err
 		}
-		entries = append(entries, name)
 	}
-	packRamdisk(t, b.dir, append(entries, "init"))
-	for name := range keys {
-		if err := os.Remove(filepath.Join(b.dir, name)); err != nil {
-			t.Fatal(err)
-		}
+	files, err := openJobDir(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.close()
+	b, err := packJob(t.Context(), files, kernel, image)
+	if err != nil {
+		t.Fatal("cannot prepare the job, check the pinned toolchain", err)
 	}
 	return b
 }
 
-// run boots the VM once. It returns a result only after the guest reported
-// its cleanup and shut down, and the helper exited with status zero. On
-// every path it waits for the helper before it removes the boot files.
-func (b *jobBoot) run(ctx context.Context) (result guest.JobResult, err error) {
-	if b.starts.Add(1) != 1 {
-		return guest.JobResult{}, errors.New("the job boot was already used")
-	}
-	defer func() {
-		if err = errors.Join(err, os.RemoveAll(b.dir)); err != nil {
-			result = guest.JobResult{}
-		}
-	}()
-	ctx, cancel := context.WithTimeout(ctx, jobLifetime)
-	defer cancel()
-	conn, peer, err := jobSocket()
-	if err != nil {
-		return guest.JobResult{}, err
-	}
-	defer conn.Close()
-	b.cmd = exec.CommandContext(ctx, b.launcher)
-	b.cmd.Dir = b.dir
-	b.cmd.Env = []string{"HOME=" + b.dir}
-	b.cmd.ExtraFiles = []*os.File{peer}
-	err = b.cmd.Start()
-	// Only the helper may hold the guest end. Its exit must end the wire.
-	peer.Close()
-	if err != nil {
-		return guest.JobResult{}, err
-	}
-	close(b.launched)
-	result, err = b.converse(ctx, conn)
-	if err != nil {
-		cancel()
-	}
-	return result, errors.Join(err, b.cmd.Wait())
-}
-
-func (b *jobBoot) converse(ctx context.Context, conn net.Conn) (guest.JobResult, error) {
-	result, err := probe.RequestJob(ctx, conn, &b.key, guest.JobPin)
-	if err != nil {
-		return guest.JobResult{}, err
-	}
-	client, err := control.Connect(ctx, conn, b.control)
-	if err != nil {
-		return guest.JobResult{}, err
-	}
-	defer client.Close()
-	status, err := client.Status(ctx)
-	if err != nil {
-		return guest.JobResult{}, err
-	}
-	if status.Running != 0 || status.MemoryBytes == 0 || status.MemoryBytes > 512<<20 {
-		return guest.JobResult{}, errors.New("unexpected guest state after the job")
-	}
-	return result, client.Shutdown(ctx)
-}
-
-func jobSocket() (net.Conn, *os.File, error) {
-	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	syscall.CloseOnExec(pair[0])
-	syscall.CloseOnExec(pair[1])
-	own, peer := os.NewFile(uintptr(pair[0]), "host"), os.NewFile(uintptr(pair[1]), "guest")
-	conn, err := net.FileConn(own)
-	own.Close()
-	if err != nil {
-		peer.Close()
-		return nil, nil, err
-	}
-	return conn, peer, nil
-}
-
-// retired checks that one helper ran, that it is gone and that no boot
+// retired checks that one launcher ran, that it is gone and that no boot
 // file or key is left. Call it after run has returned.
 func (b *jobBoot) retired(t *testing.T) {
 	t.Helper()
@@ -277,10 +194,10 @@ func (b *jobBoot) retired(t *testing.T) {
 		t.Fatal("unexpected number of starts", b.starts.Load())
 	}
 	if b.cmd == nil || b.cmd.ProcessState == nil {
-		t.Fatal("the helper was not joined")
+		t.Fatal("the launcher was not joined")
 	}
 	if err := syscall.Kill(b.cmd.Process.Pid, 0); err != syscall.ESRCH {
-		t.Fatal("the helper is still there", err)
+		t.Fatal("the launcher is still there", err)
 	}
 	if _, err := os.Lstat(b.dir); !os.IsNotExist(err) {
 		t.Fatal("the boot files are still there", err)
@@ -302,13 +219,142 @@ func jobOutput() guest.JobResult {
 	return want
 }
 
-func TestGuestJob(t *testing.T) {
-	refused := func(t *testing.T, result guest.JobResult, err error) {
-		t.Helper()
-		if err == nil || result.Stdout != nil || result.Stderr != nil || result.ExitCode != 0 {
-			t.Fatal("got a result from a failed boot", err)
-		}
+func checkNoJobResult(t *testing.T, result guest.JobResult, err error) {
+	t.Helper()
+	if err == nil || result.Stdout != nil || result.Stderr != nil || result.ExitCode != 0 {
+		t.Fatal("got a result from a failed boot", err != nil) // The reason can have a path.
 	}
+}
+
+// TestJobBootIdentity changes the packed files after their checks. A changed
+// boot never starts a launcher, and a late change never gives a result.
+func TestJobBootIdentity(t *testing.T) {
+	// other writes a launcher that leaves a trace.
+	other := func(t *testing.T, path string) (trace string) {
+		t.Helper()
+		trace = filepath.Join(physicalTemp(t), "started")
+		if os.WriteFile(path, []byte("#!/bin/sh\nprintf x >'"+trace+"'\n"), 0700) != nil {
+			t.Fatal("cannot write another launcher")
+		}
+		return trace
+	}
+	swap := func(t *testing.T, b *jobBoot) (moved string) {
+		t.Helper()
+		moved = b.dir + "-moved"
+		if os.Rename(b.dir, moved) != nil || os.Mkdir(b.dir, 0700) != nil {
+			t.Fatal("cannot replace the boot directory")
+		}
+		return moved
+	}
+	for name, change := range map[string]func(t *testing.T, b *jobBoot) (trace string){
+		"directory": func(t *testing.T, b *jobBoot) string {
+			swap(t, b)
+			return other(t, filepath.Join(b.dir, "launcher"))
+		},
+		"launcher": func(t *testing.T, b *jobBoot) string {
+			path := filepath.Join(b.dir, "launcher")
+			if os.Remove(path) != nil {
+				t.Fatal("cannot remove the launcher")
+			}
+			return other(t, path)
+		},
+		"launcher_content": func(t *testing.T, b *jobBoot) string { return other(t, filepath.Join(b.dir, "launcher")) },
+		"kernel":           func(t *testing.T, b *jobBoot) string { damage(t, filepath.Join(b.dir, "Image")); return "" },
+		"archive": func(t *testing.T, b *jobBoot) string {
+			path := filepath.Join(b.dir, "initrd")
+			data, err := os.ReadFile(path)
+			if err != nil || os.Remove(path) != nil || os.WriteFile(path, data, 0600) != nil {
+				t.Fatal("cannot replace the archive")
+			}
+			return ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := prepareJob(t, false)
+			trace := change(t, b)
+			result, err := b.run(t.Context())
+			checkNoJobResult(t, result, err)
+			if b.cmd.Process != nil {
+				t.Error("started a launcher from changed boot files")
+			}
+			if _, err := os.Lstat(trace); trace != "" && !os.IsNotExist(err) {
+				t.Error("started another launcher")
+			}
+		})
+	}
+	t.Run("discard", func(t *testing.T) {
+		b := prepareJob(t, false)
+		moved := swap(t, b)
+		marker := filepath.Join(b.dir, "marker")
+		writeTrialFile(t, marker, []byte("kept"))
+		if !errors.Is(b.discard(), errJobReplaced) {
+			t.Error("did not report the replaced boot directory")
+		}
+		checkKept(t, marker)
+		if !holdsNames(moved) {
+			t.Error("left private files in the moved boot directory")
+		}
+	})
+	t.Run("late", func(t *testing.T) {
+		b := prepareJob(t, false)
+		swapped := make(chan struct{})
+		marker := filepath.Join(b.dir, "marker")
+		go func() {
+			defer close(swapped)
+			<-b.launched
+			os.Rename(b.dir, b.dir+"-moved")
+			os.Mkdir(b.dir, 0700)
+			os.WriteFile(marker, []byte("kept"), 0600)
+		}()
+		result, err := b.run(t.Context())
+		<-swapped
+		checkNoJobResult(t, result, err)
+		if !errors.Is(err, errJobReplaced) {
+			t.Error("did not report the replaced boot directory")
+		}
+		checkKept(t, marker)
+	})
+	// The guest ignores a zero after the end of the archive, and the file keeps
+	// its identity. Only its contents show the change.
+	t.Run("late_content", func(t *testing.T) {
+		b := prepareJob(t, false)
+		written := make(chan error, 1)
+		go func() {
+			<-b.launched
+			file, err := os.OpenFile(filepath.Join(b.dir, "initrd"), os.O_WRONLY|os.O_APPEND, 0)
+			if err == nil {
+				_, err = file.Write([]byte{0})
+				err = errors.Join(err, file.Close())
+			}
+			written <- err
+		}()
+		result, err := b.run(t.Context())
+		if <-written != nil {
+			t.Fatal("cannot change the archive")
+		}
+		checkNoJobResult(t, result, err)
+		if !errors.Is(err, errJobReplaced) {
+			t.Error("did not report the changed archive")
+		}
+	})
+	t.Run("canceled_before", func(t *testing.T) {
+		dir, err := makeJobDir("sf-job-test-")
+		if err != nil {
+			t.Fatal("cannot create the bundle directory")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := packJob(ctx, dir, bootInputs(t), writeJobImage); !errors.Is(err, context.Canceled) || !holdsNames(dir.dir) {
+			t.Error("packed a boot for a canceled call")
+		}
+		if dir.remove() != nil {
+			t.Error("cannot remove the empty directory")
+		}
+	})
+}
+
+func TestGuestJob(t *testing.T) {
+	refused := checkNoJobResult
 	t.Run("exit", func(t *testing.T) {
 		b := prepareJob(t, false)
 		began := time.Now()
@@ -322,7 +368,7 @@ func TestGuestJob(t *testing.T) {
 			t.Fatalf("exit %d with %d and %d bytes", got.ExitCode, len(got.Stdout), len(got.Stderr))
 		}
 		b.retired(t)
-		if result, err := b.run(t.Context()); err == nil || result.Stdout != nil {
+		if result, err := b.run(t.Context()); !errors.Is(err, errJobUsed) || result.Stdout != nil {
 			t.Fatal("ran the same boot again")
 		}
 	})
