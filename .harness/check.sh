@@ -367,6 +367,7 @@ case ${1:-} in
         TestJobFilesRemove/extra_file TestJobFilesRemove/moved_file TestJobFilesRemove/moved_directory TestJobFilesRemove/other_directory
         TestJobFilesRemove/file_for_directory TestJobFilesStart TestJobFilesStart/unchanged TestJobFilesStart/program TestJobFilesStart/program_content
         TestJobFilesStart/other_content TestJobFilesStart/directory TestJobFilesStart/late_change TestJobFilesStart/late_directory TestJobFilesOpen TestJobCopySource
+        TestGuestProbeFile TestGuestProbeFile/limit TestGuestProbeFile/grown TestGuestProbeFile/grown_late TestGuestProbeFile/mode TestGuestProbeFile/template
         TestJobHelper/no_handoff TestJobHelper/not_admitted TestJobHelper/replaced_boot TestJobArchive
         TestJobBootIdentity TestJobBootIdentity/directory TestJobBootIdentity/launcher TestJobBootIdentity/launcher_content TestJobBootIdentity/kernel
         TestJobBootIdentity/archive TestJobBootIdentity/discard TestJobBootIdentity/late TestJobBootIdentity/late_content TestJobBootIdentity/canceled_before
