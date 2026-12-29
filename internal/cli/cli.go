@@ -290,6 +290,10 @@ func run(args []string, stdout, stderr io.Writer) (int, error) {
 		}
 		return 2, errors.New("an action is required")
 	}
+	// The endpoint has nothing to do with a checkout or its state.
+	if action == "engine" {
+		return runEngine(stdout, stderr, args), nil
+	}
 	// The guest trial must see the original paths, before state resolution
 	// follows symlinks. Never combine it with the ordinary doctor probes.
 	if action == "doctor" && slices.Contains(args, "--guest-prepare") {

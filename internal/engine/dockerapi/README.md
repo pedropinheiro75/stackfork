@@ -3,7 +3,9 @@
 `Handshake` is a test peer for the Docker CLI. It advertises API 1.51
 for the experimental Linux arm64 guest. Ping and version discovery
 are its only operations. It cannot see any containers, start the VM or forward
-requests to another engine. There is no listener in the product.
+requests to another engine. This package never opens a socket. The only
+listener in the product is the one that you start for
+[one approved job](#run-one-approved-job).
 
 Run `go test ./internal/engine/dockerapi` for the in-memory protocol tests.
 On macOS or Linux with the Docker CLI, run the opt-in check with
@@ -92,7 +94,8 @@ instead of returning stale rows.
 `Job` answers a single `docker run --rm <image>` with the result of a Go
 function. It starts no container, pulls no image and runs no command.
 A successful run shows only that the client protocol works. It says
-nothing about support for real containers. The product doesn't use `Job`.
+nothing about support for real containers. The product uses `Job` only for
+[`stackfork engine serve-job`](../apple/README.md#serve-the-job-from-the-ordinary-cli).
 
 The owner calls `NewJob` with a context, one exact image reference and
 the function. The reference needs a registry host or namespace and a
@@ -149,6 +152,10 @@ The client never gets the owner's private reason. After an accepted create,
 the owner must check `Err` once `Done` closes. The exit code is sent only
 after the socket accepts the complete output. This doesn't prove that the
 client printed it.
+
+`Withdraw` ends a job that no client has created yet, with the reason
+`ErrWithdrawn`. After an accepted create it does nothing. An owner can use
+it to stop waiting for a client without a risk to a job that has begun.
 
 The job stops when the owner cancels the context or the client closes
 its wait connection. Before wait, a lost client can go unnoticed until

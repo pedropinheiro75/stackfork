@@ -674,6 +674,33 @@ To verify that record after the writer exits, pipe the same 32 bytes to `stackfo
 
 To serve a few reads of that record on the saved port, pipe the same 32 bytes to `stackfork doctor --guest-status-serve [--visits N] [--wait-port] [--warm] ROOT STATE_DIR BUNDLE SHA256 BOOT_INPUTS`. This is an experiment. Follow the [instructions](../internal/engine/apple/README.md#serve-a-record-with-the-normal-cli). Pass the digest that you recorded at build time. The command prints one private loopback URL and keeps running. Keep the URL out of logs. The URL closes after two visits. To choose another number, use `--visits N` with one digit from 1 to 8, in that place only. If the saved port may still be busy after an earlier session, add `--wait-port` after `--visits N`. The command then waits up to 35 seconds for the same port and prints nothing during that time. The wait is part of the one-minute session, so less time is left for the reads. A program that accepts connections on the port ends the wait at once. The read command fails while the serve waits. Send that number of GET requests to the URL, one after the other. Each boots a new private VM on a copy of the disk and gets its reply after that VM has shut down. To let reads that follow within one second share a VM, add [`--warm`](../internal/engine/apple/README.md#keep-the-guest-between-visits) as the last option before `ROOT`. A reply then comes while the VM still runs, so it does not cover the shutdown. The VM shuts down after one idle second, and the next read at the same URL boots a new one. Success needs exit status zero and the last line `status record verified on two visits`. For other numbers the line ends with `on one visit` or, for example, `on 3 visits`. With `--warm`, only this line and the exit status confirm that every VM shut down cleanly and that its disk copy is gone. The URL alone proves nothing. The whole session has about one minute, whatever the number, so eight visits may not fit. To withdraw the URL earlier, interrupt the command and wait for it to exit. Closing the reader of its output does not withdraw a URL that was already printed. If the command is killed, its helper withdraws the URL and exits, but a private helper copy can stay on disk. Use a helper bundle from the same revision as the CLI. The serve leaves the preparation as it was. The message `guest status port is busy. Wait for the port or use --guest-status-read` means that the saved port was in use and no URL was printed. Run the serve again when the port is free, add `--wait-port`, or use the read command now. With `--wait-port`, the last try found the port in use, or another program listens on it. The port can become free after that try. The message `guest status record not served` means that the visits are not all confirmed, although a client may already have a verified reply. If the message says that the private helper copy was not removed, follow the instructions to remove it. Correct the cause and run it again for a new URL.
 
+### engine
+Let one Docker client run one fixed job in a private Linux VM. This is an experiment for Apple silicon.
+```sh
+stackfork engine serve-job BUNDLE SHA256 BOOT_INPUTS
+```
+`BUNDLE` is the directory of a trusted local build, `SHA256` is the digest of its `stackfork-guest` file, and `BOOT_INPUTS` is the directory of the pinned kernel files. Follow the [instructions](../internal/engine/apple/README.md#serve-the-job-from-the-ordinary-cli) to create them, and build the bundle from the same revision as the CLI. Both paths must be absolute, without a trailing slash. The command has no options and accepts no global flags.
+
+The command checks the files, prepares the VM and prints one line, such as `unix:///private/tmp/sf-docker-123/docker.sock`. It then stays in the foreground. In a second terminal, use the line for one Docker command:
+
+```sh
+docker --host unix:///private/tmp/sf-docker-123/docker.sock run --rm \
+  local.invalid/job@sha256:4d2f7f9b5ed58031a1ec9dc28878583ad3cb5aec398a89bb74917d4bef77e2cf
+```
+
+The job writes fixed test data to stdout and stderr and exits with 43, so expect that exit status from `docker`. The endpoint accepts only this image and only these options. It refuses everything else and leaves the job available. The first accepted command uses up the endpoint. A client has two minutes to start it.
+
+`serve-job` exits with zero after Docker's socket accepted the complete output and exit status, the VM shut down, and the socket and the private files are gone. The exit status of the job doesn't change that. Any other result exits with one and a message on stderr:
+
+- `guest job endpoint not started. Check the bundle, its SHA-256 and the boot inputs`: no URL was printed and no VM started. The preparation has 30 seconds, so a slow volume can also be the reason.
+- `guest job endpoint closed, no Docker client used it in time`: no VM started.
+- `guest job not confirmed. Do not rely on the output of the Docker client`: the command was stopped, or the job, the client or the shutdown failed. The job may have run.
+- `guest job delivered, but its private files were not removed`: the result is complete.
+
+A failure can also end with `Its private files were not removed`. The command never deletes a file or directory that took the place of its own. Remove what is left in the `/private/tmp/sf-docker-*` and `/private/tmp/sf-job-*` directories of this run yourself.
+
+The command never repeats a job. Start it again for another run. To stop it, press Ctrl-C and wait for it to exit. It doesn't read a checkout or its state, contact a Docker daemon or change your Docker context. `stackfork up` still uses Docker.
+
 ### version
 Print the version.
 ```sh

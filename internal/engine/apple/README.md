@@ -4487,8 +4487,9 @@ file in the job root. This fixture cannot run user-supplied images.
 `TestDockerGuestJob` connects a real `docker run --rm` to one process in a
 disposable VM. The client gets the bytes that the process wrote and its
 own exit code. This covers one fixed image. It says nothing about other
-images, Compose or general Docker support. The product has no listener
-for it, and `stackfork up` still uses Docker.
+images, Compose or general Docker support. `stackfork up` still uses Docker.
+To run the same job without the test, use the
+[ordinary CLI](#serve-the-job-from-the-ordinary-cli).
 
 You need an Apple silicon Mac, Go 1.26.10, the Swift compiler, the kernel
 and module inputs from the start of this page, and the Docker CLI. The
@@ -4516,7 +4517,11 @@ directory. The test compares the list of its requests, except for pings.
 Each case also checks that the launcher has exited and that the boot files
 and the socket are gone.
 
-`.harness/check.sh --engine-checkout` runs this test. The VM check runs
+A failed check reports only sizes, counts and exit codes. It never prints a
+request, a stream or a private path. `TestDockerJobDiagnostics` makes these
+checks fail with synthetic private text and requires that no report has it.
+
+`.harness/check.sh --engine-checkout` runs both tests. The VM check runs
 `TestJobImage`, `TestGuestJob` and the exchange tests in `testdata/probe`,
 which need no Docker client.
 
@@ -4567,6 +4572,196 @@ usual control session. It releases the result only after the launcher exits
 with status zero and the boot files are removed. An error before that point
 means that the outcome is unknown. The host never retries the job. Prepare
 a new boot for another run.
+
+### Serve the job from the ordinary CLI
+
+`stackfork engine serve-job` offers this job to one Docker client. It is an
+experiment for an Apple silicon Mac. You start it by hand, it runs in the
+foreground, and it ends after one job. It accepts only the image above. It
+doesn't add support for `hello-world`, other images, registries, Compose or
+an engine for your projects.
+
+You need Go 1.26.10, the Swift compiler, the `Image` file and five kernel
+modules from the start of this page, and Docker CLI 29.8.2. Docker doesn't
+need to be running.
+
+1. Build the trusted files from the repository root, at the same revision as
+   the CLI. The new directory must not exist yet. The script needs no disk
+   formatter in this mode.
+
+   ```sh
+   bundle="$(cd "$(mktemp -d)" && pwd -P)/bundle"
+   scripts/build-guest-trial.sh --job "$bundle"
+   ```
+
+   Expect `verified local job files`.
+
+2. Check the kernel files. Use an absolute path without links.
+
+   ```sh
+   "$bundle/stackfork-guest" check-job-inputs -boot-inputs "$input_dir"
+   ```
+
+   Expect `verified job boot inputs`.
+
+3. Record the digest of the helper now, before anything else can change it.
+
+   ```sh
+   pin="$(shasum -a 256 < "$bundle/stackfork-guest" | cut -d ' ' -f 1)"
+   ```
+
+4. Start the endpoint.
+
+   ```sh
+   stackfork engine serve-job "$bundle" "$pin" "$input_dir"
+   ```
+
+   Expect one line that begins with `unix:///private/tmp/sf-docker-`. The
+   command then waits up to two minutes for a client.
+
+5. In a second terminal, give that line to one Docker command. This doesn't
+   change your Docker context.
+
+   ```sh
+   docker --host unix:///private/tmp/sf-docker-NAME/docker.sock run --rm \
+     local.invalid/job@sha256:4d2f7f9b5ed58031a1ec9dc28878583ad3cb5aec398a89bb74917d4bef77e2cf \
+     >job.out 2>job.err
+   echo $?
+   ```
+
+   Expect 43, with 196,615 bytes in `job.out` and 131,077 bytes in `job.err`.
+
+6. Check that the first terminal shows no message and exits with zero.
+
+7. Remove the bundle directory when you finish.
+
+The [command reference](../../../references/commands.md#engine) lists the
+messages of a failure. Start the command again for another run.
+
+#### What the command owns
+
+The CLI copies the bundle to a private directory, checks the helper against
+your digest and starts only that copy. The helper checks the launcher, guest
+init, the job, the image manifest and the kernel files against its embedded
+digests, and packs the boot with fresh keys. It opens the socket after that.
+A later change to the bundle or the kernel files has no effect on the run.
+The command never runs a compiler or Docker, and it uses no network.
+
+Both processes hold the private directories open and know their own files by
+device and inode, not by name. They use this identity in three places:
+
+- **Start.** The CLI checks its copy before it starts the helper, and the
+  helper checks the boot files before it starts the launcher. Each check also
+  reads the contents again. A changed file or directory prevents the start. The
+  names are checked once more right after it.
+- **Handoff.** The helper sends the identities of the socket and the boot files
+  to the CLI on a private connection. The CLI prints the URL only if it finds
+  the same files. The helper answers no client before the CLI has printed the
+  URL and confirmed it. A client that connects earlier waits.
+- **Result and removal.** A result counts only if the boot files are still the
+  same after the launcher has exited. Each process deletes only the files that
+  it knows, and a directory only if it is empty. A replacement or an extra file
+  stays, and the command fails or reports files that were not removed. If one
+  of the directories was moved, its known files are deleted there and the empty
+  directory stays.
+
+These checks find a change that is still there when they run. They are not a
+barrier against another process of the same user. It can change a name between
+a check and the system call that uses it. The launcher also opens the kernel
+and the archive by path shortly after its start. If the file is put back
+before the launcher exits, nobody notices.
+
+The socket is in a new directory of its own that only you can enter. That
+directory is the access control. Any process of the same user or of root can
+use the socket while it exists. Nothing listens on TCP.
+
+| Step | Limit |
+|---|---|
+| Copy and check the files, pack the boot and hand it over | 30 seconds from the start of the command, for both processes together |
+| Print the URL | 3 seconds. The helper waits up to 10 seconds for the confirmation. |
+| Wait for an accepted create | 2 minutes |
+| Client setup, run and delivery | The [limits of the job](../dockerapi/README.md#limits-and-failures), and 20 seconds for the VM |
+| Request headers, or an idle connection | 5 seconds |
+| Send the last replies, then close the connections | 2 seconds each |
+| Open connections | 16. The next one is closed. |
+| The whole command | 4 minutes, then 15 seconds for the helper to stop |
+
+A system call can't be interrupted, for example a read from a network volume
+that no longer answers. The bundle and the kernel files are therefore read
+apart from the rest. At the limit or after a signal the command stops waiting
+for such a read, removes its files and exits. The abandoned read never writes
+anything. Two cases stay outside the limits:
+
+- A call on the private files in `/private/tmp` that blocks. The command waits
+  for it, so that no write can follow the removal.
+- The end of a process. macOS can keep a process until its last blocked call
+  returns, and the command waits for its helper.
+
+On every normal exit, also after a signal, the command waits for the client's
+connections, the launcher and the helper before it removes the files.
+
+#### If a process is killed
+
+- **The Docker client.** The helper stops the VM and the command fails.
+- **The helper, after the URL.** The CLI removes the socket, the boot files and
+  the private copy, and fails. It can't wait for the launcher. The launcher ends
+  when its connection closes, or at its own limit of 15 seconds.
+- **The helper, before the handoff.** The CLI can't tell who created a socket or
+  a boot file, so it leaves them and reports that private files were not
+  removed. No guest has started. Remove the `sf-job-*` and `sf-docker-*`
+  directories of this run.
+- **The CLI.** The helper stops the VM, removes the socket and the boot files
+  and exits. A private copy of the bundle stays in `/private/tmp/sf-job-*`.
+  Remove it after the helper has exited.
+- **Both, or the Mac loses power.** Nothing cleans up. Wait 15 seconds, then
+  remove the `sf-job-*` and `sf-docker-*` directories of this run. The boot
+  files include the keys of that run, which no other run accepts.
+
+#### Why a temporary socket
+
+The endpoint could have taken the place of Docker's default socket or added
+a Docker context. Both change what every other command on the Mac reaches,
+and this endpoint can run only one image. A new socket has no effect until
+you name it, and removing it restores everything. The cost is that you must
+copy the URL, and that each run needs a new one.
+
+The helper serves the socket, not the CLI. The process that owns the VM is
+then the one that notices a lost client, and it can clean up after a lost CLI.
+The cost is a second process and a private copy of the bundle.
+
+The trusted local build stays outside the CLI. It gives the launcher an ad hoc
+signature for this Mac only. Never install or ship it.
+
+To remove the experiment, revert the change that added the command. No saved
+state, context or setting depends on it. Decide again when the engine
+can run a second image, when a client must connect more than once, or when a
+Docker CLI update changes the accepted request.
+
+#### Check the command
+
+`TestBuiltDockerJob` builds the ordinary executable and the bundle, and runs
+the installed Docker client against it. The client gets an empty configuration
+and only the private socket. `.harness/check.sh --engine-checkout` runs it, and
+also `TestEngineDiagnostics`. That test makes the checks of the command's own
+output fail and requires that no report repeats the output.
+
+| Case | What it checks |
+|---|---|
+| `refused` | Another digest, a linked bundle or one changed file publishes no socket. |
+| `exit` | Both streams match, the client exits with 43 and the command with zero. Changes to the source files after the URL have no effect. A second client finds no endpoint. |
+| `wrong_image` | The client exits with 125. The right image still runs once. |
+| `interrupted_idle`, `interrupted` | A signal before or during the run ends every process and removes the files. |
+| `killed_client`, `killed_helper`, `killed_cli` | The behavior described above. |
+| `replaced_socket` | A file in place of the socket stays, and the command fails. |
+| `replaced_copy`, `replaced_boot` | Another directory in place of a private one stays, and the command fails. The known files are gone from the moved directory. A launcher in the other boot directory never starts. |
+
+`TestDockerJobEndpoint` runs the same endpoint with a function in place of the
+VM. It repeats a delivery of 2 MiB ten times and stops a client that no longer
+reads. The VM check runs the tests that need no Docker client: `TestJobHelper`,
+`TestJobBootIdentity`, `TestJobArchive`, `TestJobCommand*`, `TestJobFiles*` and
+the endpoint tests. `TestJobCommandBudget` uses a pipe that never answers in
+place of a stalled volume. `--engine-standalone` runs none of the tests that
+need a Docker client.
 
 ## Two projects on one connection
 

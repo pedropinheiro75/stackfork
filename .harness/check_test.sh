@@ -214,8 +214,47 @@ export JOB_EXCHANGE_CASES='TestJobExchange TestJobExchange/output TestJobExchang
   TestJobInterrupted/failed_run TestJobInterrupted/large_output TestJobInterrupted/canceled TestJobInterrupted/extra_input'
 export JOB_VM_CASES='TestJobImage TestJobImage/valid TestJobImage/entrypoint TestJobImage/program TestJobImage/extra TestJobImage/missing TestJobImage/config
   TestJobImage/layer TestJobImage/api_as_job TestJobImage/job_as_api TestGuestJob TestGuestJob/exit TestGuestJob/changed_image
-  TestGuestJob/canceled TestGuestJob/lost_helper'
-export JOB_CLI_CASES='TestDockerGuestJob TestDockerGuestJob/exit TestDockerGuestJob/changed_image TestDockerGuestJob/killed_client'
+  TestGuestJob/canceled TestGuestJob/lost_helper
+  TestJobEndpointDirectory TestJobEndpointRemove TestJobEndpointRemove/unchanged TestJobEndpointRemove/socket_removed
+  TestJobEndpointRemove/directory_removed TestJobEndpointRemove/other_socket TestJobEndpointRemove/other_file TestJobEndpointRemove/extra_file
+  TestJobEndpointRemove/other_directory TestJobEndpointServe TestJobEndpointServe/canceled TestJobEndpointServe/canceled_before
+  TestJobEndpointServe/unused TestJobEndpointServe/unpublished TestJobEndpointServe/busy_name TestJobEndpointServe/other_requests
+  TestJobEndpointServe/silent_clients TestJobEndpointServe/long_header
+  TestJobCommand TestJobCommand/delivered TestJobCommand/no_result TestJobCommand/failed TestJobCommand/refused_after_url TestJobCommand/unused
+  TestJobCommand/unused_with_result TestJobCommand/unused_without_failure TestJobCommand/extra_output TestJobCommand/long_output
+  TestJobCommand/diagnostics TestJobCommand/killed TestJobCommand/killed_after_result TestJobCommand/result_only TestJobCommand/no_socket
+  TestJobCommand/other_socket TestJobCommand/silent TestJobCommand/refused TestJobCommand/older_helper
+  TestJobCommandReplaced TestJobCommandReplaced/delivered TestJobCommandReplaced/failed TestJobCommandStopped TestJobCommandStopped/canceled
+  TestJobCommandStopped/deadline TestJobCommandStopped/lost_output TestJobCommandStopped/blocked_output TestJobCommandStopped/ignored_interrupt
+  TestJobCommandRefusals TestJobCommandRefusals/relative_bundle TestJobCommandRefusals/unclean_bundle TestJobCommandRefusals/relative_inputs
+  TestJobCommandRefusals/unclean_inputs TestJobCommandRefusals/missing_bundle TestJobCommandRefusals/canceled TestJobCommandRefusals/failed_stage
+  TestJobHelper TestJobHelper/arguments TestJobHelper/inputs TestJobHelper/changed_files TestJobHelper/no_owner TestJobHelper/used_endpoint
+  TestJobHelper/lost_owner TestJobHelper/interrupted
+  TestJobRecord TestJobEndpointServe/early_client TestJobEndpointServe/refused_client
+  TestJobCommandIdentity TestJobCommandIdentity/copy TestJobCommandIdentity/copy_file TestJobCommandIdentity/copy_extra TestJobCommandIdentity/boot
+  TestJobCommandIdentity/boot_file TestJobCommandIdentity/boot_extra TestJobCommandIdentity/moved_file TestJobCommandIdentity/delivered
+  TestJobCommandIdentity/executable TestJobCommandIdentity/executable_content TestJobCommandIdentity/copy_before_start
+  TestJobCommandHandoff TestJobCommandHandoff/replaced_socket TestJobCommandHandoff/replaced_endpoint TestJobCommandHandoff/replaced_boot
+  TestJobCommandHandoff/replaced_boot_file TestJobCommandHandoff/replaced_copy_file TestJobCommandHandoff/lost_socket
+  TestJobCommandHandoff/killed_before TestJobCommandHandoff/bad_record TestJobCommandStopped/canceled_output
+  TestJobCommandBudget TestJobCommandBudget/canceled_before TestJobCommandBudget/canceled_stage TestJobCommandBudget/stage_deadline
+  TestJobCommandBudget/helper_deadline TestJobCommandBudget/handoff_deadline TestJobCommandBudget/ended_preparation
+  TestJobFilesRemove TestJobFilesRemove/unchanged TestJobFilesRemove/directory_removed TestJobFilesRemove/file_removed TestJobFilesRemove/folder_removed
+  TestJobFilesRemove/other_file TestJobFilesRemove/other_part TestJobFilesRemove/other_folder TestJobFilesRemove/linked_folder
+  TestJobFilesRemove/extra_file TestJobFilesRemove/moved_file TestJobFilesRemove/moved_directory TestJobFilesRemove/other_directory
+  TestJobFilesRemove/file_for_directory TestJobFilesStart TestJobFilesStart/unchanged TestJobFilesStart/program TestJobFilesStart/program_content
+  TestJobFilesStart/other_content TestJobFilesStart/directory TestJobFilesStart/late_change TestJobFilesStart/late_directory TestJobFilesOpen TestJobCopySource
+  TestJobHelper/no_handoff TestJobHelper/not_admitted TestJobHelper/replaced_boot TestJobArchive
+  TestJobBootIdentity TestJobBootIdentity/directory TestJobBootIdentity/launcher TestJobBootIdentity/launcher_content TestJobBootIdentity/kernel
+  TestJobBootIdentity/archive TestJobBootIdentity/discard TestJobBootIdentity/late TestJobBootIdentity/late_content TestJobBootIdentity/canceled_before'
+export JOB_CLI_CASES='TestDockerGuestJob TestDockerGuestJob/exit TestDockerGuestJob/changed_image TestDockerGuestJob/killed_client
+  TestDockerJobEndpoint TestDockerJobEndpoint/delivered TestDockerJobEndpoint/failed TestDockerJobEndpoint/canceled TestDockerJobEndpoint/stopped_client
+  TestDockerJobDiagnostics TestDockerJobDiagnostics/requests TestDockerJobDiagnostics/output TestDockerJobDiagnostics/refusal
+  TestDockerJobDiagnostics/owner TestDockerJobDiagnostics/client TestDockerJobDiagnostics/cli TestDockerJobDiagnostics/cli_output'
+export JOB_COMMAND_CASES='TestEngineArguments TestEngineHelp TestEngineDiagnostics TestEngineDiagnostics/stdout TestEngineDiagnostics/stderr TestEngineDiagnostics/code'
+export JOB_BUILT_CASES='TestBuiltDockerJob TestBuiltDockerJob/refused TestBuiltDockerJob/exit TestBuiltDockerJob/wrong_image TestBuiltDockerJob/interrupted_idle
+  TestBuiltDockerJob/interrupted TestBuiltDockerJob/killed_client TestBuiltDockerJob/killed_helper TestBuiltDockerJob/killed_cli
+  TestBuiltDockerJob/replaced_socket TestBuiltDockerJob/replaced_copy TestBuiltDockerJob/replaced_boot'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
@@ -247,7 +286,7 @@ case "$*" in
     for sub in main stable stable/recovery probe cycle cycle/before-arm cycle/resume cycle/stop cycle/changed cycle/handoff cycle/handoff-recover cycle/read-admission cycle/handoff-reads cycle/handoff-reads-session cycle/handoff-reads-session-recover cycle/handoff-reads-renew cycle/handoff-reads-renew-stop cycle/handoff-reads-renew-changed cycle/handoff-reads-recover cycle/handoff-reads-stop cycle/loss cycle/loss-stop cycle/phases cycle/repeat cycle/repeat-warm-stop cycle/repeat-stop cycle/repeat-changed cycle/repeat-idle cycle/repeat-active cycle/repeat-idle-stop cycle/repeat-recover cycle/repeat-cancel cycle/repeat-manual cycle/repeat-failed-stop cycle/receipt cycle/checkpoint cycle/handoff-reads-checkpoint cycle/handoff-reads-cancel cycle/warm-admission topic interrupted-write shared-wake interrupted-wake stopped-retry in-place-retry paired paired-volumes; do
       [ "$sub" = "$OMIT" ] || echo "    --- PASS: TestPreparedCheckouts/$sub (0s)"
     done ;;
-  'test -v -count=1 -race -timeout 5m -tags enginevm,enginecli -run ^TestDockerGuestJob$ ./internal/engine/apple')
+  'test -v -count=1 -race -timeout 5m -tags enginevm,enginecli -run ^(TestDockerGuestJob|TestDockerJobEndpoint|TestDockerJobDiagnostics)$ ./internal/engine/apple')
     echo job >>guestjob
     for name in $JOB_CLI_CASES; do
       [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
@@ -256,6 +295,26 @@ case "$*" in
       job-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       job-subtest-skip) echo '    --- SKIP: TestDockerGuestJob/unused (0s)' ;;
       job-fail) echo 'FAIL job fixture'; exit 1 ;;
+    esac ;;
+  'test -v -count=1 -race -timeout 2m -run ^(TestEngineArguments|TestEngineHelp|TestEngineDiagnostics)$ ./internal/cli')
+    echo command >>guestjob
+    for name in $JOB_COMMAND_CASES; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      command-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      command-subtest-skip) echo '    --- SKIP: TestEngineDiagnostics/unused (0s)' ;;
+      command-fail) echo 'FAIL command fixture'; exit 1 ;;
+    esac ;;
+  'test -v -count=1 -race -timeout 10m -tags enginevm,enginecli -run ^TestBuiltDockerJob$ ./internal/engine/apple')
+    echo built >>guestjob
+    for name in $JOB_BUILT_CASES; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      built-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      built-subtest-skip) echo '    --- SKIP: TestBuiltDockerJob/unused (0s)' ;;
+      built-fail) echo 'FAIL built fixture'; exit 1 ;;
     esac ;;
   'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairOutput|TestStandalonePairCLI|TestStandalonePairIdleCLI|TestStandalonePairReopenCLI)$ ./internal/engine/apple')
     echo run >>standalone
@@ -488,14 +547,15 @@ done
 # The other modes must not start the Docker client against a guest.
 [ ! -e guestjob ] || { echo "Another mode ran the Docker guest job" >&2; exit 1; }
 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out
-[ "$(cat guestjob)" = job ] || { echo "The checkout check must run the Docker guest job once" >&2; exit 1; }
-for mode in job-skip job-subtest-skip job-fail; do
+printf '%s\n' job command built >expected
+diff -u expected guestjob || { echo "The checkout check must run each Docker guest job group once" >&2; exit 1; }
+for mode in job-skip job-subtest-skip job-fail command-skip command-subtest-skip command-fail built-skip built-subtest-skip built-fail; do
   if CASE="$mode" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
     echo "Accepted $mode" >&2
     exit 1
   fi
 done
-for name in $JOB_CLI_CASES; do
+for name in $JOB_CLI_CASES $JOB_COMMAND_CASES $JOB_BUILT_CASES; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1

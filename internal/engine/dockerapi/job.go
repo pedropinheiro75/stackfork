@@ -19,6 +19,9 @@ const (
 	outputLimit = 1 << 20          // For each output stream.
 )
 
+// ErrWithdrawn is the reason of a job that ended before any client created it.
+var ErrWithdrawn = errors.New("job was withdrawn")
+
 var (
 	errJob    = errors.New("invalid job")
 	errSetup  = errors.New("job was not started in time")
@@ -132,6 +135,16 @@ func (j *Job) claim(from jobStage) bool {
 	}
 	j.stage++
 	return true
+}
+
+// Withdraw ends a job that no client has created. It does nothing after an
+// accepted create, because the setup limit applies from then on.
+func (j *Job) Withdraw() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.stage == jobIdle {
+		j.cancel(ErrWithdrawn)
+	}
 }
 
 // expire ends a job that is still in setup.

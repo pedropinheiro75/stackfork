@@ -670,3 +670,50 @@ func TestJobRetire(t *testing.T) {
 		})
 	})
 }
+
+// An owner stops waiting for a client. This can't end a job that a client has
+// already created, even when both happen at the same time.
+func TestJobWithdraw(t *testing.T) {
+	t.Run("unused", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := serveJob(t, t.Context(), unexpectedRun(t))
+			p.Withdraw()
+			p.finished(ErrWithdrawn)
+			p.Withdraw()
+			p.finished(ErrWithdrawn)
+		})
+	})
+	t.Run("created", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := serveJob(t, t.Context(), func(context.Context) (Result, error) { return Result{ExitCode: 3}, nil })
+			p.create()
+			p.Withdraw()
+			stream, reply := p.attach(), p.wait()
+			p.start()
+			p.Withdraw()
+			if got := readAll(t, stream) + readAll(t, reply); got != `{"StatusCode":3}`+"\n" {
+				t.Fatalf("%q", got)
+			}
+			p.finished(nil)
+		})
+	})
+	t.Run("together", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p := serveJob(t, t.Context(), unexpectedRun(t))
+			go p.Withdraw()
+			resp, err := p.send("create")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			switch resp.StatusCode {
+			case 201:
+				p.finished(errSetup)
+			case 409:
+				p.finished(ErrWithdrawn)
+			default:
+				t.Fatal(resp.Status)
+			}
+		})
+	})
+}

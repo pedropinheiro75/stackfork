@@ -4,15 +4,16 @@
 set -euo pipefail
 umask 077
 workload=api
-if [[ ${1:-} == --status ]]; then
-    workload=status
+if [[ ${1:-} == --status || ${1:-} == --job ]]; then
+    workload=${1#--}
     shift
 fi
-if [[ $# -lt 1 || $# -gt 2 || ${1:-} != /* ||
+if [[ $# -lt 1 || $# -gt 2 || ${1:-} != /* || ( $workload == job && $# != 1 ) ||
       ( $workload == status && $# != 2 ) || ( $# == 2 && ${2:-} != /* ) ||
       $(uname -sm) != 'Darwin arm64' ]]; then
     echo 'usage on Apple silicon: build-guest-trial.sh /absolute/new-directory [/absolute/mke2fs]' >&2
     echo '       build-guest-trial.sh --status /absolute/new-directory /absolute/mke2fs' >&2
+    echo '       build-guest-trial.sh --job /absolute/new-directory' >&2
     exit 2
 fi
 out=$1
@@ -75,6 +76,6 @@ launcher=$(hash "$out/launcher") || exit 1
     -o "$work/stackfork-guest" ./cmd/stackfork-guest
 /bin/mv "$work/stackfork-guest" "$out/"
 
-if [[ $workload == status ]]; then
-    /usr/bin/env -i "$out/stackfork-guest" check-status-inputs
+if [[ $workload != api ]]; then
+    /usr/bin/env -i "$out/stackfork-guest" "check-$workload-inputs"
 fi

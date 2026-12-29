@@ -494,7 +494,7 @@ func TestStandaloneIdleCleanup(t *testing.T) {
 				}
 				return
 			}
-			checkKept(t, err, base, before)
+			checkIdleStateKept(t, err, base, before)
 		})
 	}
 
@@ -503,18 +503,18 @@ func TestStandaloneIdleCleanup(t *testing.T) {
 		base := h.base
 		before := treeDigest(t, base)
 		for _, states := range [][]string{nil, {base, base}, {root}} {
-			checkKept(t, h.discard(states), base, before)
+			checkIdleStateKept(t, h.discard(states), base, before)
 		}
 		// The same path now leads to another directory than prepare created.
 		if h.stateDir, err = os.Lstat(root); err != nil {
 			t.Fatal("cannot identify the synthetic checkout")
 		}
-		checkKept(t, h.discard([]string{base}), base, before)
+		checkIdleStateKept(t, h.discard([]string{base}), base, before)
 	})
 }
 
-// checkKept requires a refusal without the private path and unchanged files.
-func checkKept(t *testing.T, err error, base, before string) {
+// checkIdleStateKept requires a refusal without the private path and unchanged files.
+func checkIdleStateKept(t *testing.T, err error, base, before string) {
 	t.Helper()
 	if _, err := os.Lstat(base); err != nil {
 		t.Fatal("removed guest state that must stay")

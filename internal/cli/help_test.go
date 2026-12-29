@@ -110,6 +110,9 @@ func TestFlaglessSubcommandHelpExitsZero(t *testing.T) {
 		{"route", "--help"},
 		{"proxy", "-h"},
 		{"learn", "--help"},
+		{"engine", "--help"},
+		{"engine", "-h"},
+		{"engine", "serve-job", "--help"},
 	} {
 		out, stderr, code := runCLI(t, args...)
 		if code != 0 {

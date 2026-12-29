@@ -55,7 +55,7 @@ func CheckBundle(dir, kernel string) error {
 	if err := checkPrograms(dir, "api", guest.ApplicationSHA256); err != nil {
 		return err
 	}
-	return checkKernel(kernel)
+	return checkKernel(kernel, true)
 }
 
 // CheckStatusBundle checks the status program and its blank disk without
@@ -71,7 +71,20 @@ func CheckStatusBundle(dir, kernel string) error {
 	if kernel == "" {
 		return nil
 	}
-	return checkKernel(kernel)
+	return checkKernel(kernel, true)
+}
+
+// CheckJobBundle checks the program of the one-shot job. Its guest has no
+// disk, so neither the bundle nor the boot inputs need disk files. Supply a
+// kernel directory to verify those inputs as well.
+func CheckJobBundle(dir, kernel string) error {
+	if err := checkPrograms(dir, "job", guest.JobSHA256); err != nil {
+		return err
+	}
+	if kernel == "" {
+		return nil
+	}
+	return checkKernel(kernel, false)
 }
 
 func checkPrograms(dir, name, programPin string) error {
@@ -86,11 +99,11 @@ func checkPrograms(dir, name, programPin string) error {
 	return nil
 }
 
-func checkKernel(kernel string) error {
+func checkKernel(kernel string, disk bool) error {
 	if !filepath.IsAbs(kernel) || filepath.Clean(kernel) != kernel {
 		return errBootFile
 	}
-	for name, pin := range kernelFiles(true) {
+	for name, pin := range kernelFiles(disk) {
 		if _, err := streamPinned(kernel, name, pin, io.Discard); err != nil {
 			return err
 		}
