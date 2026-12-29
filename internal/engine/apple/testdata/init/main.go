@@ -94,6 +94,13 @@ func main() {
 		check(os.MkdirAll(m.dir, 0755))
 		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
 	}
+	// A boot with a job key runs only the one-shot job. It has no disk.
+	if trial, err := os.ReadFile("/job-key"); err == nil {
+		exerciseJob(trial, control.Key(key))
+		return
+	} else if !os.IsNotExist(err) {
+		check(err)
+	}
 	switch string(phase) {
 	case "status:create", "status:resume", "status:restore":
 		exerciseStatus(string(phase), control.Key(key))

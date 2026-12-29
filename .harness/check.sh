@@ -85,6 +85,9 @@ case ${1:-} in
       run_cases 'TestDormantView TestPairDiskAdmission TestReadSession TestReadRenewal TestPreparedCheckouts TestPreparedCheckouts/main TestPreparedCheckouts/stable TestPreparedCheckouts/stable/recovery TestPreparedCheckouts/probe TestPreparedCheckouts/cycle TestPreparedCheckouts/cycle/before-arm TestPreparedCheckouts/cycle/resume TestPreparedCheckouts/cycle/stop TestPreparedCheckouts/cycle/changed TestPreparedCheckouts/cycle/handoff TestPreparedCheckouts/cycle/handoff-recover TestPreparedCheckouts/cycle/read-admission TestPreparedCheckouts/cycle/handoff-reads TestPreparedCheckouts/cycle/handoff-reads-session TestPreparedCheckouts/cycle/handoff-reads-session-recover TestPreparedCheckouts/cycle/handoff-reads-renew TestPreparedCheckouts/cycle/handoff-reads-renew-stop TestPreparedCheckouts/cycle/handoff-reads-renew-changed TestPreparedCheckouts/cycle/handoff-reads-recover TestPreparedCheckouts/cycle/handoff-reads-stop TestPreparedCheckouts/cycle/loss TestPreparedCheckouts/cycle/loss-stop TestPreparedCheckouts/cycle/phases TestPreparedCheckouts/cycle/repeat TestPreparedCheckouts/cycle/repeat-warm-stop TestPreparedCheckouts/cycle/repeat-stop TestPreparedCheckouts/cycle/repeat-changed TestPreparedCheckouts/cycle/repeat-idle TestPreparedCheckouts/cycle/repeat-active TestPreparedCheckouts/cycle/repeat-idle-stop TestPreparedCheckouts/cycle/repeat-recover TestPreparedCheckouts/cycle/repeat-cancel TestPreparedCheckouts/cycle/repeat-manual TestPreparedCheckouts/cycle/repeat-failed-stop TestPreparedCheckouts/cycle/receipt TestPreparedCheckouts/cycle/checkpoint TestPreparedCheckouts/cycle/handoff-reads-checkpoint TestPreparedCheckouts/cycle/handoff-reads-cancel TestPreparedCheckouts/cycle/warm-admission TestPreparedCheckouts/topic TestPreparedCheckouts/interrupted-write TestPreparedCheckouts/shared-wake TestPreparedCheckouts/interrupted-wake TestPreparedCheckouts/stopped-retry TestPreparedCheckouts/in-place-retry TestPreparedCheckouts/paired TestPreparedCheckouts/paired-volumes' \
         -race -timeout 15m -tags enginevm,enginecli \
         -run '^(TestDormantView|TestPairDiskAdmission|TestReadSession|TestReadRenewal|TestPreparedCheckouts)$' ./internal/engine/apple
+      # The Docker client runs one approved guest job here. It needs no daemon.
+      run_cases 'TestDockerGuestJob TestDockerGuestJob/exit TestDockerGuestJob/changed_image TestDockerGuestJob/killed_client' \
+        -race -timeout 5m -tags enginevm,enginecli -run '^TestDockerGuestJob$' ./internal/engine/apple
     elif [ "$1" = --engine-standalone ]; then
       # These tags also build the live Docker handoff. Name each test in full,
       # so that the pattern can never select a test that needs a daemon.
@@ -111,6 +114,12 @@ case ${1:-} in
       GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null ./internal/engine/buildstatus/testdata/stdio
       run_cases 'TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner TestRejectOwner/uid TestRejectOwner/gid TestSupervisorSession' \
         -race ./internal/engine/apple/testdata/status
+      run_cases 'TestJobExchange TestJobExchange/output TestJobExchange/limit TestJobExchange/silent TestJobRequestRefusals TestJobRequestRefusals/image
+        TestJobRequestRefusals/key TestJobRequestRefusals/bytes TestJobReplyRefusals TestJobReplyRefusals/version TestJobReplyRefusals/exit
+        TestJobReplyRefusals/reserved TestJobReplyRefusals/split TestJobReplyRefusals/length TestJobReplyRefusals/stdout TestJobReplyRefusals/stderr
+        TestJobReplyRefusals/mac TestJobReplyRefusals/truncated TestJobReplyRefusals/empty TestJobReplyRefusals/replayed TestJobInterrupted
+        TestJobInterrupted/failed_run TestJobInterrupted/large_output TestJobInterrupted/canceled TestJobInterrupted/extra_input' \
+        -race ./internal/engine/apple/testdata/probe
       # This package boots many guests, one after another. Give it more than
       # Go's default 10 minutes. The tests keep their own shorter deadlines.
       run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore
@@ -307,7 +316,10 @@ case ${1:-} in
         TestPairVerifyGuestFailures/unwritten_copy TestPairVerifyGuestFailures/replaced_copy
         TestPairVerifyGuestFailures/other_value TestPairVerifyInterrupted TestPairVerifyInterrupted/canceled
         TestPairVerifyInterrupted/lost_port TestPairVerifyInterrupted/suspended TestPairVerifyInterrupted/replaced_disk
-        TestPairVerifyInterrupted/replaced_receipt TestPairVerifyInterrupted/changed_checkout' \
+        TestPairVerifyInterrupted/replaced_receipt TestPairVerifyInterrupted/changed_checkout
+        TestJobImage TestJobImage/valid TestJobImage/entrypoint TestJobImage/program TestJobImage/extra TestJobImage/missing TestJobImage/config
+        TestJobImage/layer TestJobImage/api_as_job TestJobImage/job_as_api TestGuestJob TestGuestJob/exit TestGuestJob/changed_image
+        TestGuestJob/canceled TestGuestJob/lost_helper' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0

@@ -9,6 +9,7 @@ import (
 const (
 	apiBase    = "/fixture-api"
 	statusBase = "/fixture-status"
+	jobBase    = "/fixture-job"
 	lower      = "/fixture-base"
 	jobs       = "/fixture-jobs"
 	mountFlags = syscall.MS_NOSUID | syscall.MS_NODEV
@@ -16,7 +17,7 @@ const (
 
 // Create a separate immutable base for the selected program. No archive
 // path, mode or host mount enters a base.
-func prepareBase(sample []byte, app Application, status StatusImage) error {
+func prepareBase(sample []byte, app Application, status StatusImage, job JobImage) error {
 	if err := syscall.Mount("", "/", "", syscall.MS_PRIVATE|syscall.MS_REC, ""); err != nil {
 		return err
 	}
@@ -35,6 +36,11 @@ func prepareBase(sample []byte, app Application, status StatusImage) error {
 		return os.Chmod(lower+"/sample", 0666)
 	}); err != nil {
 		return err
+	}
+	if job.program != nil {
+		return base(jobBase, init, func() error {
+			return os.WriteFile(jobBase+"/job", job.program, 0555)
+		})
 	}
 	if status.program != nil {
 		return base(statusBase, init, func() error {
@@ -81,7 +87,9 @@ type jobRoot struct {
 
 func (r *jobRoot) path() string { return r.dir + "/root" }
 
-func (r *jobRoot) mount(program, status, data bool) error {
+// mount uses the named program base read-only. An empty name selects the
+// shared base with a private writable layer.
+func (r *jobRoot) mount(program string, data bool) error {
 	dir, err := os.MkdirTemp(jobs, "job-")
 	if err != nil {
 		return err
@@ -104,11 +112,8 @@ func (r *jobRoot) mount(program, status, data bool) error {
 		}
 	}
 	source, flags := lower, uintptr(mountFlags)
-	if program {
-		source, flags = apiBase, flags|syscall.MS_RDONLY
-		if status {
-			source = statusBase
-		}
+	if program != "" {
+		source, flags = program, flags|syscall.MS_RDONLY
 	}
 	opts := "lowerdir=" + source + ",upperdir=" + dir + "/upper,workdir=" + dir + "/work"
 	if err := syscall.Mount("overlay", r.path(), "overlay", flags, opts); err != nil {
