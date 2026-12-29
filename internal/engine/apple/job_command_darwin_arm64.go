@@ -42,7 +42,8 @@ const (
 	// JobUnused is the helper's only diagnostic with a cause of its own.
 	JobUnused = "guest job unused"
 
-	jobVerb = "serve-job-owned"
+	jobVerb   = "serve-job-owned"
+	helloVerb = "serve-hello-owned"
 
 	// jobPrepareLimit starts before the first copy and ends with the checked
 	// handoff of the helper. The helper also applies it to its own part.
@@ -81,7 +82,17 @@ func RunJob(ctx context.Context, bundle string, pin [32]byte, boot string, out i
 	return jobCommand{stage: stageJob, prepare: jobPrepareLimit, limit: jobLimit, stop: jobStop, print: statusPrintLimit}.run(ctx, bundle, pin, boot, out)
 }
 
+// RunHello is RunJob for the official linux/arm64 hello-world image. blobs is
+// the directory with its three files, named by their SHA-256. The helper reads
+// and checks them before the URL, and has the only digests that it accepts. The
+// Docker client must ask for hello-world, without a tag.
+func RunHello(ctx context.Context, bundle string, pin [32]byte, boot, blobs string, out io.Writer) error {
+	return jobCommand{stage: stageJob, hello: true, blobs: blobs, prepare: jobPrepareLimit, limit: jobLimit, stop: jobStop, print: statusPrintLimit}.run(ctx, bundle, pin, boot, out)
+}
+
 type jobCommand struct {
+	hello                       bool   // Serve hello-world and not the test job.
+	blobs                       string // only for hello
 	stage                       func(ctx context.Context, bundle string, files *jobDir, pin [32]byte) error
 	prepare, limit, stop, print time.Duration
 }
@@ -113,7 +124,11 @@ func stageJob(ctx context.Context, bundle string, files *jobDir, pin [32]byte) e
 
 // run starts the helper at most once.
 func (c jobCommand) run(ctx context.Context, bundle string, pin [32]byte, boot string, out io.Writer) (result error) {
-	for _, path := range []string{bundle, boot} {
+	paths, args := []string{bundle, boot}, []string{jobVerb, "-boot-inputs", boot}
+	if c.hello {
+		paths, args = append(paths, c.blobs), []string{helloVerb, "-boot-inputs", boot, "-blobs", c.blobs}
+	}
+	for _, path := range paths {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return ErrJobRefused
 		}
@@ -213,7 +228,7 @@ func (c jobCommand) run(ctx context.Context, bundle string, pin [32]byte, boot s
 		},
 	}
 	var stderr statusOutput
-	cmd := exec.CommandContext(call, "./"+probeCommand, jobVerb, "-boot-inputs", boot, endpoint.dir)
+	cmd := exec.CommandContext(call, "./"+probeCommand, append(args, endpoint.dir)...)
 	cmd.Env = []string{}
 	cmd.Stdout, cmd.Stderr = output, &stderr
 	// The helper gets the read end as descriptor 3 and stops when it closes.

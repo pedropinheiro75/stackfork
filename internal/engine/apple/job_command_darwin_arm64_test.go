@@ -7,13 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// Shell steps in place of the real helper. Every script has endpoint and seen
-// set and starts in the private copy. The parent requires a real socket, so nc
+// Shell steps in place of the real helper. Every script has endpoint, its last
+// argument, and seen set and starts in the private copy. The parent requires a real socket, so nc
 // binds one. The script waits for the parent before it removes anything.
 const (
 	jobScriptBind = `socket="$endpoint/docker.sock"
@@ -59,7 +60,7 @@ func newJobCall(t *testing.T, script string) *jobCall {
 	c.jobCommand = jobCommand{prepare: 30 * time.Second, limit: time.Minute, stop: 5 * time.Second, print: time.Minute, stage: func(_ context.Context, _ string, files *jobDir, _ [32]byte) error {
 		c.staged = files.dir
 		// Append, so that a second call would show.
-		header := fmt.Sprintf("#!/bin/sh\nseen='%s'\nendpoint=$4\n", c.seen) +
+		header := fmt.Sprintf("#!/bin/sh\nseen='%s'\nfor endpoint; do :; done\n", c.seen) +
 			"printf '%s\\n' \"$@\" >>\"$seen/args\"\n" +
 			"[ -z \"${STACKFORK_TEST_CANARY+set}\" ] && [ -p /dev/fd/3 ] && [ -S /dev/fd/4 ] || exit 9\n"
 		text := func(body string) func(io.Writer) error {
@@ -111,11 +112,16 @@ func (c *jobCall) checkRan(t *testing.T) string {
 		t.Fatal("the helper did not run")
 	}
 	args := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	if len(args) != 4 || args[0] != "serve-job-owned" || args[1] != "-boot-inputs" || args[2] != c.boot || filepath.Dir(args[3]) != "/private/tmp" {
+	want := []string{"serve-job-owned", "-boot-inputs", c.boot}
+	if c.hello {
+		want = []string{"serve-hello-owned", "-boot-inputs", c.boot, "-blobs", c.blobs}
+	}
+	last := len(args) - 1
+	if !slices.Equal(args[:last], want) || filepath.Dir(args[last]) != "/private/tmp" {
 		t.Fatal("unexpected helper arguments", len(args))
 	}
-	t.Cleanup(func() { os.RemoveAll(args[3]) })
-	return args[3]
+	t.Cleanup(func() { os.RemoveAll(args[last]) })
+	return args[last]
 }
 
 // checkCalled also requires that the private copy is gone.
@@ -179,6 +185,41 @@ func TestJobCommand(t *testing.T) {
 			}
 			if c.saw("admitted") != tc.published {
 				t.Error("the helper could admit a client without a publication")
+			}
+		})
+	}
+}
+
+// The hello-world call differs only in what it asks the helper for. A path that
+// the helper could read in another way never reaches it.
+func TestHelloCommand(t *testing.T) {
+	call := func(t *testing.T, script string) *jobCall {
+		t.Helper()
+		c := newJobCall(t, script)
+		c.hello, c.blobs = true, filepath.Join(filepath.Dir(c.bundle), "blobs")
+		return c
+	}
+	t.Run("delivered", func(t *testing.T) {
+		c := call(t, jobScriptOpen+jobScriptClose+"\n"+jobScriptDone)
+		c.expect(t)
+		dir := c.checkCalled(t)
+		c.checkEndpointGone(t, dir)
+		if len(c.sink.lines) != 1 || <-c.sink.lines != "unix://"+dir+"/docker.sock\n" {
+			t.Error("unexpected publication")
+		}
+	})
+	t.Run("older_helper", func(t *testing.T) {
+		c := call(t, `printf 'usage: stackfork-guest serve-job-owned -boot-inputs DIR ENDPOINT_DIR\n' >&2; exit 2`)
+		c.expect(t, ErrJobRefused)
+		c.checkEndpointGone(t, c.checkCalled(t))
+	})
+	for name, blobs := range map[string]string{"no_blobs": "", "relative_blobs": "blobs", "unclean_blobs": "/private/tmp/../blobs", "option_blobs": "-boot-inputs"} {
+		t.Run(name, func(t *testing.T) {
+			c := call(t, "")
+			c.blobs = blobs
+			c.expect(t, ErrJobRefused)
+			if c.saw("args") || c.staged != "" || len(c.sink.lines) != 0 {
+				t.Error("used an invalid path")
 			}
 		})
 	}

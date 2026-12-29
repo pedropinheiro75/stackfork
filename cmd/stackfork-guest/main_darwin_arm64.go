@@ -39,8 +39,9 @@ func main() {
 		command = os.Args[1]
 	}
 	if workload == "job" {
+		blobs := helloFlag(command, check)
 		valid := command != "" && check.Parse(os.Args[2:]) == nil
-		os.Exit(runJob(command, valid, kernel, check.Args()))
+		os.Exit(runJob(command, valid, kernel, *blobs, check.Args()))
 	}
 	var visits int
 	var waitPort, warm bool
@@ -394,8 +395,9 @@ func serveStatus(root, base, kernel string) int {
 
 // ownerPipe is the inherited read end of a pipe. The process that started
 // serve-status-owned, pair-owned, pair-idle-owned, pair-save-owned,
-// pair-reopen-owned, pair-verify-owned, pair-serve-owned, pair-warm-owned or
-// serve-job-owned holds the only write end. No other command uses it.
+// pair-reopen-owned, pair-verify-owned, pair-serve-owned, pair-warm-owned,
+// serve-job-owned or serve-hello-owned holds the only write end. No other
+// command uses it.
 const ownerPipe = 3
 
 // ownerContext ends when the caller dies, because the system then closes the

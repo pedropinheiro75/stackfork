@@ -24,7 +24,7 @@ func NewJobSupervisor(sample []byte, image JobImage) (*Supervisor, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.jobOnly = true
+	s.jobOnly, s.program = true, image.name
 	return s, nil
 }
 
@@ -52,7 +52,7 @@ func (s *Supervisor) RunJob(ctx context.Context, budget Budget) (result JobResul
 		return JobResult{}, errors.Join(err, send.Close())
 	}
 	defer output.stop()
-	child, err := s.place("job", budget, send, NoVolume, nil, nil, ends)
+	child, err := s.place(s.program, budget, send, NoVolume, nil, nil, ends)
 	// From here on only the job may hold a write end.
 	if err := errors.Join(err, send.Close(), ends.close()); err != nil {
 		return JobResult{}, err
@@ -78,7 +78,8 @@ func (s *Supervisor) finish(ctx context.Context, result JobResult, err error) (J
 
 func (s *Supervisor) follow(ctx context.Context, child *Child, ready *os.File, output *capture) (JobResult, error) {
 	// The bootstrap can also write to the output pipes if it fails. Only the
-	// program sends this byte, so without it nothing counts as job output.
+	// test job sends this byte, so without it nothing counts as its output.
+	// hello-world never sends one. See entered.
 	if err := ready.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		return JobResult{}, err
 	}
@@ -87,7 +88,12 @@ func (s *Supervisor) follow(ctx context.Context, child *Child, ready *os.File, o
 	stop := context.AfterFunc(ctx, func() { ready.SetReadDeadline(time.Now()) })
 	defer stop()
 	var started [1]byte
-	if _, err := io.ReadFull(ready, started[:]); err != nil || started[0] != 1 {
+	_, err := io.ReadFull(ready, started[:])
+	valid := err == nil && started[0] == 1
+	if s.program == helloProgram {
+		valid = err == io.EOF
+	}
+	if !valid {
 		if err := contextErr(ctx); err != nil {
 			return JobResult{}, err
 		}
@@ -100,6 +106,13 @@ func (s *Supervisor) follow(ctx context.Context, child *Child, ready *os.File, o
 		case <-output.failed:
 			return JobResult{}, errOutput
 		case <-s.changed:
+			if s.program == helloProgram {
+				if ended, err := child.entered(s.program); err != nil {
+					return JobResult{}, err
+				} else if !ended {
+					continue
+				}
+			}
 			// This also kills the group and removes it, so no descendant
 			// can keep a stream open.
 			if _, err := s.Reap(ctx); err != nil {

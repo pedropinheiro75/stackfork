@@ -246,7 +246,15 @@ export JOB_VM_CASES='TestJobImage TestJobImage/valid TestJobImage/entrypoint Tes
   TestJobFilesStart/other_content TestJobFilesStart/directory TestJobFilesStart/late_change TestJobFilesStart/late_directory TestJobFilesOpen TestJobCopySource
   TestJobHelper/no_handoff TestJobHelper/not_admitted TestJobHelper/replaced_boot TestJobArchive
   TestJobBootIdentity TestJobBootIdentity/directory TestJobBootIdentity/launcher TestJobBootIdentity/launcher_content TestJobBootIdentity/kernel
-  TestJobBootIdentity/archive TestJobBootIdentity/discard TestJobBootIdentity/late TestJobBootIdentity/late_content TestJobBootIdentity/canceled_before'
+  TestJobBootIdentity/archive TestJobBootIdentity/discard TestJobBootIdentity/late TestJobBootIdentity/late_content TestJobBootIdentity/canceled_before
+  TestJobHelper/hello_inputs TestHelloFiles TestHelloFiles/valid TestHelloFiles/missing TestHelloFiles/changed TestHelloFiles/longer TestHelloFiles/empty
+  TestHelloFiles/large TestHelloFiles/link TestHelloFiles/pipe TestHelloFiles/directory TestHelloFiles/linked_parent
+  TestHelloFiles/relative TestHelloFiles/unclean TestHelloFiles/grown TestHelloFiles/grown_late TestHelloFiles/limit
+  TestHelloFiles/canceled TestHelloImage TestHelloImage/manifest TestHelloImage/job
+  TestHelloCommand TestHelloCommand/delivered TestHelloCommand/older_helper TestHelloCommand/no_blobs TestHelloCommand/relative_blobs
+  TestHelloCommand/unclean_blobs TestHelloCommand/option_blobs TestGuestHello TestGuestHello/exit TestGuestHello/nonzero TestGuestHello/two
+  TestGuestHello/silent TestGuestHello/text TestGuestHello/no_interpreter TestGuestHello/other_arch TestGuestHello/crash
+  TestGuestHello/other_image TestGuestHello/canceled TestGuestHello/endless'
 export JOB_CLI_CASES='TestDockerGuestJob TestDockerGuestJob/exit TestDockerGuestJob/changed_image TestDockerGuestJob/killed_client
   TestDockerJobEndpoint TestDockerJobEndpoint/delivered TestDockerJobEndpoint/failed TestDockerJobEndpoint/canceled TestDockerJobEndpoint/stopped_client
   TestDockerJobDiagnostics TestDockerJobDiagnostics/requests TestDockerJobDiagnostics/output TestDockerJobDiagnostics/refusal
@@ -255,6 +263,8 @@ export JOB_COMMAND_CASES='TestEngineArguments TestEngineHelp TestEngineDiagnosti
 export JOB_BUILT_CASES='TestBuiltDockerJob TestBuiltDockerJob/refused TestBuiltDockerJob/exit TestBuiltDockerJob/wrong_image TestBuiltDockerJob/interrupted_idle
   TestBuiltDockerJob/interrupted TestBuiltDockerJob/killed_client TestBuiltDockerJob/killed_helper TestBuiltDockerJob/killed_cli
   TestBuiltDockerJob/replaced_socket TestBuiltDockerJob/replaced_copy TestBuiltDockerJob/replaced_boot'
+export HELLO_BUILT_CASES='TestBuiltDockerHello TestBuiltDockerHello/refused TestBuiltDockerHello/exit TestBuiltDockerHello/wrong_request
+  TestBuiltDockerHello/failed_exec TestBuiltDockerHello/interrupted TestBuiltDockerHello/killed_client'
 mkdir -p scripts
 touch install.sh scripts/build-macos-app.sh
 cat >bin/go <<'STUB'
@@ -270,7 +280,7 @@ case "$*" in
   'env GOHOSTOS') [ "$CASE" = other-os ] && echo linux || echo darwin ;;
   'env GOHOSTARCH') [ "$CASE" = other-arch ] && echo amd64 || echo arm64 ;;
   *' -tags enginecli '*)
-    for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestEngineInventory; do
+    for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestEngineInventory; do
       [ "$OMIT" = "$name" ] || echo "--- PASS: $name (0s)"
     done
     case "$CASE" in
@@ -315,6 +325,16 @@ case "$*" in
       built-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
       built-subtest-skip) echo '    --- SKIP: TestBuiltDockerJob/unused (0s)' ;;
       built-fail) echo 'FAIL built fixture'; exit 1 ;;
+    esac ;;
+  'test -v -count=1 -race -timeout 10m -tags enginevm,enginecli -run ^TestBuiltDockerHello$ ./internal/engine/apple')
+    echo hello >>guestjob
+    for name in $HELLO_BUILT_CASES; do
+      [ "$name" = "$OMIT" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      hello-skip) echo '--- SKIP: TestUnavailable (0s)' ;;
+      hello-subtest-skip) echo '    --- SKIP: TestBuiltDockerHello/unused (0s)' ;;
+      hello-fail) echo 'FAIL hello fixture'; exit 1 ;;
     esac ;;
   'test -v -count=1 -race -timeout 15m -tags enginevm,enginecli,enginehandoff -run ^(TestStandaloneBuildIsolation|TestStandaloneStatusCLI|TestStandaloneIdleCleanup|TestStandaloneIdleCLI|TestStandaloneIdleReadURLCLI|TestStandaloneCheckpointCLI|TestStandaloneRecoveryCLI|TestStandaloneRecoveryReadURLCLI|TestStandalonePairOutput|TestStandalonePairCLI|TestStandalonePairIdleCLI|TestStandalonePairReopenCLI)$ ./internal/engine/apple')
     echo run >>standalone
@@ -457,7 +477,7 @@ for mode in skip fail; do
     exit 1
   fi
 done
-for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestEngineInventory; do
+for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestEngineInventory; do
   if OMIT="$name" sh .harness/check.sh --engine-cli >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1
@@ -547,15 +567,15 @@ done
 # The other modes must not start the Docker client against a guest.
 [ ! -e guestjob ] || { echo "Another mode ran the Docker guest job" >&2; exit 1; }
 STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out
-printf '%s\n' job command built >expected
+printf '%s\n' job command built hello >expected
 diff -u expected guestjob || { echo "The checkout check must run each Docker guest job group once" >&2; exit 1; }
-for mode in job-skip job-subtest-skip job-fail command-skip command-subtest-skip command-fail built-skip built-subtest-skip built-fail; do
+for mode in job-skip job-subtest-skip job-fail command-skip command-subtest-skip command-fail built-skip built-subtest-skip built-fail hello-skip hello-subtest-skip hello-fail; do
   if CASE="$mode" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
     echo "Accepted $mode" >&2
     exit 1
   fi
 done
-for name in $JOB_CLI_CASES $JOB_COMMAND_CASES $JOB_BUILT_CASES; do
+for name in $JOB_CLI_CASES $JOB_COMMAND_CASES $JOB_BUILT_CASES $HELLO_BUILT_CASES; do
   if OMIT="$name" STACKFORK_VM_INPUTS=. STACKFORK_VM_MKE2FS=/unused sh .harness/check.sh --engine-checkout >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1

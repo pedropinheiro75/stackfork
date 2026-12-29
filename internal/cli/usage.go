@@ -60,7 +60,7 @@ var commandSummaries = []struct{ name, summary string }{
 	{"live", "live mode: on/off/status per repository (the dashboard follows upstream and rebuilds); cleanup: branch cleanup settings; clean: preview or run the cleanup of one merged worktree"},
 	{"config", "show or edit the folders the repo browser scans"},
 	{"doctor", "check the local environment (Docker disk too); --free-space frees Docker space no data needs"},
-	{"engine", "experiment: serve one fixed guest job to one Docker client on a private socket (Apple silicon)"},
+	{"engine", "experiment: serve one fixed guest job or the official hello-world image to one Docker client on a private socket (Apple silicon)"},
 	{"version", "print the version"},
 }
 

@@ -22,7 +22,8 @@ const root = "/sys/fs/cgroup"
 type Supervisor struct {
 	statusMode string
 	expected   buildstatus.Record
-	jobOnly    bool // Set for a boot that only runs the one-shot job.
+	jobOnly    bool   // Set for a boot that only runs the one-shot job.
+	program    string // The name of that job.
 	free       Budget
 	sequence   uint64
 	children   map[int]*Child
@@ -102,7 +103,7 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Vo
 
 func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (*Child, error) {
 	// The one-shot job has its own path through RunJob.
-	if s.jobOnly || mode == "job" {
+	if s.jobOnly || mode == "job" || mode == helloProgram {
 		return nil, syscall.EINVAL
 	}
 	// The fixture splits disk phases at the first colon. Never let a

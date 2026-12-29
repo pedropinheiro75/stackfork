@@ -79,13 +79,18 @@ func NewJob(ctx context.Context, image string, run func(context.Context) (Result
 	if len(image) > 512 || !imagePattern.MatchString(image) || run == nil {
 		return nil, errJob
 	}
+	return newJob(ctx, image, run), nil
+}
+
+// newJob needs a checked image reference, because it goes into a JSON string.
+func newJob(ctx context.Context, image string, run func(context.Context) (Result, error)) *Job {
 	var id [32]byte
 	rand.Read(id[:])
 	j := &Job{id: hex.EncodeToString(id[:]), profile: createProfile(image), run: run,
 		attached: make(chan struct{}), started: make(chan struct{}), done: make(chan struct{})}
 	j.ctx, j.cancel = context.WithCancelCause(ctx)
 	context.AfterFunc(j.ctx, j.release)
-	return j, nil
+	return j
 }
 
 // Done closes after the job ends, every accepted request has left its handler

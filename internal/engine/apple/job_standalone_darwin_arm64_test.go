@@ -25,7 +25,12 @@ const (
 
 // builtJob is the ordinary CLI and one trusted job bundle, outside a checkout.
 // No message here has a path, a request or any output of the job.
-type builtJob struct{ work, home, cli, bundle, pin, kernel string }
+// With blobs, it serves hello-world from that directory.
+type builtJob struct {
+	work, home, cli, bundle, pin, kernel, blobs string
+	goTool                                      string
+	env                                         []string // for a build with a private cache
+}
 
 func newBuiltJob(t *testing.T) *builtJob {
 	t.Helper()
@@ -34,16 +39,16 @@ func newBuiltJob(t *testing.T) *builtJob {
 	if os.MkdirAll(filepath.Join(b.home, "config"), 0700) != nil {
 		t.Fatal("cannot create the private home")
 	}
-	goTool, env := localBuildEnv(t, b.work)
+	b.goTool, b.env = localBuildEnv(t, b.work)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	// No build tag: this is the executable that a user gets.
-	build := exec.CommandContext(ctx, goTool, "build", "-buildvcs=false", "-o", b.cli, "../../../cmd/stackfork")
-	build.Env = env
+	build := exec.CommandContext(ctx, b.goTool, "build", "-buildvcs=false", "-o", b.cli, "../../../cmd/stackfork")
+	build.Env = b.env
 	if build.Run() != nil {
 		t.Fatal("cannot build Stackfork", build.ProcessState.ExitCode())
 	}
-	b.bundle = buildJobBundle(t, env)
+	b.bundle = buildJobBundle(t, b.env)
 	helper, err := os.ReadFile(filepath.Join(b.bundle, "stackfork-guest"))
 	if err != nil {
 		t.Fatal("missing job helper")
@@ -67,6 +72,9 @@ func (b *builtJob) start(t *testing.T, bundle, pin, kernel string) *jobSession {
 	out, w := servePipe(t)
 	s := &jobSession{serveProcess: &serveProcess{done: make(chan struct{})}, out: out}
 	s.cmd = exec.Command(b.cli, "engine", "serve-job", bundle, pin, kernel)
+	if b.blobs != "" {
+		s.cmd = exec.Command(b.cli, "engine", "serve-hello", bundle, pin, kernel, b.blobs)
+	}
 	// The command finds no Docker client, checkout or configuration here.
 	s.cmd.Dir, s.cmd.Env = b.work, []string{"HOME=" + b.home, "PATH=/nonexistent"}
 	s.cmd.Stdout, s.cmd.Stderr = w, &s.stderr
@@ -119,6 +127,9 @@ func (b *builtJob) serve(t *testing.T) *jobSession {
 		t.Fatal("the CLI published no private socket")
 	}
 	s.client = &guestJob{home: b.home, socket: path}
+	if b.blobs != "" {
+		s.client.image = "hello-world"
+	}
 	s.helper = jobChild(s.cmd.Process.Pid, probeCommand)
 	s.copy = jobWorkingDir(s.helper)
 	if s.helper == 0 || filepath.Dir(s.copy) != "/private/tmp" {

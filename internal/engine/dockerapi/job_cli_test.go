@@ -34,6 +34,11 @@ func serveClient(t *testing.T, run func(context.Context) (Result, error)) *jobCl
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveClientJob(t, job)
+}
+
+func serveClientJob(t *testing.T, job *Job) *jobClient {
+	t.Helper()
 	// Keep the path short enough for a macOS Unix socket.
 	dir, err := os.MkdirTemp("/tmp", "sf-job-")
 	if err != nil {

@@ -13,10 +13,13 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
 const (
 	jobHelperUsage = "usage: stackfork-guest serve-job-owned -boot-inputs DIR ENDPOINT_DIR\n" +
+		"       stackfork-guest serve-hello-owned -boot-inputs DIR -blobs DIR ENDPOINT_DIR\n" +
 		"       stackfork-guest check-job-inputs [-boot-inputs DIR]\n"
 	jobHelperRefused = "guest job not served\n"
 )
@@ -226,18 +229,26 @@ func TestJobHelper(t *testing.T) {
 		dir := newEndpoint(t).dir
 		valid := []string{"serve-job-owned", "-boot-inputs", kernel, dir}
 		for name, args := range map[string][]string{
-			"nothing":        nil,
-			"no paths":       valid[:1],
-			"no endpoint":    valid[:3],
-			"no inputs":      {"serve-job-owned", dir},
-			"two endpoints":  append(slices.Clone(valid), dir),
-			"two inputs":     slices.Insert(slices.Clone(valid), 1, "-boot-inputs", kernel),
-			"unknown option": slices.Insert(slices.Clone(valid), 1, "-visits", "1"),
-			"check path":     {"check-job-inputs", dir},
-			"other workload": {"check-status-inputs"},
-			"API command":    {"check", "-boot-inputs", kernel, dir, dir},
-			"pair command":   {"pair-owned", "-boot-inputs", kernel, dir, dir, dir, dir},
-			"status command": {"serve-status-owned", "-boot-inputs", kernel, dir, dir},
+			"nothing":         nil,
+			"no paths":        valid[:1],
+			"no endpoint":     valid[:3],
+			"no inputs":       {"serve-job-owned", dir},
+			"two endpoints":   append(slices.Clone(valid), dir),
+			"two inputs":      slices.Insert(slices.Clone(valid), 1, "-boot-inputs", kernel),
+			"unknown option":  slices.Insert(slices.Clone(valid), 1, "-visits", "1"),
+			"check path":      {"check-job-inputs", dir},
+			"other workload":  {"check-status-inputs"},
+			"API command":     {"check", "-boot-inputs", kernel, dir, dir},
+			"pair command":    {"pair-owned", "-boot-inputs", kernel, dir, dir, dir, dir},
+			"status command":  {"serve-status-owned", "-boot-inputs", kernel, dir, dir},
+			"job with files":  slices.Insert(slices.Clone(valid), 1, "-blobs", dir),
+			"hello, no files": {"serve-hello-owned", "-boot-inputs", kernel, dir},
+			"hello, no boot":  {"serve-hello-owned", "-blobs", dir, dir},
+			"hello, empty":    {"serve-hello-owned", "-boot-inputs", kernel, "-blobs", "", dir},
+			"hello, twice":    {"serve-hello-owned", "-boot-inputs", kernel, "-blobs", dir, "-blobs", dir, dir},
+			"hello, no place": {"serve-hello-owned", "-boot-inputs", kernel, "-blobs", dir},
+			"hello, command":  {"serve-hello-owned", "-boot-inputs", kernel, "-blobs", dir, dir, "/hello"},
+			"files to check":  {"check-job-inputs", "-blobs", dir},
 		} {
 			expect(t, name, 2, "", jobHelperUsage)(run(t, bundle, true, args...))
 		}
@@ -271,6 +282,27 @@ func TestJobHelper(t *testing.T) {
 			damage(t, filepath.Join(changed, name))
 			expect(t, name, 1, "", "invalid job trial inputs\n")(run(t, bundle, false, "check-job-inputs", "-boot-inputs", changed))
 			refused(t, name, bundle, changed, true)
+		}
+	})
+	// The real build has the digests of the official image, and no other image
+	// can take their place.
+	t.Run("hello_inputs", func(t *testing.T) {
+		names, dir := guest.HelloBlobs(), physicalTemp(t)
+		other := writeHelloImage(t, physicalTemp(t), helloText("not a program\n"))
+		for i, name := range names {
+			data, err := os.ReadFile(filepath.Join(other.dir, other.names[i]))
+			if err != nil {
+				t.Fatal("missing a test image file")
+			}
+			writeTrialFile(t, filepath.Join(dir, name), data)
+		}
+		for name, blobs := range map[string]string{"renamed": dir, "other image": other.dir, "missing": dir + "-missing", "relative": "blobs", "unclean": dir + "/."} {
+			e := newEndpoint(t)
+			expect(t, name, 1, "", jobHelperRefused)(run(t, bundle, true, "serve-hello-owned", "-boot-inputs", kernel, "-blobs", blobs, e.dir))
+			e.checkGone(t)
+			if _, err := os.Lstat(filepath.Join(bundle, "boot")); !os.IsNotExist(err) {
+				t.Error("kept the boot files", name)
+			}
 		}
 	})
 	t.Run("no_owner", func(t *testing.T) { refused(t, "no owner", bundle, kernel, false) })

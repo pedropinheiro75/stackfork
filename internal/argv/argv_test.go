@@ -16,6 +16,9 @@ func TestSplit(t *testing.T) {
 	if g, a, sub, un := Split([]string{"--root", "engine", "engine", "serve-job", "status"}); len(g) != 2 || a != "engine" || !slices.Equal(sub, []string{"serve-job", "status"}) || un != "serve-job" {
 		t.Fatalf("a nested word is no action: %v %q %v %q", g, a, sub, un)
 	}
+	if _, a, sub, un := Split([]string{"engine", "serve-hello", "status"}); a != "engine" || !slices.Equal(sub, []string{"serve-hello", "status"}) || un != "serve-hello" {
+		t.Fatalf("a nested word is no action: %q %v %q", a, sub, un)
+	}
 	if _, a, _, _ := Split([]string{"-h"}); a != "-h" {
 		t.Fatalf("help spelling: %q", a)
 	}

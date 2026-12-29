@@ -15,22 +15,26 @@ import (
 // exerciseJob runs the approved image once in a diskless boot of its own.
 // Any failure here panics, so the launcher exits with an error and the host
 // gets no result.
-func exerciseJob(trial []byte, key control.Key) {
-	check(os.Remove("/job-key"))
+func exerciseJob(name string, trial []byte, key control.Key) {
+	check(os.Remove("/" + name + "-key"))
+	load, pin := guest.LoadJobImage, guest.JobPin
+	if name == "hello" {
+		load, pin = guest.LoadHelloImage, guest.HelloPin()
+	}
 	var jobKey probe.JobKey
 	if len(trial) != len(jobKey) {
 		panic("invalid job key")
 	}
 	copy(jobKey[:], trial)
 	clear(trial)
-	for _, name := range []string{"/phase", "/relay", "/file-keys", "/pair", "/status-trial", "/checkout"} {
+	for _, name := range []string{"/phase", "/relay", "/file-keys", "/pair", "/status-trial", "/checkout", "/job-key", "/hello-key"} {
 		if _, err := os.Lstat(name); !os.IsNotExist(err) {
 			panic("unexpected input for the job boot")
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	image, err := guest.LoadJobImage(ctx, os.DirFS("/application"), "/")
+	image, err := load(ctx, os.DirFS("/application"), "/")
 	check(err)
 	check(os.RemoveAll("/application"))
 	s, err := guest.NewJobSupervisor(verifiedSample(), image)
@@ -43,7 +47,7 @@ func exerciseJob(trial []byte, key control.Key) {
 		panic("accepted the API in the job boot")
 	}
 	conn := acceptHost()
-	check(probe.ServeJob(ctx, conn, &jobKey, guest.JobPin, func(ctx context.Context) (guest.JobResult, error) {
+	check(probe.ServeJob(ctx, conn, &jobKey, pin, func(ctx context.Context) (guest.JobResult, error) {
 		run, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
 		result, err := s.RunJob(run, budget)

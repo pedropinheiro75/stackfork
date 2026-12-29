@@ -16,8 +16,8 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
-// jobReference is the only image that a Docker client can run here. The name
-// is reserved, so a real registry can never answer for it.
+// jobReference is the only image that a Docker client can run through ServeJob.
+// The name is reserved, so a real registry can never answer for it.
 const jobReference = "local.invalid/job@" + guest.JobPin
 
 const (
@@ -145,9 +145,17 @@ func (l *jobListener) join(limit time.Duration) bool {
 	return true
 }
 
+// newDockerJob authorizes one run for one Docker client.
+type newDockerJob func(ctx context.Context, run func(context.Context) (dockerapi.Result, error)) (*dockerapi.Job, error)
+
+func newApprovedJob(ctx context.Context, run func(context.Context) (dockerapi.Result, error)) (*dockerapi.Job, error) {
+	return dockerapi.NewJob(ctx, jobReference, run)
+}
+
 // jobServer lets one Docker client run one function on a private socket.
 type jobServer struct {
-	run func(context.Context) (dockerapi.Result, error)
+	newJob newDockerJob // newApprovedJob if nil
+	run    func(context.Context) (dockerapi.Result, error)
 	// publish hands the bound socket over. No client gets an answer before it
 	// returns, and none at all after an error.
 	publish          func(line string) error
@@ -161,7 +169,11 @@ type jobServer struct {
 func (s jobServer) serve(ctx context.Context, e *jobEndpoint) error {
 	call, cancel := context.WithCancel(ctx)
 	defer cancel()
-	job, err := dockerapi.NewJob(call, jobReference, s.run)
+	newJob := s.newJob
+	if newJob == nil {
+		newJob = newApprovedJob
+	}
+	job, err := newJob(call, s.run)
 	if err != nil {
 		return err
 	}

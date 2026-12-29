@@ -95,13 +95,19 @@ instead of returning stale rows.
 function. It starts no container, pulls no image and runs no command.
 A successful run shows only that the client protocol works. It says
 nothing about support for real containers. The product uses `Job` only for
-[`stackfork engine serve-job`](../apple/README.md#serve-the-job-from-the-ordinary-cli).
+[`stackfork engine serve-job`](../apple/README.md#serve-the-job-from-the-ordinary-cli)
+and [`stackfork engine serve-hello`](../apple/README.md#run-the-official-hello-world-image).
 
 The owner calls `NewJob` with a context, one exact image reference and
 the function. The reference needs a registry host or namespace and a
 sha256 digest, without a tag. The function gets only a context. No value
 from the client reaches it. It returns stdout, stderr and an exit code.
 Each stream can hold up to 1 MiB.
+
+`NewHelloJob` is the only exception to the digest. It accepts the literal name
+`hello-world`, which is what the client sends for `docker run --rm hello-world`,
+and no other spelling. A name says nothing about the content, so the owner must
+choose and check the image itself. `NewJob` still refuses the name.
 
 ### What the client can send
 
@@ -182,5 +188,6 @@ with digests of the redirected and terminal captures.
 Use the opt-in Docker CLI command above with `-run TestDockerJob` to run
 the installed client against a private socket and an empty configuration.
 It checks output and exit codes, refused options, a failed function and a
-killed client. Its output is redirected, so it doesn't cover a client in
-a terminal.
+killed client. `-run TestDockerHello` checks only a successful run and refused
+requests for the literal name `hello-world`. Output is redirected in both
+tests, so they don't cover a client in a terminal.
