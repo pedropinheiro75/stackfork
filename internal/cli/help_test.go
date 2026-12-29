@@ -113,6 +113,7 @@ func TestFlaglessSubcommandHelpExitsZero(t *testing.T) {
 		{"engine", "--help"},
 		{"engine", "-h"},
 		{"engine", "serve-job", "--help"},
+		{"engine", "serve-hello", "--help"},
 	} {
 		out, stderr, code := runCLI(t, args...)
 		if code != 0 {

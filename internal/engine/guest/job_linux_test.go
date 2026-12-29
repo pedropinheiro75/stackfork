@@ -15,7 +15,7 @@ func TestJobAdmission(t *testing.T) {
 	if _, err := NewJobSupervisor([]byte("sample"), JobImage{}); err != syscall.EINVAL {
 		t.Fatal("accepted a missing image", err)
 	}
-	for _, mode := range []string{"job", "api", "api:peer", "status:create", "forced", ""} {
+	for _, mode := range []string{"job", "hello", "api", "api:peer", "status:create", "forced", ""} {
 		for _, ends := range []*probeEnds{nil, new(probeEnds)} {
 			if child, err := (&Supervisor{jobOnly: true}).start(mode, budget, os.Stdout, NoVolume, nil, ends); child != nil || err != syscall.EINVAL {
 				t.Error("a job boot admitted another process", mode, err)
@@ -36,8 +36,10 @@ func TestJobAdmission(t *testing.T) {
 			t.Error("admitted the job in another boot or again", err)
 		}
 	}
-	if _, err := new(Supervisor).start("job", budget, os.Stdout, NoVolume, nil, nil); err != syscall.EINVAL {
-		t.Error("another boot admitted the job", err)
+	for _, mode := range []string{"job", "hello"} {
+		if _, err := new(Supervisor).start(mode, budget, os.Stdout, NoVolume, nil, nil); err != syscall.EINVAL {
+			t.Error("another boot admitted the job", mode, err)
+		}
 	}
 }
 

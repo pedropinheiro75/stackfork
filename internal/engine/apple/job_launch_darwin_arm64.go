@@ -42,7 +42,16 @@ var errJobUsed = errors.New("the job boot was already used")
 // guest and its launcher ended cleanly, and the boot files and the endpoint are
 // gone. After any other error the outcome is unknown. dockerapi.ErrWithdrawn
 // means that no client came and no guest started.
-func ServeJob(ctx context.Context, bundle, kernel, endpoint string, out io.Writer, handoff net.Conn) (result error) {
+func ServeJob(ctx context.Context, bundle, kernel, endpoint string, out io.Writer, handoff net.Conn) error {
+	return serveBoot(ctx, bundle, endpoint, out, handoff, nil, func(ctx context.Context, files *jobDir) (*jobBoot, error) {
+		return packJob(ctx, files, kernel, writeJobImage)
+	})
+}
+
+// serveBoot does the work of ServeJob for the image that pack puts in the boot.
+// newJob admits the matching client.
+func serveBoot(ctx context.Context, bundle, endpoint string, out io.Writer, handoff net.Conn, newJob newDockerJob,
+	pack func(ctx context.Context, files *jobDir) (*jobBoot, error)) (result error) {
 	e, err := openJobEndpoint(endpoint)
 	if err != nil {
 		return err
@@ -55,12 +64,13 @@ func ServeJob(ctx context.Context, bundle, kernel, endpoint string, out io.Write
 	defer files.close()
 	prepare, done := context.WithTimeout(ctx, jobPrepareLimit)
 	defer done()
-	boot, err := packJob(prepare, files, kernel, writeJobImage)
+	boot, err := pack(prepare, files)
 	if err != nil {
 		return err
 	}
 	defer func() { result = errors.Join(result, boot.discard()) }()
 	server := jobServer{
+		newJob: newJob,
 		run: func(ctx context.Context) (dockerapi.Result, error) {
 			result, err := boot.run(ctx)
 			return dockerapi.Result(result), err
@@ -85,6 +95,7 @@ func ServeJob(ctx context.Context, bundle, kernel, endpoint string, out io.Write
 // jobBoot is one prepared diskless VM for one run of the approved image.
 type jobBoot struct {
 	*jobDir
+	pin      string // The digest of the image. The exchange with the guest covers it.
 	key      probe.JobKey
 	control  control.Key
 	starts   atomic.Int32
@@ -130,10 +141,42 @@ func writeJobImage(boot *jobDir, program []byte) ([]appFile, error) {
 	})
 }
 
-// packJob does the slow work in a new private directory of the bundle. Only
+// packJob packs the approved test job, which is a file of the bundle.
+func packJob(ctx context.Context, bundle *jobDir, kernel string, image func(boot *jobDir, program []byte) ([]appFile, error)) (*jobBoot, error) {
+	return packBoot(ctx, bundle, kernel, "job", guest.JobPin, func(boot *jobDir) ([]appFile, error) {
+		program, err := readPinned(ctx, bundle.dir, "job", guest.JobSHA256, probeFileLimit)
+		if err != nil {
+			return nil, err
+		}
+		return image(boot, program)
+	})
+}
+
+// copyPinned copies one source file and then checks what it copied.
+func copyPinned(ctx context.Context, folder, name, pin string, limit int64, dst io.Writer) error {
+	hash := sha256.New()
+	if err := copySource(ctx, bootSource(folder, name, limit), io.MultiWriter(dst, hash)); err != nil {
+		return err
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != pin {
+		return errBootFile
+	}
+	return nil
+}
+
+func readPinned(ctx context.Context, folder, name, pin string, limit int64) ([]byte, error) {
+	var body bytes.Buffer
+	if err := copyPinned(ctx, folder, name, pin, limit, &body); err != nil {
+		return nil, err
+	}
+	return body.Bytes(), nil
+}
+
+// packBoot does the slow work in a new private directory of the bundle. Only
 // verified bytes get there or into the boot archive, and always from the read
-// that verified them. No other program sees a source path or fills a file.
-func packJob(ctx context.Context, bundle *jobDir, kernel string, image func(boot *jobDir, program []byte) ([]appFile, error)) (_ *jobBoot, err error) {
+// that verified them. No other program sees a source path or fills a file. The
+// name selects the program in the guest, and image returns the files of pin.
+func packBoot(ctx context.Context, bundle *jobDir, kernel, name, pin string, image func(boot *jobDir) ([]appFile, error)) (_ *jobBoot, err error) {
 	if !filepath.IsAbs(kernel) || filepath.Clean(kernel) != kernel {
 		return nil, errBootFile
 	}
@@ -147,32 +190,13 @@ func packJob(ctx context.Context, bundle *jobDir, kernel string, image func(boot
 	if err != nil {
 		return nil, err
 	}
-	b := &jobBoot{jobDir: dir, key: probe.NewJobKey(), control: control.NewKey(), launched: make(chan struct{})}
+	b := &jobBoot{jobDir: dir, pin: pin, key: probe.NewJobKey(), control: control.NewKey(), launched: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, b.discard())
 		}
 	}()
-	pinned := func(folder, name, pin string, dst io.Writer) error {
-		hash := sha256.New()
-		if err := copySource(ctx, bootSource(folder, name), io.MultiWriter(dst, hash)); err != nil {
-			return err
-		}
-		if hex.EncodeToString(hash.Sum(nil)) != pin {
-			return errBootFile
-		}
-		return nil
-	}
-	read := func(folder, name, pin string) ([]byte, error) {
-		var body bytes.Buffer
-		err := pinned(folder, name, pin, &body)
-		return body.Bytes(), err
-	}
-	program, err := read(bundle.dir, "job", guest.JobSHA256)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := image(dir, program)
+	entries, err := image(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -183,38 +207,49 @@ func packJob(ctx context.Context, bundle *jobDir, kernel string, image func(boot
 	entries = append(entries, sample...)
 	for name, pin := range kernelFiles(false) {
 		if name == "Image" {
-			err = dir.write(name, 0600, func(w io.Writer) error { return pinned(kernel, name, pin, w) })
+			err = dir.write(name, 0600, func(w io.Writer) error { return copyPinned(ctx, kernel, name, pin, probeFileLimit, w) })
 		} else {
 			var module []byte
-			module, err = read(kernel, name, pin)
+			module, err = readPinned(ctx, kernel, name, pin, probeFileLimit)
 			entries = append(entries, appFile{name, module})
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	if err := dir.write("launcher", 0700, func(w io.Writer) error { return pinned(bundle.dir, "launcher", launcherPin, w) }); err != nil {
+	if err := dir.write("launcher", 0700, func(w io.Writer) error {
+		return copyPinned(ctx, bundle.dir, "launcher", launcherPin, probeFileLimit, w)
+	}); err != nil {
 		return nil, err
 	}
-	init, err := read(bundle.dir, "init", initPin)
+	init, err := readPinned(ctx, bundle.dir, "init", initPin, probeFileLimit)
 	if err != nil {
 		return nil, err
 	}
-	entries = append(entries, appFile{"boot-key", b.control[:]}, appFile{"job-key", b.key[:]}, appFile{"init", init})
+	entries = append(entries, appFile{"boot-key", b.control[:]}, appFile{name + "-key", b.key[:]}, appFile{"init", init})
 	if err := dir.write("initrd", 0600, func(w io.Writer) error { return writeArchive(ctx, w, entries) }); err != nil {
 		return nil, err
 	}
 	return b, nil
 }
 
-func bootSource(folder, name string) copyOpener {
+func bootSource(folder, name string, limit int64) copyOpener {
+	return boundedSource(limit, func() (*os.File, error) {
+		return openBounded(filepath.Join(folder, name), false, limit)
+	})
+}
+
+// boundedSource takes the expected size from the open file. The file can grow
+// after the checks of open, so this size must be within the limit too.
+// copySource reads at most one byte more, and refuses a file that grows later.
+func boundedSource(limit int64, open func() (*os.File, error)) copyOpener {
 	return func() (*os.File, int64, error) {
-		file, err := openBounded(filepath.Join(folder, name), false, probeFileLimit)
+		file, err := open()
 		if err != nil {
 			return nil, 0, errBootFile
 		}
 		info, err := file.Stat()
-		if err != nil {
+		if err != nil || info.Size() > limit {
 			file.Close()
 			return nil, 0, errBootFile
 		}
@@ -311,7 +346,7 @@ func (b *jobBoot) run(ctx context.Context) (result guest.JobResult, err error) {
 }
 
 func (b *jobBoot) converse(ctx context.Context, conn net.Conn) (guest.JobResult, error) {
-	result, err := probe.RequestJob(ctx, conn, &b.key, guest.JobPin)
+	result, err := probe.RequestJob(ctx, conn, &b.key, b.pin)
 	if err != nil {
 		return guest.JobResult{}, err
 	}

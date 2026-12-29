@@ -29,6 +29,7 @@ type guestJob struct {
 	*dockerapi.Job
 	*jobBoot
 	home, socket string
+	image        string // jobReference if empty
 	stop         func()
 
 	mu       sync.Mutex
@@ -105,9 +106,12 @@ func (g *guestJob) docker(t *testing.T) (cmd *exec.Cmd, stdout, stderr *bytes.Bu
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	t.Cleanup(cancel)
-	host := "unix://" + g.socket
+	host, image := "unix://"+g.socket, jobReference
+	if g.image != "" {
+		image = g.image
+	}
 	stdout, stderr = new(bytes.Buffer), new(bytes.Buffer)
-	cmd = exec.CommandContext(ctx, client, "--host", host, "run", "--rm", jobReference)
+	cmd = exec.CommandContext(ctx, client, "--host", host, "run", "--rm", image)
 	cmd.WaitDelay = time.Second
 	cmd.Dir = g.home
 	cmd.Env = []string{"HOME=" + g.home, "DOCKER_CONFIG=" + filepath.Join(g.home, "config"), "DOCKER_HOST=" + host, "DOCKER_CLI_HINTS=false"}

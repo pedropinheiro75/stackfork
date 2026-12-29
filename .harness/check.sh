@@ -66,8 +66,8 @@ case ${1:-} in
   --engine-cli)
     require docker
     require docker-compose
-    run_cases 'TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestEngineInventory' \
-      -race -tags enginecli -run '^Test(DockerClient|DockerList|ComposePS|DockerLaunch|DockerJob|EngineInventory)$' \
+    run_cases 'TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestEngineInventory' \
+      -race -tags enginecli -run '^Test(DockerClient|DockerList|ComposePS|DockerLaunch|DockerJob|DockerHello|EngineInventory)$' \
       ./internal/engine/dockerapi ./internal/inventory
     exit 0
     ;;
@@ -101,6 +101,11 @@ case ${1:-} in
         TestBuiltDockerJob/interrupted TestBuiltDockerJob/killed_client TestBuiltDockerJob/killed_helper TestBuiltDockerJob/killed_cli
         TestBuiltDockerJob/replaced_socket TestBuiltDockerJob/replaced_copy TestBuiltDockerJob/replaced_boot' \
         -race -timeout 10m -tags enginevm,enginecli -run '^TestBuiltDockerJob$' ./internal/engine/apple
+      # The official image isn't in this repository. A small test program takes
+      # its place here, so this never replaces a run with the real files.
+      run_cases 'TestBuiltDockerHello TestBuiltDockerHello/refused TestBuiltDockerHello/exit TestBuiltDockerHello/wrong_request
+        TestBuiltDockerHello/failed_exec TestBuiltDockerHello/interrupted TestBuiltDockerHello/killed_client' \
+        -race -timeout 10m -tags enginevm,enginecli -run '^TestBuiltDockerHello$' ./internal/engine/apple
     elif [ "$1" = --engine-standalone ]; then
       # These tags also build the live Docker handoff. Name each test in full,
       # so that the pattern can never select a test that needs a daemon.
@@ -364,7 +369,15 @@ case ${1:-} in
         TestJobFilesStart/other_content TestJobFilesStart/directory TestJobFilesStart/late_change TestJobFilesStart/late_directory TestJobFilesOpen TestJobCopySource
         TestJobHelper/no_handoff TestJobHelper/not_admitted TestJobHelper/replaced_boot TestJobArchive
         TestJobBootIdentity TestJobBootIdentity/directory TestJobBootIdentity/launcher TestJobBootIdentity/launcher_content TestJobBootIdentity/kernel
-        TestJobBootIdentity/archive TestJobBootIdentity/discard TestJobBootIdentity/late TestJobBootIdentity/late_content TestJobBootIdentity/canceled_before' \
+        TestJobBootIdentity/archive TestJobBootIdentity/discard TestJobBootIdentity/late TestJobBootIdentity/late_content TestJobBootIdentity/canceled_before
+        TestJobHelper/hello_inputs TestHelloFiles TestHelloFiles/valid TestHelloFiles/missing TestHelloFiles/changed TestHelloFiles/longer TestHelloFiles/empty
+        TestHelloFiles/large TestHelloFiles/link TestHelloFiles/pipe TestHelloFiles/directory TestHelloFiles/linked_parent
+        TestHelloFiles/relative TestHelloFiles/unclean TestHelloFiles/grown TestHelloFiles/grown_late TestHelloFiles/limit
+        TestHelloFiles/canceled TestHelloImage TestHelloImage/manifest TestHelloImage/job
+        TestHelloCommand TestHelloCommand/delivered TestHelloCommand/older_helper TestHelloCommand/no_blobs TestHelloCommand/relative_blobs
+        TestHelloCommand/unclean_blobs TestHelloCommand/option_blobs TestGuestHello TestGuestHello/exit TestGuestHello/nonzero TestGuestHello/two
+        TestGuestHello/silent TestGuestHello/text TestGuestHello/no_interpreter TestGuestHello/other_arch TestGuestHello/crash
+        TestGuestHello/other_image TestGuestHello/canceled TestGuestHello/endless' \
         -race -timeout 20m -tags enginevm ./internal/engine/apple
     fi
     exit 0

@@ -62,6 +62,7 @@ func createBody(image, console string) string {
 
 type jobPeer struct {
 	*Job
+	image    string
 	console  string
 	t        *testing.T
 	listener *pipeListener
@@ -78,6 +79,12 @@ func serveJob(t *testing.T, ctx context.Context, run func(context.Context) (Resu
 	if err != nil {
 		t.Fatal(err)
 	}
+	return servePeer(t, job, testImage)
+}
+
+// servePeer is serveJob for a job that already exists.
+func servePeer(t *testing.T, job *Job, image string) *jobPeer {
+	t.Helper()
 	l := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
 	// These timeouts are shorter than a job. It must set its own.
 	server := &http.Server{Handler: job, ReadTimeout: time.Second, WriteTimeout: time.Second, ErrorLog: log.New(io.Discard, "", 0)}
@@ -98,7 +105,7 @@ func serveJob(t *testing.T, ctx context.Context, run func(context.Context) (Resu
 		<-job.Done()
 		serving.Wait()
 	})
-	return &jobPeer{Job: job, console: "0,0", t: t, listener: l, client: &http.Client{Transport: transport}}
+	return &jobPeer{Job: job, image: image, console: "0,0", t: t, listener: l, client: &http.Client{Transport: transport}}
 }
 
 func (p *jobPeer) path(step string) string {
@@ -121,7 +128,7 @@ func (p *jobPeer) request(path string, body []byte) *http.Request {
 func (p *jobPeer) send(step string) (*http.Response, error) {
 	var body []byte
 	if step == "create" {
-		body = []byte(createBody(testImage, p.console))
+		body = []byte(createBody(p.image, p.console))
 	}
 	r := p.request(p.path(step), body)
 	switch step {

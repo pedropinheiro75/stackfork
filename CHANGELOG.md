@@ -5,6 +5,8 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- `stackfork engine serve-hello` is an experiment for Apple silicon. It opens a private socket on which one `docker run --rm hello-world` runs one published version of the official image in a disposable Linux VM. You supply the three image files, and Stackfork checks them against fixed digests. It downloads nothing, and `stackfork up` still uses Docker.
+
 - `stackfork engine serve-job` is an experiment for Apple silicon. It opens a private socket on which one `docker run --rm` can run one fixed test job in a disposable Linux VM. It needs a trusted local build and pinned kernel files, and it accepts no other image. It changes no Docker context, and `stackfork up` still uses Docker.
 
 - The dashboard has a new layout, in both themes. **Environments** (before, Instances) draws each repository as a stack: `main` is its trunk, and every other branch forks from it in its own colour. A row has the state, the services, the memory and the actions of a branch, and opens to show each service with its port.

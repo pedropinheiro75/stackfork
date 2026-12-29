@@ -39,7 +39,7 @@ func prepareBase(sample []byte, app Application, status StatusImage, job JobImag
 	}
 	if job.program != nil {
 		return base(jobBase, init, func() error {
-			return os.WriteFile(jobBase+"/job", job.program, 0555)
+			return os.WriteFile(jobBase+"/"+job.name, job.program, 0555)
 		})
 	}
 	if status.program != nil {

@@ -4578,8 +4578,9 @@ a new boot for another run.
 `stackfork engine serve-job` offers this job to one Docker client. It is an
 experiment for an Apple silicon Mac. You start it by hand, it runs in the
 foreground, and it ends after one job. It accepts only the image above. It
-doesn't add support for `hello-world`, other images, registries, Compose or
-an engine for your projects.
+doesn't add support for other images, registries, Compose or an engine for your
+projects. For the official `hello-world`, use the separate
+[`serve-hello`](#run-the-official-hello-world-image) command.
 
 You need Go 1.26.10, the Swift compiler, the `Image` file and five kernel
 modules from the start of this page, and Docker CLI 29.8.2. Docker doesn't
@@ -4733,9 +4734,9 @@ The trusted local build stays outside the CLI. It gives the launcher an ad hoc
 signature for this Mac only. Never install or ship it.
 
 To remove the experiment, revert the change that added the command. No saved
-state, context or setting depends on it. Decide again when the engine
-can run a second image, when a client must connect more than once, or when a
-Docker CLI update changes the accepted request.
+state, context or setting depends on it. Decide again when a client must connect
+more than once, or when a Docker CLI update changes the accepted request. The
+second image, `hello-world`, kept the temporary socket for the same reasons.
 
 #### Check the command
 
@@ -4762,6 +4763,188 @@ reads. The VM check runs the tests that need no Docker client: `TestJobHelper`,
 the endpoint tests. `TestJobCommandBudget` uses a pipe that never answers in
 place of a stalled volume. `--engine-standalone` runs none of the tests that
 need a Docker client.
+
+### Run the official hello-world image
+
+`stackfork engine serve-hello` lets one `docker run --rm hello-world` run the
+official linux/arm64 program in the same disposable VM. It is a separate command
+from `serve-job`, and just as experimental. It accepts one published version of
+one image. It adds no pull, tag, registry, other image or Compose support, and
+Docker stays the default for everything else.
+
+You need what [`serve-job`](#serve-the-job-from-the-ordinary-cli) needs, and the
+three files of the image. Stackfork doesn't include or download them. Get them
+from a source that you trust, and put them in one directory. Each file name is
+the SHA-256 of the file:
+
+| File | Name | Bytes |
+|---|---|---|
+| OCI manifest | `5099b89d7666cc2186cad769ddc262ddc7c335b33f5fe79f9ffe50a01282b23e` | 1,027 |
+| Config | `eb84fdc6f2a3a064445bb2a2fbc89c515666c428d6c96b6ab68a4cd218819688` | 592 |
+| Gzip layer | `58dee6a49ef1c01bb8a00180d70f55b3527c8e7326a05b3c5135c4ff60cfb6d6` | 3,149 |
+
+This is the directory `blobs/sha256` of an OCI image layout. Other files in it
+don't matter.
+
+1. Do steps 1 to 3 of [`serve-job`](#serve-the-job-from-the-ordinary-cli). The
+   bundle is the same one. Build it from the same revision as the CLI.
+
+2. Start the endpoint. Use an absolute path without links for `blobs`.
+
+   ```sh
+   stackfork engine serve-hello "$bundle" "$pin" "$input_dir" "$blobs"
+   ```
+
+   Expect one line that begins with `unix:///private/tmp/sf-docker-`.
+
+3. In a second terminal, give that line to one Docker command.
+
+   ```sh
+   docker --host unix:///private/tmp/sf-docker-NAME/docker.sock run --rm hello-world \
+     >hello.out 2>hello.err
+   echo $?
+   ```
+
+   Expect 0 and an empty `hello.err`.
+
+4. Check the output against the text in the published program.
+
+   ```sh
+   shasum -a 256 hello.out
+   ```
+
+   Expect 809 bytes with the SHA-256
+   `7bce749d59f2b75c11e17eba9800368c865c54730a4c8111256993364e8d386c`.
+
+5. Check that the first terminal shows no message and exits with zero.
+
+The command never changes your own Docker configuration.
+
+#### Run it without `--host`
+
+To run `docker run --rm hello-world` itself, use these steps in place of step 3.
+A new context isn't selected until `docker context use`, and `DOCKER_HOST`
+overrides a selected one. The script below therefore ignores your environment
+and Docker configuration. It selects a context in a private configuration, and
+checks its name and socket before the run.
+
+1. In a second terminal, save the exact line from the first one.
+
+   ```sh
+   endpoint=unix:///private/tmp/sf-docker-NAME/docker.sock
+   ```
+
+2. Run the command with the private context.
+
+   ```sh
+   env -i PATH="$PATH" DOCKER_CLI_HINTS=false /bin/sh -euc '
+     fail() { echo "$1" >&2; exit 1; }
+     case "$1" in
+       unix:///private/tmp/sf-docker-[0-9]*/docker.sock) ;;
+       *) fail "Use the exact line from the first terminal." ;;
+     esac
+     private="$(mktemp -d /private/tmp/sf-client.XXXXXX)"
+     trap "rm -rf \"$private\"" EXIT
+     export HOME="$private" DOCKER_CONFIG="$private/config"
+     mkdir "$DOCKER_CONFIG"
+     docker context create stackfork --docker "host=$1"
+     docker context use stackfork
+     [ "$(docker context show)" = stackfork ] || fail "Another context is selected."
+     [ "$(docker context inspect stackfork --format "{{.Endpoints.docker.Host}}")" = "$1" ] ||
+       fail "The context has another socket."
+     docker run --rm hello-world >hello.out 2>hello.err
+   ' sh "$endpoint"
+   echo $?
+   ```
+
+   Expect 0 and an empty `hello.err`. If a check fails, the script stops before
+   the run with a nonzero status. Otherwise the status is the one of `docker run`.
+   In both cases it removes only its private configuration.
+
+3. Continue with step 4 above.
+
+#### What is checked
+
+- **The request.** Docker CLI 29.8.2 sends the image as `hello-world`. The
+  endpoint compares the whole request with that literal name. It refuses
+  `hello-world:latest`, a registry, a digest, a command and every option, and
+  stays available. The name chooses nothing. The digests are in the helper and
+  in guest init.
+- **The files.** The helper reads each file once, up to 64 KiB. It refuses a link
+  in any part of the path, a pipe and a file that doesn't match its name. Only
+  the bytes that it checked go into the boot, under fixed names. No path from
+  the host goes in.
+- **The image, in the guest.** Guest init checks the manifest, config, platform,
+  layer and expanded layer again. The layer must have one regular file, `hello`,
+  with the approved SHA-256. The supervisor writes those bytes to a read-only
+  root. Init never takes a command from the config. The approved config has the
+  command `/hello`, the root directory and one `PATH`, and the bootstrap uses
+  exactly these.
+- **The result.** The exchange with the guest covers the digest of this image, so
+  a guest for the test job can't answer for it. The rest is the same as for
+  [the test job](#how-the-result-reaches-the-host), with the same limits.
+
+#### How a start is proved
+
+The test job writes a byte to descriptor 3 when it starts. The official program
+knows nothing about that and must stay unchanged. The bootstrap can fail before
+or in the exec, and its messages and exit status can look like those of a real
+program. A run counts only if all three of these are true:
+
+1. Descriptor 3 closes without any byte, within the same second that the test
+   job has. The bootstrap marks it to close on exec, so the program never
+   inherits it. A failed bootstrap closes it too, so this alone proves nothing.
+2. The process has ended and the kernel's name for it is `hello`. The kernel sets
+   this name in the exec, after the point where the old program can still return.
+   The bootstrap runs as `init` and never renames itself. The supervisor reads
+   the name after the exit and before the wait, so a very short run can't escape
+   the check.
+3. The process exited on its own. If the exec fails after the name is set, the
+   kernel ends the process with a signal, and a signal gives no result.
+
+The other two paths didn't change. The test job must still send its byte.
+
+#### Decision
+
+- **Context.** The first external image must run without a change to the program,
+  and without a way to approve content by its name.
+- **Decision.** Use a fixed image in a separate command. The user supplies the
+  files, and the build supplies the digests.
+- **Alternatives.** Options for `serve-job` or a wider matcher for references
+  would make the existing check depend on what a caller types. Accepting any
+  digest from the command line would run programs that nobody reviewed. A wrapper
+  that sends the start byte would no longer run the published command. Two bytes
+  from the bootstrap around the exec would trust the bootstrap to report its own
+  failure. Tracing the exec would prove as much as the name, but the supervisor
+  would need a second way to wait for its child.
+- **Consequences.** A new version of the image needs a reviewed change of the four
+  digests in `guest/hello.go`. The program runs as user 1001 with a read-only
+  root, no network and the system call filter of the test job. Docker would run
+  it as root with a network. This program uses neither. Another image needs its
+  own decision.
+- **Rollback.** Stop the command and use Docker as before. To remove the
+  experiment, revert the change that added it. No saved state, context or setting
+  depends on it.
+
+#### Check hello-world
+
+The repository doesn't have the official image, so no check in it runs that
+image. The tests assemble a small static program with a layer of the same form,
+and link a guest and a helper with its digests. The CLI is the ordinary one,
+because it has no image digest. The build script links the official digests.
+
+| Test | What it checks |
+|---|---|
+| `TestHelloFiles` | Changed, missing, large and linked files, pipes and other paths are refused. A file that grows after it was opened is refused too, and the copy stays within its limit. |
+| `TestHelloImage`, `TestJobHelper/hello_inputs` | The real loader and the real helper refuse other images, also under the approved names. |
+| `TestGuestHello` | Real output and exit status, including a silent program and one that exits with 2 like a failed bootstrap. The program finds descriptor 3 closed. A text file, a missing interpreter, another architecture, a crash, an endless program and a cancellation give no result. |
+| `TestHelloCommand` | What the CLI asks the helper for. |
+| `TestDockerHello` | The literal request of the installed client, with a function in place of the program. |
+| `TestBuiltDockerHello` | The ordinary executable and the installed client together, with other requests, a failed exec, a signal and a killed client. |
+
+`--engine-vm` runs the first four rows, `--engine-cli` runs `TestDockerHello` and
+`--engine-checkout` runs `TestBuiltDockerHello`. For evidence about the official
+image, follow the steps above.
 
 ## Two projects on one connection
 

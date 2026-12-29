@@ -10,14 +10,14 @@ const badReadyPipe = 78
 
 // bootstrap runs inside the job's root and cgroup with its final identity.
 // Only the dedicated pipe job can enter the pinned application. The one-shot
-// job is the only one that gets pipes as its standard output and error.
+// jobs are the only ones that get pipes as their standard output and error.
 func bootstrap(mode string) {
 	if os.Getpid() != 1 || os.Getppid() != 0 || os.Getuid() != 1001 || os.Getgid() != 1001 {
 		panic("unexpected bootstrap identity")
 	}
 	dropCapabilities()
 	nullFiles := 3
-	if mode == "job" {
+	if mode == "job" || mode == "hello" {
 		nullFiles = 1
 		assertOutputPipes()
 	}
@@ -43,6 +43,10 @@ func bootstrap(mode string) {
 		assertProbePipes()
 		firstUnused = 10
 	}
+	if mode == "hello" {
+		// This program doesn't know the readiness pipe. Its exec closes it.
+		firstUnused = 3
+	}
 	const (
 		closeRange        = 436
 		closeRangeCloexec = 1 << 2
@@ -54,6 +58,11 @@ func bootstrap(mode string) {
 	if mode == "job" {
 		check(syscall.Exec("/job", []string{"/job"}, []string{"GOMAXPROCS=1"}))
 		panic("job exec returned")
+	}
+	if mode == "hello" {
+		// The approved image config has this command and environment.
+		check(syscall.Exec("/hello", []string{"/hello"}, []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}))
+		panic("hello exec returned")
 	}
 	if status {
 		check(syscall.Exec("/status", []string{"/status", mode}, []string{"GOMAXPROCS=1"}))
