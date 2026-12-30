@@ -281,7 +281,7 @@ case "$*" in
   'env GOHOSTOS') [ "$CASE" = other-os ] && echo linux || echo darwin ;;
   'env GOHOSTARCH') [ "$CASE" = other-arch ] && echo amd64 || echo arm64 ;;
   *' -tags enginecli '*)
-    for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestEngineInventory; do
+    for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestDockerComposeJob TestDockerComposeJob/success TestDockerComposeJob/nonzero TestDockerComposeJob/large TestDockerComposeJob/silent TestDockerComposeJob/refused TestDockerComposeJob/failure TestDockerComposeJob/interrupted TestDockerComposeJob/killed TestDockerComposeJob/owners TestDockerComposeTerminal TestDockerComposeTerminal/finished TestDockerComposeTerminal/interrupted TestEngineInventory; do
       [ "$OMIT" = "$name" ] || echo "--- PASS: $name (0s)"
     done
     case "$CASE" in
@@ -478,7 +478,7 @@ for mode in skip fail; do
     exit 1
   fi
 done
-for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestEngineInventory; do
+for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestDockerComposeJob TestDockerComposeJob/success TestDockerComposeJob/nonzero TestDockerComposeJob/large TestDockerComposeJob/silent TestDockerComposeJob/refused TestDockerComposeJob/failure TestDockerComposeJob/interrupted TestDockerComposeJob/killed TestDockerComposeJob/owners TestDockerComposeTerminal TestDockerComposeTerminal/finished TestDockerComposeTerminal/interrupted TestEngineInventory; do
   if OMIT="$name" sh .harness/check.sh --engine-cli >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1

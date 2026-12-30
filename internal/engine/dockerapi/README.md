@@ -191,3 +191,172 @@ It checks output and exit codes, refused options, a failed function and a
 killed client. `-run TestDockerHello` checks only a successful run and refused
 requests for the literal name `hello-world`. Output is redirected in both
 tests, so they don't cover a client in a terminal.
+
+## Run one approved Compose job
+
+`ComposeJob` answers a single `docker compose up` with the result of a Go
+function. It starts no container and has no access to files, commands or the
+network. No product command uses it yet, and nothing connects it to a guest.
+A successful run shows only that the installed client accepts the protocol.
+Docker stays the default for `stackfork up`.
+
+The owner calls `NewComposeJob` with a context, a `ComposeProject` and the
+function. The project has three values:
+
+- **Name.** The Compose project name.
+- **Directory.** The absolute path of the directory with `compose.yaml`. The
+  handler can't look at the disk, so the owner must resolve symbolic links.
+- **Image.** The digest of the image config that the owner chose for
+  `hello-world`. The handler doesn't check that this image exists.
+
+The function gets only a context. No value from the client reaches it. It
+returns stdout, stderr and an exit code, with the same limits as `Job`.
+
+### What Compose can send
+
+The only accepted project file is this one, with the approved name:
+
+```yaml
+name: my-project
+services:
+  hello:
+    image: hello-world
+    pull_policy: never
+    network_mode: none
+```
+
+Run plain `docker compose up` in the approved directory, with no override
+file. The profile was captured from Docker CLI 29.8.2 and Compose 5.5.0 on
+API 1.51. The client puts its own version in the create request, so another
+Compose version is refused.
+
+Every accepted method and target is on a fixed list, and a request must match
+it byte for byte. The create body has only one accepted form. It holds the
+project name, the directory, the image digest and the hash that Compose
+computes for the service. Another image, option, service, project or directory
+is refused with an error. A refused request doesn't use up the job.
+
+The headers that decide how a request is read must also match. Create needs
+exactly one `Content-Type`, `application/json`. Attach needs exactly one
+`Upgrade: tcp` and one `Connection: Upgrade`. Every other request, including
+create and discovery, must have no `Upgrade` header, not even an empty one. A
+second value is refused, even if it repeats the first.
+
+The client gets the container ID, its name, its state and the five labels that
+it needs. The replies leave out the directory. Networks and volumes are always
+empty. In a terminal, Compose first asks for the engine information and gives up
+without it. The reply has only a version, an operating system and an
+architecture.
+
+### Order of events
+
+1. The client creates the container and attaches to its output. Each step is
+   accepted once.
+2. The client sends the start request and opens the event stream, in any order.
+   The start reply waits for the event stream. Without that stream, nobody
+   would learn how the job ended, so the start gets an error. A client that
+   closes its side of the start request during this wait also gets an error. The
+   job doesn't start, and another start request can still follow.
+3. The function runs once.
+4. The handler sends the output and closes its side of the stream. It then
+   waits until the client closes the other side.
+5. The handler sends the `die` event. The client answers it with an inspection
+   and gets the exit code there.
+6. The job ends without an error only after the socket takes that inspection
+   reply.
+
+Step 4 is necessary. Compose stops reading the output as soon as it sees the
+`die` event. In a trial without the wait, it printed less than 16 KB of 1 MiB
+and still exited with 0.
+
+### What the owner can conclude
+
+A nil `Err` means that the handler saw these three things, in this order:
+
+- The socket took the complete output.
+- The peer that attached had closed its side of the stream.
+- The socket took an inspection reply with the exit code.
+
+Compose closes the stream after it has read the output, and asks for the
+inspection after the `die` event. Another program can close the stream with
+unread bytes in the socket. The inspection can also come from a different peer
+than the one that attached, because the handler can't tell the peers of a
+socket apart. So a nil `Err` doesn't prove that the original client read the
+output or the exit code, or that it displayed them.
+
+### Limits and failures of a Compose job
+
+The limits of `Job` also apply here, except for the output. The client has 30
+seconds to read all of it, because Compose is slow with many short lines. It
+then has 5 seconds to ask for the exit code. A refused create request can take
+10 seconds in total, for its body and the reply. An incomplete body gets the
+same 400 as any other unsupported request, after 5 seconds.
+
+| What happens | What the client shows | `Err` |
+|---|---|---|
+| The function returns exit code 0 | exit 0 | nil |
+| The function returns another exit code | `exited with code 17`, but exit 0 | nil |
+| The function or its output fails | `job failed`, exit 1 | the reason |
+| Ctrl-C with redirected output | `Stopped`, exit 130 | client disconnected or stopped the job |
+| Ctrl-C in a terminal | `job was stopped`, exit 1 | client stopped the job |
+| The `d` key in a terminal | exit 0 | client disconnected |
+| The client is killed | nothing | client disconnected |
+
+The `d` key detaches the client. No job can go on without its client, so the
+function is canceled, although Compose exits with 0.
+
+**Don't use the exit code of `docker compose up` as the result.** Plain `up`
+exits with 0 even when the container fails. The owner's function knows the exit
+code. `Err` tells whether the job went through every step above.
+
+After Ctrl-C, Compose looks for the container and sends a stop request. With
+redirected output, it closes the event stream first. The lost stream and the
+stop both cancel the function. One list still shows the container of a canceled
+job, or Compose would not send the stop.
+
+`Err` gives the first reason. If a stop, a lost client or the owner ends the job
+while the client is still reading the output, the broken stream doesn't replace
+that reason. If the delivery fails first, a later stop doesn't replace the
+delivery error.
+
+The stop gets a success reply only after `Done` closes. If the function is
+still running after 5 seconds, the stop gets an error and `Done` stays open. A
+client that closes its side of the stop request before `Done` gets the same
+error at once, but the job is still canceled. A server that shuts down at
+`Done` must let active requests finish, or the client can lose this reply.
+
+A job never runs twice. After it ends, another `docker compose up` fails before
+it creates anything. Create a new `ComposeJob` for another run.
+
+Every process that can open the socket has the same rights. The owner must keep
+the socket private. Two owners need two jobs and two sockets. A handler refuses
+the names and IDs of the other.
+
+### Why it works this way
+
+- **An exact profile.** Parsing the options and rejecting the unsafe ones would
+  accept more Compose versions. It would also need a rule for each new field.
+  An exact comparison refuses what it doesn't know.
+- **An error at the inspection.** A `die` event with a nonzero code leaves the
+  client at exit 0. Closing the event stream gives exit 1, but the message is
+  only `EOF`. An error for the inspection gives exit 1 and a clear message.
+- **A separate type.** `docker run` waits on its own request, and Compose uses
+  the event stream. Both types share the one-use stages, the limits and the
+  cleanup. `Job` accepts no Compose request.
+
+These are still unsupported: `up --detach`, `down`, `ps`, `logs`, `run`,
+`exec`, more services, builds, pulls, ports, volumes, networks, environment
+variables, other images and other Compose versions.
+
+### Test the Compose job
+
+Run `go test -race ./internal/engine/dockerapi` for the protocol, refusal,
+limit and two-owner tests. They use in-memory connections.
+
+With the Docker CLI and `docker-compose` on macOS or Linux, run
+`go test -race -tags enginecli -count=1 -run TestDockerComposeJob ./internal/engine/dockerapi`.
+It runs `docker compose up` with a temporary home directory, project, Docker
+configuration and socket. It checks the output, exit codes, refused projects, a
+failed function, Ctrl-C, a killed client, a second run and two owners.
+`-run TestDockerComposeTerminal` runs the client in a terminal of its own, with
+the system's `script` command. It checks one complete run and the Ctrl-C key.
