@@ -116,6 +116,16 @@ func (c *jobConn) Close() error {
 	return c.Conn.Close()
 }
 
+// CloseWrite ends the output and keeps the slot, because the peer can still
+// answer until the full close.
+func (c *jobConn) CloseWrite() error {
+	stream, ok := c.Conn.(interface{ CloseWrite() error })
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	return stream.CloseWrite()
+}
+
 func (l *jobListener) Accept() (net.Conn, error) {
 	for {
 		conn, err := l.Listener.Accept()
