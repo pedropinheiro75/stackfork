@@ -1,12 +1,15 @@
 package dockerapi
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -154,26 +157,115 @@ func TestCreateRefusal(t *testing.T) {
 	})
 }
 
+// A slow client can't hold the job, but it gets a complete answer. Each body
+// here outlasts the server's own write timeout.
 func TestCreateStalledBody(t *testing.T) {
+	const sent = 100
+	const late = socketLimit - time.Second
+	const refused = `{"message":"unsupported container options or image"}` + "\n"
+	body := createBody(testImage, "0,0")
+	for name, test := range map[string]struct {
+		image  string
+		tail   string // Sent late. Without it, the body stays incomplete.
+		status int
+		after  time.Duration
+	}{
+		"incomplete": {testImage, "", 400, socketLimit},
+		"hello":      {HelloReference, "", 400, socketLimit},
+		"invalid":    {testImage, body[sent:len(body)-1] + "!", 400, late},
+		"valid":      {testImage, body[sent:], 201, late},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// The image is already checked here, as in both constructors.
+				p := servePeer(t, newJob(t.Context(), test.image, unexpectedRun(t)), test.image)
+				begin := time.Now()
+				conn := p.partial(sent)
+				if test.tail != "" {
+					time.Sleep(late)
+					if _, err := io.WriteString(conn, test.tail); err != nil {
+						t.Fatal(err)
+					}
+				}
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				reply := readAll(t, resp.Body)
+				if got := time.Since(begin); resp.StatusCode != test.status || got != test.after {
+					t.Error(resp.Status, got)
+				}
+				if test.status == 400 {
+					if reply != refused {
+						t.Errorf("%q", reply)
+					}
+					p.create()
+				} else if !strings.Contains(reply, p.id) {
+					t.Errorf("%q", reply)
+				}
+				p.refuse("create")
+			})
+		})
+	}
+}
+
+// A client that doesn't read the refusal loses it after a second limit.
+func TestCreateUnread(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := serveJob(t, t.Context(), unexpectedRun(t))
-		conn, err := p.listener.dial()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		begin := time.Now()
-		body := createBody(testImage, "0,0")
-		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", p.path("create"), len(body), body[:100]); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.Copy(io.Discard, conn); err != nil {
-			t.Fatal(err)
-		}
-		// The server can wait another half second before it closes.
-		if got := time.Since(begin); got < socketLimit || got > socketLimit+time.Second {
-			t.Fatal(got)
+		conn := p.partial(100)
+		time.Sleep(2 * socketLimit)
+		synctest.Wait()
+		if got := readAll(t, conn); got != "" {
+			t.Errorf("%q", got)
 		}
 		p.create()
+		p.refuse("create")
 	})
+}
+
+// readDeadline accepts a read deadline, but no write deadline.
+type readDeadline struct{ *httptest.ResponseRecorder }
+
+func (readDeadline) SetReadDeadline(time.Time) error { return nil }
+
+// Without both limits, a create request must not reach the job.
+func TestCreateDeadlineSetup(t *testing.T) {
+	job, err := NewJob(t.Context(), testImage, unexpectedRun(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, limits := range map[string]func(*httptest.ResponseRecorder) http.ResponseWriter{
+		"read":  func(w *httptest.ResponseRecorder) http.ResponseWriter { return w },
+		"write": func(w *httptest.ResponseRecorder) http.ResponseWriter { return readDeadline{w} },
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", prefix+"/containers/create", strings.NewReader(createBody(testImage, "0,0")))
+		r.Header.Set("Content-Type", "application/json")
+		job.ServeHTTP(limits(w), r)
+		if w.Code != 500 || w.Body.String() != `{"message":"job setup failed"}`+"\n" {
+			t.Error(name, w.Code, w.Body)
+		}
+	}
+	if !job.claim(jobIdle) {
+		t.Fatal("a failed setup consumed the job")
+	}
+	job.work.Done()
+}
+
+// partial opens a connection and sends a create request with only the start
+// of its body.
+func (p *jobPeer) partial(sent int) net.Conn {
+	p.t.Helper()
+	conn, err := p.listener.dial()
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.t.Cleanup(func() { conn.Close() })
+	body := createBody(p.image, p.console)
+	if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", p.path("create"), len(body), body[:sent]); err != nil {
+		p.t.Fatal(err)
+	}
+	return conn
 }

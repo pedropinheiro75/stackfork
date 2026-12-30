@@ -141,6 +141,10 @@ sent can't run it early.
 | Run the function | 30 seconds |
 | Send the output, and each reply | 5 seconds |
 
+A refused create request can take 10 seconds in total, for its body and the
+reply. An incomplete body gets the same 400 as any other unsupported request,
+after 5 seconds. These limits replace the server's own read and write timeouts.
+
 What the client shows depends on where the job fails:
 
 - **The create request is refused.** The client exits with 125 and prints
@@ -288,9 +292,7 @@ output or the exit code, or that it displayed them.
 
 The limits of `Job` also apply here, except for the output. The client has 30
 seconds to read all of it, because Compose is slow with many short lines. It
-then has 5 seconds to ask for the exit code. A refused create request can take
-10 seconds in total, for its body and the reply. An incomplete body gets the
-same 400 as any other unsupported request, after 5 seconds.
+then has 5 seconds to ask for the exit code.
 
 | What happens | What the client shows | `Err` |
 |---|---|---|
