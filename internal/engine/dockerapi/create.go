@@ -70,22 +70,45 @@ func (j *Job) accepts(body string) bool {
 }
 
 func (j *Job) create(w http.ResponseWriter, r *http.Request) {
+	fixed := int64(len(j.profile) + len(createTail))
+	body, ok := readCreate(w, r, fixed+minConsole, fixed+maxConsole)
+	if !ok {
+		return
+	}
+	if !j.accepts(body) {
+		rejectCreate(w)
+		return
+	}
+	j.admit(w)
+}
+
+// readCreate returns a complete body within the size limits, or answers the
+// request itself. It reads nothing from a request that has the wrong framing.
+func readCreate(w http.ResponseWriter, r *http.Request, shortest, longest int64) (string, bool) {
 	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(socketLimit)); err != nil {
 		reject(w, http.StatusInternalServerError, "job setup failed")
-		return
+		return "", false
 	}
-	// Don't answer 404 for another image. The client would try to pull it.
-	console := r.ContentLength - int64(len(j.profile)+len(createTail))
-	if console < minConsole || console > maxConsole || len(r.TransferEncoding) != 0 ||
+	if r.ContentLength < shortest || r.ContentLength > longest || len(r.TransferEncoding) != 0 ||
 		r.Header.Get("Upgrade") != "" || r.Header.Get("Content-Type") != "application/json" {
-		reject(w, http.StatusBadRequest, "unsupported container options or image")
-		return
+		rejectCreate(w)
+		return "", false
 	}
 	body := make([]byte, r.ContentLength)
-	if _, err := io.ReadFull(r.Body, body); err != nil || !j.accepts(string(body)) {
-		reject(w, http.StatusBadRequest, "unsupported container options or image")
-		return
+	if _, err := io.ReadFull(r.Body, body); err != nil {
+		rejectCreate(w)
+		return "", false
 	}
+	return string(body), true
+}
+
+// Don't answer 404 for another image. The client would try to pull it.
+func rejectCreate(w http.ResponseWriter) {
+	reject(w, http.StatusBadRequest, "unsupported container options or image")
+}
+
+// admit consumes the job for a checked create request.
+func (j *Job) admit(w http.ResponseWriter) {
 	if !j.claim(jobIdle) {
 		conflict(w)
 		return

@@ -61,6 +61,7 @@ type Job struct {
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
 	attached chan struct{} // Closes after the attach reply is sent.
+	waiting  chan struct{} // Closes after the headers of the watched reply are sent.
 	started  chan struct{} // Closes after the start reply is sent.
 	done     chan struct{}
 	work     sync.WaitGroup // Accepted requests and the owner's function.
@@ -87,7 +88,7 @@ func newJob(ctx context.Context, image string, run func(context.Context) (Result
 	var id [32]byte
 	rand.Read(id[:])
 	j := &Job{id: hex.EncodeToString(id[:]), profile: createProfile(image), run: run,
-		attached: make(chan struct{}), started: make(chan struct{}), done: make(chan struct{})}
+		attached: make(chan struct{}), waiting: make(chan struct{}), started: make(chan struct{}), done: make(chan struct{})}
 	j.ctx, j.cancel = context.WithCancelCause(ctx)
 	context.AfterFunc(j.ctx, j.release)
 	return j
@@ -203,8 +204,6 @@ type waitReply struct {
 	Error      *waitError `json:",omitempty"`
 }
 
-// wait owns the run and its delivery. Its connection is the only one that
-// shows a lost client, because the client half-closes attach at once.
 func (j *Job) wait(w http.ResponseWriter, r *http.Request) {
 	if !bodyless(r) || r.Header.Get("Upgrade") != "" {
 		reject(w, http.StatusBadRequest, "unsupported wait request")
@@ -214,6 +213,23 @@ func (j *Job) wait(w http.ResponseWriter, r *http.Request) {
 		conflict(w)
 		return
 	}
+	j.serve(w, r, j.deliver, func(result Result, err error) error {
+		reply := waitReply{StatusCode: int(result.ExitCode)}
+		if err != nil {
+			// Docker run hides a broken attach stream. Report the failure here,
+			// or the client could exit 0 with partial output.
+			reply = waitReply{StatusCode: 125, Error: &waitError{"job failed"}}
+		}
+		json.NewEncoder(w).Encode(reply)
+		return flush(w)
+	})
+}
+
+// serve owns the run and its delivery, for a handler that has claimed the
+// wait. Its connection is the only one that shows a lost client, because
+// docker run half-closes attach at once. It calls deliver only for a complete
+// result, and report once at the end.
+func (j *Job) serve(w http.ResponseWriter, r *http.Request, deliver func(Result) error, report func(Result, error) error) {
 	defer j.work.Done()
 	defer context.AfterFunc(r.Context(), func() { j.cancel(errClient) })()
 	// A server read timeout would look like a lost client.
@@ -225,22 +241,19 @@ func (j *Job) wait(w http.ResponseWriter, r *http.Request) {
 	// The client sends start only after it receives these headers.
 	if err := flush(w); err != nil {
 		j.cancel(err)
+	} else {
+		close(j.waiting)
 	}
 	result, err := j.execute()
 	if err == nil {
-		err = j.deliver(result)
+		err = deliver(result)
 	}
-	reply := waitReply{StatusCode: int(result.ExitCode)}
 	if err != nil {
-		// The client can read the output to its end before it reads this
-		// reply. End the stream first, also after a partial delivery.
+		// The client can read the output to its end before it reads the
+		// report. End the stream first, also after a partial delivery.
 		j.closeStream()
-		// Docker run hides a broken attach stream. Report the failure here,
-		// or the client could exit 0 with partial output.
-		reply = waitReply{StatusCode: 125, Error: &waitError{"job failed"}}
 	}
-	json.NewEncoder(w).Encode(reply)
-	if lost := flush(w); err == nil {
+	if lost := report(result, err); err == nil {
 		err = lost
 	}
 	j.settle(err)

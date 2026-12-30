@@ -66,8 +66,8 @@ case ${1:-} in
   --engine-cli)
     require docker
     require docker-compose
-    run_cases 'TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestEngineInventory' \
-      -race -tags enginecli -run '^Test(DockerClient|DockerList|ComposePS|DockerLaunch|DockerJob|DockerHello|EngineInventory)$' \
+    run_cases 'TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestDockerComposeJob TestDockerComposeJob/success TestDockerComposeJob/nonzero TestDockerComposeJob/large TestDockerComposeJob/silent TestDockerComposeJob/refused TestDockerComposeJob/failure TestDockerComposeJob/interrupted TestDockerComposeJob/killed TestDockerComposeJob/owners TestDockerComposeTerminal TestDockerComposeTerminal/finished TestDockerComposeTerminal/interrupted TestEngineInventory' \
+      -race -tags enginecli -run '^Test(DockerClient|DockerList|ComposePS|DockerLaunch|DockerJob|DockerHello|DockerComposeJob|DockerComposeTerminal|EngineInventory)$' \
       ./internal/engine/dockerapi ./internal/inventory
     exit 0
     ;;

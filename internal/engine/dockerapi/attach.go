@@ -13,10 +13,16 @@ const attachReply = "HTTP/1.1 101 UPGRADED\r\n" +
 	"Content-Type: application/vnd.docker.multiplexed-stream\r\n" +
 	"Connection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
 
-// attach takes over the connection for the job's output. It never reads
-// from it again: the client half-closes its side right after the upgrade,
-// so end of input says nothing about whether the client is still there.
+// attach never reads from the connection again: docker run half-closes its
+// side right after the upgrade, so end of input says nothing about whether
+// the client is still there.
 func (j *Job) attach(w http.ResponseWriter, r *http.Request) {
+	j.open(w, r, func(net.Conn) {})
+}
+
+// open takes over the connection for the job's output. It calls hold after
+// the reply is sent, and counts as work until hold returns.
+func (j *Job) open(w http.ResponseWriter, r *http.Request, hold func(net.Conn)) {
 	if !bodyless(r) || r.Header.Get("Upgrade") != "tcp" || r.Header.Get("Connection") != "Upgrade" {
 		reject(w, http.StatusBadRequest, "unsupported attach request")
 		return
@@ -53,12 +59,23 @@ func (j *Job) attach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	close(j.attached)
+	hold(conn)
 }
 
 // deliver sends each stream as one frame and closes the connection. After
 // an error, the client may have partial output and the caller must close it.
 func (j *Job) deliver(result Result) error {
-	if err := j.stream.SetWriteDeadline(time.Now().Add(socketLimit)); err != nil {
+	if err := j.write(result, socketLimit); err != nil {
+		return err
+	}
+	if err := j.stream.Close(); err != nil {
+		return err
+	}
+	return context.Cause(j.ctx)
+}
+
+func (j *Job) write(result Result, limit time.Duration) error {
+	if err := j.stream.SetWriteDeadline(time.Now().Add(limit)); err != nil {
 		return err
 	}
 	for i, data := range [][]byte{result.Stdout, result.Stderr} {
@@ -73,8 +90,5 @@ func (j *Job) deliver(result Result) error {
 			return err
 		}
 	}
-	if err := j.stream.Close(); err != nil {
-		return err
-	}
-	return context.Cause(j.ctx)
+	return nil
 }
