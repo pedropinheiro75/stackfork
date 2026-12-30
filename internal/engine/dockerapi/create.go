@@ -85,7 +85,11 @@ func (j *Job) create(w http.ResponseWriter, r *http.Request) {
 // readCreate returns a complete body within the size limits, or answers the
 // request itself. It reads nothing from a request that has the wrong framing.
 func readCreate(w http.ResponseWriter, r *http.Request, shortest, longest int64) (string, bool) {
-	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(socketLimit)); err != nil {
+	// The server's write timeout can pass while the body is still on its way,
+	// and would cut the refusal. Allow one limit for the body and one for the
+	// reply.
+	c, now := http.NewResponseController(w), time.Now()
+	if c.SetReadDeadline(now.Add(socketLimit)) != nil || c.SetWriteDeadline(now.Add(2*socketLimit)) != nil {
 		reject(w, http.StatusInternalServerError, "job setup failed")
 		return "", false
 	}

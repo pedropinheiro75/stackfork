@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -74,13 +73,6 @@ func composeBody(project, dir, image string) string {
 }
 
 func (c *ComposeJob) create(w http.ResponseWriter, r *http.Request) {
-	// The server's write timeout can pass while the body is still on its way,
-	// and would cut the refusal. Allow one limit for the body and one for the
-	// reply.
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * socketLimit)); err != nil {
-		reject(w, http.StatusInternalServerError, "job setup failed")
-		return
-	}
 	size := int64(len(c.body))
 	if body, ok := readCreate(w, r, size, size); !ok {
 		return
