@@ -65,10 +65,17 @@ func bootstrap(mode string) {
 		profile = "postgres:version"
 	case "pg-check-suffix":
 		profile = "pg-a-create:extra"
+	case "pg-check-null":
+		profile = mode
 	}
 	if profile != "" {
 		restrictFixture(profile)
 		assertSharedMemoryDenied()
+		if mode == "pg-check-null" {
+			checkPrivateNull()
+		} else if _, err := os.Lstat("/dev"); !os.IsNotExist(err) {
+			panic("unexpected device directory")
+		}
 		_, err := syscall.Write(3, []byte{1})
 		check(err)
 		os.Exit(0)
@@ -100,6 +107,41 @@ func bootstrap(mode string) {
 		panic("API exec returned")
 	}
 	check(syscall.Exec("/init", []string{"/init", "fixture", mode}, []string{"GOMAXPROCS=1"}))
+}
+
+func checkPrivateNull() {
+	var fs syscall.Statfs_t
+	check(syscall.Statfs("/dev", &fs))
+	const flags = syscall.MS_RDONLY | syscall.MS_NOEXEC | syscall.MS_NOSUID
+	if fs.Flags&flags != flags || fs.Flags&syscall.MS_NODEV != 0 {
+		panic("unexpected device mount flags")
+	}
+	for _, path := range []string{"/data", "/dev/console", "/dev/zero", "/dev/vda"} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			panic("unexpected guest path")
+		}
+	}
+	for _, mode := range []int{syscall.O_RDONLY, syscall.O_WRONLY | syscall.O_CREAT | syscall.O_TRUNC, syscall.O_RDWR} {
+		fd, err := syscall.Open("/dev/null", mode|syscall.O_NOFOLLOW, 0666)
+		check(err)
+		var st syscall.Stat_t
+		check(syscall.Fstat(fd, &st))
+		if st.Mode&syscall.S_IFMT != syscall.S_IFCHR || st.Rdev != 0x103 {
+			panic("unexpected null device")
+		}
+		var buf [1]byte
+		if mode&syscall.O_ACCMODE != syscall.O_RDONLY {
+			if n, err := syscall.Write(fd, buf[:]); n != 1 || err != nil {
+				panic("null device rejected write")
+			}
+		}
+		if mode&syscall.O_ACCMODE != syscall.O_WRONLY {
+			if n, err := syscall.Read(fd, buf[:]); n != 0 || err != nil {
+				panic("expected EOF from null device")
+			}
+		}
+		check(syscall.Close(fd))
+	}
 }
 
 func assertProbePipes() {

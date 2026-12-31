@@ -47,7 +47,7 @@ func exerciseOwners(create bool) {
 	}
 	checkStorageAdmission(s, phase)
 	if create {
-		for _, mode := range []string{"pg-check-ordinary", "pg-check-version", "pg-check-suffix"} {
+		for _, mode := range []string{"pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null"} {
 			for _, v := range []guest.Volume{guest.VolumeA, guest.VolumeB} {
 				if _, err := s.Start(mode, budget, nil, v); err != syscall.EINVAL {
 					panic("admitted disk on policy check")

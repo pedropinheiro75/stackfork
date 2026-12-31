@@ -203,7 +203,8 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 		return 0, err
 	}
 	defer group.Close()
-	if err := denyDevices(group); err != nil {
+	privateNull := s.needsNull(mode)
+	if err := restrictDevices(group, privateNull); err != nil {
 		return 0, err
 	}
 	null, err := os.OpenFile("/dev/null", os.O_RDWR, 0)
@@ -213,7 +214,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	defer null.Close()
 	program := ""
 	switch {
-	case s.postgres != nil:
+	case s.postgres != nil || privateNull:
 		program = lower
 	case output != nil:
 		program = jobBase
@@ -222,7 +223,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	case ends != nil:
 		program = apiBase
 	}
-	if err := c.fs.mount(program, volume != NoVolume); err != nil {
+	if err := c.fs.mount(program, volume != NoVolume, privateNull); err != nil {
 		return 0, err
 	}
 	if volume != NoVolume {

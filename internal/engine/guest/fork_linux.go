@@ -24,6 +24,12 @@ func (s *Supervisor) forkJob(mode string, attr *syscall.ProcAttr) (int, error) {
 			done <- result{err: err}
 			return
 		}
+		if s.needsNull(mode) {
+			if err := mountNull(attr.Sys.Chroot); err != nil {
+				done <- result{err: err}
+				return
+			}
+		}
 		if s.postgres != nil {
 			bind := s.postgres.bind
 			if s.jobOnly && mode == postgresVersion {
@@ -40,6 +46,23 @@ func (s *Supervisor) forkJob(mode string, attr *syscall.ProcAttr) (int, error) {
 	}()
 	r := <-done
 	return r.pid, r.err
+}
+
+// Only the private fork namespace sees this mount. It disappears with
+// the namespace even if setup or ForkExec fails partway through.
+func mountNull(root string) error {
+	dir := root + "/dev"
+	const flags = syscall.MS_NOSUID | syscall.MS_NOEXEC
+	if err := syscall.Mount("tmpfs", dir, "tmpfs", flags, "mode=755,size=4k,nr_inodes=2"); err != nil {
+		return err
+	}
+	if err := syscall.Mknod(dir+"/null", syscall.S_IFCHR|0666, 0x103); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir+"/null", 0666); err != nil {
+		return err
+	}
+	return syscall.Mount("", dir, "", syscall.MS_REMOUNT|syscall.MS_RDONLY|flags, "")
 }
 
 func (s *Supervisor) privateMounts(rootPath string) error {

@@ -105,3 +105,24 @@ code and both streams in the result. Discard the boot on any error.
 
 Run `go test ./internal/engine/guest -run TestPostgresVersionAdmission`
 on Linux to check the entry conditions without running package code.
+
+## Check a private null device
+
+A shell redirection opens `/dev/null` by name. Inheriting a descriptor
+for standard input cannot supply that path. Sharing the guest's device
+directory would also expose unrelated device nodes.
+
+On the first storage boot, one unprivileged Go check gets a private
+read-only tmpfs at `/dev`. The fork thread creates the null device there
+before it starts the check. The mount disappears with the private mount
+namespace. The cgroup allows only reads and writes to character device
+1, 3. Other jobs keep the rule that denies all device opens.
+
+The check has no data volume, shell or PostgreSQL executable. Revisit
+the admission rule before using this device for database initialization.
+
+1. On Linux, run `go test ./internal/engine/guest -run TestPostgresStorageAdmission`.
+   Only the create phase can admit a diskless device check.
+2. On Apple silicon, follow the PostgreSQL storage trial in
+   [the VM guide](../apple/README.md#postgresql-storage-trial).
+   The first boot checks reads, output redirection and read-write opens.
