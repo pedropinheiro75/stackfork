@@ -69,6 +69,14 @@ case ${1:-} in
     run_cases 'TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestDockerComposeJob TestDockerComposeJob/success TestDockerComposeJob/nonzero TestDockerComposeJob/large TestDockerComposeJob/silent TestDockerComposeJob/refused TestDockerComposeJob/failure TestDockerComposeJob/interrupted TestDockerComposeJob/killed TestDockerComposeJob/owners TestDockerComposeTerminal TestDockerComposeTerminal/finished TestDockerComposeTerminal/interrupted TestEngineInventory' \
       -race -tags enginecli -run '^Test(DockerClient|DockerList|ComposePS|DockerLaunch|DockerJob|DockerHello|DockerComposeJob|DockerComposeTerminal|EngineInventory)$' \
       ./internal/engine/dockerapi ./internal/inventory
+    # Only Apple silicon has the Apple job server. These are separate commands,
+    # so a failed lookup stops the check.
+    host_os=$(go env GOHOSTOS)
+    host_arch=$(go env GOHOSTARCH)
+    if [ "$host_os/$host_arch" = darwin/arm64 ]; then
+      run_cases 'TestComposeJobServer TestComposeJobServer/success TestComposeJobServer/nonzero TestComposeJobServer/refused TestComposeJobServer/once TestComposeJobServer/canceled TestComposeJobServer/invalid' \
+        -race -tags enginecli -run '^TestComposeJobServer$' ./internal/engine/apple
+    fi
     exit 0
     ;;
   --engine-vm|--engine-checkout|--engine-standalone)
