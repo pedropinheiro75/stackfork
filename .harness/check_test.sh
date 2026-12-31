@@ -260,6 +260,7 @@ export JOB_CLI_CASES='TestDockerGuestJob TestDockerGuestJob/exit TestDockerGuest
   TestDockerJobEndpoint TestDockerJobEndpoint/delivered TestDockerJobEndpoint/failed TestDockerJobEndpoint/canceled TestDockerJobEndpoint/stopped_client
   TestDockerJobDiagnostics TestDockerJobDiagnostics/requests TestDockerJobDiagnostics/output TestDockerJobDiagnostics/refusal
   TestDockerJobDiagnostics/owner TestDockerJobDiagnostics/client TestDockerJobDiagnostics/cli TestDockerJobDiagnostics/cli_output'
+export COMPOSE_SERVER_CASES='TestComposeJobServer TestComposeJobServer/success TestComposeJobServer/nonzero TestComposeJobServer/refused TestComposeJobServer/once TestComposeJobServer/canceled TestComposeJobServer/invalid'
 export JOB_COMMAND_CASES='TestEngineArguments TestEngineHelp TestEngineDiagnostics TestEngineDiagnostics/stdout TestEngineDiagnostics/stderr TestEngineDiagnostics/code'
 export JOB_BUILT_CASES='TestBuiltDockerJob TestBuiltDockerJob/refused TestBuiltDockerJob/exit TestBuiltDockerJob/wrong_image TestBuiltDockerJob/interrupted_idle
   TestBuiltDockerJob/interrupted TestBuiltDockerJob/killed_client TestBuiltDockerJob/killed_helper TestBuiltDockerJob/killed_cli
@@ -278,8 +279,20 @@ case "$*" in
     exit 1 ;;
 esac
 case "$*" in
-  'env GOHOSTOS') [ "$CASE" = other-os ] && echo linux || echo darwin ;;
+  'env GOHOSTOS')
+    [ "$CASE" != no-host ] || exit 1
+    [ "$CASE" = other-os ] && echo linux || echo darwin ;;
   'env GOHOSTARCH') [ "$CASE" = other-arch ] && echo amd64 || echo arm64 ;;
+  # This one comes before the pattern for the other client tests.
+  'test -v -count=1 -race -tags enginecli -run ^TestComposeJobServer$ ./internal/engine/apple')
+    echo run >>compose-server
+    for name in $COMPOSE_SERVER_CASES; do
+      [ "$OMIT" = "$name" ] || echo "--- PASS: $name (0s)"
+    done
+    case "$CASE" in
+      server-skip) echo '    --- SKIP: TestComposeJobServer/unused (0s)' ;;
+      server-fail) exit 1 ;;
+    esac ;;
   *' -tags enginecli '*)
     for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestDockerComposeJob TestDockerComposeJob/success TestDockerComposeJob/nonzero TestDockerComposeJob/large TestDockerComposeJob/silent TestDockerComposeJob/refused TestDockerComposeJob/failure TestDockerComposeJob/interrupted TestDockerComposeJob/killed TestDockerComposeJob/owners TestDockerComposeTerminal TestDockerComposeTerminal/finished TestDockerComposeTerminal/interrupted TestEngineInventory; do
       [ "$OMIT" = "$name" ] || echo "--- PASS: $name (0s)"
@@ -472,13 +485,21 @@ chmod +x bin/go
 export PATH="$scratch/bin:$PATH"
 unset STACKFORK_VM_INPUTS STACKFORK_VM_MKE2FS
 sh .harness/check.sh --engine-cli >out
-for mode in skip fail; do
+[ "$(cat compose-server)" = run ]
+# Every other host keeps its client tests and has no Apple job server.
+rm compose-server
+for mode in other-os other-arch; do
+  CASE=$mode sh .harness/check.sh --engine-cli >out
+  grep -q 'PASS: TestEngineInventory ' out
+  [ ! -e compose-server ] || { echo "Ran the Apple job server for $mode" >&2; exit 1; }
+done
+for mode in skip fail server-skip server-fail no-host; do
   if CASE=$mode sh .harness/check.sh --engine-cli >out 2>&1; then
     echo "Accepted $mode" >&2
     exit 1
   fi
 done
-for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestDockerComposeJob TestDockerComposeJob/success TestDockerComposeJob/nonzero TestDockerComposeJob/large TestDockerComposeJob/silent TestDockerComposeJob/refused TestDockerComposeJob/failure TestDockerComposeJob/interrupted TestDockerComposeJob/killed TestDockerComposeJob/owners TestDockerComposeTerminal TestDockerComposeTerminal/finished TestDockerComposeTerminal/interrupted TestEngineInventory; do
+for name in TestDockerClient TestDockerList TestComposePS TestDockerLaunch TestDockerJob TestDockerJob/success TestDockerJob/nonzero TestDockerJob/silent TestDockerJob/refused TestDockerJob/failure TestDockerJob/killed TestDockerHello TestDockerHello/success TestDockerHello/refused TestDockerComposeJob TestDockerComposeJob/success TestDockerComposeJob/nonzero TestDockerComposeJob/large TestDockerComposeJob/silent TestDockerComposeJob/refused TestDockerComposeJob/failure TestDockerComposeJob/interrupted TestDockerComposeJob/killed TestDockerComposeJob/owners TestDockerComposeTerminal TestDockerComposeTerminal/finished TestDockerComposeTerminal/interrupted TestEngineInventory $COMPOSE_SERVER_CASES; do
   if OMIT="$name" sh .harness/check.sh --engine-cli >out 2>&1; then
     echo "Accepted missing $name" >&2
     exit 1

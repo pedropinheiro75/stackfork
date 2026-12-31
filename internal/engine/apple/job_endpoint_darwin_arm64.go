@@ -155,10 +155,19 @@ func (l *jobListener) join(limit time.Duration) bool {
 	return true
 }
 
-// newDockerJob authorizes one run for one Docker client.
-type newDockerJob func(ctx context.Context, run func(context.Context) (dockerapi.Result, error)) (*dockerapi.Job, error)
+// dockerJob is what the server uses of a job. It answers one client. Done
+// closes after its function has returned, and Err is valid from then on.
+type dockerJob interface {
+	http.Handler
+	Done() <-chan struct{}
+	Err() error
+	Withdraw()
+}
 
-func newApprovedJob(ctx context.Context, run func(context.Context) (dockerapi.Result, error)) (*dockerapi.Job, error) {
+// newDockerJob authorizes one run for one Docker client.
+type newDockerJob func(ctx context.Context, run func(context.Context) (dockerapi.Result, error)) (dockerJob, error)
+
+func newApprovedJob(ctx context.Context, run func(context.Context) (dockerapi.Result, error)) (dockerJob, error) {
 	return dockerapi.NewJob(ctx, jobReference, run)
 }
 

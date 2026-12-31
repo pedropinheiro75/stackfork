@@ -20,9 +20,13 @@ const helloFileLimit = 64 << 10
 // directory with its three files, which the build doesn't include. The guest
 // checks the image again and runs its program unchanged.
 func ServeHello(ctx context.Context, bundle, kernel, blobs, endpoint string, out io.Writer, handoff net.Conn) error {
-	return serveBoot(ctx, bundle, endpoint, out, handoff, dockerapi.NewHelloJob, func(ctx context.Context, files *jobDir) (*jobBoot, error) {
+	return serveBoot(ctx, bundle, endpoint, out, handoff, newHelloJob, func(ctx context.Context, files *jobDir) (*jobBoot, error) {
 		return packHello(ctx, files, kernel, blobs, guest.HelloBlobs())
 	})
+}
+
+func newHelloJob(ctx context.Context, run func(context.Context) (dockerapi.Result, error)) (dockerJob, error) {
+	return dockerapi.NewHelloJob(ctx, run)
 }
 
 // packHello packs the image whose files have these names. The first one is the
