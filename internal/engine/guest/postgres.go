@@ -65,7 +65,11 @@ func stagePostgresBase(ctx context.Context, blobs fs.FS, scratch, parent, pin, i
 	if err := image.Import(ctx, cache, blobs, pin); err != nil {
 		return "", err
 	}
-	err = image.InspectLayer(ctx, cache, pin, 0, work, func(src string) error {
+	layers := filepath.Join(work, "layers")
+	if err := os.Mkdir(layers, 0700); err != nil {
+		return "", err
+	}
+	err = image.InspectLayer(ctx, cache, pin, 0, layers, func(src string) error {
 		return copyPostgresBase(ctx, os.DirFS(src), root, inventory)
 	})
 	if err != nil {
