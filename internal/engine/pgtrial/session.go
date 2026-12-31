@@ -23,7 +23,7 @@ type Runtime interface {
 }
 
 // ErrStarting means the socket was unavailable before a connection.
-// Only a read-only readiness probe may retry this exact error.
+// Return it with a zero JobResult. Only the identity query can retry.
 var ErrStarting = errors.New("PostgreSQL is starting")
 
 const (
@@ -62,8 +62,8 @@ func run(ctx context.Context, server Runtime, value [32]byte, create bool) (err 
 		if server.Stop(stop) != nil || expired(stop) != nil {
 			err = errors.Join(err, errors.New("PostgreSQL shutdown unconfirmed"))
 		}
-		if err == nil {
-			err = expired(ctx)
+		if cause := expired(ctx); cause != nil && !errors.Is(err, cause) {
+			err = errors.Join(cause, err)
 		}
 	}()
 	if server.Start(ctx) != nil {

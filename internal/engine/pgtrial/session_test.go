@@ -193,3 +193,32 @@ func TestRefuseBeforeStart(t *testing.T) {
 		t.Fatal(f.calls)
 	}
 }
+
+type cancelledRuntime struct {
+	*fixture
+	atStart bool
+}
+
+func (r cancelledRuntime) Start(ctx context.Context) error {
+	if r.atStart {
+		r.cancel()
+	}
+	return ctx.Err()
+}
+
+func (r cancelledRuntime) PSQL(ctx context.Context, _ []string, _ string) (guest.JobResult, error) {
+	r.cancel()
+	return guest.JobResult{}, ctx.Err()
+}
+
+func TestAdapterCancellation(t *testing.T) {
+	for _, atStart := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		f := &fixture{t: t, cancel: cancel}
+		value, err := Create(ctx, cancelledRuntime{f, atStart})
+		cancel()
+		if !errors.Is(err, context.Canceled) || value != [32]byte{} || !slices.Equal(f.calls, []string{"stop"}) {
+			t.Errorf("atStart=%t calls=%v error=%v", atStart, f.calls, err)
+		}
+	}
+}
