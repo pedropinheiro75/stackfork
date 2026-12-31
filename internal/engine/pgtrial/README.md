@@ -26,6 +26,11 @@ direct child. A shell would add another process between the supervisor
 and the server. Each stream has the guest job output limit. An early exit,
 overflow or forced stop invalidates the result.
 
+Each client runs until it finishes, the caller cancels or the server
+exits. The launcher must use `exec.CommandContext` so the adapter can
+interrupt a blocked client and collect its exit status. The adapter
+waits for that client before it returns. It never repeats the write.
+
 A guest integration must supply a fresh private socket directory, peer
 identity and a verified client. Keep the disk lease and job budget until
 all descendants exit. The adapter alone cannot confirm that the job is

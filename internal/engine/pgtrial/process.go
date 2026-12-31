@@ -13,7 +13,8 @@ import (
 
 const pgBin = "/usr/lib/postgresql/17/bin"
 
-// Only tests supply a launcher. A guest must first supply the isolated
+// Only tests supply a launcher. It must bind the command to its context
+// with exec.CommandContext. A guest must first supply the isolated
 // filesystem, local identity and job that owns all descendants.
 type processes struct {
 	launch  func(context.Context, string, ...string) *exec.Cmd
@@ -89,7 +90,18 @@ func (p *processes) PSQL(ctx context.Context, args []string, stdin string) (gues
 	if !p.running() || expired(ctx) != nil {
 		return empty, errors.New("client unavailable")
 	}
-	cmd, out, diag := p.command(ctx, "psql", args...)
+	// A blocked client may never observe a server exit. Stop it without
+	// spending the rest of the session budget or cancelling the caller.
+	client, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-p.done:
+			cancel()
+		case <-client.Done():
+		}
+	}()
+	cmd, out, diag := p.command(client, "psql", args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	err := cmd.Run()
 	if !p.running() || expired(ctx) != nil || out.overflow || diag.overflow {
