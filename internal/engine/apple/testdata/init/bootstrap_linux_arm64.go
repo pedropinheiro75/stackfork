@@ -16,8 +16,9 @@ func bootstrap(mode string) {
 		panic("unexpected bootstrap identity")
 	}
 	dropCapabilities()
+	version := mode == "postgres:version"
 	nullFiles := 3
-	if mode == "job" || mode == "hello" {
+	if mode == "job" || mode == "hello" || version {
 		nullFiles = 1
 		assertOutputPipes()
 	}
@@ -43,7 +44,7 @@ func bootstrap(mode string) {
 		assertProbePipes()
 		firstUnused = 10
 	}
-	if mode == "hello" {
+	if mode == "hello" || version {
 		// This program doesn't know the readiness pipe. Its exec closes it.
 		firstUnused = 3
 	}
@@ -54,7 +55,11 @@ func bootstrap(mode string) {
 	if _, _, errno := syscall.Syscall(closeRange, firstUnused, 0xffffffff, closeRangeCloexec); errno != 0 {
 		panic(errno)
 	}
-	restrictFixture()
+	restrictFixture(version)
+	if version {
+		runPostgresVersion()
+		panic("version exec returned")
+	}
 	if mode == "job" {
 		check(syscall.Exec("/job", []string{"/job"}, []string{"GOMAXPROCS=1"}))
 		panic("job exec returned")

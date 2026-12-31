@@ -30,7 +30,7 @@ func NewJobSupervisor(sample []byte, image JobImage) (*Supervisor, error) {
 
 // RunJob runs the approved image once and returns what it wrote and how it
 // exited. The job reads /dev/null and writes to two private pipes. It gets
-// no arguments, secret or disk. RunJob always shuts the supervisor down, so
+// no caller arguments, secret or disk. RunJob shuts the supervisor down, so
 // a run that was canceled before its launch also uses up the boot. It returns
 // a result only if the job exited on its own, both streams ended, no process,
 // group or mount is left, and ctx still allows it after the cleanup.
@@ -90,7 +90,16 @@ func (s *Supervisor) follow(ctx context.Context, child *Child, ready *os.File, o
 	var started [1]byte
 	_, err := io.ReadFull(ready, started[:])
 	valid := err == nil && started[0] == 1
-	if s.program == helloProgram {
+	// Stock binaries close the readiness pipe on exec. Match the final
+	// kernel name too, since a failed bootstrap closes the same pipe.
+	var executable string
+	switch s.program {
+	case helloProgram:
+		executable = helloProgram
+	case postgresVersion:
+		executable = "postgres"
+	}
+	if executable != "" {
 		valid = err == io.EOF
 	}
 	if !valid {
@@ -106,8 +115,8 @@ func (s *Supervisor) follow(ctx context.Context, child *Child, ready *os.File, o
 		case <-output.failed:
 			return JobResult{}, errOutput
 		case <-s.changed:
-			if s.program == helloProgram {
-				if ended, err := child.entered(s.program); err != nil {
+			if executable != "" {
+				if ended, err := child.entered(executable); err != nil {
 					return JobResult{}, err
 				} else if !ended {
 					continue

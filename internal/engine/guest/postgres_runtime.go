@@ -16,6 +16,8 @@ const postgresBin = "usr/lib/postgresql/17/bin/"
 // A zero mode means the input must exist but the guest does not keep it.
 func postgresRuntimeFiles() map[string]fs.FileMode {
 	files := map[string]fs.FileMode{
+		"lib/aarch64-linux-gnu/libreadline.so.8":     0,
+		"lib/aarch64-linux-gnu/libtinfo.so.6":        0,
 		"bin/sh":                                     0555,
 		"lib/ld-linux-aarch64.so.1":                  0555,
 		postgresBin + "initdb":                       0555,
@@ -30,8 +32,8 @@ func postgresRuntimeFiles() map[string]fs.FileMode {
 		"libicudata.so.76", "libicui18n.so.76", "libicuuc.so.76", "libk5crypto.so.3",
 		"libkeyutils.so.1", "libkrb5.so.3", "libkrb5support.so.0", "liblber.so.2",
 		"libldap.so.2", "liblz4.so.1", "liblzma.so.5", "libm.so.6", "libpam.so.0",
-		"libpq.so.5", "libreadline.so.8", "libresolv.so.2", "libsasl2.so.2",
-		"libssl.so.3", "libstdc++.so.6", "libsystemd.so.0", "libtinfo.so.6",
+		"libpq.so.5", "libresolv.so.2", "libsasl2.so.2",
+		"libssl.so.3", "libstdc++.so.6", "libsystemd.so.0",
 		"libxml2.so.2", "libxxhash.so.0", "libz.so.1", "libzstd.so.1",
 	} {
 		files["lib/aarch64-linux-gnu/"+name] = 0444

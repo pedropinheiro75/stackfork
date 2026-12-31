@@ -36,3 +36,39 @@ func checkPostgresFiles() {
 		panic("unexpected PostgreSQL bootstrap catalog")
 	}
 }
+
+// Only the version job runs the server binary. It accepts no caller input.
+func runPostgresVersion() {
+	assertBootstrap("postgres:version")
+	assertFixturePolicy()
+	groups, err := os.Getgroups()
+	check(err)
+	if len(groups) != 0 {
+		panic("unexpected PostgreSQL groups")
+	}
+	for _, name := range []string{"/data", "/proc", "/sys", "/dev", "/source", "/postgres-base"} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			panic("unexpected guest path")
+		}
+	}
+	// Test the inherited mounts without calling any code in the mappings.
+	checkPostgresMapping("/usr/share/postgresql/17/postgres.bki", false)
+	checkPostgresMapping("/etc/passwd", false)
+	checkPostgresMapping("/lib/ld-linux-aarch64.so.1", true)
+	const server = "/usr/lib/postgresql/17/bin/postgres"
+	checkPostgresMapping(server, true)
+	check(syscall.Exec(server, []string{server, "--version"}, []string{"LC_ALL=C"}))
+}
+
+func checkPostgresMapping(path string, executable bool) {
+	f, err := os.Open(path)
+	check(err)
+	data, err := syscall.Mmap(int(f.Fd()), 0, os.Getpagesize(), syscall.PROT_READ|syscall.PROT_EXEC, syscall.MAP_PRIVATE)
+	check(f.Close())
+	if err == nil {
+		check(syscall.Munmap(data))
+	}
+	if executable && err != nil || !executable && err != syscall.EPERM {
+		panic("unexpected PostgreSQL mapping permission")
+	}
+}
