@@ -3,6 +3,7 @@ package guest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"syscall"
@@ -137,6 +138,9 @@ func (s *Supervisor) follow(ctx context.Context, program string, child *Child, r
 		}
 	}
 	if !child.Status.Exited() || child.OOMKills != 0 {
+		if program == postgresInit {
+			return JobResult{}, fmt.Errorf("%w (status=%d oom_kills=%d)", errJobExit, child.Status, child.OOMKills)
+		}
 		return JobResult{}, errJobExit
 	}
 	end, cancel := context.WithTimeout(ctx, time.Second)

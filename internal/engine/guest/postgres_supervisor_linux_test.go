@@ -73,6 +73,24 @@ func TestPostgresSetupAdmission(t *testing.T) {
 	}
 }
 
+func TestPostgresSupervisorInitFailure(t *testing.T) {
+	ready, send, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	if err := send.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output, _ := startCapture(t)
+	child := &Child{Status: syscall.WaitStatus(syscall.SIGKILL), OOMKills: 1}
+	result, err := new(Supervisor).follow(t.Context(), postgresInit, child, ready, output)
+	noResult(t, result, err, errJobExit)
+	if err.Error() != "guest job did not exit on its own (status=9 oom_kills=1)" {
+		t.Fatal(err)
+	}
+}
+
 func TestPostgresInitAdmission(t *testing.T) {
 	base := &postgresBase{release: func() error { return nil }}
 	for _, s := range []*Supervisor{

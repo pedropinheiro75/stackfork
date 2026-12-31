@@ -52,6 +52,26 @@ func TestVersionPermissions(t *testing.T) {
 	if _, _, errno := syscall.Syscall(clone3, 0, 0, 0); errno != want {
 		t.Errorf("clone3: %v, want %v", errno, want)
 	}
+	// A zero mask size and an invalid timer address fail before any
+	// signal state changes. Only initdb should reach those kernel checks.
+	for _, flags := range []uintptr{0, syscall.O_NONBLOCK | syscall.O_CLOEXEC, 1<<32 | syscall.O_NONBLOCK | syscall.O_CLOEXEC} {
+		want := syscall.EPERM
+		if initdb && flags == syscall.O_NONBLOCK|syscall.O_CLOEXEC {
+			want = syscall.EINVAL
+		}
+		if _, _, errno := syscall.Syscall6(syscall.SYS_SIGNALFD4, ^uintptr(0), 0, 0, flags, 0, 0); errno != want {
+			t.Errorf("signalfd4 flags %x: %v, want %v", flags, errno, want)
+		}
+	}
+	for _, timer := range []uintptr{0, 1, 1 << 32} {
+		want := syscall.EPERM
+		if initdb && timer == 0 {
+			want = syscall.EFAULT
+		}
+		if _, _, errno := syscall.Syscall(syscall.SYS_SETITIMER, timer, ^uintptr(0), 0); errno != want {
+			t.Errorf("setitimer %d: %v, want %v", timer, errno, want)
+		}
+	}
 	// Invalid arguments keep these calls harmless even if the filter regresses.
 	denied := func(nr, arg, flags uintptr) {
 		t.Helper()

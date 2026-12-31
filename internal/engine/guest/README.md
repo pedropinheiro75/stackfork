@@ -143,7 +143,9 @@ The shell and bootstrap server inherit the private null device and
 the same job limits. The filter admits specific child creation flags,
 blocking waits and shared memory in the private IPC namespace. It reports
 `clone3` as unavailable so the C library can use the checked form of
-`clone`. Sockets remain disabled.
+`clone`. The initializer can open a nonblocking
+signal descriptor with close-on-exec and use the real-time interval
+timer for PostgreSQL timeouts. Sockets remain disabled.
 
 Check the result, exit code, output and cluster files before accepting
 the disk. Discard the boot and disk on any failure, including cancellation.

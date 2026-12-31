@@ -68,6 +68,10 @@ func restrictFixture(mode string) {
 		// Report clone3 as unavailable so spawn falls back to checked flags.
 		const fork = syscall.CLONE_CHILD_SETTID | syscall.CLONE_CHILD_CLEARTID | uint32(syscall.SIGCHLD)
 		allowArg(syscall.SYS_CLONE, 0, thread, child, fork)
+		// PostgreSQL uses a nonblocking signal descriptor for its latch
+		// and ITIMER_REAL for SIGALRM during standalone initialization.
+		allowArg(syscall.SYS_SIGNALFD4, 3, syscall.O_NONBLOCK|syscall.O_CLOEXEC)
+		allowArg(syscall.SYS_SETITIMER, 0, 0)
 		rules = append(rules, syscall.SockFilter{Code: equal, K: clone3, Jf: 1},
 			syscall.SockFilter{Code: ret, K: 0x50000 | uint32(syscall.ENOSYS)})
 	} else if version || owner != "" {

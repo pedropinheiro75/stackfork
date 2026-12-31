@@ -76,6 +76,11 @@ func runPostgres(mode string) {
 // Refuse even a partial cluster. Only PID 1 can provision a new disk.
 func runInitDB() {
 	checkPrivateNull(true)
+	devices, err := os.ReadDir("/dev")
+	check(err)
+	if len(devices) != 1 || devices[0].Name() != "null" {
+		panic("unexpected initdb devices")
+	}
 	const bin = "/usr/lib/postgresql/17/bin"
 	const initdb = bin + "/initdb"
 	checkPostgresMapping(initdb, true)
