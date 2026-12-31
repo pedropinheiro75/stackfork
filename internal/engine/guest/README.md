@@ -57,3 +57,26 @@ Discard the boot if shutdown cannot finish.
 
 On Linux, run `go test ./internal/engine/guest -run 'TestPostgres(Mount|Supervisor)'`
 for admission and cleanup tests. These tests need no package files.
+
+## Prepare program files for a separate guest boot
+
+The runtime helper starts from a fresh verified copy. It checks the full
+set of files under `bin`, `lib` and `usr/lib` before changing any mode.
+The shell supports the commands that `initdb` uses to start `postgres`.
+Those three programs and the arm64 ELF interpreter get mode 0555.
+The helper removes `psql`. Libraries and modules keep mode 0444.
+Review the list in `postgresRuntimeFiles` alongside both pins.
+
+PID 1 keeps its mount read-only and noexec. The fork thread can allow
+executable mappings on three read-only binds in its private namespace.
+A separate bind for `/usr/lib` keeps `/usr/share` and the catalog under
+noexec. The account files also stay under noexec. This avoids a second
+copy of the libraries. All mounts retain nodev and nosuid.
+
+The loader can map shared objects even without execute bits. These file
+modes alone cannot isolate a workload. The helper has no launcher.
+It requires the same memory reservation, private mount tree and shutdown
+order as the reader. Discard the fork namespace on any bind error.
+
+Run `go test ./internal/engine/guest -run TestPostgresRuntimeFiles` on
+Linux or macOS. The test uses inert file contents and needs no VM.
