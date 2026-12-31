@@ -90,8 +90,10 @@ and only `LC_ALL=C` in its environment. It accepts no paths or arguments
 from the caller. It cannot start a database or connect to one.
 
 The version job uses the existing one-shot output pipes and process
-limits. Its syscall filter adds file reads and thread registration for
-the dynamic loader and C library. It allows runtime threads but denies
+limits. Its syscall filter lets PostgreSQL check read and execute
+permissions on its own path before printing the version. It also allows
+library reads and thread registration for the dynamic loader and C
+library. It allows runtime threads but denies
 the child process clone used by other fixtures. Sockets stay disabled.
 Before exec, the bootstrap checks that code mappings work for the loader
 and server and fail for the account file and catalog.

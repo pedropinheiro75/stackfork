@@ -87,9 +87,10 @@ func restrictFixture(version bool) {
 		syscall.SYS_FSYNC, syscall.SYS_UNLINKAT, syscall.SYS_RENAMEAT,
 	}
 	if version {
-		// Dynamic loader reads and glibc thread registration on Linux arm64.
+		// PostgreSQL checks its own path before printing the version.
+		// The loader reads libraries and glibc registers the initial thread.
 		const rseq = 293
-		calls = append(calls, syscall.SYS_PREAD64, syscall.SYS_LSEEK, syscall.SYS_READLINKAT,
+		calls = append(calls, syscall.SYS_FACCESSAT, syscall.SYS_PREAD64, syscall.SYS_LSEEK, syscall.SYS_READLINKAT,
 			syscall.SYS_SET_TID_ADDRESS, syscall.SYS_SET_ROBUST_LIST, rseq)
 	}
 	for _, nr := range calls {
