@@ -94,6 +94,13 @@ func TestProcessHelper(t *testing.T) {
 		}
 		fmt.Println("170012|postgres|postgres|t")
 	case writeRow:
+		if mode == "blocked" {
+			if os.WriteFile("blocked", nil, 0600) != nil {
+				os.Exit(23)
+			}
+			time.Sleep(30 * time.Second)
+			os.Exit(24)
+		}
 		value, ok := strings.CutPrefix(args[len(args)-1], "probe=")
 		if !ok || mode == "reopen" || os.WriteFile("row", []byte(value), 0600) != nil {
 			os.Exit(20)

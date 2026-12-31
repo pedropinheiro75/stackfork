@@ -72,6 +72,10 @@ func (f *fixture) PSQL(ctx context.Context, args []string, input string) (guest.
 			}
 		case "partial":
 			return guest.JobResult{Stdout: []byte("partial")}, ErrStarting
+		case "starting exit":
+			return guest.JobResult{ExitCode: 2}, ErrStarting
+		case "starting diagnostic":
+			return guest.JobResult{Stderr: []byte("private diagnostic")}, ErrStarting
 		case "cancel ready":
 			f.cancel()
 			return result, ErrStarting
@@ -143,6 +147,7 @@ func TestNoValueOnFailure(t *testing.T) {
 	const read = "start ready write read stop"
 	for failure, want := range map[string]string{
 		"start": "start stop", "partial": "start ready stop", "identity": "start ready stop", "cancel ready": "start ready stop",
+		"starting exit": "start ready stop", "starting diagnostic": "start ready stop",
 		"lost commit": "start ready write stop", "missing commit": "start ready write stop", "cancel write": "start ready write stop",
 		"missing": read, "duplicate": read, "diagnostic": read, "exit": read, "lost read": read, "cancel read": read, "cancel stop": read, "stop": read,
 	} {
