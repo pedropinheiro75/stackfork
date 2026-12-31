@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	postgresManifest  = "sha256:a1092dfa41349bb1e28e7b6b977df84175c67d78797bd8785336f836f88afb44"
+	// PostgresManifest pins both the guest files and the matching disk profile.
+	PostgresManifest  = "sha256:a1092dfa41349bb1e28e7b6b977df84175c67d78797bd8785336f836f88afb44"
 	postgresInventory = "0c2dd5acf2c23e470046b955dfa8bff265e274870bb2229bb9549f531d1d58ee"
 )
 
@@ -26,7 +27,7 @@ const (
 // Supply stable private scratch and output parents outside the blobs and
 // data volumes. Only a successful return transfers ownership to the caller.
 func StagePostgresBase(ctx context.Context, blobs fs.FS, scratch, parent string) (string, error) {
-	return stagePostgresBase(ctx, blobs, scratch, parent, postgresManifest, postgresInventory)
+	return stagePostgresBase(ctx, blobs, scratch, parent, PostgresManifest, postgresInventory)
 }
 
 func stagePostgresBase(ctx context.Context, blobs fs.FS, scratch, parent, pin, inventory string) (path string, err error) {

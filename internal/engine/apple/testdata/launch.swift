@@ -18,7 +18,8 @@ if hasVolume {
     url: root.appendingPathComponent("volume.img"), readOnly: false,
     cachingMode: .uncached, synchronizationMode: .full)
   let block = VZVirtioBlockDeviceConfiguration(attachment: disk)
-  block.blockDeviceIdentifier = "sf-test-volume"
+  let postgres = CommandLine.arguments.count == 4 && CommandLine.arguments[2] == "postgres-volume"
+  block.blockDeviceIdentifier = postgres ? "sf-pg17-volume" : "sf-test-volume"
   machine.storageDevices = [block]
 }
 let monitor = Pipe()

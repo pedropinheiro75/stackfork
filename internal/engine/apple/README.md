@@ -5326,3 +5326,25 @@ own volume before the first job frees that allocation on recovery.
 These are per-user quotas. They work here because one stable user owns
 each volume. They do not reserve space or cover shared owners. No host
 shares or user-selected paths are attached.
+
+## PostgreSQL storage trial
+
+With the same kernel, modules and formatter, run
+`go test -tags enginevm -run '^TestPostgresDisk$' -count=1 -v ./internal/engine/apple`.
+Look for `postgres-create` and `postgres-reopen`. Both boots must unmount
+the disk and shut down. The test skips without `STACKFORK_VM_MKE2FS`.
+
+The 32 MiB recovery fixture deliberately runs out of space. To keep that
+test useful, the storage trial formats a separate 512 MiB ext4 image with
+16,384 inodes and its own device serial. Each of two owners has a hard
+limit of 192 MiB and 4,096 inodes. This leaves room for the journal and
+supervisor records. Quotas cap usage without reserving space.
+
+The host makes a random identity for this disk and supplies it on both
+boots. The guest binds each recovery record to that identity, the owner,
+the storage profile and the pinned PostgreSQL manifest. A new image or
+manifest needs fresh records. Reopening only checks the existing records,
+directory owners and quotas. Discard a failed creation.
+
+This test uses a trusted disposable disk. It starts no database and
+checks no SQL data. The version job still runs without a disk.
