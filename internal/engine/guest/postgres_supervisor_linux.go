@@ -80,3 +80,32 @@ func (b *postgresBase) bind(target string) error {
 	}
 	return nil
 }
+
+// NewPostgresStorageSupervisor is for a disposable disk after PID 1 has
+// verified both owner records. It admits only built-in Go probes.
+func NewPostgresStorageSupervisor(create bool) (*Supervisor, error) {
+	s, err := New([]byte("storage"), Application{})
+	if err != nil {
+		return nil, err
+	}
+	s.pgPhase = "reopen"
+	if create {
+		s.pgPhase = "create"
+	}
+	return s, nil
+}
+
+func (s *Supervisor) admitsStorage(mode string, volume Volume) bool {
+	if s.pgPhase == "" {
+		return false
+	}
+	switch mode {
+	case "pg-a-" + s.pgPhase:
+		return volume == VolumeA
+	case "pg-b-" + s.pgPhase:
+		return volume == VolumeB
+	case "pg-check-ordinary", "pg-check-version", "pg-check-suffix":
+		return volume == NoVolume
+	}
+	return false
+}

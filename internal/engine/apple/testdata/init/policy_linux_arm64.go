@@ -117,6 +117,35 @@ func restrictFixture(mode string) {
 		// A positive result identifies a thread that could not sync.
 		panic("failed to restrict fixture syscalls")
 	}
+	if owner != "" {
+		assertSharedMemoryFlags()
+	}
+}
+
+func assertSharedMemoryFlags() {
+	// Invalid IDs, addresses and lengths cannot create or modify a segment.
+	denySharedCall(syscall.SYS_SHMGET, 0, 0)
+	denySharedCall(syscall.SYS_SHMGET, 0, 1<<32|segmentFlags)
+	denySharedCall(syscall.SYS_SHMAT, 0, 0100000) // SHM_EXEC
+	denySharedCall(syscall.SYS_SHMAT, 0, 1<<32)
+	denySharedCall(syscall.SYS_SHMCTL, 1, 0)
+	denySharedCall(syscall.SYS_SHMCTL, 1<<32, 0)
+}
+
+func denySharedCall(nr, arg, flags uintptr) {
+	if _, _, errno := syscall.Syscall(nr, ^uintptr(0), arg, flags); errno != syscall.EPERM {
+		panic("unexpected shared memory policy")
+	}
+}
+
+// The diskless controls require denial even for the exact arguments
+// allowed to owners. Keep this independent of the mode classifier.
+func assertSharedMemoryDenied() {
+	assertSharedMemoryFlags()
+	denySharedCall(syscall.SYS_SHMGET, 0, segmentFlags)
+	denySharedCall(syscall.SYS_SHMAT, 0, 0)
+	denySharedCall(syscall.SYS_SHMDT, 0, 0)
+	denySharedCall(syscall.SYS_SHMCTL, 0, 0)
 }
 
 func assertFixturePolicy() {

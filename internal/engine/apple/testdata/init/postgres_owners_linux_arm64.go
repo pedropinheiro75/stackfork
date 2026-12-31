@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
@@ -28,18 +29,38 @@ func postgresOwner(mode string) (owner string, create bool) {
 }
 
 func exerciseOwners(create bool) {
-	s, err := guest.New([]byte("storage"), guest.Application{})
+	// An admitted request reaches the missing readiness pipe in place.
+	// Refuse storage modes before allocating a job or touching the disk.
+	for _, mode := range []string{"pg-a-create", "pg-a-reopen", "pg-b-create", "pg-b-reopen"} {
+		for _, v := range []guest.Volume{guest.NoVolume, guest.VolumeA, guest.VolumeB} {
+			if _, err := new(guest.Supervisor).Start(mode, guest.Budget{}, nil, v); err != syscall.EINVAL {
+				panic("ordinary supervisor admitted a storage probe")
+			}
+		}
+	}
+	s, err := guest.NewPostgresStorageSupervisor(create)
 	check(err)
 	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
+	phase := "reopen"
+	if create {
+		phase = "create"
+	}
+	checkStorageAdmission(s, phase)
+	if create {
+		for _, mode := range []string{"pg-check-ordinary", "pg-check-version", "pg-check-suffix"} {
+			for _, v := range []guest.Volume{guest.VolumeA, guest.VolumeB} {
+				if _, err := s.Start(mode, budget, nil, v); err != syscall.EINVAL {
+					panic("admitted disk on policy check")
+				}
+			}
+			checkDisklessPolicy(s, budget, mode)
+		}
+	}
 	start := func(v guest.Volume, name string) *guest.Child {
 		r, w, err := os.Pipe()
 		check(err)
 		defer r.Close()
-		phase := "-reopen"
-		if create {
-			phase = "-create"
-		}
-		child, err := s.Start("pg-"+name+phase, budget, w, v)
+		child, err := s.Start("pg-"+name+"-"+phase, budget, w, v)
 		check(w.Close())
 		check(err)
 		check(r.SetReadDeadline(time.Now().Add(2 * time.Second)))
@@ -54,7 +75,9 @@ func exerciseOwners(create bool) {
 	a := start(guest.VolumeA, "a")
 	b := start(guest.VolumeB, "b")
 	assertPeers(a, b)
-	assertLease(s, budget)
+	if _, err := s.Start("pg-a-"+phase, budget, os.Stdout, guest.VolumeA); !errors.Is(err, syscall.EWOULDBLOCK) {
+		panic("missing exclusive storage lease")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	check(s.Shutdown(ctx, time.Second))
@@ -119,5 +142,51 @@ func probeOwner(owner string, create bool) {
 	}
 	if _, _, errno := syscall.Syscall(syscall.SYS_SHMCTL, id, 0, 0); errno != 0 { // IPC_RMID
 		panic(errno)
+	}
+}
+
+func checkStorageAdmission(s *guest.Supervisor, phase string) {
+	for _, mode := range []string{"pg-a-create", "pg-a-reopen", "pg-b-create", "pg-b-reopen", "pg-a-create:extra", "forced"} {
+		for _, v := range []guest.Volume{guest.NoVolume, guest.VolumeA, guest.VolumeB} {
+			if mode == "pg-a-"+phase && v == guest.VolumeA || mode == "pg-b-"+phase && v == guest.VolumeB {
+				continue
+			}
+			if _, err := s.Start(mode, guest.Budget{}, nil, v); err != syscall.EINVAL {
+				panic("unexpected storage admission")
+			}
+		}
+	}
+	if _, err := s.StartWithSecret("pg-check-version", guest.Budget{}, nil, []byte("test")); err != syscall.EINVAL {
+		panic("admitted secret on policy check")
+	}
+}
+
+// The checker must acknowledge the filter before exiting. A bootstrap
+// failure or an early exit without a check cannot count as success.
+func checkDisklessPolicy(s *guest.Supervisor, budget guest.Budget, mode string) {
+	r, w, err := os.Pipe()
+	check(err)
+	defer r.Close()
+	child, err := s.Start(mode, budget, w, guest.NoVolume)
+	check(w.Close())
+	check(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	check(r.SetReadDeadline(deadline))
+	var ready [1]byte
+	_, err = io.ReadFull(r, ready[:])
+	check(err)
+	for s.Running() != 0 {
+		select {
+		case <-s.Changed():
+			_, err = s.Reap(ctx)
+			check(err)
+		case <-ctx.Done():
+			panic("policy probe timed out")
+		}
+	}
+	if ready[0] != 1 || !child.Status.Exited() || child.Status.ExitStatus() != 0 || child.OOMKills != 0 {
+		panic("policy probe failed")
 	}
 }
