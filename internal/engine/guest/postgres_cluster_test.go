@@ -89,13 +89,20 @@ func TestPostgresControlDigest(t *testing.T) {
 	}
 
 	for name, change := range map[string]func(*os.Root) error{
-		"missing":        func(r *os.Root) error { return r.Remove(control) },
-		"wrong version":  func(r *os.Root) error { return r.WriteFile("cluster/PG_VERSION", []byte("16\n"), 0600) },
-		"short":          func(r *os.Root) error { return r.WriteFile(control, []byte("short"), 0600) },
-		"long":           func(r *os.Root) error { return r.WriteFile(control, make([]byte, 8193), 0600) },
-		"mode":           func(r *os.Root) error { return r.Chmod(control, 0644) },
-		"directory mode": func(r *os.Root) error { return r.Chmod("cluster", 0755) },
-		"hard link":      func(r *os.Root) error { return r.Link(control, "alias") },
+		"pid file":          func(r *os.Root) error { return r.WriteFile("cluster/postmaster.pid", []byte("42\n"), 0600) },
+		"pid dangling link": func(r *os.Root) error { return r.Symlink("gone", "cluster/postmaster.pid") },
+		"pid directory":     func(r *os.Root) error { return r.Mkdir("cluster/postmaster.pid", 0700) },
+		"version mode":      func(r *os.Root) error { return r.Chmod("cluster/PG_VERSION", 0644) },
+		"version link":      func(r *os.Root) error { return r.Link("cluster/PG_VERSION", "alias") },
+		"root mode":         func(r *os.Root) error { return r.Chmod(".", 0755) },
+		"global mode":       func(r *os.Root) error { return r.Chmod("cluster/global", 0755) },
+		"missing":           func(r *os.Root) error { return r.Remove(control) },
+		"wrong version":     func(r *os.Root) error { return r.WriteFile("cluster/PG_VERSION", []byte("16\n"), 0600) },
+		"short":             func(r *os.Root) error { return r.WriteFile(control, []byte("short"), 0600) },
+		"long":              func(r *os.Root) error { return r.WriteFile(control, make([]byte, 8193), 0600) },
+		"mode":              func(r *os.Root) error { return r.Chmod(control, 0644) },
+		"directory mode":    func(r *os.Root) error { return r.Chmod("cluster", 0755) },
+		"hard link":         func(r *os.Root) error { return r.Link(control, "alias") },
 		"directory link": func(r *os.Root) error {
 			if err := r.Rename("cluster/global", "cluster/other"); err != nil {
 				return err
