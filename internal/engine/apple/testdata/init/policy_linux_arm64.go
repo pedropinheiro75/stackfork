@@ -15,9 +15,9 @@ const (
 	pidfdGetfd    = 438
 )
 
-// Restrict only the built-in arm64 fixtures. The Go runtime has already
+// Restrict the approved arm64 jobs. The Go runtime has already
 // created threads by the time the bootstrap reaches main.
-func restrictFixture() {
+func restrictFixture(version bool) {
 	const (
 		setModeFilter  = 1
 		syncThreads    = 1
@@ -59,10 +59,14 @@ func restrictFixture() {
 		rules = append(rules, syscall.SockFilter{Code: equal, K: nr, Jf: uint8(len(block))})
 		rules = append(rules, block...)
 	}
-	allowFirstArg(syscall.SYS_CLONE, thread, child)
+	if version {
+		allowFirstArg(syscall.SYS_CLONE, thread)
+	} else {
+		allowFirstArg(syscall.SYS_CLONE, thread, child)
+	}
 	allowFirstArg(syscall.SYS_PRCTL, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
 
-	for _, nr := range []uint32{
+	calls := []uint32{
 		// Runtime memory, scheduling, time and signals.
 		syscall.SYS_BRK, syscall.SYS_MMAP, syscall.SYS_MUNMAP, syscall.SYS_MADVISE,
 		syscall.SYS_MINCORE, syscall.SYS_MPROTECT, syscall.SYS_FUTEX, syscall.SYS_GETRANDOM,
@@ -81,7 +85,15 @@ func restrictFixture() {
 		// Copy-up, scratch pressure and atomic replacement on the data volume.
 		syscall.SYS_OPENAT, syscall.SYS_FSTATAT, syscall.SYS_FSTAT, syscall.SYS_STATFS,
 		syscall.SYS_FSYNC, syscall.SYS_UNLINKAT, syscall.SYS_RENAMEAT,
-	} {
+	}
+	if version {
+		// PostgreSQL checks its own path before printing the version.
+		// The loader reads libraries and glibc registers the initial thread.
+		const rseq = 293
+		calls = append(calls, syscall.SYS_FACCESSAT, syscall.SYS_PREAD64, syscall.SYS_LSEEK, syscall.SYS_READLINKAT,
+			syscall.SYS_SET_TID_ADDRESS, syscall.SYS_SET_ROBUST_LIST, rseq)
+	}
+	for _, nr := range calls {
 		rules = append(rules,
 			syscall.SockFilter{Code: equal, K: nr, Jf: 1},
 			syscall.SockFilter{Code: ret, K: allow})

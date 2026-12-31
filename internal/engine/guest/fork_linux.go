@@ -25,7 +25,12 @@ func (s *Supervisor) forkJob(mode string, attr *syscall.ProcAttr) (int, error) {
 			return
 		}
 		if s.postgres != nil {
-			if err := s.postgres.bind(attr.Sys.Chroot); err != nil {
+			bind := s.postgres.bind
+			if s.jobOnly && mode == postgresVersion {
+				tree := postgresRuntime{base: *s.postgres}
+				bind = tree.bind
+			}
+			if err := bind(attr.Sys.Chroot); err != nil {
 				done <- result{err: err}
 				return
 			}

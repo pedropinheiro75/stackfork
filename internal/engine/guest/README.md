@@ -64,7 +64,8 @@ The runtime helper starts from a fresh verified copy. It checks the full
 set of files under `bin`, `lib` and `usr/lib` before changing any mode.
 The shell supports the commands that `initdb` uses to start `postgres`.
 Those three programs and the arm64 ELF interpreter get mode 0555.
-The helper removes `psql`. Libraries and modules keep mode 0444.
+The helper removes `psql` and its two client-only libraries, readline
+and tinfo. The remaining libraries and modules keep mode 0444.
 Review the list in `postgresRuntimeFiles` alongside both pins.
 
 PID 1 keeps its mount read-only and noexec. The fork thread can allow
@@ -74,9 +75,33 @@ noexec. The account files also stay under noexec. This avoids a second
 copy of the libraries. All mounts retain nodev and nosuid.
 
 The loader can map shared objects even without execute bits. These file
-modes alone cannot isolate a workload. The helper has no launcher.
-It requires the same memory reservation, private mount tree and shutdown
+modes alone cannot isolate a workload. The version check uses the same
+memory reservation, private mount tree and shutdown
 order as the reader. Discard the fork namespace on any bind error.
 
 Run `go test ./internal/engine/guest -run TestPostgresRuntimeFiles` on
 Linux or macOS. The test uses inert file contents and needs no VM.
+
+## Ask the server binary for its version
+
+In a fresh diskless guest, `NewPostgresVersionSupervisor` admits one
+`RunJob` call. The bootstrap runs the pinned server with `--version`
+and only `LC_ALL=C` in its environment. It accepts no paths or arguments
+from the caller. It cannot start a database or connect to one.
+
+The version job uses the existing one-shot output pipes and process
+limits. Its syscall filter lets PostgreSQL check read and execute
+permissions on its own path before printing the version. It also allows
+library reads and thread registration for the dynamic loader and C
+library. It allows runtime threads but denies
+the child process clone used by other fixtures. Sockets stay disabled.
+Before exec, the bootstrap checks that code mappings work for the loader
+and server and fail for the account file and catalog.
+
+The server cannot signal readiness through a custom pipe. The supervisor
+checks both pipe closure and the kernel's process name before reaping.
+Otherwise a failed bootstrap could look like a short run. Check the exit
+code and both streams in the result. Discard the boot on any error.
+
+Run `go test ./internal/engine/guest -run TestPostgresVersionAdmission`
+on Linux to check the entry conditions without running package code.

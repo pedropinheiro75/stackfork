@@ -28,9 +28,11 @@ func TestPostgresRuntimeFiles(t *testing.T) {
 	if err := preparePostgresRuntime(dir); err != nil {
 		t.Fatal(err)
 	}
-	delete(files, client)
-	if _, err := os.Lstat(filepath.Join(dir, client)); !os.IsNotExist(err) {
-		t.Fatal("client still present", err)
+	for _, name := range []string{client, "lib/aarch64-linux-gnu/libreadline.so.8", "lib/aarch64-linux-gnu/libtinfo.so.6"} {
+		delete(files, name)
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatal("client file still present", name, err)
+		}
 	}
 	for name := range files {
 		want := os.FileMode(0444)

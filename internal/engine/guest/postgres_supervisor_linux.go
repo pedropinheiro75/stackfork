@@ -8,6 +8,8 @@ import (
 	"syscall"
 )
 
+const postgresVersion = "postgres:version"
+
 type postgresBase struct {
 	path    string
 	release func() error
@@ -16,6 +18,16 @@ type postgresBase struct {
 // NewPostgresSupervisor reserves a fresh boot for one diskless "postgres"
 // fixture. Only the built-in reader runs. Discard the boot on setup failure.
 func NewPostgresSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
+	return newPostgresSupervisor(ctx, blobs, false)
+}
+
+// NewPostgresVersionSupervisor allows RunJob to ask the pinned server
+// for its version once. The boot has no database volume or network.
+func NewPostgresVersionSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
+	return newPostgresSupervisor(ctx, blobs, true)
+}
+
+func newPostgresSupervisor(ctx context.Context, blobs fs.FS, version bool) (*Supervisor, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -34,6 +46,16 @@ func NewPostgresSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error
 		return nil, errors.New("insufficient memory for PostgreSQL files")
 	}
 	s.free.Memory -= reserved
+	if version {
+		tree, err := openPostgresRuntime(ctx, blobs)
+		if err != nil {
+			signal.Stop(s.changed)
+			return nil, err
+		}
+		s.postgres = &tree.base
+		s.jobOnly, s.program = true, postgresVersion
+		return s, nil
+	}
 	path, release, err := OpenPostgresBase(ctx, blobs)
 	if err != nil {
 		signal.Stop(s.changed)
