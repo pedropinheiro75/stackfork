@@ -89,7 +89,7 @@ func (r *jobRoot) path() string { return r.dir + "/root" }
 
 // mount uses the named program base read-only. An empty name selects the
 // shared base with a private writable layer.
-func (r *jobRoot) mount(program string, data bool) error {
+func (r *jobRoot) mount(program string, data, privateNull bool) error {
 	dir, err := os.MkdirTemp(jobs, "job-")
 	if err != nil {
 		return err
@@ -106,6 +106,11 @@ func (r *jobRoot) mount(program string, data bool) error {
 	}
 	// Prepare the mount point before making the program overlay read-only.
 	// The immutable base is shared with diskless jobs, so keep it untouched.
+	if privateNull {
+		if err := os.Mkdir(dir+"/upper/dev", 0755); err != nil {
+			return err
+		}
+	}
 	if data {
 		if err := os.Mkdir(dir+"/upper/data", 0755); err != nil {
 			return err

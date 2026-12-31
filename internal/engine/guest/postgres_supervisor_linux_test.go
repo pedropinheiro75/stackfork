@@ -9,6 +9,43 @@ import (
 	"testing/fstest"
 )
 
+func TestPostgresStorageAdmission(t *testing.T) {
+	// Accepted requests reach the missing readiness pipe in place.
+	// All others must fail before allocation, including on an ordinary boot.
+	for _, phase := range []string{"", "create", "reopen"} {
+		s := &Supervisor{pgPhase: phase}
+		for _, mode := range []string{
+			"pg-a-create", "pg-b-create", "pg-a-reopen", "pg-b-reopen",
+			"pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null",
+			"pg-a-create:extra", "pg-check-null:extra", "pg-unknown",
+		} {
+			for _, volume := range []Volume{NoVolume, VolumeA, VolumeB} {
+				allowed := false
+				switch mode {
+				case "pg-a-create", "pg-a-reopen":
+					allowed = mode == "pg-a-"+phase && volume == VolumeA
+				case "pg-b-create", "pg-b-reopen":
+					allowed = mode == "pg-b-"+phase && volume == VolumeB
+				case "pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null":
+					allowed = phase == "create" && volume == NoVolume
+				}
+				child, err := s.Start(mode, Budget{}, nil, volume)
+				if child != nil || err == nil || (err == syscall.EINVAL) == allowed {
+					t.Errorf("phase %q mode %q volume %d: %v", phase, mode, volume, err)
+				}
+				if allowed {
+					if _, err := s.start(mode, Budget{}, nil, volume, []byte("test"), nil); err != syscall.EINVAL {
+						t.Errorf("%s admitted a secret: %v", mode, err)
+					}
+					if _, err := s.start(mode, Budget{}, nil, volume, nil, new(probeEnds)); err != syscall.EINVAL {
+						t.Errorf("%s admitted probe pipes: %v", mode, err)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestPostgresSupervisorAdmission(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

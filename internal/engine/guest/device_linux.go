@@ -7,6 +7,6 @@ import (
 	"os"
 )
 
-func denyDevices(*os.File) error {
+func restrictDevices(*os.File, bool) error {
 	return errors.New("guest device policy requires Linux arm64")
 }

@@ -104,8 +104,12 @@ func (s *Supervisor) admitsStorage(mode string, volume Volume) bool {
 		return volume == VolumeA
 	case "pg-b-" + s.pgPhase:
 		return volume == VolumeB
-	case "pg-check-ordinary", "pg-check-version", "pg-check-suffix":
-		return volume == NoVolume
+	case "pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null":
+		return s.pgPhase == "create" && volume == NoVolume
 	}
 	return false
+}
+
+func (s *Supervisor) needsNull(mode string) bool {
+	return s.pgPhase == "create" && mode == "pg-check-null"
 }

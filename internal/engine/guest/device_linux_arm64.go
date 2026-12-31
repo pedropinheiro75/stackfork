@@ -17,18 +17,40 @@ const (
 	deviceProgram = 15
 )
 
-// denyDevices installs a two-instruction program in a new job cgroup.
-// A zero return denies device opens and creation. Inherited descriptors
-// remain usable, so the bootstrap must still check them before exec.
-func denyDevices(group *os.File) error {
+// Inherited descriptors remain usable under either policy. The bootstrap
+// checks them before exec. No job may create a device.
+func restrictDevices(group *os.File, nullOnly bool) error {
 	type instruction struct {
 		opcode, registers uint8
 		offset            int16
 		immediate         int32
 	}
-	code := [...]instruction{
+	code := []instruction{
 		{opcode: 0xb7}, // r0 = 0
 		{opcode: 0x95}, // exit
+	}
+	if nullOnly {
+		// linux/bpf.h struct bpf_cgroup_dev_ctx holds access_type,
+		// major and minor as three u32 fields. Match exact access types
+		// so mknod and unknown bits always take the denial path.
+		const (
+			char  = 2
+			read  = 2 << 16
+			write = 4 << 16
+		)
+		code = []instruction{
+			{opcode: 0xb7}, // r0 = deny
+			{opcode: 0x61, registers: 0x12, offset: 4},            // r2 = major
+			{opcode: 0x55, registers: 2, immediate: 1, offset: 7}, // jne exit
+			{opcode: 0x61, registers: 0x12, offset: 8},            // r2 = minor
+			{opcode: 0x55, registers: 2, immediate: 3, offset: 5}, // jne exit
+			{opcode: 0x61, registers: 0x12},                       // r2 = access_type
+			{opcode: 0x15, registers: 2, immediate: char | read, offset: 2},
+			{opcode: 0x15, registers: 2, immediate: char | write, offset: 1},
+			{opcode: 0x55, registers: 2, immediate: char | read | write, offset: 1},
+			{opcode: 0xb7, immediate: 1}, // r0 = allow
+			{opcode: 0x95},
+		}
 	}
 	license := [4]byte{'M', 'I', 'T'}
 	load := struct {
