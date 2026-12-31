@@ -18,7 +18,7 @@ func bootstrap(mode string) {
 	dropCapabilities()
 	version := mode == "postgres:version"
 	nullFiles := 3
-	if mode == "job" || mode == "hello" || version {
+	if mode == "job" || mode == "hello" || version || mode == "pg-setup" {
 		nullFiles = 1
 		assertOutputPipes()
 	}
@@ -71,6 +71,9 @@ func bootstrap(mode string) {
 	if profile != "" {
 		restrictFixture(profile)
 		assertSharedMemoryDenied()
+		if _, err := syscall.Wait4(-1, nil, 0, nil); err != syscall.EPERM {
+			panic("unexpected wait permission")
+		}
 		if mode == "pg-check-null" {
 			checkPrivateNull()
 		} else if _, err := os.Lstat("/dev"); !os.IsNotExist(err) {

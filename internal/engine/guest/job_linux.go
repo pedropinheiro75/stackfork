@@ -39,6 +39,11 @@ func (s *Supervisor) RunJob(ctx context.Context, budget Budget) (result JobResul
 		return JobResult{}, syscall.EINVAL
 	}
 	defer func() { result, err = s.finish(ctx, result, err) }()
+	return s.runJob(ctx, budget, s.program, NoVolume)
+}
+
+// The caller admits the program and volume together and owns shutdown.
+func (s *Supervisor) runJob(ctx context.Context, budget Budget, program string, volume Volume) (JobResult, error) {
 	if err := contextErr(ctx); err != nil {
 		return JobResult{}, err
 	}
@@ -52,7 +57,7 @@ func (s *Supervisor) RunJob(ctx context.Context, budget Budget) (result JobResul
 		return JobResult{}, errors.Join(err, send.Close())
 	}
 	defer output.stop()
-	child, err := s.place(s.program, budget, send, NoVolume, nil, nil, ends)
+	child, err := s.place(program, budget, send, volume, nil, nil, ends)
 	// From here on only the job may hold a write end.
 	if err := errors.Join(err, send.Close(), ends.close()); err != nil {
 		return JobResult{}, err

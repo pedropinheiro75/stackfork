@@ -33,8 +33,16 @@ func fixture(mode string) {
 	if len(groups) != 0 {
 		panic("supplementary groups")
 	}
+	if mode == "pg-setup-child" {
+		writeSetupMarker()
+		return
+	}
 	if mode != "orphan" && (os.Getpid() != 1 || os.Getppid() != 0) {
 		panic("job is not its namespace init")
+	}
+	if mode == "pg-setup" {
+		runSetupChild()
+		return
 	}
 	if owner, create := postgresOwner(mode); owner != "" {
 		probeOwner(owner, create)
