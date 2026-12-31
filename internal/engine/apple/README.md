@@ -5355,7 +5355,17 @@ using the same exclusive key at the same time. A shared IPC namespace
 would make the second creation fail. Each process detaches and removes
 its segment before exit.
 
-The extra system calls apply only to these storage probes. The other
-fixtures and the diskless PostgreSQL version job keep their original
-permissions. The test uses a trusted disposable disk and starts no
-database. It exercises no SQL or database recovery.
+The supervisor admits each storage probe only for its own volume and
+the current phase. A job name alone could otherwise select the shared
+memory permissions on the wrong volume. The guest checks admission
+before it allocates a job. A second attachment must still fail while
+the first job holds the lease.
+
+On the first boot, three unprivileged checks run without a data mount.
+They load the ordinary fixture filter, the PostgreSQL version filter
+and the filter for a probe name with an extra suffix. All three must
+deny the shared memory calls that the two owners use. Update these
+checks if another job needs shared memory.
+
+The test uses a trusted disposable disk and starts no database.
+It exercises no SQL or database recovery.

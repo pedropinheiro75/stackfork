@@ -21,6 +21,7 @@ const root = "/sys/fs/cgroup"
 // launcher and the only caller of wait in the guest.
 type Supervisor struct {
 	postgres   *postgresBase
+	pgPhase    string
 	statusMode string
 	expected   buildstatus.Record
 	jobOnly    bool   // Set for a boot that only runs the one-shot job.
@@ -103,6 +104,11 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Vo
 }
 
 func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (*Child, error) {
+	if s.pgPhase != "" || strings.HasPrefix(mode, "pg-") {
+		if !s.admitsStorage(mode, volume) || secret != nil || ends != nil {
+			return nil, syscall.EINVAL
+		}
+	}
 	if s.postgres != nil {
 		if mode != "postgres" || s.sequence != 0 || volume != NoVolume || secret != nil || ends != nil {
 			return nil, syscall.EINVAL

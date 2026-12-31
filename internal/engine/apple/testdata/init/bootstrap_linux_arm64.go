@@ -55,6 +55,24 @@ func bootstrap(mode string) {
 	if _, _, errno := syscall.Syscall(closeRange, firstUnused, 0xffffffff, closeRangeCloexec); errno != 0 {
 		panic(errno)
 	}
+	// The disk trial exercises these filters on the guest kernel. No
+	// package is mounted or executed by a policy check.
+	var profile string
+	switch mode {
+	case "pg-check-ordinary":
+		profile = "graceful"
+	case "pg-check-version":
+		profile = "postgres:version"
+	case "pg-check-suffix":
+		profile = "pg-a-create:extra"
+	}
+	if profile != "" {
+		restrictFixture(profile)
+		assertSharedMemoryDenied()
+		_, err := syscall.Write(3, []byte{1})
+		check(err)
+		os.Exit(0)
+	}
 	restrictFixture(mode)
 	if version {
 		runPostgresVersion()
