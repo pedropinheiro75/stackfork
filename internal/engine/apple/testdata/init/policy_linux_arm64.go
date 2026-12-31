@@ -68,6 +68,9 @@ func restrictFixture(mode string) {
 		allowArg(syscall.SYS_CLONE, 0, thread, child)
 	}
 	allowArg(syscall.SYS_PRCTL, 0, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
+	if mode == "pg-setup" {
+		allowArg(syscall.SYS_WAIT4, 2, 0)
+	}
 	if owner != "" {
 		allowArg(syscall.SYS_SHMGET, 2, segmentFlags)
 		allowArg(syscall.SYS_SHMAT, 2, 0)

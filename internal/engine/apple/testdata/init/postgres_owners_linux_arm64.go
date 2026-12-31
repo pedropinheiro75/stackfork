@@ -46,6 +46,7 @@ func exerciseOwners(create bool) {
 		phase = "create"
 	}
 	checkStorageAdmission(s, phase)
+	checkSetup(s, budget, create)
 	if create {
 		for _, mode := range []string{"pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null"} {
 			for _, v := range []guest.Volume{guest.VolumeA, guest.VolumeB} {
@@ -105,6 +106,11 @@ func probeOwner(owner string, create bool) {
 	const flags = syscall.MS_NOEXEC | syscall.MS_NODEV | syscall.MS_NOSUID
 	if fs.Flags&flags != flags || fs.Flags&syscall.MS_RDONLY != 0 {
 		panic("unexpected data mount")
+	}
+	if owner == "a" {
+		expect("/data/setup", "prepared")
+	} else if _, err := os.Lstat("/data/setup"); !os.IsNotExist(err) {
+		panic("other owner can see setup")
 	}
 	if create {
 		if _, err := os.Lstat("/data/value"); !os.IsNotExist(err) {

@@ -111,5 +111,25 @@ func (s *Supervisor) admitsStorage(mode string, volume Volume) bool {
 }
 
 func (s *Supervisor) needsNull(mode string) bool {
-	return s.pgPhase == "create" && mode == "pg-check-null"
+	return s.pgPhase == "create" && (mode == "pg-check-null" || mode == "pg-setup")
+}
+
+// RunPostgresSetupProbe runs a built-in Go job on the first owner's
+// volume before any other process. Only a successful run leaves the
+// supervisor available for the storage checks. Discard the disk on error.
+func (s *Supervisor) RunPostgresSetupProbe(ctx context.Context, budget Budget) (JobResult, error) {
+	if s.pgPhase != "create" || s.stopping || s.sequence != 0 {
+		return JobResult{}, syscall.EINVAL
+	}
+	result, err := s.runJob(ctx, budget, "pg-setup", VolumeA)
+	if err == nil {
+		err = contextErr(ctx)
+	}
+	if err == nil && result.ExitCode != 0 {
+		err = errJobExit
+	}
+	if err != nil {
+		return s.finish(ctx, JobResult{}, err)
+	}
+	return result, nil
 }

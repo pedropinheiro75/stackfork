@@ -17,8 +17,13 @@ func TestPostgresStorageAdmission(t *testing.T) {
 		for _, mode := range []string{
 			"pg-a-create", "pg-b-create", "pg-a-reopen", "pg-b-reopen",
 			"pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null",
+			"pg-setup", "pg-setup:extra", "pg-setup-child",
 			"pg-a-create:extra", "pg-check-null:extra", "pg-unknown",
 		} {
+			wantNull := phase == "create" && (mode == "pg-check-null" || mode == "pg-setup")
+			if s.needsNull(mode) != wantNull {
+				t.Errorf("phase %q mode %q: wrong device policy", phase, mode)
+			}
 			for _, volume := range []Volume{NoVolume, VolumeA, VolumeB} {
 				allowed := false
 				switch mode {
@@ -43,6 +48,28 @@ func TestPostgresStorageAdmission(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestPostgresSetupAdmission(t *testing.T) {
+	for _, s := range []*Supervisor{
+		{}, {jobOnly: true, program: postgresVersion}, {pgPhase: "reopen"},
+		{pgPhase: "create", sequence: 1}, {pgPhase: "create", stopping: true},
+	} {
+		result, err := s.RunPostgresSetupProbe(t.Context(), Budget{})
+		noResult(t, result, err, syscall.EINVAL)
+	}
+	for _, tc := range endedContexts(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Supervisor{pgPhase: "create", changed: make(chan os.Signal, 1)}
+			result, err := s.RunPostgresSetupProbe(tc.ctx, Budget{})
+			noResult(t, result, err, tc.want)
+			if !s.stopping || s.sequence != 0 {
+				t.Fatal("canceled setup started or left the boot usable")
+			}
+			result, err = s.RunPostgresSetupProbe(t.Context(), Budget{})
+			noResult(t, result, err, syscall.EINVAL)
+		})
 	}
 }
 

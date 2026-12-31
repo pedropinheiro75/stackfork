@@ -5361,11 +5361,21 @@ memory permissions on the wrong volume. The guest checks admission
 before it allocates a job. A second attachment must still fail while
 the first job holds the lease.
 
-On the first boot, three unprivileged checks run without a data mount.
-They load the ordinary fixture filter, the PostgreSQL version filter
-and the filter for a probe name with an extra suffix. All three must
-deny the shared memory calls that the two owners use. Update these
-checks if another job needs shared memory.
+Database setup needs to start a child and wait for its exit. On the
+first boot, a fixed Go probe runs once on volume A. Its child opens a
+private `/dev/null`, writes a marker and syncs the volume directory.
+The parent waits for that child. The supervisor checks both output
+streams and releases the volume before the owner checks start. An error
+ends the trial. Discard the disk after a failure.
+
+The regular job interface stays diskless. A separate setup operation
+fixes the volume and program so a caller cannot select another owner
+or supply a command. On creation and reopen, only A can see the marker.
+
+Four unprivileged checks run without a data mount on creation only.
+They cover the ordinary fixture, the PostgreSQL version check, a probe
+name with an extra suffix and a private null device. All four must deny
+the wait operation and the shared memory calls that the two owners use.
 
 The test uses a trusted disposable disk and starts no database.
 It exercises no SQL or database recovery.
