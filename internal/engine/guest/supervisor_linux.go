@@ -20,6 +20,7 @@ const root = "/sys/fs/cgroup"
 // Supervisor is owned by PID 1's event loop. It must be the only process
 // launcher and the only caller of wait in the guest.
 type Supervisor struct {
+	postgres   *postgresBase
 	statusMode string
 	expected   buildstatus.Record
 	jobOnly    bool   // Set for a boot that only runs the one-shot job.
@@ -102,6 +103,13 @@ func (s *Supervisor) Start(mode string, budget Budget, ready *os.File, volume Vo
 }
 
 func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds) (*Child, error) {
+	if s.postgres != nil {
+		if mode != "postgres" || s.sequence != 0 || volume != NoVolume || secret != nil || ends != nil {
+			return nil, syscall.EINVAL
+		}
+	} else if mode == "postgres" || strings.HasPrefix(mode, "postgres:") {
+		return nil, syscall.EINVAL
+	}
 	// The one-shot job has its own path through RunJob.
 	if s.jobOnly || mode == "job" || mode == helloProgram {
 		return nil, syscall.EINVAL
@@ -199,6 +207,8 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	defer null.Close()
 	program := ""
 	switch {
+	case s.postgres != nil:
+		program = lower
 	case output != nil:
 		program = jobBase
 	case ends != nil && s.statusMode != "":
@@ -394,6 +404,9 @@ func (s *Supervisor) Shutdown(ctx context.Context, grace time.Duration) (result 
 	defer timer.Stop()
 	for {
 		empty, err := s.Reap(ctx)
+		if empty && err == nil && s.postgres != nil {
+			return s.postgres.release()
+		}
 		if err != nil || empty {
 			return err
 		}
