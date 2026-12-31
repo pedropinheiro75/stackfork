@@ -51,11 +51,7 @@ func PostgresControlDigest(volume *os.Root) ([32]byte, error) {
 		return zero, err
 	}
 	owner := base.Sys().(*syscall.Stat_t)
-	check := func(name string, mode os.FileMode) error {
-		info, err := volume.Lstat(name)
-		if err != nil {
-			return err
-		}
+	check := func(info os.FileInfo, mode os.FileMode) error {
 		st := info.Sys().(*syscall.Stat_t)
 		if info.Mode() != mode || st.Uid != owner.Uid || st.Gid != owner.Gid || st.Dev != owner.Dev ||
 			mode.IsRegular() && st.Nlink != 1 {
@@ -64,12 +60,24 @@ func PostgresControlDigest(volume *os.Root) ([32]byte, error) {
 		return nil
 	}
 	for _, dir := range []string{".", "cluster", "cluster/global"} {
-		if err := check(dir, os.ModeDir|0700); err != nil {
+		info, err := volume.Lstat(dir)
+		if err != nil {
+			return zero, err
+		}
+		if err := check(info, os.ModeDir|0700); err != nil {
 			return zero, err
 		}
 	}
+	// A stale file also requires recovery. Never trust or signal its PID.
+	if _, err := volume.Lstat("cluster/postmaster.pid"); !errors.Is(err, os.ErrNotExist) {
+		return zero, errors.Join(invalid, err)
+	}
 	read := func(name string, size int64) ([]byte, error) {
-		if err := check(name, 0600); err != nil {
+		before, err := volume.Lstat(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := check(before, 0600); err != nil {
 			return nil, err
 		}
 		file, err := volume.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -77,6 +85,13 @@ func PostgresControlDigest(volume *os.Root) ([32]byte, error) {
 			return nil, err
 		}
 		defer file.Close()
+		opened, err := file.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(before, opened) || check(opened, 0600) != nil {
+			return nil, invalid
+		}
 		data, err := io.ReadAll(io.LimitReader(file, size+1))
 		if err != nil {
 			return nil, err

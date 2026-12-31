@@ -158,9 +158,19 @@ Before starting any other job, verify the owner again and hold the
 exclusive lease. Open the volume with `os.OpenRoot` and call
 `PostgresControlDigest`. Keep the digest outside the disk. On a clean
 reopen, repeat the owner and lease checks and compare the new digest
-with the saved one. The digest checks continuity of the control file
+with the saved one. Refuse any `cluster/postmaster.pid` entry, even a
+dangling link. Never remove the entry or signal a process based on it.
+The digest checks continuity of the control file
 only. It cannot establish database consistency or crash recovery.
 Discard the boot and disk on any failure, including cancellation.
+
+The VM test `TestPostgresDisk` uses synthetic files on volume A.
+It derives the expected control bytes from the host's disk identity.
+This keeps the reference independent of the disk contents. After a
+clean reboot, PID 1 checks the stopped owner record, generation and
+digest under an exclusive lock. It releases that lock before the
+storage probes take their own leases. A server would need to check
+again under its own lease and keep it through shutdown.
 
 Run `go test ./internal/engine/guest -run TestPostgresInitAdmission`
 on Linux to check admission and cancellation without package execution.
