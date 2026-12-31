@@ -68,6 +68,17 @@ The helper removes `psql` and its two client-only libraries, readline
 and tinfo. The remaining libraries and modules keep mode 0444.
 Review the list in `postgresRuntimeFiles` alongside both pins.
 
+The session trial needs a different set of files. It keeps `psql`,
+readline and tinfo from the same verified input. Only the server, client
+and loader get mode 0555. The trial removes `initdb` and its shell so the
+session cannot use the setup tools to create another cluster. Prepare
+each profile from a fresh copy. Both profiles check the complete input
+before removing any file.
+
+Only tests select the session profile. The version and initialization
+jobs still use the setup profile. The data reader keeps every file
+at mode 0444. No guest job starts the client.
+
 PID 1 keeps its mount read-only and noexec. The fork thread can allow
 executable mappings on three read-only binds in its private namespace.
 A separate bind for `/usr/lib` keeps `/usr/share` and the catalog under
