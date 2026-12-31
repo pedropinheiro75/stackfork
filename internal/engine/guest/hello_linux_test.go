@@ -61,28 +61,28 @@ func TestHelloReadiness(t *testing.T) {
 		output, _ = startCapture(t)
 		return ready, send, output
 	}
-	for _, program := range []string{helloProgram, postgresVersion} {
+	for _, program := range []string{helloProgram, postgresVersion, postgresInit} {
 		t.Run(program, func(t *testing.T) {
-			s := &Supervisor{program: program}
+			s := new(Supervisor)
 			t.Run("byte", func(t *testing.T) {
 				ready, send, output := start(t)
 				if _, err := send.Write([]byte{1}); err != nil {
 					t.Fatal(err)
 				}
 				send.Close()
-				result, err := s.follow(t.Context(), new(Child), ready, output)
+				result, err := s.follow(t.Context(), program, new(Child), ready, output)
 				noResult(t, result, err, errJobStart)
 			})
 			t.Run("open", func(t *testing.T) {
 				ready, _, output := start(t)
-				result, err := s.follow(t.Context(), new(Child), ready, output)
+				result, err := s.follow(t.Context(), program, new(Child), ready, output)
 				noResult(t, result, err, errJobStart)
 			})
 			t.Run("canceled", func(t *testing.T) {
 				ready, _, output := start(t)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer time.AfterFunc(20*time.Millisecond, cancel).Stop()
-				result, err := s.follow(ctx, new(Child), ready, output)
+				result, err := s.follow(ctx, program, new(Child), ready, output)
 				noResult(t, result, err, context.Canceled)
 			})
 		})
@@ -91,7 +91,7 @@ func TestHelloReadiness(t *testing.T) {
 	t.Run("job", func(t *testing.T) {
 		ready, send, output := start(t)
 		send.Close()
-		result, err := (&Supervisor{program: "job"}).follow(t.Context(), new(Child), ready, output)
+		result, err := new(Supervisor).follow(t.Context(), "job", new(Child), ready, output)
 		noResult(t, result, err, errJobStart)
 	})
 }

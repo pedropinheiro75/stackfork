@@ -16,9 +16,9 @@ func bootstrap(mode string) {
 		panic("unexpected bootstrap identity")
 	}
 	dropCapabilities()
-	version := mode == "postgres:version"
+	postgres := mode == "postgres:version" || mode == "postgres:initdb"
 	nullFiles := 3
-	if mode == "job" || mode == "hello" || version || mode == "pg-setup" {
+	if mode == "job" || mode == "hello" || postgres || mode == "pg-setup" {
 		nullFiles = 1
 		assertOutputPipes()
 	}
@@ -44,7 +44,7 @@ func bootstrap(mode string) {
 		assertProbePipes()
 		firstUnused = 10
 	}
-	if mode == "hello" || version {
+	if mode == "hello" || postgres {
 		// This program doesn't know the readiness pipe. Its exec closes it.
 		firstUnused = 3
 	}
@@ -75,7 +75,7 @@ func bootstrap(mode string) {
 			panic("unexpected wait permission")
 		}
 		if mode == "pg-check-null" {
-			checkPrivateNull()
+			checkPrivateNull(false)
 		} else if _, err := os.Lstat("/dev"); !os.IsNotExist(err) {
 			panic("unexpected device directory")
 		}
@@ -84,9 +84,9 @@ func bootstrap(mode string) {
 		os.Exit(0)
 	}
 	restrictFixture(mode)
-	if version {
-		runPostgresVersion()
-		panic("version exec returned")
+	if postgres {
+		runPostgres(mode)
+		panic("PostgreSQL exec returned")
 	}
 	if mode == "job" {
 		check(syscall.Exec("/job", []string{"/job"}, []string{"GOMAXPROCS=1"}))
@@ -112,14 +112,19 @@ func bootstrap(mode string) {
 	check(syscall.Exec("/init", []string{"/init", "fixture", mode}, []string{"GOMAXPROCS=1"}))
 }
 
-func checkPrivateNull() {
+func checkPrivateNull(data bool) {
 	var fs syscall.Statfs_t
 	check(syscall.Statfs("/dev", &fs))
 	const flags = syscall.MS_RDONLY | syscall.MS_NOEXEC | syscall.MS_NOSUID
 	if fs.Flags&flags != flags || fs.Flags&syscall.MS_NODEV != 0 {
 		panic("unexpected device mount flags")
 	}
-	for _, path := range []string{"/data", "/dev/console", "/dev/zero", "/dev/vda"} {
+	if !data {
+		if _, err := os.Lstat("/data"); !os.IsNotExist(err) {
+			panic("unexpected volume")
+		}
+	}
+	for _, path := range []string{"/dev/console", "/dev/zero", "/dev/vda"} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			panic("unexpected guest path")
 		}

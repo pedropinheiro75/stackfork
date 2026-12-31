@@ -9,6 +9,7 @@ import (
 )
 
 const postgresVersion = "postgres:version"
+const postgresInit = "postgres:initdb"
 
 type postgresBase struct {
 	path    string
@@ -18,16 +19,32 @@ type postgresBase struct {
 // NewPostgresSupervisor reserves a fresh boot for one diskless "postgres"
 // fixture. Only the built-in reader runs. Discard the boot on setup failure.
 func NewPostgresSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
-	return newPostgresSupervisor(ctx, blobs, false)
+	return newPostgresSupervisor(ctx, blobs, "")
 }
 
 // NewPostgresVersionSupervisor allows RunJob to ask the pinned server
 // for its version once. The boot has no database volume or network.
 func NewPostgresVersionSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
-	return newPostgresSupervisor(ctx, blobs, true)
+	return newPostgresSupervisor(ctx, blobs, postgresVersion)
 }
 
-func newPostgresSupervisor(ctx context.Context, blobs fs.FS, version bool) (*Supervisor, error) {
+// NewPostgresInitSupervisor is only for PID 1 after provisioning and
+// checking both owner records on a fresh disposable disk.
+func NewPostgresInitSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
+	return newPostgresSupervisor(ctx, blobs, postgresInit)
+}
+
+// RunPostgresInit consumes this boot even on cancellation. Check the exit
+// code and cluster files before accepting the disk. Discard it on failure.
+func (s *Supervisor) RunPostgresInit(ctx context.Context, budget Budget) (JobResult, error) {
+	if !s.jobOnly || s.postgres == nil || s.program != postgresInit || s.stopping || s.sequence != 0 {
+		return JobResult{}, syscall.EINVAL
+	}
+	result, err := s.runJob(ctx, budget, postgresInit, VolumeA)
+	return s.finish(ctx, result, err)
+}
+
+func newPostgresSupervisor(ctx context.Context, blobs fs.FS, program string) (*Supervisor, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -46,14 +63,14 @@ func newPostgresSupervisor(ctx context.Context, blobs fs.FS, version bool) (*Sup
 		return nil, errors.New("insufficient memory for PostgreSQL files")
 	}
 	s.free.Memory -= reserved
-	if version {
+	if program != "" {
 		tree, err := openPostgresRuntime(ctx, blobs)
 		if err != nil {
 			signal.Stop(s.changed)
 			return nil, err
 		}
 		s.postgres = &tree.base
-		s.jobOnly, s.program = true, postgresVersion
+		s.jobOnly, s.program = true, program
 		return s, nil
 	}
 	path, release, err := OpenPostgresBase(ctx, blobs)
@@ -111,6 +128,9 @@ func (s *Supervisor) admitsStorage(mode string, volume Volume) bool {
 }
 
 func (s *Supervisor) needsNull(mode string) bool {
+	if mode == postgresInit {
+		return s.postgres != nil && s.jobOnly && s.program == postgresInit
+	}
 	return s.pgPhase == "create" && (mode == "pg-check-null" || mode == "pg-setup")
 }
 
@@ -126,7 +146,7 @@ func (s *Supervisor) RunPostgresSetupProbe(ctx context.Context, budget Budget) (
 		err = contextErr(ctx)
 	}
 	if err == nil && result.ExitCode != 0 {
-		err = errJobExit
+		err = errors.New("PostgreSQL setup failed")
 	}
 	if err != nil {
 		return s.finish(ctx, JobResult{}, err)

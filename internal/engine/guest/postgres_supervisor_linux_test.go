@@ -73,6 +73,61 @@ func TestPostgresSetupAdmission(t *testing.T) {
 	}
 }
 
+func TestPostgresSupervisorInitFailure(t *testing.T) {
+	ready, send, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	if err := send.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output, _ := startCapture(t)
+	child := &Child{Status: syscall.WaitStatus(syscall.SIGKILL), OOMKills: 1}
+	result, err := new(Supervisor).follow(t.Context(), postgresInit, child, ready, output)
+	noResult(t, result, err, errJobExit)
+	if err.Error() != "guest job did not exit on its own (status=9 oom_kills=1)" {
+		t.Fatal(err)
+	}
+}
+
+func TestPostgresInitAdmission(t *testing.T) {
+	base := &postgresBase{release: func() error { return nil }}
+	for _, s := range []*Supervisor{
+		{}, {pgPhase: "create"}, {jobOnly: true, program: postgresVersion, postgres: base},
+		{jobOnly: true, program: postgresInit}, {program: postgresInit, postgres: base},
+		{jobOnly: true, program: postgresInit + ":extra", postgres: base},
+	} {
+		result, err := s.RunPostgresInit(t.Context(), Budget{})
+		noResult(t, result, err, syscall.EINVAL)
+		if s.needsNull(postgresInit) {
+			t.Fatal("admitted device")
+		}
+	}
+	for _, tc := range endedContexts(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Supervisor{jobOnly: true, program: postgresInit, postgres: base, changed: make(chan os.Signal, 1)}
+			if !s.needsNull(postgresInit) || s.needsNull(postgresInit+":extra") {
+				t.Fatal("wrong device policy")
+			}
+			for _, v := range []Volume{NoVolume, VolumeA, VolumeB} {
+				if _, err := s.Start(postgresInit, Budget{}, nil, v); err != syscall.EINVAL {
+					t.Fatal("direct start", v, err)
+				}
+			}
+			result, err := s.RunJob(t.Context(), Budget{})
+			noResult(t, result, err, syscall.EINVAL)
+			result, err = s.RunPostgresInit(tc.ctx, Budget{})
+			noResult(t, result, err, tc.want)
+			if !s.stopping || s.sequence != 0 {
+				t.Fatal("incomplete cancellation")
+			}
+			result, err = s.RunPostgresInit(t.Context(), Budget{})
+			noResult(t, result, err, syscall.EINVAL)
+		})
+	}
+}
+
 func TestPostgresSupervisorAdmission(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

@@ -137,7 +137,7 @@ func TestJobCanceledBeforeReady(t *testing.T) {
 	timer := time.AfterFunc(20*time.Millisecond, cancel)
 	defer timer.Stop()
 	began := time.Now()
-	result, err := new(Supervisor).follow(ctx, new(Child), ready, output)
+	result, err := new(Supervisor).follow(ctx, "job", new(Child), ready, output)
 	noResult(t, result, err, context.Canceled)
 	if waited := time.Since(began); waited >= time.Second {
 		t.Fatal("cancellation waited for the readiness limit", waited)
