@@ -24,6 +24,11 @@ func TestGuestVolumeRecovery(t *testing.T) {
 
 func newDisk(t *testing.T) string {
 	t.Helper()
+	return formatDisk(t, "256", "8192")
+}
+
+func formatDisk(t *testing.T, inodes, blocks string) string {
+	t.Helper()
 	tool := os.Getenv("STACKFORK_VM_MKE2FS")
 	if !filepath.IsAbs(tool) {
 		t.Fatal("expected an absolute mke2fs path")
@@ -46,7 +51,7 @@ func newDisk(t *testing.T) string {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, "-q", "-t", "ext4", "-b", "4096", "-N", "256", "-E", "lazy_itable_init=0,lazy_journal_init=0", "volume.img", "8192")
+	cmd := exec.CommandContext(ctx, tool, "-q", "-t", "ext4", "-b", "4096", "-N", inodes, "-E", "lazy_itable_init=0,lazy_journal_init=0", "volume.img", blocks)
 	cmd.Dir = dir
 	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "MKE2FS_CONFIG=" + config}
 	if out, err := cmd.CombinedOutput(); err != nil {

@@ -13,10 +13,14 @@ import (
 
 // Refuse any device without the expected test serial and size.
 func mountDisk() {
+	mountTestDisk("sf-test-volume", "65536")
+}
+
+func mountTestDisk(serialID, sectors string) {
 	deadline := time.Now().Add(time.Second)
 	for {
 		serial, err := os.ReadFile("/sys/block/vda/serial")
-		if err == nil && strings.TrimSpace(string(serial)) == "sf-test-volume" {
+		if err == nil && strings.TrimSpace(string(serial)) == serialID {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -26,7 +30,7 @@ func mountDisk() {
 	}
 	size, err := os.ReadFile("/sys/block/vda/size")
 	check(err)
-	if strings.TrimSpace(string(size)) != "65536" {
+	if strings.TrimSpace(string(size)) != sectors {
 		panic("unexpected disk size")
 	}
 	check(os.Mkdir("/volumes", 0700))

@@ -25,6 +25,10 @@ const (
 // Only guest PID 1 configures quotas, before jobs start. Each fixture
 // has its own stable outer UID and no access to the other data directory.
 func volumeLimits(firstBoot bool, dirs ...string) {
+	checkVolumeLimits(firstBoot, limitKiB, limitInodes, dirs...)
+}
+
+func checkVolumeLimits(firstBoot bool, kib, inodes uint64, dirs ...string) {
 	const (
 		getUser = 0x800007 << 8 // QCMD(Q_GETQUOTA, USRQUOTA)
 		setUser = 0x800008 << 8 // QCMD(Q_SETQUOTA, USRQUOTA)
@@ -45,11 +49,11 @@ func volumeLimits(firstBoot bool, dirs ...string) {
 			panic("unexpected quota owner")
 		}
 		if firstBoot {
-			apply(setUser, st.Uid, &userQuota{blockHard: limitKiB, inodeHard: limitInodes, valid: limits})
+			apply(setUser, st.Uid, &userQuota{blockHard: kib, inodeHard: inodes, valid: limits})
 		}
 		var q userQuota
 		apply(getUser, st.Uid, &q)
-		if q.valid&limits != limits || q.blockHard != limitKiB || q.inodeHard != limitInodes {
+		if q.valid&limits != limits || q.blockHard != kib || q.inodeHard != inodes || q.blockSoft != 0 || q.inodeSoft != 0 {
 			panic("missing volume limits")
 		}
 	}
