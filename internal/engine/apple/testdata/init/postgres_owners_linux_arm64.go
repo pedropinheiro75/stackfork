@@ -28,7 +28,7 @@ func postgresOwner(mode string) (owner string, create bool) {
 	return "", false
 }
 
-func exerciseOwners(create bool) {
+func exerciseOwners(create bool, h guest.PostgresHandoff) {
 	// An admitted request reaches the missing readiness pipe in place.
 	// Refuse storage modes before allocating a job or touching the disk.
 	for _, mode := range []string{"pg-a-create", "pg-a-reopen", "pg-b-create", "pg-b-reopen"} {
@@ -57,11 +57,27 @@ func exerciseOwners(create bool) {
 			checkDisklessPolicy(s, budget, mode)
 		}
 	}
-	start := func(v guest.Volume, name string) *guest.Child {
+	if create {
+		if _, err := s.StartPostgresReopenProbe(budget, os.Stdout, h); err != syscall.EINVAL {
+			panic("admitted reopen on create")
+		}
+	} else {
+		checkReopen(s, budget, h)
+	}
+	launch := func(v guest.Volume, w *os.File) (*guest.Child, error) {
+		if v == guest.VolumeB {
+			return s.Start("pg-b-"+phase, budget, w, v)
+		}
+		if create {
+			return s.Start("pg-a-create", budget, w, v)
+		}
+		return s.StartPostgresReopenProbe(budget, w, h)
+	}
+	start := func(v guest.Volume) *guest.Child {
 		r, w, err := os.Pipe()
 		check(err)
 		defer r.Close()
-		child, err := s.Start("pg-"+name+"-"+phase, budget, w, v)
+		child, err := launch(v, w)
 		check(w.Close())
 		check(err)
 		check(r.SetReadDeadline(time.Now().Add(2 * time.Second)))
@@ -73,10 +89,10 @@ func exerciseOwners(create bool) {
 		}
 		return child
 	}
-	a := start(guest.VolumeA, "a")
-	b := start(guest.VolumeB, "b")
+	a := start(guest.VolumeA)
+	b := start(guest.VolumeB)
 	assertPeers(a, b)
-	if _, err := s.Start("pg-a-"+phase, budget, os.Stdout, guest.VolumeA); !errors.Is(err, syscall.EWOULDBLOCK) {
+	if _, err := launch(guest.VolumeA, os.Stdout); !errors.Is(err, syscall.EWOULDBLOCK) {
 		panic("missing exclusive storage lease")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -154,7 +170,7 @@ func probeOwner(owner string, create bool) {
 func checkStorageAdmission(s *guest.Supervisor, phase string) {
 	for _, mode := range []string{"pg-a-create", "pg-a-reopen", "pg-b-create", "pg-b-reopen", "pg-a-create:extra", "forced"} {
 		for _, v := range []guest.Volume{guest.NoVolume, guest.VolumeA, guest.VolumeB} {
-			if mode == "pg-a-"+phase && v == guest.VolumeA || mode == "pg-b-"+phase && v == guest.VolumeB {
+			if phase == "create" && mode == "pg-a-create" && v == guest.VolumeA || mode == "pg-b-"+phase && v == guest.VolumeB {
 				continue
 			}
 			if _, err := s.Start(mode, guest.Budget{}, nil, v); err != syscall.EINVAL {

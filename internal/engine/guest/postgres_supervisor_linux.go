@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
 
 const postgresVersion = "postgres:version"
@@ -117,14 +120,55 @@ func (s *Supervisor) admitsStorage(mode string, volume Volume) bool {
 		return false
 	}
 	switch mode {
-	case "pg-a-" + s.pgPhase:
-		return volume == VolumeA
+	case "pg-a-create":
+		return s.pgPhase == "create" && volume == VolumeA
 	case "pg-b-" + s.pgPhase:
 		return volume == VolumeB
 	case "pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null":
 		return s.pgPhase == "create" && volume == NoVolume
 	}
 	return false
+}
+
+// PostgresHandoff binds the two boot identities to the expected stopped
+// control file on A. PID 1 keeps the committed store open throughout.
+type PostgresHandoff struct {
+	Store   *recovery.Store
+	A, B    recovery.Key
+	Control [32]byte
+}
+
+// StartPostgresReopenProbe starts only the built-in reader for volume A.
+// Recheck the handoff on this launch's mount before creating a process.
+func (s *Supervisor) StartPostgresReopenProbe(budget Budget, ready *os.File, h PostgresHandoff) (*Child, error) {
+	if s.pgPhase != "reopen" || h.Store == nil || h.A.Volume != uint32(VolumeA) || h.B.Volume != uint32(VolumeB) {
+		return nil, syscall.EINVAL
+	}
+	return s.place("pg-a-reopen", budget, ready, VolumeA, nil, nil, nil, &h)
+}
+
+func (h *PostgresHandoff) verify(root *jobRoot) error {
+	for _, key := range []recovery.Key{h.A, h.B} {
+		r, err := h.Store.Load(key)
+		if err != nil {
+			return err
+		}
+		if r.Generation != 1 || r.Phase != recovery.Stopped {
+			return recovery.ErrInvalid
+		}
+	}
+	volume, err := os.OpenRoot(root.path() + "/data")
+	if err != nil {
+		return err
+	}
+	digest, err := PostgresControlDigest(volume)
+	if err = errors.Join(err, volume.Close()); err != nil {
+		return err
+	}
+	if digest != h.Control {
+		return recovery.ErrInvalid
+	}
+	return nil
 }
 
 func (s *Supervisor) needsNull(mode string) bool {

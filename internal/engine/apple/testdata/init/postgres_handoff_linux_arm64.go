@@ -16,8 +16,13 @@ import (
 func exercisePostgresHandoff(store *recovery.Store, id [32]byte, create bool) {
 	seed := sha256.Sum256(id[:])
 	data := bytes.Repeat(seed[:], 8192/len(seed))
-	want := recovery.Record{Key: postgresKey(id, guest.VolumeA), Generation: 1, Phase: recovery.Stopped}
-	digest := sha256.Sum256(data)
+	h := guest.PostgresHandoff{
+		Store: store, Control: sha256.Sum256(data),
+		A: postgresKey(id, guest.VolumeA), B: postgresKey(id, guest.VolumeB),
+	}
+	exerciseOwners(create, h)
+
+	// Reacquire A after shutdown. Only the first boot can write markers.
 	volume, err := os.OpenRoot("/volumes/a")
 	check(err)
 
@@ -30,45 +35,55 @@ func exercisePostgresHandoff(store *recovery.Store, id [32]byte, create bool) {
 		seedPostgresMarkers(volume, data)
 	}
 
-	// Use the real store and markers for every comparison. Vary one
-	// expectation at a time, including the other valid owner on this disk.
-	verify := func(record recovery.Record, control [32]byte) error {
-		got, err := store.Load(postgresKey(id, guest.VolumeA))
-		if err != nil {
-			return err
-		}
-		if got != record {
-			return recovery.ErrInvalid
-		}
-		actual, err := guest.PostgresControlDigest(volume)
-		if err != nil {
-			return err
-		}
-		if actual != control {
-			return recovery.ErrInvalid
-		}
-		return nil
-	}
-	for _, change := range []func(*recovery.Record){
-		func(r *recovery.Record) { r.Key = postgresKey(id, guest.VolumeB) },
-		func(r *recovery.Record) { r.Project[0] ^= 1 },
-		func(r *recovery.Record) { r.Generation++ },
-		func(r *recovery.Record) { r.Phase = recovery.Ready },
-	} {
-		other := want
-		change(&other)
-		if !errors.Is(verify(other, digest), recovery.ErrInvalid) {
-			panic("accepted a different PostgreSQL owner or state")
+	for _, key := range []recovery.Key{h.A, h.B} {
+		got, err := store.Load(key)
+		check(err)
+		if got.Generation != 1 || got.Phase != recovery.Stopped {
+			panic("storage probe changed the owner state")
 		}
 	}
-	wrong := digest
-	wrong[0] ^= 1
-	if !errors.Is(verify(want, wrong), recovery.ErrInvalid) {
-		panic("accepted a different PostgreSQL control digest")
+	actual, err := guest.PostgresControlDigest(volume)
+	check(err)
+	if actual != h.Control {
+		panic("unexpected stopped PostgreSQL control digest")
 	}
-	check(verify(want, digest))
 	check(lease.Close())
 	check(volume.Close())
+}
+
+// Run the same launch path as the real reopen. A failed attempt must
+// leave no job behind and release the lease for the next attempt.
+func checkReopen(s *guest.Supervisor, budget guest.Budget, h guest.PostgresHandoff) {
+	reject := func(bad guest.PostgresHandoff, want error) {
+		child, err := s.StartPostgresReopenProbe(budget, os.Stdout, bad)
+		if child != nil || !errors.Is(err, want) || s.Running() != 0 {
+			panic("unexpected PostgreSQL reopen admission")
+		}
+		assertEmpty()
+	}
+	volume, err := os.OpenRoot("/volumes/a")
+	check(err)
+	lease, err := lockPostgresVolume(volume)
+	check(err)
+	reject(h, syscall.EWOULDBLOCK)
+	check(lease.Close())
+	check(volume.Close())
+
+	bad := h
+	bad.Store = nil
+	reject(bad, syscall.EINVAL)
+	bad = h
+	bad.A, bad.B = h.B, h.A
+	reject(bad, syscall.EINVAL)
+	bad = h
+	bad.A.Project = h.B.Project
+	reject(bad, recovery.ErrInvalid)
+	bad = h
+	bad.B.Project = h.A.Project
+	reject(bad, recovery.ErrInvalid)
+	bad = h
+	bad.Control[0] ^= 1
+	reject(bad, recovery.ErrInvalid)
 }
 
 func lockPostgresVolume(volume *os.Root) (*os.File, error) {
@@ -96,12 +111,22 @@ func seedPostgresMarkers(volume *os.Root, control []byte) {
 		check(err)
 		_, err = f.Write(data)
 		check(err)
+		if name == "cluster/global/pg_control" {
+			if _, err := guest.PostgresControlDigest(volume); err == nil {
+				panic("accepted a root-owned PostgreSQL control file")
+			}
+		}
 		check(f.Chown(owner, owner))
 		check(f.Sync())
 		check(f.Close())
 	}
 	write("cluster/PG_VERSION", []byte("17\n"))
 	write("cluster/global/pg_control", control)
+	write("cluster/postmaster.pid", []byte("1\n"))
+	if _, err := guest.PostgresControlDigest(volume); err == nil {
+		panic("accepted a PostgreSQL PID file")
+	}
+	check(volume.Remove("cluster/postmaster.pid"))
 	for _, name := range []string{"cluster/global", "cluster", "."} {
 		dir, err := volume.Open(name)
 		check(err)

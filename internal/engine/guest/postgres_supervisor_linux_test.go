@@ -27,8 +27,8 @@ func TestPostgresStorageAdmission(t *testing.T) {
 			for _, volume := range []Volume{NoVolume, VolumeA, VolumeB} {
 				allowed := false
 				switch mode {
-				case "pg-a-create", "pg-a-reopen":
-					allowed = mode == "pg-a-"+phase && volume == VolumeA
+				case "pg-a-create":
+					allowed = phase == "create" && volume == VolumeA
 				case "pg-b-create", "pg-b-reopen":
 					allowed = mode == "pg-b-"+phase && volume == VolumeB
 				case "pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null":

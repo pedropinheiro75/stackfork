@@ -136,6 +136,23 @@ Neither storage probe runs a shell or a PostgreSQL executable.
    [the VM guide](../apple/README.md#postgresql-storage-trial).
    The first boot checks reads, output redirection and read-write opens.
 
+## Reopen the storage probe
+
+On the reopen boot, use `StartPostgresReopenProbe` for volume A.
+Pass the locked recovery store, the two keys from the boot identity
+and the expected control digest from outside the disk. A plain
+`Start` cannot reopen A. Volume B still uses its own storage probe.
+
+Checking the markers and then unlocking the directory would leave a
+gap before launch. The supervisor takes the exclusive lease, binds
+that directory, checks both stopped records at generation one and
+reads the markers through the new mount. It keeps the lease until
+cleanup, including when a check fails before fork.
+
+The storage trial uses synthetic markers and a Go reader. Reopening
+them checks ownership and continuity. It cannot prove that a database
+can start or that a transaction survived.
+
 ## Initialize a disposable cluster
 
 This is a guest experiment. PID 1 must provision a fresh disk and verify

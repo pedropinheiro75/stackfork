@@ -58,7 +58,7 @@ func (s *Supervisor) runJob(ctx context.Context, budget Budget, program string, 
 		return JobResult{}, errors.Join(err, send.Close())
 	}
 	defer output.stop()
-	child, err := s.place(program, budget, send, volume, nil, nil, ends)
+	child, err := s.place(program, budget, send, volume, nil, nil, ends, nil)
 	// From here on only the job may hold a write end.
 	if err := errors.Join(err, send.Close(), ends.close()); err != nil {
 		return JobResult{}, err
