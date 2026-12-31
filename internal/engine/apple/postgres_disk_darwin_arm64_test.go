@@ -24,10 +24,14 @@ func TestPostgresDisk(t *testing.T) {
 	modules := copyKernel(t, bootInputs(t), dir, true)
 	var owner [32]byte
 	rand.Read(owner[:])
-	if err := os.WriteFile(filepath.Join(dir, "postgres-id"), owner[:], 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, phase := range []string{"postgres-create", "postgres-reopen"} {
+	for _, phase := range []string{"postgres-create", "postgres-foreign", "postgres-reopen"} {
+		id := owner
+		if phase == "postgres-foreign" {
+			id[0] ^= 1
+		}
+		if err := os.WriteFile(filepath.Join(dir, "postgres-id"), id[:], 0600); err != nil {
+			t.Fatal(err)
+		}
 		t.Log(phase)
 		var key [32]byte
 		rand.Read(key[:])
@@ -41,6 +45,7 @@ func TestPostgresDisk(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 		cmd := exec.CommandContext(ctx, launcher, "volume", "postgres-volume", phase)
 		cmd.Dir = dir
+		cmd.Env = []string{"HOME=" + dir}
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {

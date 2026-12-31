@@ -26,7 +26,16 @@ func exercisePostgresDisk(phase string) {
 	}
 	check(os.Remove("/postgres-id"))
 	mountTestDisk("sf-pg17-volume", "1048576")
-	store := postgresDisk(phase == "postgres-create", [32]byte(id))
+	create := phase == "postgres-create"
+	store, err := postgresDisk(create, [32]byte(id))
+	if phase == "postgres-foreign" {
+		if !errors.Is(err, recovery.ErrInvalid) {
+			panic("expected a foreign PostgreSQL identity")
+		}
+	} else {
+		check(err)
+		exerciseOwners(create)
+	}
 	check(store.Close())
 	check(syscall.Unmount("/volumes", 0))
 	fmt.Println("GUEST_VOLUME_" + phase)
@@ -34,7 +43,8 @@ func exercisePostgresDisk(phase string) {
 
 // Run in PID 1 before any jobs. A failed setup ends this boot. Discard a
 // partially provisioned disk instead of creating missing state on reopen.
-func postgresDisk(create bool, id [32]byte) *recovery.Store {
+// The caller closes the store even when loading an owner record fails.
+func postgresDisk(create bool, id [32]byte) (*recovery.Store, error) {
 	var fs syscall.Statfs_t
 	check(syscall.Statfs("/volumes", &fs))
 	const flags = syscall.MS_NOEXEC | syscall.MS_NODEV | syscall.MS_NOSUID
@@ -83,7 +93,9 @@ func postgresDisk(create bool, id [32]byte) *recovery.Store {
 			check(err)
 		}
 		r, err := store.Load(key)
-		check(err)
+		if err != nil {
+			return store, err
+		}
 		if r.Generation != 1 || r.Phase != recovery.Stopped {
 			panic("unexpected PostgreSQL launch state")
 		}
@@ -93,7 +105,7 @@ func postgresDisk(create bool, id [32]byte) *recovery.Store {
 			panic("accepted another PostgreSQL disk")
 		}
 	}
-	return store
+	return store, nil
 }
 
 func postgresKey(id [32]byte, v guest.Volume) recovery.Key {

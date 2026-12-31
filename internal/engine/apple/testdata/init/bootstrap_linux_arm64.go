@@ -55,7 +55,7 @@ func bootstrap(mode string) {
 	if _, _, errno := syscall.Syscall(closeRange, firstUnused, 0xffffffff, closeRangeCloexec); errno != 0 {
 		panic(errno)
 	}
-	restrictFixture(version)
+	restrictFixture(mode)
 	if version {
 		runPostgresVersion()
 		panic("version exec returned")

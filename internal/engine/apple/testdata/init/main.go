@@ -104,7 +104,7 @@ func main() {
 		}
 	}
 	switch string(phase) {
-	case "postgres-create", "postgres-reopen":
+	case "postgres-create", "postgres-foreign", "postgres-reopen":
 		exercisePostgresDisk(string(phase))
 		return
 	case "status:create", "status:resume", "status:restore":
