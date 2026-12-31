@@ -15,7 +15,7 @@ type postgresRuntime struct {
 }
 
 func openPostgresRuntime(ctx context.Context, blobs fs.FS) (*postgresRuntime, error) {
-	path, release, err := openPostgresMount(ctx, blobs, true)
+	path, release, err := openPostgresMount(ctx, blobs, postgresSetupFiles)
 	if err != nil {
 		return nil, err
 	}

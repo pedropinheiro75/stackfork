@@ -11,6 +11,14 @@ import (
 
 const postgresBin = "usr/lib/postgresql/17/bin/"
 
+type postgresFileProfile uint8
+
+const (
+	postgresDataOnly postgresFileProfile = iota + 1
+	postgresSetupFiles
+	postgresSessionFiles
+)
+
 // The inventory pin verifies content. This smaller list makes every file
 // on an executable mount an explicit choice when updating that pin.
 // A zero mode means the input must exist but the guest does not keep it.
@@ -43,8 +51,23 @@ func postgresRuntimeFiles() map[string]fs.FileMode {
 
 // Only for a fresh, private, verified copy on the noexec staging mount.
 // No other process has access. Discard the whole mount on any error.
-func preparePostgresRuntime(dir string) error {
+func preparePostgresRuntime(dir string, profile postgresFileProfile) error {
 	files := postgresRuntimeFiles()
+	switch profile {
+	case postgresDataOnly:
+		return nil
+	case postgresSetupFiles:
+		// The version and initialization jobs keep the original file set.
+	case postgresSessionFiles:
+		// Require the same pinned inputs, including the files we remove.
+		files["bin/sh"] = 0
+		files[postgresBin+"initdb"] = 0
+		files[postgresBin+"psql"] = 0555
+		files["lib/aarch64-linux-gnu/libreadline.so.8"] = 0444
+		files["lib/aarch64-linux-gnu/libtinfo.so.6"] = 0444
+	default:
+		return errors.New("unknown PostgreSQL file profile")
+	}
 	seen := 0
 	tree := os.DirFS(dir)
 	for _, subtree := range postgresCodeDirs {
