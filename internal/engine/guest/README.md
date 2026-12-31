@@ -147,9 +147,23 @@ blocking waits and shared memory in the private IPC namespace. It reports
 signal descriptor with close-on-exec and use the real-time interval
 timer for PostgreSQL timeouts. Sockets remain disabled.
 
-Check the result, exit code, output and cluster files before accepting
-the disk. Discard the boot and disk on any failure, including cancellation.
-There is no server or SQL connection in this trial.
+After a successful call, pass the result to `CheckPostgresInit`. Exit
+status alone cannot confirm that the bootstrap, catalog and sync steps
+finished. The minimal runtime omits the `locale` command. The check
+accepts empty stderr or the specific pair of messages from the shell
+and server when locale discovery fails. Any other diagnostic fails
+the check.
+
+Before starting any other job, verify the owner again and hold the
+exclusive lease. Open the volume with `os.OpenRoot` and call
+`PostgresControlDigest`. Keep the digest outside the disk. On a clean
+reopen, repeat the owner and lease checks and compare the new digest
+with the saved one. The digest checks continuity of the control file
+only. It cannot establish database consistency or crash recovery.
+Discard the boot and disk on any failure, including cancellation.
 
 Run `go test ./internal/engine/guest -run TestPostgresInitAdmission`
 on Linux to check admission and cancellation without package execution.
+On Linux or macOS, run
+`go test ./internal/engine/guest -run '^TestPostgres(InitResult|ControlDigest)$'`
+to check synthetic results and temporary cluster files.
