@@ -17,7 +17,9 @@ const (
 
 // Restrict the approved arm64 jobs. The Go runtime has already
 // created threads by the time the bootstrap reaches main.
-func restrictFixture(version bool) {
+func restrictFixture(mode string) {
+	version := mode == "postgres:version"
+	owner, _ := postgresOwner(mode)
 	const (
 		setModeFilter  = 1
 		syncThreads    = 1
@@ -36,19 +38,20 @@ func restrictFixture(version bool) {
 		{Code: load, K: 0}, // seccomp_data.nr
 	}
 	// The two permitted clone forms match the Go runtime and ForkExec.
-	// Read both halves of args[0] on little-endian arm64. Never allow
+	// Read both halves of each checked argument on little-endian arm64. Never allow
 	// clone3, which takes its flags through a pointer.
 	const (
 		thread = syscall.CLONE_VM | syscall.CLONE_FS | syscall.CLONE_FILES |
 			syscall.CLONE_SIGHAND | syscall.CLONE_SYSVSEM | syscall.CLONE_THREAD
 		child = syscall.CLONE_VM | syscall.CLONE_VFORK | uint32(syscall.SIGCHLD)
 	)
-	allowFirstArg := func(nr uint32, choices ...uint32) {
+	allowArg := func(nr, index uint32, choices ...uint32) {
+		offset := 16 + index*8
 		block := []syscall.SockFilter{
-			{Code: load, K: 20}, // args[0], high word
+			{Code: load, K: offset + 4},
 			{Code: equal, K: 0, Jt: 1},
 			{Code: ret, K: deny},
-			{Code: load, K: 16},
+			{Code: load, K: offset},
 		}
 		for _, value := range choices {
 			block = append(block,
@@ -59,12 +62,17 @@ func restrictFixture(version bool) {
 		rules = append(rules, syscall.SockFilter{Code: equal, K: nr, Jf: uint8(len(block))})
 		rules = append(rules, block...)
 	}
-	if version {
-		allowFirstArg(syscall.SYS_CLONE, thread)
+	if version || owner != "" {
+		allowArg(syscall.SYS_CLONE, 0, thread)
 	} else {
-		allowFirstArg(syscall.SYS_CLONE, thread, child)
+		allowArg(syscall.SYS_CLONE, 0, thread, child)
 	}
-	allowFirstArg(syscall.SYS_PRCTL, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
+	allowArg(syscall.SYS_PRCTL, 0, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
+	if owner != "" {
+		allowArg(syscall.SYS_SHMGET, 2, segmentFlags)
+		allowArg(syscall.SYS_SHMAT, 2, 0)
+		allowArg(syscall.SYS_SHMCTL, 1, 0) // IPC_RMID
+	}
 
 	calls := []uint32{
 		// Runtime memory, scheduling, time and signals.
@@ -92,6 +100,9 @@ func restrictFixture(version bool) {
 		const rseq = 293
 		calls = append(calls, syscall.SYS_FACCESSAT, syscall.SYS_PREAD64, syscall.SYS_LSEEK, syscall.SYS_READLINKAT,
 			syscall.SYS_SET_TID_ADDRESS, syscall.SYS_SET_ROBUST_LIST, rseq)
+	}
+	if owner != "" {
+		calls = append(calls, syscall.SYS_SHMDT)
 	}
 	for _, nr := range calls {
 		rules = append(rules,

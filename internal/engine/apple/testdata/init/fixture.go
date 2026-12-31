@@ -36,6 +36,10 @@ func fixture(mode string) {
 	if mode != "orphan" && (os.Getpid() != 1 || os.Getppid() != 0) {
 		panic("job is not its namespace init")
 	}
+	if owner, create := postgresOwner(mode); owner != "" {
+		probeOwner(owner, create)
+		return
+	}
 	mode, phase, _ := strings.Cut(mode, ":")
 	if peers, ok := strings.CutPrefix(mode, "pressure/"); ok {
 		// Signal zero checks visibility without delivering a signal.

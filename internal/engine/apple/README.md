@@ -5331,8 +5331,9 @@ shares or user-selected paths are attached.
 
 With the same kernel, modules and formatter, run
 `go test -tags enginevm -run '^TestPostgresDisk$' -count=1 -v ./internal/engine/apple`.
-Look for `postgres-create` and `postgres-reopen`. Both boots must unmount
-the disk and shut down. The test skips without `STACKFORK_VM_MKE2FS`.
+Look for `postgres-create`, `postgres-foreign` and `postgres-reopen`. All three
+boots must unmount the disk and shut down. The test skips without
+`STACKFORK_VM_MKE2FS`.
 
 The 32 MiB recovery fixture deliberately runs out of space. To keep that
 test useful, the storage trial formats a separate 512 MiB ext4 image with
@@ -5340,11 +5341,21 @@ test useful, the storage trial formats a separate 512 MiB ext4 image with
 limit of 192 MiB and 4,096 inodes. This leaves room for the journal and
 supervisor records. Quotas cap usage without reserving space.
 
-The host makes a random identity for this disk and supplies it on both
-boots. The guest binds each recovery record to that identity, the owner,
-the storage profile and the pinned PostgreSQL manifest. A new image or
-manifest needs fresh records. Reopening only checks the existing records,
-directory owners and quotas. Discard a failed creation.
+The host makes a random identity for the disk. The guest binds each
+recovery record to that identity, the owner, the storage profile and the
+pinned PostgreSQL manifest. Discard a failed creation. The second boot
+changes one bit of the identity and must report an invalid record before
+starting any job. The third boot uses the original identity and checks
+both owners, their quotas and their saved values.
 
-This test uses a trusted disposable disk. It starts no database and
-checks no SQL data. The version job still runs without a disk.
+Two unprivileged Go processes each write a different value at the same
+path in their own data mount. On reopen they read the values back. Both
+processes must also create and attach a System V shared memory segment
+using the same exclusive key at the same time. A shared IPC namespace
+would make the second creation fail. Each process detaches and removes
+its segment before exit.
+
+The extra system calls apply only to these storage probes. The other
+fixtures and the diskless PostgreSQL version job keep their original
+permissions. The test uses a trusted disposable disk and starts no
+database. It exercises no SQL or database recovery.

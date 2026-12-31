@@ -15,7 +15,7 @@ func TestVersionPermissions(t *testing.T) {
 	}
 	profile := os.Getenv("STACKFORK_TEST_SECCOMP")
 	if profile == "" {
-		for _, name := range []string{"fixture", "version"} {
+		for _, name := range []string{"fixture", "version", "pg-a-create", "pg-b-reopen", "pg-a-create:extra"} {
 			child := exec.CommandContext(t.Context(), path, "-test.run=^TestVersionPermissions$")
 			child.Env = []string{"STACKFORK_TEST_SECCOMP=" + name}
 			if out, err := child.CombinedOutput(); err != nil {
@@ -29,7 +29,29 @@ func TestVersionPermissions(t *testing.T) {
 		t.Fatal(errno)
 	}
 	version := profile == "version"
-	restrictFixture(version)
+	mode := profile
+	if version {
+		mode = "postgres:version"
+	}
+	restrictFixture(mode)
+	// Invalid arguments keep these calls harmless even if the filter regresses.
+	denied := func(nr, arg, flags uintptr) {
+		t.Helper()
+		if _, _, errno := syscall.Syscall(nr, ^uintptr(0), arg, flags); errno != syscall.EPERM {
+			t.Errorf("syscall %d with %x, %x: %v", nr, arg, flags, errno)
+		}
+	}
+	denied(syscall.SYS_SHMGET, 0, 0)
+	denied(syscall.SYS_SHMAT, 0, 0100000) // SHM_EXEC
+	denied(syscall.SYS_SHMAT, 0, 1<<32)
+	denied(syscall.SYS_SHMCTL, 1, 0)
+	denied(syscall.SYS_SHMCTL, 1<<32, 0)
+	if profile != "pg-a-create" && profile != "pg-b-reopen" {
+		denied(syscall.SYS_SHMGET, 0, segmentFlags)
+		denied(syscall.SYS_SHMAT, 0, 0)
+		denied(syscall.SYS_SHMDT, 0, 0)
+		denied(syscall.SYS_SHMCTL, 0, 0)
+	}
 	// PostgreSQL checks the executable before it handles --version.
 	for _, mode := range []uint32{4, 1} { // R_OK, X_OK
 		err := syscall.Access(path, mode)

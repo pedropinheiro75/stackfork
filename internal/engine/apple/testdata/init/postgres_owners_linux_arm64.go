@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
+)
+
+// These four names select only the built-in storage probe. No package
+// program, host path or caller-supplied command runs in this profile.
+func postgresOwner(mode string) (owner string, create bool) {
+	switch mode {
+	case "pg-a-create":
+		return "a", true
+	case "pg-b-create":
+		return "b", true
+	case "pg-a-reopen":
+		return "a", false
+	case "pg-b-reopen":
+		return "b", false
+	}
+	return "", false
+}
+
+func exerciseOwners(create bool) {
+	s, err := guest.New([]byte("storage"), guest.Application{})
+	check(err)
+	budget := guest.Budget{CPU: 500, Memory: 64 << 20, Tasks: 32}
+	start := func(v guest.Volume, name string) *guest.Child {
+		r, w, err := os.Pipe()
+		check(err)
+		defer r.Close()
+		phase := "-reopen"
+		if create {
+			phase = "-create"
+		}
+		child, err := s.Start("pg-"+name+phase, budget, w, v)
+		check(w.Close())
+		check(err)
+		check(r.SetReadDeadline(time.Now().Add(2 * time.Second)))
+		var ready [1]byte
+		_, err = io.ReadFull(r, ready[:])
+		check(err)
+		if ready[0] != 1 || child.UID != 2_000_000+uint32(v) {
+			panic("wrong PostgreSQL storage owner")
+		}
+		return child
+	}
+	a := start(guest.VolumeA, "a")
+	b := start(guest.VolumeB, "b")
+	assertPeers(a, b)
+	assertLease(s, budget)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	check(s.Shutdown(ctx, time.Second))
+	for _, c := range []*guest.Child{a, b} {
+		if !c.Status.Exited() || c.Status.ExitStatus() != 0 || c.OOMKills != 0 {
+			panic("storage probe did not stop cleanly")
+		}
+	}
+	assertEmpty()
+}
+
+// Both live jobs use the same exclusive key. Each holds its segment
+// until shutdown so the second creation needs a different IPC namespace.
+const segmentFlags = 01000 | 02000 | 0600 // IPC_CREAT | IPC_EXCL | owner read/write
+
+func probeOwner(owner string, create bool) {
+	checkSecret(false)
+	for _, name := range []string{"/volumes", "/proc", "/sys", "/dev", "/postgres-id", "/boot-key"} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			panic("guest path visible to storage probe")
+		}
+	}
+	var fs syscall.Statfs_t
+	check(syscall.Statfs("/data", &fs))
+	const flags = syscall.MS_NOEXEC | syscall.MS_NODEV | syscall.MS_NOSUID
+	if fs.Flags&flags != flags || fs.Flags&syscall.MS_RDONLY != 0 {
+		panic("unexpected data mount")
+	}
+	if create {
+		if _, err := os.Lstat("/data/value"); !os.IsNotExist(err) {
+			panic("storage probe would replace a value")
+		}
+		stage("/data", owner)
+		commit("/data")
+	}
+	var st syscall.Stat_t
+	check(syscall.Lstat("/data/value", &st))
+	if st.Mode != syscall.S_IFREG|0600 || st.Uid != 1001 || st.Gid != 1001 || st.Nlink != 1 || st.Size != int64(len(owner)) {
+		panic("unexpected saved data owner")
+	}
+	expect("/data/value", owner)
+
+	id, _, errno := syscall.Syscall(syscall.SYS_SHMGET, 17, 4096, segmentFlags)
+	if errno != 0 {
+		panic(errno)
+	}
+	addr, _, errno := syscall.Syscall(syscall.SYS_SHMAT, id, 0, 0)
+	if errno != 0 {
+		panic(errno)
+	}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM)
+	_, err := syscall.Write(3, []byte{1})
+	check(err)
+	select {
+	case <-stop:
+	case <-time.After(10 * time.Second):
+		panic("storage probe timed out")
+	}
+	if _, _, errno := syscall.Syscall(syscall.SYS_SHMDT, addr, 0, 0); errno != 0 {
+		panic(errno)
+	}
+	if _, _, errno := syscall.Syscall(syscall.SYS_SHMCTL, id, 0, 0); errno != 0 { // IPC_RMID
+		panic(errno)
+	}
+}
