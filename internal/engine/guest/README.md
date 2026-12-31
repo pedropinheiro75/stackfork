@@ -112,17 +112,42 @@ A shell redirection opens `/dev/null` by name. Inheriting a descriptor
 for standard input cannot supply that path. Sharing the guest's device
 directory would also expose unrelated device nodes.
 
-On the first storage boot, one unprivileged Go check gets a private
-read-only tmpfs at `/dev`. The fork thread creates the null device there
-before it starts the check. The mount disappears with the private mount
-namespace. The cgroup allows only reads and writes to character device
-1, 3. Other jobs keep the rule that denies all device opens.
-
-The check has no data volume, shell or PostgreSQL executable. Revisit
-the admission rule before using this device for database initialization.
+On the first storage boot, the diskless Go check and the setup probe
+each get a private read-only tmpfs at `/dev`. The setup child inherits
+the probe's mount and volume A. The fork thread creates the null device
+before launch. The mount disappears with the private mount namespace.
+The cgroup allows only reads and writes to character device 1, 3.
+Neither storage probe runs a shell or a PostgreSQL executable.
 
 1. On Linux, run `go test ./internal/engine/guest -run TestPostgresStorageAdmission`.
    Only the create phase can admit a diskless device check.
 2. On Apple silicon, follow the PostgreSQL storage trial in
    [the VM guide](../apple/README.md#postgresql-storage-trial).
    The first boot checks reads, output redirection and read-write opens.
+
+## Initialize a disposable cluster
+
+This is a guest experiment. PID 1 must provision a fresh disk and verify
+both owner records before calling `NewPostgresInitSupervisor`. Give it
+a separate boot from the storage probes. Their markers would make the
+first volume ineligible.
+
+Call `RunPostgresInit` once. It takes the exclusive lease on volume A.
+The bootstrap checks the owner, mount flags and empty directory under
+that lease. It runs the pinned `initdb` with a fixed data directory,
+locale, encoding, authentication methods and memory settings. The job
+keeps the normal sync step. A separate entry point keeps `RunJob`
+diskless and prevents a caller from choosing a command or a volume.
+
+The shell and bootstrap server inherit the private null device and
+the same job limits. The filter admits specific child creation flags,
+blocking waits and shared memory in the private IPC namespace. It reports
+`clone3` as unavailable so the C library can use the checked form of
+`clone`. Sockets remain disabled.
+
+Check the result, exit code, output and cluster files before accepting
+the disk. Discard the boot and disk on any failure, including cancellation.
+There is no server or SQL connection in this trial.
+
+Run `go test ./internal/engine/guest -run TestPostgresInitAdmission`
+on Linux to check admission and cancellation without package execution.

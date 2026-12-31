@@ -32,7 +32,7 @@ func (s *Supervisor) forkJob(mode string, attr *syscall.ProcAttr) (int, error) {
 		}
 		if s.postgres != nil {
 			bind := s.postgres.bind
-			if s.jobOnly && mode == postgresVersion {
+			if s.jobOnly && mode == s.program && (mode == postgresVersion || mode == postgresInit) {
 				tree := postgresRuntime{base: *s.postgres}
 				bind = tree.bind
 			}

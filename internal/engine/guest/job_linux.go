@@ -35,7 +35,7 @@ func NewJobSupervisor(sample []byte, image JobImage) (*Supervisor, error) {
 // a result only if the job exited on its own, both streams ended, no process,
 // group or mount is left, and ctx still allows it after the cleanup.
 func (s *Supervisor) RunJob(ctx context.Context, budget Budget) (result JobResult, err error) {
-	if !s.jobOnly || s.stopping || s.sequence != 0 {
+	if !s.jobOnly || s.program == postgresInit || s.stopping || s.sequence != 0 {
 		return JobResult{}, syscall.EINVAL
 	}
 	defer func() { result, err = s.finish(ctx, result, err) }()
@@ -62,7 +62,7 @@ func (s *Supervisor) runJob(ctx context.Context, budget Budget, program string, 
 	if err := errors.Join(err, send.Close(), ends.close()); err != nil {
 		return JobResult{}, err
 	}
-	return s.follow(ctx, child, ready, output)
+	return s.follow(ctx, program, child, ready, output)
 }
 
 // finish shuts the supervisor down and drops the result on any error. The run
@@ -81,7 +81,7 @@ func (s *Supervisor) finish(ctx context.Context, result JobResult, err error) (J
 	return result, nil
 }
 
-func (s *Supervisor) follow(ctx context.Context, child *Child, ready *os.File, output *capture) (JobResult, error) {
+func (s *Supervisor) follow(ctx context.Context, program string, child *Child, ready *os.File, output *capture) (JobResult, error) {
 	// The bootstrap can also write to the output pipes if it fails. Only the
 	// test job sends this byte, so without it nothing counts as its output.
 	// hello-world never sends one. See entered.
@@ -98,11 +98,13 @@ func (s *Supervisor) follow(ctx context.Context, child *Child, ready *os.File, o
 	// Stock binaries close the readiness pipe on exec. Match the final
 	// kernel name too, since a failed bootstrap closes the same pipe.
 	var executable string
-	switch s.program {
+	switch program {
 	case helloProgram:
 		executable = helloProgram
 	case postgresVersion:
 		executable = "postgres"
+	case postgresInit:
+		executable = "initdb"
 	}
 	if executable != "" {
 		valid = err == io.EOF

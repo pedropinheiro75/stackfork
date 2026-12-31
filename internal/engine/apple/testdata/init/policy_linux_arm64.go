@@ -19,6 +19,7 @@ const (
 // created threads by the time the bootstrap reaches main.
 func restrictFixture(mode string) {
 	version := mode == "postgres:version"
+	initdb := mode == "postgres:initdb"
 	owner, _ := postgresOwner(mode)
 	const (
 		setModeFilter  = 1
@@ -37,7 +38,7 @@ func restrictFixture(mode string) {
 		{Code: ret, K: killProcess},
 		{Code: load, K: 0}, // seccomp_data.nr
 	}
-	// The two permitted clone forms match the Go runtime and ForkExec.
+	// The common clone forms match the Go runtime and ForkExec.
 	// Read both halves of each checked argument on little-endian arm64. Never allow
 	// clone3, which takes its flags through a pointer.
 	const (
@@ -62,16 +63,23 @@ func restrictFixture(mode string) {
 		rules = append(rules, syscall.SockFilter{Code: equal, K: nr, Jf: uint8(len(block))})
 		rules = append(rules, block...)
 	}
-	if version || owner != "" {
+	if initdb {
+		// glibc uses fork and posix_spawn for the shell and bootstrap server.
+		// Report clone3 as unavailable so spawn falls back to checked flags.
+		const fork = syscall.CLONE_CHILD_SETTID | syscall.CLONE_CHILD_CLEARTID | uint32(syscall.SIGCHLD)
+		allowArg(syscall.SYS_CLONE, 0, thread, child, fork)
+		rules = append(rules, syscall.SockFilter{Code: equal, K: clone3, Jf: 1},
+			syscall.SockFilter{Code: ret, K: 0x50000 | uint32(syscall.ENOSYS)})
+	} else if version || owner != "" {
 		allowArg(syscall.SYS_CLONE, 0, thread)
 	} else {
 		allowArg(syscall.SYS_CLONE, 0, thread, child)
 	}
 	allowArg(syscall.SYS_PRCTL, 0, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
-	if mode == "pg-setup" {
+	if initdb || mode == "pg-setup" {
 		allowArg(syscall.SYS_WAIT4, 2, 0)
 	}
-	if owner != "" {
+	if owner != "" || initdb {
 		allowArg(syscall.SYS_SHMGET, 2, segmentFlags)
 		allowArg(syscall.SYS_SHMAT, 2, 0)
 		allowArg(syscall.SYS_SHMCTL, 1, 0) // IPC_RMID
@@ -97,15 +105,24 @@ func restrictFixture(mode string) {
 		syscall.SYS_OPENAT, syscall.SYS_FSTATAT, syscall.SYS_FSTAT, syscall.SYS_STATFS,
 		syscall.SYS_FSYNC, syscall.SYS_UNLINKAT, syscall.SYS_RENAMEAT,
 	}
-	if version {
+	if version || initdb {
 		// PostgreSQL checks its own path before printing the version.
 		// The loader reads libraries and glibc registers the initial thread.
 		const rseq = 293
 		calls = append(calls, syscall.SYS_FACCESSAT, syscall.SYS_PREAD64, syscall.SYS_LSEEK, syscall.SYS_READLINKAT,
 			syscall.SYS_SET_TID_ADDRESS, syscall.SYS_SET_ROBUST_LIST, rseq)
 	}
-	if owner != "" {
+	if owner != "" || initdb {
 		calls = append(calls, syscall.SYS_SHMDT)
+	}
+	if initdb {
+		// Directory traversal, catalog creation, WAL writes and the final sync.
+		calls = append(calls, syscall.SYS_GETCWD, syscall.SYS_CHDIR, syscall.SYS_GETDENTS64,
+			syscall.SYS_MKDIRAT, syscall.SYS_FCHMODAT, syscall.SYS_FCHMOD, syscall.SYS_UMASK,
+			syscall.SYS_FTRUNCATE, syscall.SYS_FDATASYNC, syscall.SYS_FALLOCATE, syscall.SYS_LINKAT,
+			syscall.SYS_PWRITE64, syscall.SYS_PREADV, syscall.SYS_PWRITEV, syscall.SYS_READV, syscall.SYS_WRITEV,
+			syscall.SYS_DUP, syscall.SYS_PPOLL, syscall.SYS_CLOCK_NANOSLEEP, syscall.SYS_GETTIMEOFDAY,
+			syscall.SYS_GETRUSAGE, syscall.SYS_GETPGID)
 	}
 	for _, nr := range calls {
 		rules = append(rules,
@@ -120,7 +137,7 @@ func restrictFixture(mode string) {
 		// A positive result identifies a thread that could not sync.
 		panic("failed to restrict fixture syscalls")
 	}
-	if owner != "" {
+	if owner != "" || initdb {
 		assertSharedMemoryFlags()
 	}
 }
@@ -151,7 +168,9 @@ func assertSharedMemoryDenied() {
 	denySharedCall(syscall.SYS_SHMCTL, 0, 0)
 }
 
-func assertFixturePolicy() {
+func assertFixturePolicy() { assertPolicy(false) }
+
+func assertPolicy(initdb bool) {
 	var fs syscall.Statfs_t
 	check(syscall.Statfs("/", &fs))
 	const required = syscall.MS_NODEV | syscall.MS_NOSUID
@@ -192,9 +211,16 @@ func assertFixturePolicy() {
 		panic("unexpected fixture socketpair policy")
 	}
 
+	want := syscall.EPERM
+	if initdb {
+		want = syscall.ENOSYS
+	}
+	if _, _, errno := syscall.Syscall(clone3, 0, 0, 0); errno != want {
+		panic("unexpected clone3 policy")
+	}
 	// Use invalid arguments so the probes cannot change job state.
 	for _, nr := range []uintptr{
-		uringSetup, uringEnter, uringRegister, clone3, pidfdGetfd,
+		uringSetup, uringEnter, uringRegister, pidfdGetfd,
 		syscall.SYS_IOCTL, syscall.SYS_MKNODAT, syscall.SYS_UNSHARE, syscall.SYS_SETNS,
 	} {
 		if _, _, errno := syscall.Syscall6(nr, ^uintptr(0), 0, 0, 0, 0, 0); errno != syscall.EPERM {

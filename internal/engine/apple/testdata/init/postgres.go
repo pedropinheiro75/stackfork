@@ -37,16 +37,20 @@ func checkPostgresFiles() {
 	}
 }
 
-// Only the version job runs the server binary. It accepts no caller input.
-func runPostgresVersion() {
-	assertBootstrap("postgres:version")
-	assertFixturePolicy()
+// The two stock programs accept no caller arguments or environment.
+func runPostgres(mode string) {
+	assertBootstrap(mode)
+	assertPolicy(mode == "postgres:initdb")
 	groups, err := os.Getgroups()
 	check(err)
 	if len(groups) != 0 {
 		panic("unexpected PostgreSQL groups")
 	}
-	for _, name := range []string{"/data", "/proc", "/sys", "/dev", "/source", "/postgres-base"} {
+	absent := []string{"/proc", "/sys", "/source", "/postgres-base"}
+	if mode == "postgres:version" {
+		absent = append(absent, "/data", "/dev")
+	}
+	for _, name := range absent {
 		if _, err := os.Lstat(name); !os.IsNotExist(err) {
 			panic("unexpected guest path")
 		}
@@ -57,7 +61,42 @@ func runPostgresVersion() {
 	checkPostgresMapping("/lib/ld-linux-aarch64.so.1", true)
 	const server = "/usr/lib/postgresql/17/bin/postgres"
 	checkPostgresMapping(server, true)
-	check(syscall.Exec(server, []string{server, "--version"}, []string{"LC_ALL=C"}))
+	switch mode {
+	case "postgres:initdb":
+		runInitDB()
+		panic("initdb exec returned")
+	case "postgres:version":
+		check(syscall.Exec(server, []string{server, "--version"}, []string{"LC_ALL=C"}))
+	default:
+		panic("unexpected PostgreSQL mode")
+	}
+}
+
+// The supervisor holds the exclusive lease through process cleanup.
+// Refuse even a partial cluster. Only PID 1 can provision a new disk.
+func runInitDB() {
+	checkPrivateNull(true)
+	const bin = "/usr/lib/postgresql/17/bin"
+	const initdb = bin + "/initdb"
+	checkPostgresMapping(initdb, true)
+	var st syscall.Stat_t
+	check(syscall.Lstat("/data", &st))
+	var fs syscall.Statfs_t
+	check(syscall.Statfs("/data", &fs))
+	const flags = syscall.MS_NODEV | syscall.MS_NOSUID | syscall.MS_NOEXEC
+	if st.Mode != syscall.S_IFDIR|0700 || st.Uid != 1001 || st.Gid != 1001 ||
+		fs.Type != 0xef53 || fs.Flags&flags != flags || fs.Flags&syscall.MS_RDONLY != 0 {
+		panic("unexpected initdb volume")
+	}
+	entries, err := os.ReadDir("/data")
+	check(err)
+	if len(entries) != 0 {
+		panic("expected an unused initdb volume")
+	}
+	args := []string{initdb, "-D", "/data/cluster", "--locale=C", "--encoding=UTF8", "-U", "postgres",
+		"--auth-local=peer", "--auth-host=scram-sha-256", "--no-instructions",
+		"-c", "shared_buffers=8MB", "-c", "max_connections=10", "-c", "dynamic_shared_memory_type=mmap"}
+	check(syscall.Exec(initdb, args, []string{"LC_ALL=C", "TZ=Etc/UTC", "PATH=" + bin + ":/bin"}))
 }
 
 func checkPostgresMapping(path string, executable bool) {

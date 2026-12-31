@@ -15,7 +15,7 @@ func TestVersionPermissions(t *testing.T) {
 	}
 	profile := os.Getenv("STACKFORK_TEST_SECCOMP")
 	if profile == "" {
-		for _, name := range []string{"fixture", "version", "pg-a-create", "pg-b-reopen", "pg-a-create:extra"} {
+		for _, name := range []string{"fixture", "version", "pg-setup", "pg-setup:extra", "postgres:initdb", "postgres:initdb:extra", "pg-a-create", "pg-b-reopen", "pg-a-create:extra"} {
 			child := exec.CommandContext(t.Context(), path, "-test.run=^TestVersionPermissions$")
 			child.Env = []string{"STACKFORK_TEST_SECCOMP=" + name}
 			if out, err := child.CombinedOutput(); err != nil {
@@ -34,6 +34,24 @@ func TestVersionPermissions(t *testing.T) {
 		mode = "postgres:version"
 	}
 	restrictFixture(mode)
+	initdb := mode == "postgres:initdb"
+	want := syscall.EPERM
+	if initdb || mode == "pg-setup" {
+		want = syscall.ECHILD
+	}
+	if _, err := syscall.Wait4(-1, nil, 0, nil); err != want {
+		t.Errorf("wait4: %v, want %v", err, want)
+	}
+	if _, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil); err != syscall.EPERM {
+		t.Errorf("wait4 with flags: %v", err)
+	}
+	want = syscall.EPERM
+	if initdb {
+		want = syscall.ENOSYS
+	}
+	if _, _, errno := syscall.Syscall(clone3, 0, 0, 0); errno != want {
+		t.Errorf("clone3: %v, want %v", errno, want)
+	}
 	// Invalid arguments keep these calls harmless even if the filter regresses.
 	denied := func(nr, arg, flags uintptr) {
 		t.Helper()
@@ -46,7 +64,7 @@ func TestVersionPermissions(t *testing.T) {
 	denied(syscall.SYS_SHMAT, 0, 1<<32)
 	denied(syscall.SYS_SHMCTL, 1, 0)
 	denied(syscall.SYS_SHMCTL, 1<<32, 0)
-	if profile != "pg-a-create" && profile != "pg-b-reopen" {
+	if !initdb && profile != "pg-a-create" && profile != "pg-b-reopen" {
 		denied(syscall.SYS_SHMGET, 0, segmentFlags)
 		denied(syscall.SYS_SHMAT, 0, 0)
 		denied(syscall.SYS_SHMDT, 0, 0)
@@ -55,7 +73,7 @@ func TestVersionPermissions(t *testing.T) {
 	// PostgreSQL checks the executable before it handles --version.
 	for _, mode := range []uint32{4, 1} { // R_OK, X_OK
 		err := syscall.Access(path, mode)
-		if version && err != nil || !version && err != syscall.EPERM {
+		if (version || initdb) && err != nil || !(version || initdb) && err != syscall.EPERM {
 			t.Errorf("access mode %d: %v", mode, err)
 		}
 	}
