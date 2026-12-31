@@ -21,8 +21,15 @@ const (
 // Release after closing all readers. Retry a busy release before reuse.
 // An error during setup or cleanup must stop the disposable boot.
 func OpenPostgresBase(ctx context.Context, blobs fs.FS) (path string, release func() error, err error) {
+	return openPostgresMount(ctx, blobs, false)
+}
+
+func openPostgresMount(ctx context.Context, blobs fs.FS, workload bool) (path string, release func() error, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
+	}
+	if blobs == nil {
+		return "", nil, syscall.EINVAL
 	}
 	if os.Getpid() != 1 {
 		return "", nil, syscall.EPERM
@@ -48,6 +55,11 @@ func OpenPostgresBase(ctx context.Context, blobs fs.FS) (path string, release fu
 	}
 	if err := scratch.close(); err != nil {
 		return "", nil, err
+	}
+	if workload {
+		if err := preparePostgresRuntime(path); err != nil {
+			return "", nil, err
+		}
 	}
 	if err := syscall.Mount("", base.path, "", syscall.MS_REMOUNT|sealedPostgres, ""); err != nil {
 		return "", nil, err
