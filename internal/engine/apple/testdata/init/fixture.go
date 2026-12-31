@@ -61,12 +61,16 @@ func fixture(mode string) {
 			panic("guest path visible")
 		}
 	}
-	original, err := os.ReadFile("sample")
-	check(err)
-	if string(original) != "from the verified layer" {
-		panic("dirty job root")
+	if mode == "postgres" {
+		checkPostgresFiles()
+	} else {
+		original, err := os.ReadFile("sample")
+		check(err)
+		if string(original) != "from the verified layer" {
+			panic("dirty job root")
+		}
+		check(os.WriteFile("/sample", []byte(mode), 0600))
 	}
-	check(os.WriteFile("/sample", []byte(mode), 0600))
 	term := make(chan os.Signal, 1)
 	switch mode {
 	case "exit":
@@ -98,7 +102,7 @@ func fixture(mode string) {
 			panic("scratch limit not enforced")
 		}
 		signal.Notify(term, syscall.SIGTERM)
-	case "graceful":
+	case "graceful", "postgres":
 		signal.Notify(term, syscall.SIGTERM)
 	case "pressure": // Allocate after sending readiness.
 	case "forced":

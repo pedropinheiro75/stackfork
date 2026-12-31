@@ -24,6 +24,12 @@ func (s *Supervisor) forkJob(mode string, attr *syscall.ProcAttr) (int, error) {
 			done <- result{err: err}
 			return
 		}
+		if s.postgres != nil {
+			if err := s.postgres.bind(attr.Sys.Chroot); err != nil {
+				done <- result{err: err}
+				return
+			}
+		}
 		pid, err := syscall.ForkExec("/init", []string{"/init", "bootstrap", mode}, attr)
 		done <- result{pid, err}
 	}()

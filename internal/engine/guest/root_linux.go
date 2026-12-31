@@ -111,6 +111,13 @@ func (r *jobRoot) mount(program string, data bool) error {
 			return err
 		}
 	}
+	if program == lower {
+		for _, dir := range postgresDirs {
+			if err := os.Mkdir(r.dir+"/upper"+dir, 0755); err != nil {
+				return err
+			}
+		}
+	}
 	source, flags := lower, uintptr(mountFlags)
 	if program != "" {
 		source, flags = program, flags|syscall.MS_RDONLY

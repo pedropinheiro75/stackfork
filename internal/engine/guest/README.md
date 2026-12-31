@@ -33,3 +33,27 @@ failure or if cleanup cannot finish. The CLI does not start PostgreSQL.
 
 Run `go test ./internal/engine/guest -run TestPostgresBase` on Linux or
 macOS to check copying, ownership and rejection with synthetic blobs.
+
+## Read the files from a child
+
+In a fresh disposable boot, call `NewPostgresSupervisor` and start the
+built-in `postgres` reader with `NoVolume`. Only one launch is allowed.
+The supervisor holds back 256 MiB of its 384 MiB job pool. This covers
+both staging mounts during import and leaves room for the original input
+after the scratch mount closes. Check both size and inode limits and the
+reader's catalog digest whenever the pins change.
+
+The reader gets a read-only overlay with the trusted bootstrap. Binding
+`/bin`, `/etc`, `/lib` and `/usr` in the fork thread's private namespace
+keeps the package files on their noexec mount. Copying them into the
+bootstrap layer would lose that restriction. The reader checks the mount
+flags, account files and bootstrap catalog before it signals readiness.
+It never starts a database.
+
+A child namespace can keep pages alive after an unmount in PID 1.
+Call `Shutdown` even on failure. It drains children before releasing the
+base. If a reader still holds the mount busy, close it and retry shutdown.
+Discard the boot if shutdown cannot finish.
+
+On Linux, run `go test ./internal/engine/guest -run 'TestPostgres(Mount|Supervisor)'`
+for admission and cleanup tests. These tests need no package files.
