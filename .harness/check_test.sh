@@ -425,7 +425,7 @@ case "$*" in
       exchange-fail) exit 1 ;;
     esac ;;
   'test -v -count=1 -race -timeout 20m -tags enginevm ./internal/engine/apple')
-    for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestPostgresDisk TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore \
+    for name in TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestPostgresDisk TestPostgresRowDigest TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore \
         TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded \
         TestStatusRelay/series TestStatusRelay/owner TestStatusRelay/generation TestStatusRelay/cancel_create \
         TestStatusBundle TestStatusBundle/init TestStatusBundle/launcher TestStatusBundle/status TestStatusBundle/blank \
@@ -540,7 +540,7 @@ for timeout in '' '-timeout 15m '; do
 done
 rm .harness/changed.sh
 for name in TestSession TestRejectChallenge TestRejectVolume TestRejectedCreate TestRejectOwner TestRejectOwner/uid TestRejectOwner/gid TestSupervisorSession \
-  TestGuestControl TestPostgresDisk TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore \
+  TestGuestControl TestPostgresDisk TestPostgresRowDigest TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore \
     TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded \
     TestStatusRelay/series TestStatusRelay/owner TestStatusRelay/generation TestStatusRelay/cancel_create \
     TestStatusBundle TestStatusBundle/init TestStatusBundle/launcher TestStatusBundle/status TestStatusBundle/blank \

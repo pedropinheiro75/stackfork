@@ -97,7 +97,12 @@ var stopping = false
 monitor.fileHandleForReading.readabilityHandler = { handle in
   let text = String(decoding: handle.availableData, as: UTF8.self)
   DispatchQueue.main.async {
-    console = String((console + text).suffix(4096))
+    if postgres {
+      console += text
+      if console.utf8.count > 32768 { exit(11) }
+    } else {
+      console = String((console + text).suffix(4096))
+    }
     if console.contains("FAILED") || console.contains("Kernel panic") {
       if postgres { reportSession(console) }
       exit(4)
@@ -106,6 +111,16 @@ monitor.fileHandleForReading.readabilityHandler = { handle in
       if !stopping && console.contains("GUEST_INTERRUPT") {
         stopping = true
         vm.stop { error in exit(error == nil ? 0 : 9) }
+      }
+    } else if postgres {
+      let lines = console.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }).dropLast()
+      if lines.contains(where: { $0 == expected }) && !delegate.clean {
+        let rows = lines.filter { $0.hasPrefix("PG_ROW ") }
+        if expected == "GUEST_VOLUME_postgres-reopen" {
+          guard rows.count == 1, let row = rows.first, row.utf8.count <= 80 else { exit(12) }
+          FileHandle.standardOutput.write(Data((String(row) + "\n").utf8))
+        } else if !rows.isEmpty { exit(12) }
+        delegate.clean = true
       }
     } else if console.contains(expected) { delegate.clean = true }
     if !connected && console.contains("GUEST_LISTENING") {

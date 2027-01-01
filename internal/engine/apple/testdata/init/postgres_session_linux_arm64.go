@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -17,6 +18,9 @@ import (
 
 const sessionRow = "/data/session-row"
 
+// The host builds a separate reader. A missing row must never select a write.
+var sessionAction = "write"
+
 // Run independent stand-ins within one leased job. Only this
 // namespace init can acknowledge the complete trial to the supervisor.
 func runSessionProbe() {
@@ -31,28 +35,36 @@ func runSessionProbe() {
 		}
 	}
 	checkSessionDir()
-	if _, err := os.Lstat(sessionRow); !os.IsNotExist(err) {
-		panic("stale session row")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	launch := func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		return exec.CommandContext(ctx, "/init", append([]string{"pg-session-child", name}, args...)...)
 	}
 	attempt := pgtrial.NewProcesses(launch)
-	err := pgtrial.CheckIdentity(ctx, attempt)
 	var value [32]byte
-	if err == nil {
-		checkSessionDir()
+	var err error
+	switch sessionAction {
+	case "write":
 		if _, err := os.Lstat(sessionRow); !os.IsNotExist(err) {
-			panic("unexpected row after identity check")
+			panic("stale session row")
 		}
-		attempt = pgtrial.NewProcesses(launch)
-		value, err = pgtrial.Create(ctx, attempt)
-	}
-	if err == nil {
-		attempt = pgtrial.NewProcesses(launch)
-		err = pgtrial.Reopen(ctx, attempt, value)
+		err = pgtrial.CheckIdentity(ctx, attempt)
+		if err == nil {
+			checkSessionDir()
+			if _, err := os.Lstat(sessionRow); !os.IsNotExist(err) {
+				panic("unexpected row after identity check")
+			}
+			attempt = pgtrial.NewProcesses(launch)
+			value, err = pgtrial.Create(ctx, attempt)
+		}
+		if err == nil {
+			attempt = pgtrial.NewProcesses(launch)
+			err = pgtrial.Reopen(ctx, attempt, value)
+		}
+	case "read":
+		value, err = pgtrial.Read(ctx, attempt)
+	default:
+		panic("unknown session action")
 	}
 	if err != nil {
 		// One atomic pipe write. The supervisor still requires byte 1
@@ -66,13 +78,23 @@ func runSessionProbe() {
 		os.Exit(1)
 	}
 	checkSessionDir()
-	check(os.Remove(sessionRow))
+	if sessionAction == "read" {
+		check(os.Remove(sessionRow))
+		syncDir("/data")
+		if _, err := os.Lstat(sessionRow); !os.IsNotExist(err) {
+			panic("session row remains")
+		}
+	}
 	var status syscall.WaitStatus
 	if _, err := syscall.Wait4(-1, &status, 0, nil); err != syscall.ECHILD {
 		panic("session child remains")
 	}
-	_, err = syscall.Write(3, []byte{1})
+	digest := sha256.Sum256(value[:])
+	n, err := syscall.Write(3, append([]byte{1}, digest[:]...))
 	check(err)
+	if n != 1+len(digest) {
+		panic("short session reply")
+	}
 }
 
 func sessionMarker(path, value string) {
@@ -80,7 +102,9 @@ func sessionMarker(path, value string) {
 	check(err)
 	_, err = file.WriteString(value)
 	check(err)
+	check(file.Sync())
 	check(file.Close())
+	syncDir("/data")
 }
 
 // The program name selects a simulation. It is never executed.
@@ -121,7 +145,7 @@ func sessionChild(name string, args []string) {
 	switch {
 	case len(extra) == 0 && strings.HasPrefix(string(input), "SELECT current_setting("):
 		request = "I"
-	case len(extra) == 2 && extra[0] == "-v" && strings.HasPrefix(string(input), "BEGIN;\n"):
+	case sessionAction == "write" && len(extra) == 2 && extra[0] == "-v" && strings.HasPrefix(string(input), "BEGIN;\n"):
 		value, ok := strings.CutPrefix(extra[1], "probe=")
 		if !ok || len(value) != 64 {
 			panic("missing trial value")

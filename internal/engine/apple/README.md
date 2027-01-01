@@ -5331,9 +5331,10 @@ shares or user-selected paths are attached.
 
 With the same kernel, modules and formatter, run
 `go test -tags enginevm -run '^TestPostgresDisk$' -count=1 -v ./internal/engine/apple`.
-Look for `postgres-create`, `postgres-foreign` and `postgres-reopen`. All three
-boots must unmount the disk and shut down. The test skips without
-`STACKFORK_VM_MKE2FS`.
+Allow space for three 512 MiB images and the ramdisk. Look for
+`original row matched and removed` and `restored row matched and removed`.
+All five boots must unmount the disk and shut down. The test skips
+without `STACKFORK_VM_MKE2FS`.
 
 The 32 MiB recovery fixture deliberately runs out of space. To keep that
 test useful, the storage trial formats a separate 512 MiB ext4 image with
@@ -5343,14 +5344,22 @@ supervisor records. Quotas cap usage without reserving space.
 
 The host makes a random identity for the disk. The guest binds each
 recovery record to that identity, the owner, the storage profile and the
-pinned PostgreSQL manifest. Discard a failed creation. The second boot
-changes one bit of the identity and must report an invalid record before
-starting any job. The third boot uses the original identity and checks
-both owners, their quotas and their saved values. Before the owner
-checks, a simulated server on the first volume serves clients over a
-private Unix socket. Each end checks that the peer has user and group
-ID 1001 and a different process ID greater than one.
-The second server must read the same temporary value in the same job.
+pinned PostgreSQL manifest. The trial uses five fresh guests.
+
+1. Create both volumes and their owner records. Discard a failed creation.
+2. Reopen the first volume. A simulated server stores a random row.
+   A second server in the same job must read it back. After shutdown,
+   the host copies the disk and keeps the row and disk digests separately.
+3. Change one bit of the disk identity. The guest must reject it before
+   starting a job.
+4. Read the row from the original disk and delete it. The host checks
+   the returned digest against the writer's digest.
+5. Restore the backup to a fresh image. Read and delete the same row.
+   Check both the retired original and the backup for changes.
+
+The reader build cannot issue a replacement write. Each simulated
+client connects over a private Unix socket. Each end checks that the
+peer has user and group ID 1001 and a different process ID greater than one.
 
 Two unprivileged Go processes each write a different value at the same
 path in their own data mount. On reopen they read the values back. Both

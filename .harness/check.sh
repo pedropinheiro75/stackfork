@@ -148,7 +148,7 @@ case ${1:-} in
         -race ./internal/engine/apple/testdata/probe
       # This package boots many guests, one after another. Give it more than
       # Go's default 10 minutes. The tests keep their own shorter deadlines.
-      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestPostgresDisk TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore
+      run_cases 'TestGuestControl TestColdReadiness TestAPILoss TestGuestVolumeRecovery TestPostgresDisk TestPostgresRowDigest TestRetireProjectSeries TestSharedWake TestStatusImage TestStatusImage/valid TestStatusImage/api_as_status TestStatusImage/status_as_api TestGuestBuildStatus TestGuestBuildStatus/create TestGuestBuildStatus/resume TestGuestBuildStatus/restore
         TestStatusRelay TestStatusRelay/valid TestStatusRelay/stale TestStatusRelay/different TestStatusRelay/truncated TestStatusRelay/padded
         TestStatusRelay/series TestStatusRelay/owner TestStatusRelay/generation TestStatusRelay/cancel_create
         TestStatusBundle TestStatusBundle/init TestStatusBundle/launcher TestStatusBundle/status TestStatusBundle/blank
