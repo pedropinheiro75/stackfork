@@ -1,4 +1,4 @@
-// Package pgtrial drives one fixed SQL trial in a disposable guest.
+// Package pgtrial drives fixed SQL trials in a disposable guest.
 package pgtrial
 
 import (
@@ -75,12 +75,27 @@ func Reopen(ctx context.Context, server Runtime, value [32]byte) error {
 	return nil
 }
 
-func run(ctx context.Context, server Runtime, op operation) (row [32]byte, err error) {
+type clientFunc func(sql string, extra ...string) (string, error)
+
+func run(ctx context.Context, server Runtime, op operation) ([32]byte, error) {
+	var row [32]byte
+	err := withServer(ctx, server, func(client clientFunc) error {
+		var err error
+		row, err = query(client, op)
+		return err
+	})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return row, nil
+}
+
+func withServer(ctx context.Context, server Runtime, serve func(clientFunc) error) (err error) {
 	if _, ok := ctx.Deadline(); !ok || server == nil {
-		return row, errors.New("invalid PostgreSQL trial")
+		return errors.New("invalid PostgreSQL trial")
 	}
 	if err := expired(ctx); err != nil {
-		return row, err
+		return err
 	}
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -91,17 +106,10 @@ func run(ctx context.Context, server Runtime, op operation) (row [32]byte, err e
 		if cause := expired(ctx); cause != nil && !errors.Is(err, cause) {
 			err = errors.Join(cause, err)
 		}
-		if err != nil {
-			row = [32]byte{}
-		}
 	}()
 	if server.Start(ctx) != nil {
-		return row, errors.New("PostgreSQL start failed")
+		return errors.New("PostgreSQL start failed")
 	}
-	return query(ctx, server, op)
-}
-
-func query(ctx context.Context, server Runtime, op operation) ([32]byte, error) {
 	client := func(sql string, extra ...string) (string, error) {
 		for {
 			if err := expired(ctx); err != nil {
@@ -126,14 +134,18 @@ func query(ctx context.Context, server Runtime, op operation) ([32]byte, error) 
 			return string(result.Stdout), expired(ctx)
 		}
 	}
-	var row [32]byte
 	reply, err := client(identity)
 	if err != nil {
-		return row, err
+		return err
 	}
 	if reply != "170012|postgres|postgres|t\n" {
-		return row, errors.New("unexpected PostgreSQL identity")
+		return errors.New("unexpected PostgreSQL identity")
 	}
+	return serve(client)
+}
+
+func query(client clientFunc, op operation) ([32]byte, error) {
+	var row [32]byte
 	var value [32]byte
 	switch op {
 	case checkIdentity:
@@ -143,7 +155,7 @@ func query(ctx context.Context, server Runtime, op operation) ([32]byte, error) 
 		if value == [32]byte{} {
 			return row, errors.New("invalid PostgreSQL trial")
 		}
-		reply, err = client(writeRow, "-v", "probe="+hex.EncodeToString(value[:]))
+		reply, err := client(writeRow, "-v", "probe="+hex.EncodeToString(value[:]))
 		if err != nil {
 			return row, err
 		}
@@ -155,7 +167,7 @@ func query(ctx context.Context, server Runtime, op operation) ([32]byte, error) 
 	default:
 		return row, errors.New("invalid PostgreSQL trial")
 	}
-	reply, err = client(readRow)
+	reply, err := client(readRow)
 	if err != nil {
 		return row, err
 	}
