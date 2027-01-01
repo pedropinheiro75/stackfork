@@ -2,12 +2,101 @@ package guest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"syscall"
 	"testing"
 	"testing/fstest"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
 )
+
+func TestPostgresReopenAdmission(t *testing.T) {
+	h := PostgresHandoff{Store: new(recovery.Store)}
+	h.A.Volume, h.B.Volume = uint32(VolumeA), uint32(VolumeB)
+	check := func(phase string, input PostgresHandoff, admitted bool) {
+		t.Helper()
+		s := &Supervisor{pgPhase: phase}
+		child, err := s.StartPostgresReopenProbe(Budget{}, nil, input)
+		// Only an admitted request should reach the missing readiness pipe.
+		if child != nil || err == nil || (err == syscall.EINVAL) == admitted || s.sequence != 0 {
+			t.Fatalf("phase %q, admitted %t: %v", phase, admitted, err)
+		}
+	}
+	check("", h, false)
+	check("create", h, false)
+	check("reopen", h, true)
+	bad := h
+	bad.Store = nil
+	check("reopen", bad, false)
+	h.A, h.B = h.B, h.A
+	check("reopen", h, false)
+}
+
+func TestPostgresHandoff(t *testing.T) {
+	for _, owner := range []Volume{VolumeA, VolumeB} {
+		t.Run(fmt.Sprintf("volume%d", owner), func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			root := &jobRoot{dir: t.TempDir()}
+			data := root.path() + "/data"
+			must(os.MkdirAll(data+"/cluster/global", 0700))
+			control := make([]byte, 8192)
+			must(os.WriteFile(data+"/cluster/PG_VERSION", []byte("17\n"), 0600))
+			must(os.WriteFile(data+"/cluster/global/pg_control", control, 0600))
+			dir := t.TempDir()
+			must(os.Chmod(dir, 0700))
+			store, err := recovery.OpenCommitted(dir)
+			must(err)
+			defer store.Close()
+			h := PostgresHandoff{
+				Store: store, Control: sha256.Sum256(control),
+				A: recovery.Key{Project: [32]byte{1}, Volume: uint32(VolumeA)},
+				B: recovery.Key{Project: [32]byte{2}, Volume: uint32(VolumeB)},
+			}
+			var target recovery.Record
+			for _, key := range []recovery.Key{h.A, h.B} {
+				r, err := store.Create(key)
+				must(err)
+				if key.Volume == uint32(owner) {
+					target = r
+				}
+			}
+			must(h.verify(root))
+			reject := func(want recovery.Record) {
+				t.Helper()
+				if got, err := store.Load(want.Key); err != nil || got != want {
+					t.Fatalf("invalid test record: %v %v", got, err)
+				}
+				if err := h.verify(root); !errors.Is(err, recovery.ErrInvalid) {
+					t.Errorf("generation %d phase %d: %v", want.Generation, want.Phase, err)
+				}
+			}
+			starting, err := store.Update(target, recovery.Starting)
+			must(err)
+			reject(starting)
+			stopped, err := store.Update(starting, recovery.Stopped)
+			must(err)
+			reject(stopped)
+
+			// Update increments the generation on start. Use a first-generation
+			// SFR1 fixture so the phase alone must prevent launch.
+			target.Phase = recovery.Starting
+			record, err := binary.Append([]byte("SFR1"), binary.BigEndian, target)
+			must(err)
+			sum := sha256.Sum256(record)
+			must(os.WriteFile(fmt.Sprintf("%s/volume-%08x", dir, owner), append(record, sum[:]...), 0600))
+			reject(target)
+		})
+	}
+}
 
 func TestPostgresStorageAdmission(t *testing.T) {
 	// Accepted requests reach the missing readiness pipe in place.

@@ -195,10 +195,10 @@ Discard the boot and disk on any failure, including cancellation.
 The VM test `TestPostgresDisk` uses synthetic files on volume A.
 It derives the expected control bytes from the host's disk identity.
 This keeps the reference independent of the disk contents. After a
-clean reboot, PID 1 checks the stopped owner record, generation and
-digest under an exclusive lock. It releases that lock before the
-storage probes take their own leases. A server would need to check
-again under its own lease and keep it through shutdown.
+clean reboot, the supervisor checks both stopped records and the
+digest under the first probe's lease. After both probes stop, PID 1
+takes the lock again and repeats the checks. A server would also need
+to hold its own lease from verification through shutdown.
 
 Run `go test ./internal/engine/guest -run TestPostgresInitAdmission`
 on Linux to check admission and cancellation without package execution.
