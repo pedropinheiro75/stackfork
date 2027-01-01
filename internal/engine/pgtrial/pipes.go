@@ -40,16 +40,15 @@ func DriveVisits(ctx context.Context, prior int64, app Visits, requests, replies
 				return errors.New("visit request failed")
 			}
 			if !next {
-				if p.send('S') != nil || p.out.Close() != nil || !p.expect('D') || !p.end() {
+				if !p.shutdown() {
 					return errors.New("visit shutdown unconfirmed")
 				}
 				return nil
 			}
-			if p.total == math.MaxInt64 || p.send('V') != nil {
+			if p.total == math.MaxInt64 {
 				return errors.New("visit request failed")
 			}
-			p.total++
-			if !p.expect('A') || expired(ctx) != nil || app.Reply(ctx, p.total) != nil {
+			if !p.visit() || expired(ctx) != nil || app.Reply(ctx, p.total) != nil {
 				return errors.New("visit outcome uncertain")
 			}
 		}
@@ -86,11 +85,27 @@ func withVisitPipes(ctx context.Context, in, out *os.File, run func(*visitPipes)
 	return expired(ctx)
 }
 
-func (p *visitPipes) send(tag byte) error {
+func (p *visitPipes) shutdown() bool {
+	return p.send('S') == nil && p.out.Close() == nil && p.expect('D') && p.end()
+}
+
+func (p *visitPipes) visit() bool {
+	if p.send('V') != nil {
+		return false
+	}
+	p.total++
+	return p.expect('A')
+}
+
+func visitFrame(tag byte, total int64) []byte {
 	var msg [9]byte
 	msg[0] = tag
-	binary.BigEndian.PutUint64(msg[1:], uint64(p.total))
-	if _, err := p.out.Write(msg[:]); err != nil {
+	binary.BigEndian.PutUint64(msg[1:], uint64(total))
+	return msg[:]
+}
+
+func (p *visitPipes) send(tag byte) error {
+	if _, err := p.out.Write(visitFrame(tag, p.total)); err != nil {
 		return errors.New("visit pipe write failed")
 	}
 	return nil
