@@ -148,3 +148,27 @@ lifecycle exchange and close the link.
 
 Tests use in-memory links, anonymous pipes and scripted SQL replies.
 The guest launcher and CLI do not yet expose this path.
+
+## Run the counter as a separate application
+
+The Linux arm64 fixture in `internal/engine/apple/testdata/visitapp`
+returns the JSON body from the visit counter in `examples/node-postgres`.
+It needs no disk or database credentials. It uses the database job's
+private pipes so that only that job runs SQL.
+
+The supervisor must start the application in its own diskless job as
+`/visitapp COUNT`, with the last confirmed count in decimal. Descriptors
+3 and 4 receive requests from the supervisor and send replies back.
+Descriptors 5 and 6 send requests to the database job and receive replies.
+Use four distinct anonymous pipes. Close the unused ends after launch.
+
+Call `ServeVisitAppRelay` in the supervisor. On the host, open the client
+as above and use `VisitJSON` for each request. A JSON request carries
+`J` and the current count. The application waits for a confirmed insert
+before returning a body such as `{"visits":3}`. Both the supervisor and
+the host require the exact next count. The direct database route refuses
+JSON requests and the application route refuses direct visits.
+
+Readiness and shutdown use the same frames as the database job. Verify
+both job exits after stopping. A lost response ends the session.
+The fixture has no HTTP listener. The launcher and CLI do not start it yet.
