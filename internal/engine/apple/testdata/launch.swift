@@ -13,12 +13,12 @@ machine.memorySize = 512 << 20
 machine.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 machine.socketDevices = [VZVirtioSocketDeviceConfiguration()]
 let hasVolume = CommandLine.arguments.contains("volume")
+let postgres = hasVolume && CommandLine.arguments.count == 4 && CommandLine.arguments[2] == "postgres-volume"
 if hasVolume {
   let disk = try VZDiskImageStorageDeviceAttachment(
     url: root.appendingPathComponent("volume.img"), readOnly: false,
     cachingMode: .uncached, synchronizationMode: .full)
   let block = VZVirtioBlockDeviceConfiguration(attachment: disk)
-  let postgres = CommandLine.arguments.count == 4 && CommandLine.arguments[2] == "postgres-volume"
   block.blockDeviceIdentifier = postgres ? "sf-pg17-volume" : "sf-test-volume"
   machine.storageDevices = [block]
 }
@@ -70,6 +70,24 @@ func bridge(_ source: Int32, _ target: Int32) {
     }
   }
 }
+// Only forward a complete, printable record from a failed storage trial.
+func reportSession(_ console: String) {
+  let prefix = "PG_SESSION "
+  let records = console.split(whereSeparator: { $0.isNewline }).filter { $0.hasPrefix(prefix) }
+  guard records.count == 1 else { return }
+  var hex = records[0].dropFirst(prefix.count)
+  guard !hex.isEmpty, hex.utf8.count <= 2560, hex.utf8.count % 2 == 0,
+        hex.allSatisfy({ $0.isHexDigit }) else { return }
+  var message = Data()
+  while !hex.isEmpty {
+    guard let byte = UInt8(hex.prefix(2), radix: 16), (32...126).contains(byte) else { return }
+    message.append(byte)
+    hex = hex.dropFirst(2)
+  }
+  message.append(10)
+  FileHandle.standardError.write(message)
+}
+
 let expected = hasVolume
   ? "GUEST_VOLUME_" + (CommandLine.arguments.last ?? "")
   : (CommandLine.arguments.contains("disconnect") ? "GUEST_DISCONNECTED" : "GUEST_SHUTDOWN")
@@ -80,7 +98,10 @@ monitor.fileHandleForReading.readabilityHandler = { handle in
   let text = String(decoding: handle.availableData, as: UTF8.self)
   DispatchQueue.main.async {
     console = String((console + text).suffix(4096))
-    if console.contains("FAILED") || console.contains("Kernel panic") { exit(4) }
+    if console.contains("FAILED") || console.contains("Kernel panic") {
+      if postgres { reportSession(console) }
+      exit(4)
+    }
     if CommandLine.arguments.contains("interrupt") || CommandLine.arguments.contains("checkout-interrupt") {
       if !stopping && console.contains("GUEST_INTERRUPT") {
         stopping = true

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -192,6 +193,8 @@ func checkStorageAdmission(s *guest.Supervisor, phase string) {
 	}
 }
 
+const sessionFailure = 2
+
 // Each job must acknowledge completion before exiting. A bootstrap
 // failure or an early exit without a check cannot count as success.
 func checkStorageJob(s *guest.Supervisor, start func(*os.File) (*guest.Child, error), timeout time.Duration) {
@@ -208,6 +211,14 @@ func checkStorageJob(s *guest.Supervisor, start func(*os.File) (*guest.Child, er
 	var ready [1]byte
 	_, err = io.ReadFull(r, ready[:])
 	check(err)
+	if ready[0] == sessionFailure {
+		detail, readErr := io.ReadAll(io.LimitReader(r, 1281))
+		if readErr == nil && len(detail) > 0 && len(detail) <= 1280 {
+			// Encode before the failure marker so even a split console
+			// read cannot interpret diagnostic text as a boot result.
+			fmt.Printf("PG_SESSION %x\n", detail)
+		}
+	}
 	for s.Running() != 0 {
 		select {
 		case <-s.Changed():
