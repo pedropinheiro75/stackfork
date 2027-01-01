@@ -84,19 +84,28 @@ func restrictFixture(mode string) {
 		allowArg(syscall.SYS_WAIT4, 2, 0)
 	}
 	if mode == "pg-session" {
-		// os.Process.Wait first waits for the specific child to become
-		// waitable, then collects its status with wait4.
-		const pid = 1 // P_PID
-		rules = append(rules,
-			syscall.SockFilter{Code: equal, K: syscall.SYS_WAITID, Jf: 7},
-			syscall.SockFilter{Code: load, K: 20},
-			syscall.SockFilter{Code: equal, K: 0, Jt: 1},
-			syscall.SockFilter{Code: ret, K: deny},
-			syscall.SockFilter{Code: load, K: 16},
-			syscall.SockFilter{Code: equal, K: pid, Jt: 1},
-			syscall.SockFilter{Code: ret, K: deny},
-			syscall.SockFilter{Code: load, K: 0})
+		// Check the earlier arguments first, then let allowArg decide
+		// the last one. No match returns to the syscall number.
+		requireArg := func(nr, index, value uint32) {
+			offset := 16 + index*8
+			rules = append(rules,
+				syscall.SockFilter{Code: equal, K: nr, Jf: 7},
+				syscall.SockFilter{Code: load, K: offset + 4},
+				syscall.SockFilter{Code: equal, K: 0, Jt: 1},
+				syscall.SockFilter{Code: ret, K: deny},
+				syscall.SockFilter{Code: load, K: offset},
+				syscall.SockFilter{Code: equal, K: value, Jt: 1},
+				syscall.SockFilter{Code: ret, K: deny},
+				syscall.SockFilter{Code: load, K: 0})
+		}
+		requireArg(syscall.SYS_WAITID, 0, 1) // P_PID
 		allowArg(syscall.SYS_WAITID, 3, syscall.WEXITED|syscall.WNOWAIT)
+		requireArg(syscall.SYS_SOCKET, 0, syscall.AF_UNIX)
+		requireArg(syscall.SYS_SOCKET, 1, sessionStream)
+		allowArg(syscall.SYS_SOCKET, 2, 0)
+		requireArg(syscall.SYS_GETSOCKOPT, 1, syscall.SOL_SOCKET)
+		allowArg(syscall.SYS_GETSOCKOPT, 2, syscall.SO_PEERCRED)
+		allowArg(syscall.SYS_ACCEPT4, 3, sessionFlags)
 	}
 	if owner != "" || initdb {
 		allowArg(syscall.SYS_SHMGET, 2, segmentFlags)
@@ -123,6 +132,9 @@ func restrictFixture(mode string) {
 		// Copy-up, scratch pressure and atomic replacement on the data volume.
 		syscall.SYS_OPENAT, syscall.SYS_FSTATAT, syscall.SYS_FSTAT, syscall.SYS_STATFS,
 		syscall.SYS_FSYNC, syscall.SYS_UNLINKAT, syscall.SYS_RENAMEAT,
+	}
+	if mode == "pg-session" {
+		calls = append(calls, syscall.SYS_BIND, syscall.SYS_LISTEN, syscall.SYS_CONNECT)
 	}
 	if version || initdb {
 		// PostgreSQL checks its own path before printing the version.

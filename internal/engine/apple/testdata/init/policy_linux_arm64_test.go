@@ -15,7 +15,7 @@ func TestVersionPermissions(t *testing.T) {
 	}
 	profile := os.Getenv("STACKFORK_TEST_SECCOMP")
 	if profile == "" {
-		for _, name := range []string{"fixture", "version", "pg-setup", "pg-setup:extra", "postgres:initdb", "postgres:initdb:extra", "pg-a-create", "pg-b-reopen", "pg-a-create:extra"} {
+		for _, name := range []string{"fixture", "version", "pg-setup", "pg-setup:extra", "pg-session", "pg-session:extra", "postgres:initdb", "postgres:initdb:extra", "pg-a-create", "pg-b-reopen", "pg-a-create:extra"} {
 			child := exec.CommandContext(t.Context(), path, "-test.run=^TestVersionPermissions$")
 			child.Env = []string{"STACKFORK_TEST_SECCOMP=" + name}
 			if out, err := child.CombinedOutput(); err != nil {
@@ -36,7 +36,7 @@ func TestVersionPermissions(t *testing.T) {
 	restrictFixture(mode)
 	initdb := mode == "postgres:initdb"
 	want := syscall.EPERM
-	if initdb || mode == "pg-setup" {
+	if initdb || mode == "pg-setup" || mode == "pg-session" {
 		want = syscall.ECHILD
 	}
 	if _, err := syscall.Wait4(-1, nil, 0, nil); err != want {
@@ -45,6 +45,14 @@ func TestVersionPermissions(t *testing.T) {
 	if _, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil); err != syscall.EPERM {
 		t.Errorf("wait4 with flags: %v", err)
 	}
+	want = syscall.EPERM
+	if mode == "pg-session" {
+		want = syscall.ECHILD
+	}
+	if _, _, errno := syscall.Syscall6(syscall.SYS_WAITID, 1, uintptr(os.Getpid()), 0, syscall.WEXITED|syscall.WNOWAIT, 0, 0); errno != want {
+		t.Errorf("waitid: %v, want %v", errno, want)
+	}
+	checkSocketPolicy(t, mode == "pg-session")
 	want = syscall.EPERM
 	if initdb {
 		want = syscall.ENOSYS
@@ -100,5 +108,34 @@ func TestVersionPermissions(t *testing.T) {
 	const faccessat2 = 439
 	if _, _, errno := syscall.Syscall6(faccessat2, 0, 0, 0, 0, 0, 0); errno != syscall.EPERM {
 		t.Errorf("faccessat2: %v", errno)
+	}
+}
+
+func checkSocketPolicy(t *testing.T, session bool) {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_UNIX, sessionStream, 0)
+	if err == nil {
+		defer syscall.Close(fd)
+	}
+	if session && err != nil || !session && err != syscall.EPERM {
+		t.Errorf("session stream: %v", err)
+	}
+	for _, args := range [][3]uintptr{
+		{syscall.AF_INET, sessionStream, 0},
+		{syscall.AF_INET6, sessionStream, 0},
+		{afVsock, sessionStream, 0},
+		{syscall.AF_UNIX, syscall.SOCK_DGRAM | sessionFlags, 0},
+		{syscall.AF_UNIX, syscall.SOCK_STREAM, 0},
+		{syscall.AF_UNIX, sessionStream, 1},
+		{1<<32 | syscall.AF_UNIX, sessionStream, 0},
+		{syscall.AF_UNIX, 1<<32 | sessionStream, 0},
+		{syscall.AF_UNIX, sessionStream, 1 << 32},
+	} {
+		if _, _, errno := syscall.Syscall(syscall.SYS_SOCKET, args[0], args[1], args[2]); errno != syscall.EPERM {
+			t.Errorf("socket %v: %v", args, errno)
+		}
+	}
+	if _, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE); err != syscall.EPERM {
+		t.Errorf("socket type: %v", err)
 	}
 }

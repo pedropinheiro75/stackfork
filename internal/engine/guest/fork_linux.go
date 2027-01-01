@@ -10,7 +10,7 @@ import (
 
 // The event loop waits through ForkExec, so the peer list and the
 // supervisor's mounts stay fixed until the child has its own namespace.
-func (s *Supervisor) forkJob(mode string, attr *syscall.ProcAttr) (int, error) {
+func (s *Supervisor) forkJob(mode string, uid uint32, attr *syscall.ProcAttr) (int, error) {
 	type result struct {
 		pid int
 		err error
@@ -26,6 +26,17 @@ func (s *Supervisor) forkJob(mode string, attr *syscall.ProcAttr) (int, error) {
 		}
 		if s.needsNull(mode) {
 			if err := mountNull(attr.Sys.Chroot); err != nil {
+				done <- result{err: err}
+				return
+			}
+		}
+		if mode == "pg-session" {
+			dir := attr.Sys.Chroot + "/run/pgtrial"
+			if err := syscall.Mount("tmpfs", dir, "tmpfs", mountFlags|syscall.MS_NOEXEC, "mode=700,size=16k,nr_inodes=8,noswap"); err != nil {
+				done <- result{err: err}
+				return
+			}
+			if err := os.Chown(dir, int(uid), int(uid)); err != nil {
 				done <- result{err: err}
 				return
 			}

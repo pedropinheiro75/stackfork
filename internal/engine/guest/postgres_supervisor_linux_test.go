@@ -33,6 +33,10 @@ func TestPostgresReopenAdmission(t *testing.T) {
 	check("", h, false)
 	check("create", h, false)
 	check("reopen", h, true)
+	used := &Supervisor{pgPhase: "reopen", sequence: 1}
+	if child, err := used.StartPostgresSessionProbe(Budget{}, nil, h); child != nil || err != syscall.EINVAL || used.sequence != 1 {
+		t.Fatalf("admitted another session: %v", err)
+	}
 	bad := h
 	bad.Store = nil
 	check("reopen", bad, false)
