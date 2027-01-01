@@ -1,0 +1,191 @@
+//go:build linux || darwin
+
+package pgtrial
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestVisitApp(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		prior, initial int64
+		count          int
+		failure        string
+	}{
+		{"fresh", 0, 0, 2, ""},
+		{"resume", 2, 2, 1, ""},
+		{"quiet", 2, 2, 0, ""},
+		{"full", 0, 0, VisitLimit, ""},
+		{"wrong prior", 1, 2, 0, "prior"},
+		{"lost commit", 2, 2, 1, "lost commit"},
+		{"shutdown", 2, 2, 0, "stop"},
+		{"direct request", 2, 2, 0, "direct"},
+		{"stale after visit", 2, 2, 1, "stale"},
+		{"guest limit", 0, 0, VisitLimit, "limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			host, guest := visitLinks(t)
+			in, send := visitPipe(t)
+			read, out := visitPipe(t)
+			req, write := visitPipe(t)
+			receive, res := visitPipe(t)
+			db := visitFixture{fixture: fixture{t: t, fail: tc.failure}, initial: fmt.Sprintln(tc.initial)}
+			for i := range tc.count {
+				db.receipts = append(db.receipts, fmt.Sprintf("committed|%d\n", tc.initial+int64(i+1)))
+			}
+			done := make(chan error, 3)
+			go func() { done <- ServeVisitPipes(ctx, &db, tc.initial == 0, req, res) }()
+			go func() { done <- RunVisitApp(ctx, tc.prior, in, out, write, receive) }()
+			go func() { done <- ServeVisitAppRelay(ctx, guest, tc.prior, send, read) }()
+			client, err := OpenVisitClient(ctx, host, tc.prior)
+			if (err != nil) != (tc.failure == "prior") {
+				t.Fatalf("open: %v", err)
+			}
+			for i := range tc.count {
+				var body []byte
+				body, err = client.VisitJSON(ctx)
+				if tc.failure == "lost commit" {
+					if err == nil || body != nil {
+						t.Fatal("reported uncertain visit")
+					}
+					if _, retry := client.VisitJSON(ctx); retry == nil {
+						t.Fatal("replayed uncertain visit")
+					}
+					break
+				}
+				want := fmt.Sprintf(`{"visits":%d}`, tc.initial+int64(i+1))
+				if err != nil || string(body) != want {
+					t.Fatalf("got %s, %v, want %s", body, err, want)
+				}
+			}
+			if err == nil {
+				switch tc.failure {
+				case "direct":
+					_, err = client.Visit(ctx)
+				case "stale":
+					_, err = host.Call(ctx, 2, visitFrame('J', tc.prior))
+				case "limit":
+					_, err = host.Call(ctx, 2, visitFrame('J', VisitLimit))
+				default:
+					err = client.Stop(ctx)
+				}
+			}
+			for _, result := range []error{err, <-done, <-done, <-done} {
+				if (result != nil) != (tc.failure != "") {
+					t.Fatalf("unexpected result %v", result)
+				}
+			}
+			checkVisitClosed(t, in, out, write, receive, req, res, send, read)
+			if ctx.Err() != nil || strings.Count(strings.Join(db.calls, " "), "insert") != tc.count || db.calls[len(db.calls)-1] != "stop" {
+				t.Fatal(ctx.Err(), db.calls)
+			}
+			if tc.failure == "" {
+				if err := guest.SetDeadline(time.Now().Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := host.Write([]byte{'K'}); err != nil {
+					t.Fatal(err)
+				}
+				var ack [1]byte
+				if _, err := io.ReadFull(guest, ack[:]); err != nil || ack[0] != 'K' {
+					t.Fatal("lost lifecycle stream", err)
+				}
+			}
+		})
+	}
+}
+
+func TestVisitAppBadReceipt(t *testing.T) {
+	for _, tc := range []string{"stale", "truncated", "cancel", "wrong route"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			host, guest := visitLinks(t)
+			req, send := visitPipe(t)
+			read, res := visitPipe(t)
+			peer := visitPipes{in: req, out: res}
+			serve := ServeVisitAppRelay
+			if tc == "wrong route" {
+				serve = ServeVisitRelay
+			}
+			done := make(chan error, 1)
+			go func() { done <- serve(ctx, guest, 0, send, read) }()
+			if err := peer.send('R'); err != nil {
+				t.Fatal(err)
+			}
+			client, err := OpenVisitClient(ctx, host, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call, abort := context.WithCancel(ctx)
+			defer abort()
+			failed := make(chan bool, 1)
+			go func() { body, e := client.VisitJSON(call); failed <- body == nil && e != nil }()
+			if err := req.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if tc != "wrong route" && !peer.expect('J') {
+				t.Fatal("missing app request")
+			}
+			switch tc {
+			case "cancel":
+				abort()
+			case "truncated":
+				_, err = res.WriteString(`{"visits":1`)
+				res.Close()
+			case "stale":
+				_, err = res.WriteString(`{"visits":0}`)
+			}
+			if err != nil || !<-failed || <-done == nil || !peer.end() || ctx.Err() != nil {
+				t.Fatal("invalid visit accepted", err)
+			}
+		})
+	}
+}
+
+func TestVisitAppPipeOwnership(t *testing.T) {
+	for _, tc := range []string{"alias", "invalid outer", "idle cancel"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			in, _ := visitPipe(t)
+			read, out := visitPipe(t)
+			req, write := visitPipe(t)
+			receive, res := visitPipe(t)
+			switch tc {
+			case "alias":
+				if RunVisitApp(ctx, 0, in, out, write, in) == nil {
+					t.Fatal("shared descriptor accepted")
+				}
+				checkVisitClosed(t, in, out, write)
+			case "invalid outer":
+				if RunVisitApp(ctx, 0, nil, out, write, receive) == nil {
+					t.Fatal("missing reader accepted")
+				}
+				checkVisitClosed(t, out, write, receive)
+			case "idle cancel":
+				done := make(chan error, 1)
+				go func() { done <- RunVisitApp(ctx, 0, in, out, write, receive) }()
+				peer := visitPipes{in: read, out: res}
+				deadline := time.Now().Add(time.Second)
+				if read.SetReadDeadline(deadline) != nil || req.SetReadDeadline(deadline) != nil || peer.send('R') != nil || !peer.expect('R') {
+					t.Fatal("no readiness")
+				}
+				cancel()
+				peer.in = req
+				if !peer.end() || <-done == nil {
+					t.Fatal("unexpected database request or clean stop")
+				}
+				checkVisitClosed(t, in, out, write, receive)
+			}
+		})
+	}
+}

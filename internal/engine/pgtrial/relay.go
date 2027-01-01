@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math"
 	"os"
 
@@ -27,7 +28,7 @@ type VisitClient struct {
 // Any failed exchange closes the link. Reconcile the disk before reopening.
 func OpenVisitClient(ctx context.Context, link *relay.Link, prior int64) (*VisitClient, error) {
 	c := &VisitClient{link: link, total: prior}
-	if prior < 0 || !c.exchange(ctx, '?', 'R', prior) {
+	if prior < 0 || c.exchange(ctx, '?', visitFrame('R', prior)) == nil {
 		c.abort()
 		return nil, errors.New("visit readiness failed")
 	}
@@ -37,22 +38,40 @@ func OpenVisitClient(ctx context.Context, link *relay.Link, prior int64) (*Visit
 // Visit records one request. Never replay a failed visit. At the limit
 // only Stop remains available.
 func (c *VisitClient) Visit(ctx context.Context) (int64, error) {
-	if c.visits >= VisitLimit || c.total == math.MaxInt64 {
-		return 0, errors.New("visit limit reached")
+	if _, err := c.record(ctx, 'V'); err != nil {
+		return 0, err
 	}
-	if !c.exchange(ctx, 'V', 'A', c.total+1) {
+	return c.total, nil
+}
+
+// VisitJSON requests one visit from the diskless application. Never
+// retry a failed request, even with the direct database protocol.
+func (c *VisitClient) VisitJSON(ctx context.Context) ([]byte, error) {
+	return c.record(ctx, 'J')
+}
+
+func (c *VisitClient) record(ctx context.Context, tag byte) ([]byte, error) {
+	if c.visits >= VisitLimit || c.total == math.MaxInt64 {
+		return nil, errors.New("visit limit reached")
+	}
+	want := visitFrame('A', c.total+1)
+	if tag == 'J' {
+		want = visitJSON(c.total + 1)
+	}
+	data := c.exchange(ctx, tag, want)
+	if data == nil {
 		c.abort()
-		return 0, errors.New("visit outcome uncertain")
+		return nil, errors.New("visit outcome uncertain")
 	}
 	c.visits++
 	c.total++
-	return c.total, nil
+	return data, nil
 }
 
 // Stop waits for database shutdown. On success the link remains available
 // to the lifecycle owner, who must still verify job exit and close the link.
 func (c *VisitClient) Stop(ctx context.Context) error {
-	if !c.exchange(ctx, 'S', 'D', c.total) {
+	if c.exchange(ctx, 'S', visitFrame('D', c.total)) == nil {
 		c.abort()
 		return errors.New("visit shutdown unconfirmed")
 	}
@@ -67,17 +86,30 @@ func (c *VisitClient) abort() {
 	}
 }
 
-func (c *VisitClient) exchange(ctx context.Context, request, reply byte, want int64) bool {
+func (c *VisitClient) exchange(ctx context.Context, request byte, want []byte) []byte {
 	if c.link == nil || expired(ctx) != nil {
-		return false
+		return nil
 	}
 	data, err := c.link.Call(ctx, 2, visitFrame(request, c.total))
-	return err == nil && expired(ctx) == nil && bytes.Equal(data, visitFrame(reply, want))
+	if err != nil || expired(ctx) != nil || !bytes.Equal(data, want) {
+		return nil
+	}
+	return data
 }
 
 // ServeVisitRelay owns the supervisor's pipe ends. Use a fresh series
 // link and a session deadline. Failure retires the entire link.
 func ServeVisitRelay(ctx context.Context, link *relay.Link, prior int64, requests, replies *os.File) error {
+	return serveRelay(ctx, link, prior, requests, replies, 'V')
+}
+
+// ServeVisitAppRelay connects the supervisor to RunVisitApp. Only JSON
+// visits are valid on this route. It owns both application pipe ends.
+func ServeVisitAppRelay(ctx context.Context, link *relay.Link, prior int64, requests, replies *os.File) error {
+	return serveRelay(ctx, link, prior, requests, replies, 'J')
+}
+
+func serveRelay(ctx context.Context, link *relay.Link, prior int64, requests, replies *os.File, tag byte) error {
 	err := withVisitPipes(ctx, replies, requests, func(p *visitPipes) error {
 		if link == nil || prior < 0 {
 			return relay.ErrProtocol
@@ -102,9 +134,18 @@ func ServeVisitRelay(ctx context.Context, link *relay.Link, prior int64, request
 						stopped = true
 						return visitFrame('D', p.total), nil
 					}
-				case turn <= VisitLimit && p.total < math.MaxInt64 && bytes.Equal(data, visitFrame('V', p.total)):
+				case turn > VisitLimit || p.total == math.MaxInt64 || !bytes.Equal(data, visitFrame(tag, p.total)):
+					return nil, relay.ErrProtocol
+				case tag == 'V':
 					if p.visit() {
 						return visitFrame('A', p.total), nil
+					}
+				case p.send('J') == nil:
+					p.total++
+					want := visitJSON(p.total)
+					reply := make([]byte, len(want))
+					if _, err := io.ReadFull(p.in, reply); err == nil && bytes.Equal(reply, want) {
+						return reply, nil
 					}
 				}
 				return nil, relay.ErrProtocol
