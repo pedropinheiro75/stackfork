@@ -172,3 +172,30 @@ JSON requests and the application route refuses direct visits.
 Readiness and shutdown use the same frames as the database job. Verify
 both job exits after stopping. A lost response ends the session.
 The fixture has no HTTP listener. The launcher and CLI do not start it yet.
+
+## Serve a visit on the host
+
+Reserve a loopback port with `forward.Reserve`. For each generation,
+call `visithttp.New` with that port, its route, the last confirmed
+count and a callback that calls `VisitJSON` once. Activate the returned
+handler on that route. The handler checks the request before calling
+the owner so a probe cannot wake the guest or record a visit.
+
+Send an empty HTTP/1.1 POST to the reserved address. For example, with
+`address` set to the port's `127.0.0.1:PORT` address, run
+`curl --noproxy '*' --http1.1 -X POST -H 'X-Stackfork-Visit: 1' "http://$address/"`.
+A fresh counter returns `{"visits":1}`. Use POST because a client can
+retry a GET on a broken connection. The header distinguishes an explicit
+visit from a probe. Any local process can send it. Use disposable data.
+
+Each connection serves one request. Headers have an 8 KiB limit and two
+seconds to arrive. A competing visit gets 409. The owner has up to eight
+seconds to return the exact next count and must budget separately for
+guest shutdown. Use the private readiness exchange to check the count.
+
+Watch the failure channel. If it closes, retire and drain the route and
+reconcile the disk before starting another generation. Even a successful
+socket write cannot confirm delivery. Never repeat a visit on a lost
+reply. For planned shutdown, drain the route before calling `Stop` and
+verify both job exits. The tests use loopback ports and scripted SQL
+replies. No CLI command publishes this route.
