@@ -138,12 +138,15 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 	} else if mode == "api" || strings.HasPrefix(mode, "api:") {
 		return nil, syscall.EINVAL
 	}
-	return s.place(mode, budget, ready, volume, secret, ends, nil)
+	return s.place(mode, budget, ready, volume, secret, ends, nil, nil)
 }
 
 // place starts an admitted process in its own group. Only the one-shot job
 // has output pipes. The others write to /dev/null.
-func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds) (*Child, error) {
+func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds, handoff *PostgresHandoff) (*Child, error) {
+	if (mode == "pg-a-reopen") != (handoff != nil) || handoff != nil && volume != VolumeA {
+		return nil, syscall.EINVAL
+	}
 	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
 		return nil, errors.New("cannot start guest process")
 	}
@@ -165,7 +168,7 @@ func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Vo
 		return nil, err
 	}
 	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
-	pid, err := s.launch(child, mode, ready, volume, secret, ends, output)
+	pid, err := s.launch(child, mode, ready, volume, secret, ends, output, handoff)
 	if err != nil {
 		// The process never started, so no budget was deducted.
 		child.budget = Budget{}
@@ -181,7 +184,7 @@ func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Vo
 	return child, nil
 }
 
-func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds) (int, error) {
+func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds, handoff *PostgresHandoff) (int, error) {
 	for name, value := range map[string]string{
 		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
 		"memory.max":       fmt.Sprint(c.budget.Memory),
@@ -229,6 +232,11 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	if volume != NoVolume {
 		c.UID, err = c.fs.attach(volume)
 		if err != nil {
+			return 0, err
+		}
+	}
+	if handoff != nil {
+		if err := handoff.verify(&c.fs); err != nil {
 			return 0, err
 		}
 	}

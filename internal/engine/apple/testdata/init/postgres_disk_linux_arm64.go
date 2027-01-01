@@ -34,13 +34,7 @@ func exercisePostgresDisk(phase string) {
 		}
 	} else {
 		check(err)
-		if create {
-			exerciseOwners(true)
-		}
 		exercisePostgresHandoff(store, [32]byte(id), create)
-		if !create {
-			exerciseOwners(false)
-		}
 	}
 	check(store.Close())
 	check(syscall.Unmount("/volumes", 0))

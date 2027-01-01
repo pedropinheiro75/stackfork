@@ -136,6 +136,23 @@ Neither storage probe runs a shell or a PostgreSQL executable.
    [the VM guide](../apple/README.md#postgresql-storage-trial).
    The first boot checks reads, output redirection and read-write opens.
 
+## Reopen the storage probe
+
+On the reopen boot, use `StartPostgresReopenProbe` for volume A.
+Pass the locked recovery store, the two keys from the boot identity
+and the expected control digest from outside the disk. A plain
+`Start` cannot reopen A. Volume B still uses its own storage probe.
+
+Checking the markers and then unlocking the directory would leave a
+gap before launch. The supervisor takes the exclusive lease, binds
+that directory, checks both stopped records at generation one and
+reads the markers through the new mount. It keeps the lease until
+cleanup, including when a check fails before fork.
+
+The storage trial uses synthetic markers and a Go reader. Reopening
+them checks ownership and continuity. It cannot prove that a database
+can start or that a transaction survived.
+
 ## Initialize a disposable cluster
 
 This is a guest experiment. PID 1 must provision a fresh disk and verify
@@ -178,10 +195,10 @@ Discard the boot and disk on any failure, including cancellation.
 The VM test `TestPostgresDisk` uses synthetic files on volume A.
 It derives the expected control bytes from the host's disk identity.
 This keeps the reference independent of the disk contents. After a
-clean reboot, PID 1 checks the stopped owner record, generation and
-digest under an exclusive lock. It releases that lock before the
-storage probes take their own leases. A server would need to check
-again under its own lease and keep it through shutdown.
+clean reboot, the supervisor checks both stopped records and the
+digest under the first probe's lease. After both probes stop, PID 1
+takes the lock again and repeats the checks. A server would also need
+to hold its own lease from verification through shutdown.
 
 Run `go test ./internal/engine/guest -run TestPostgresInitAdmission`
 on Linux to check admission and cancellation without package execution.
