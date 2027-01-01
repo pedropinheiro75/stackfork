@@ -37,6 +37,13 @@ func NewPostgresInitSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, e
 	return newPostgresSupervisor(ctx, blobs, postgresInit)
 }
 
+// NewPostgresSessionSupervisor stages the client and server for one
+// StartPostgresSessionProbe on a fresh reopen boot. Only the built-in
+// Go fixture runs. The private binds keep the package files noexec.
+func NewPostgresSessionSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
+	return newPostgresSupervisor(ctx, blobs, "pg-session")
+}
+
 // RunPostgresInit consumes this boot even on cancellation. Check the exit
 // code and cluster files before accepting the disk. Discard it on failure.
 func (s *Supervisor) RunPostgresInit(ctx context.Context, budget Budget) (JobResult, error) {
@@ -66,7 +73,12 @@ func newPostgresSupervisor(ctx context.Context, blobs fs.FS, program string) (*S
 		return nil, errors.New("insufficient memory for PostgreSQL files")
 	}
 	s.free.Memory -= reserved
-	if program != "" {
+	profile := postgresDataOnly
+	switch program {
+	case "pg-session":
+		profile = postgresSessionFiles
+		s.pgPhase = "session"
+	case postgresVersion, postgresInit:
 		tree, err := openPostgresRuntime(ctx, blobs)
 		if err != nil {
 			signal.Stop(s.changed)
@@ -75,8 +87,12 @@ func newPostgresSupervisor(ctx context.Context, blobs fs.FS, program string) (*S
 		s.postgres = &tree.base
 		s.jobOnly, s.program = true, program
 		return s, nil
+	case "":
+	default:
+		signal.Stop(s.changed)
+		return nil, syscall.EINVAL
 	}
-	path, release, err := OpenPostgresBase(ctx, blobs)
+	path, release, err := openPostgresMount(ctx, blobs, profile)
 	if err != nil {
 		signal.Stop(s.changed)
 		return nil, err
@@ -116,7 +132,7 @@ func NewPostgresStorageSupervisor(create bool) (*Supervisor, error) {
 }
 
 func (s *Supervisor) admitsStorage(mode string, volume Volume) bool {
-	if s.pgPhase == "" {
+	if s.pgPhase != "create" && s.pgPhase != "reopen" {
 		return false
 	}
 	switch mode {
@@ -154,7 +170,11 @@ func (s *Supervisor) StartPostgresSessionProbe(budget Budget, ready *os.File, h 
 }
 
 func (s *Supervisor) startPostgresProbe(mode string, budget Budget, ready *os.File, h PostgresHandoff) (*Child, error) {
-	if s.pgPhase != "reopen" || h.Store == nil || h.A.Volume != uint32(VolumeA) || h.B.Volume != uint32(VolumeB) {
+	ordinary := s.pgPhase == "reopen" && s.postgres == nil
+	if !ordinary && !(mode == "pg-session" && s.sessionFiles()) {
+		return nil, syscall.EINVAL
+	}
+	if h.Store == nil || h.A.Volume != uint32(VolumeA) || h.B.Volume != uint32(VolumeB) {
 		return nil, syscall.EINVAL
 	}
 	return s.place(mode, budget, ready, VolumeA, nil, nil, nil, &h)
@@ -184,9 +204,13 @@ func (h *PostgresHandoff) verify(root *jobRoot) error {
 	return nil
 }
 
+func (s *Supervisor) sessionFiles() bool {
+	return s.pgPhase == "session" && s.postgres != nil && !s.jobOnly
+}
+
 func (s *Supervisor) needsNull(mode string) bool {
 	if mode == "pg-session" {
-		return s.pgPhase == "reopen"
+		return s.pgPhase == "reopen" || s.sessionFiles()
 	}
 	if mode == postgresInit {
 		return s.postgres != nil && s.jobOnly && s.program == postgresInit

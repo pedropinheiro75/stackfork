@@ -138,4 +138,25 @@ func checkSocketPolicy(t *testing.T, session bool) {
 	if _, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE); err != syscall.EPERM {
 		t.Errorf("socket type: %v", err)
 	}
+	// With an invalid descriptor only an admitted call can reach EBADF.
+	probe := func(nr, a, b, c uintptr, allowed bool) {
+		t.Helper()
+		want := syscall.EPERM
+		if session && allowed {
+			want = syscall.EBADF
+		}
+		if _, _, errno := syscall.Syscall6(nr, ^uintptr(0), a, b, c, 0, 0); errno != want {
+			t.Errorf("syscall %d (%x %x %x): %v, want %v", nr, a, b, c, errno, want)
+		}
+	}
+	probe(syscall.SYS_BIND, 0, 0, 0, true)
+	probe(syscall.SYS_LISTEN, 1, 0, 0, true)
+	probe(syscall.SYS_CONNECT, 0, 0, 0, true)
+	probe(syscall.SYS_ACCEPT4, 0, 0, sessionFlags, true)
+	probe(syscall.SYS_ACCEPT4, 0, 0, 0, false)
+	probe(syscall.SYS_ACCEPT4, 0, 0, 1<<32|sessionFlags, false)
+	probe(syscall.SYS_GETSOCKOPT, syscall.SOL_SOCKET, syscall.SO_PEERCRED, 0, true)
+	probe(syscall.SYS_GETSOCKOPT, 0, syscall.SO_PEERCRED, 0, false)
+	probe(syscall.SYS_GETSOCKOPT, 1<<32|syscall.SOL_SOCKET, syscall.SO_PEERCRED, 0, false)
+	probe(syscall.SYS_GETSOCKOPT, syscall.SOL_SOCKET, 1<<32|syscall.SO_PEERCRED, 0, false)
 }
