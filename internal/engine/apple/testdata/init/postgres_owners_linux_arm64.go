@@ -57,7 +57,7 @@ func exerciseOwners(create bool, h guest.PostgresHandoff) {
 			}
 			checkStorageJob(s, func(w *os.File) (*guest.Child, error) {
 				return s.Start(mode, budget, w, guest.NoVolume)
-			}, 2*time.Second)
+			}, 2*time.Second, nil)
 		}
 	}
 	if create {
@@ -65,9 +65,11 @@ func exerciseOwners(create bool, h guest.PostgresHandoff) {
 			panic("admitted reopen on create")
 		}
 	} else {
+		var digest [32]byte
 		checkStorageJob(s, func(w *os.File) (*guest.Child, error) {
 			return s.StartPostgresSessionProbe(budget, w, h)
-		}, 8*time.Second)
+		}, 8*time.Second, digest[:])
+		fmt.Printf("PG_ROW %s %x\n", sessionAction, digest)
 		assertEmpty()
 		if _, err := s.StartPostgresSessionProbe(budget, os.Stdout, h); err != syscall.EINVAL {
 			panic("admitted a second session")
@@ -137,6 +139,8 @@ func probeOwner(owner string, create bool) {
 		expect("/data/setup", "prepared")
 	} else if _, err := os.Lstat("/data/setup"); !os.IsNotExist(err) {
 		panic("other owner can see setup")
+	} else if _, err := os.Lstat(sessionRow); !os.IsNotExist(err) {
+		panic("other owner can see the session row")
 	}
 	if create {
 		if _, err := os.Lstat("/data/value"); !os.IsNotExist(err) {
@@ -197,7 +201,7 @@ const sessionFailure = 2
 
 // Each job must acknowledge completion before exiting. A bootstrap
 // failure or an early exit without a check cannot count as success.
-func checkStorageJob(s *guest.Supervisor, start func(*os.File) (*guest.Child, error), timeout time.Duration) {
+func checkStorageJob(s *guest.Supervisor, start func(*os.File) (*guest.Child, error), timeout time.Duration, payload []byte) {
 	r, w, err := os.Pipe()
 	check(err)
 	defer r.Close()
@@ -211,6 +215,13 @@ func checkStorageJob(s *guest.Supervisor, start func(*os.File) (*guest.Child, er
 	var ready [1]byte
 	_, err = io.ReadFull(r, ready[:])
 	check(err)
+	if ready[0] == 1 {
+		_, err = io.ReadFull(r, payload)
+		check(err)
+		if n, err := r.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+			panic("unexpected storage reply")
+		}
+	}
 	if ready[0] == sessionFailure {
 		detail, readErr := io.ReadAll(io.LimitReader(r, 1281))
 		if readErr == nil && len(detail) > 0 && len(detail) <= 1280 {

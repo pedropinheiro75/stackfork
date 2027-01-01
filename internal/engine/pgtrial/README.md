@@ -44,15 +44,21 @@ interrupt a blocked client and collect its exit status. The adapter
 waits for that client before it returns. It never repeats the write.
 
 The storage trial checks identity, creates a row and reopens it in
-three successive server sessions in one job on the reopen boot.
+three successive server sessions in one job on the writer boot.
 The supervisor verifies the stopped handoff on volume A before the
 first launch. Each simulated server and client runs the guest fixture
 again. Each client opens a Unix stream in the job's private
 `/run/pgtrial` directory. Both ends check peer credentials before
-exchanging data. Only the simulated server handles the row file.
+exchanging data. Only the simulated server writes and reads the row file.
 A fresh client asks for the value after a server restart in the
-same job. The job removes the file and checks for leftover children
-and sockets before reporting success.
+same job. The writer leaves the file on the disk. The host makes a
+backup after shutdown and keeps the row digest outside the guest.
+
+Separate guests call `Read` on the original disk and a restored copy.
+The test selects the reader at build time so a missing row cannot
+trigger another write. Each reader removes the file after a successful
+read. Each job checks for leftover children and sockets before it
+reports the row digest. The host compares both replies with the writer's.
 
 If a session fails, the host test prints the first 240 bytes of the
 error and up to 512 bytes each from the end of the captured server
