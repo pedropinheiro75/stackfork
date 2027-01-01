@@ -126,3 +126,25 @@ and closing its reply pipe. Both stop frames carry the final count.
 The supervisor still needs to check job exit and volume state before
 reusing the disk. A failed exchange can hide a committed visit. Never
 retry it. The guest launcher and CLI do not yet supply these pipes.
+
+## Request visits from the host
+
+Use a fresh authenticated `relay.OpenSeries` link for each trusted trial.
+The guest calls `ServeVisitRelay` with a session deadline and the supervisor
+ends of the job pipes. One host event loop calls `OpenVisitClient`, then
+`Visit` for each admitted request, then `Stop`. Both sides supply the last
+confirmed total. Opening the client checks that total against the running
+database without inserting a row.
+
+Slot 2 keeps all turns in order. Reserve one turn for readiness and one
+for shutdown. The remaining 30 turns are available for visits. Stop early
+when idle. Never fill unused turns with requests. Each call uses the relay's
+three-second budget, so prepare the guest before opening the client.
+
+A failed exchange closes the link. Reconcile the database before admitting
+more traffic. Never retry an uncertain visit. A successful stop confirms
+database shutdown. The caller still needs to verify job exit, finish the
+lifecycle exchange and close the link.
+
+Tests use in-memory links, anonymous pipes and scripted SQL replies.
+The guest launcher and CLI do not yet expose this path.
