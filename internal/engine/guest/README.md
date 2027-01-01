@@ -75,11 +75,19 @@ session cannot use the setup tools to create another cluster. Prepare
 each profile from a fresh copy. Both profiles check the complete input
 before removing any file.
 
-Only tests select the session profile. The version and initialization
-jobs still use the setup profile. The data reader keeps every file
-at mode 0444. No guest job starts the client.
+Use `NewPostgresSessionSupervisor` on a separate reopen boot to give
+the Go session probe the verified client and server files. The
+supervisor reserves the same staging memory as the reader. It accepts
+only `StartPostgresSessionProbe` with the stopped volume handoff.
+It keeps every package mount read-only and noexec, even for files
+with execute bits. A regular storage boot needs no package files.
 
-PID 1 keeps its mount read-only and noexec. The fork thread can allow
+The version and initialization jobs still use the setup profile.
+The data reader keeps every file at mode 0444. No guest job starts
+the client.
+
+PID 1 keeps its mount read-only and noexec. Only for the version and
+initialization jobs can the fork thread allow
 executable mappings on three read-only binds in its private namespace.
 A separate bind for `/usr/lib` keeps `/usr/share` and the catalog under
 noexec. The account files also stay under noexec. This avoids a second

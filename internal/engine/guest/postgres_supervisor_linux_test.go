@@ -44,6 +44,43 @@ func TestPostgresReopenAdmission(t *testing.T) {
 	check("reopen", h, false)
 }
 
+func TestPostgresSessionAdmission(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if s, err := NewPostgresSessionSupervisor(ctx, fstest.MapFS{}); s != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled session returned %v, %v", s, err)
+	}
+	if s, err := NewPostgresSessionSupervisor(t.Context(), nil); s != nil || err != syscall.EINVAL {
+		t.Fatalf("missing files returned %v, %v", s, err)
+	}
+	s := &Supervisor{pgPhase: "session", postgres: &postgresBase{}}
+	for _, mode := range []string{"pg-session", "pg-b-session", "pg-b-reopen", "pg-a-reopen", "postgres", postgresInit, postgresVersion, "job"} {
+		for _, v := range []Volume{NoVolume, VolumeA, VolumeB} {
+			if child, err := s.Start(mode, Budget{}, nil, v); child != nil || err != syscall.EINVAL {
+				t.Fatalf("admitted %q on %d: %v", mode, v, err)
+			}
+		}
+	}
+	result, err := s.RunJob(t.Context(), Budget{})
+	noResult(t, result, err, syscall.EINVAL)
+	result, err = s.RunPostgresInit(t.Context(), Budget{})
+	noResult(t, result, err, syscall.EINVAL)
+
+	h := PostgresHandoff{Store: new(recovery.Store)}
+	h.A.Volume, h.B.Volume = uint32(VolumeA), uint32(VolumeB)
+	if child, err := s.StartPostgresReopenProbe(Budget{}, nil, h); child != nil || err != syscall.EINVAL {
+		t.Fatalf("admitted ordinary reader: %v", err)
+	}
+	// Only the session with the correct handoff reaches the pipe check.
+	if child, err := s.StartPostgresSessionProbe(Budget{}, nil, h); child != nil || err == nil || err == syscall.EINVAL || s.sequence != 0 {
+		t.Fatalf("unexpected session admission: %v", err)
+	}
+	h.A, h.B = h.B, h.A
+	if child, err := s.StartPostgresSessionProbe(Budget{}, nil, h); child != nil || err != syscall.EINVAL {
+		t.Fatalf("swapped owners: %v", err)
+	}
+}
+
 func TestPostgresHandoff(t *testing.T) {
 	for _, owner := range []Volume{VolumeA, VolumeB} {
 		t.Run(fmt.Sprintf("volume%d", owner), func(t *testing.T) {

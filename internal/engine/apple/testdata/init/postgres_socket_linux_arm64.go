@@ -12,6 +12,7 @@ import (
 const (
 	sessionDir    = "/run/pgtrial"
 	sessionSocket = sessionDir + "/.s.PGSQL.5432"
+	pendingSocket = sessionSocket + ".pending"
 	sessionFlags  = syscall.SOCK_NONBLOCK | syscall.SOCK_CLOEXEC
 	sessionStream = syscall.SOCK_STREAM | sessionFlags
 )
@@ -26,8 +27,10 @@ func checkSessionDir() {
 		fs.Type != 0x01021994 || fs.Flags&flags != flags || fs.Flags&syscall.MS_RDONLY != 0 {
 		panic("unexpected session directory")
 	}
-	if _, err := os.Lstat(sessionSocket); !os.IsNotExist(err) {
-		panic("session socket remains")
+	for _, name := range []string{sessionSocket, pendingSocket} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			panic("session socket remains")
+		}
 	}
 }
 
@@ -81,10 +84,9 @@ func serveSession() {
 	signal.Notify(stop, os.Interrupt)
 	defer signal.Stop(stop)
 	// Publish only a listening socket. The readiness retry handles ENOENT.
-	const pending = sessionSocket + ".pending"
-	check(syscall.Bind(fd, &syscall.SockaddrUnix{Name: pending}))
+	check(syscall.Bind(fd, &syscall.SockaddrUnix{Name: pendingSocket}))
 	check(syscall.Listen(fd, 1))
-	check(os.Rename(pending, sessionSocket))
+	check(os.Rename(pendingSocket, sessionSocket))
 	raw, err := listener.SyscallConn()
 	check(err)
 	check(listener.SetReadDeadline(time.Now().Add(6 * time.Second)))
