@@ -141,10 +141,23 @@ type PostgresHandoff struct {
 // StartPostgresReopenProbe starts only the built-in reader for volume A.
 // Recheck the handoff on this launch's mount before creating a process.
 func (s *Supervisor) StartPostgresReopenProbe(budget Budget, ready *os.File, h PostgresHandoff) (*Child, error) {
+	return s.startPostgresProbe("pg-a-reopen", budget, ready, h)
+}
+
+// StartPostgresSessionProbe reserves the first launch on reopen for a
+// single Go fixture and its stand-in server and client processes.
+func (s *Supervisor) StartPostgresSessionProbe(budget Budget, ready *os.File, h PostgresHandoff) (*Child, error) {
+	if s.sequence != 0 {
+		return nil, syscall.EINVAL
+	}
+	return s.startPostgresProbe("pg-session", budget, ready, h)
+}
+
+func (s *Supervisor) startPostgresProbe(mode string, budget Budget, ready *os.File, h PostgresHandoff) (*Child, error) {
 	if s.pgPhase != "reopen" || h.Store == nil || h.A.Volume != uint32(VolumeA) || h.B.Volume != uint32(VolumeB) {
 		return nil, syscall.EINVAL
 	}
-	return s.place("pg-a-reopen", budget, ready, VolumeA, nil, nil, nil, &h)
+	return s.place(mode, budget, ready, VolumeA, nil, nil, nil, &h)
 }
 
 func (h *PostgresHandoff) verify(root *jobRoot) error {
@@ -172,6 +185,9 @@ func (h *PostgresHandoff) verify(root *jobRoot) error {
 }
 
 func (s *Supervisor) needsNull(mode string) bool {
+	if mode == "pg-session" {
+		return s.pgPhase == "reopen"
+	}
 	if mode == postgresInit {
 		return s.postgres != nil && s.jobOnly && s.program == postgresInit
 	}

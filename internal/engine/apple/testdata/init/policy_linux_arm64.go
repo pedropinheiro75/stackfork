@@ -80,8 +80,23 @@ func restrictFixture(mode string) {
 		allowArg(syscall.SYS_CLONE, 0, thread, child)
 	}
 	allowArg(syscall.SYS_PRCTL, 0, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
-	if initdb || mode == "pg-setup" {
+	if initdb || mode == "pg-setup" || mode == "pg-session" {
 		allowArg(syscall.SYS_WAIT4, 2, 0)
+	}
+	if mode == "pg-session" {
+		// os.Process.Wait first waits for the specific child to become
+		// waitable, then collects its status with wait4.
+		const pid = 1 // P_PID
+		rules = append(rules,
+			syscall.SockFilter{Code: equal, K: syscall.SYS_WAITID, Jf: 7},
+			syscall.SockFilter{Code: load, K: 20},
+			syscall.SockFilter{Code: equal, K: 0, Jt: 1},
+			syscall.SockFilter{Code: ret, K: deny},
+			syscall.SockFilter{Code: load, K: 16},
+			syscall.SockFilter{Code: equal, K: pid, Jt: 1},
+			syscall.SockFilter{Code: ret, K: deny},
+			syscall.SockFilter{Code: load, K: 0})
+		allowArg(syscall.SYS_WAITID, 3, syscall.WEXITED|syscall.WNOWAIT)
 	}
 	if owner != "" || initdb {
 		allowArg(syscall.SYS_SHMGET, 2, segmentFlags)

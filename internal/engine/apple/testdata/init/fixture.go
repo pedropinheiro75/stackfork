@@ -44,6 +44,10 @@ func fixture(mode string) {
 		runSetupChild()
 		return
 	}
+	if mode == "pg-session" {
+		runSessionProbe()
+		return
+	}
 	if owner, create := postgresOwner(mode); owner != "" {
 		probeOwner(owner, create)
 		return
