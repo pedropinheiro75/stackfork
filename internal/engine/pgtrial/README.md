@@ -104,3 +104,25 @@ hide a committed visit. End the trial on error and never replay the
 request. Return false and no error from `Next` to shut down cleanly.
 
 The tests script client replies. No guest or CLI command serves visits.
+
+## Drive the counter over private pipes
+
+On Linux or macOS, use two anonymous pipes between a trusted
+supervisor and a single database job. Pass the request reader and reply writer to
+`ServeVisitPipes`. Pass the opposite ends and the last confirmed total
+to `DriveVisits`. Both calls take ownership of their ends and require
+a deadline. Give each session new pipes that support deadlines. Keep
+them out of the server and client processes.
+
+Each frame carries a one-byte tag and an eight-byte big-endian count.
+The supervisor checks readiness (`R`) against the saved total before
+calling the application. A visit (`V`) names the current count. Its
+receipt (`A`) must name the next count. This rejects stale requests
+without forwarding SQL or credentials. Only one visit can be in flight.
+
+To stop at any count, the supervisor sends `S` and closes the request
+pipe. The job checks for EOF and stops the server before sending `D`
+and closing its reply pipe. Both stop frames carry the final count.
+The supervisor still needs to check job exit and volume state before
+reusing the disk. A failed exchange can hide a committed visit. Never
+retry it. The guest launcher and CLI do not yet supply these pipes.
