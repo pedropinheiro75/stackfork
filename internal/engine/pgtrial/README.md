@@ -84,3 +84,23 @@ Run `go test -count=1 -v ./internal/engine/pgtrial` from the repository
 root. On Linux and macOS, the test binary also plays the server and client
 roles in temporary directories. The tests do not execute SQL or verify
 the diagnostics against a real client.
+
+## Count visits in one session
+
+`ServeVisits` models the counter from `examples/node-postgres`. It keeps
+one server running under the caller's deadline and exclusive disk lease.
+The trial uses the existing local client so the application needs no
+database driver or credentials. Each visit starts a new client and counts
+the whole table. Use this only for small, trusted trials.
+
+Set `fresh` only for a new project. The first session creates the table
+and checks that it is empty. Later sessions read the count and fail if
+the table is missing. Check the count in `Ready` against the last known
+total before accepting requests. This probe never records a visit.
+
+Return one request at a time from `Next`. The trial commits one insert
+and checks the new total before calling `Reply`. A lost response can
+hide a committed visit. End the trial on error and never replay the
+request. Return false and no error from `Next` to shut down cleanly.
+
+The tests script client replies. No guest or CLI command serves visits.
