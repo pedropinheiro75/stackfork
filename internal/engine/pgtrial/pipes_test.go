@@ -91,7 +91,7 @@ func TestVisitPipeBadRequest(t *testing.T) {
 	for _, raw := range []string{"", "V", "V" + two[:7], "V" + two[:7] + "\x01", "R" + two, "S" + two + "V" + two} {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		req, send := visitPipe(t)
-		_, res := visitPipe(t)
+		read, res := visitPipe(t)
 		if _, err := send.WriteString(raw); err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,9 @@ func TestVisitPipeBadRequest(t *testing.T) {
 		db := visitFixture{fixture: fixture{t: t}, initial: "2\n"}
 		err := ServeVisitPipes(ctx, &db, false, req, res)
 		cancel()
-		if err == nil || strings.Join(db.calls, " ") != "start ready count stop" {
+		checkVisitClosed(t, req, res)
+		peer := visitPipes{in: read, total: 2}
+		if err == nil || strings.Join(db.calls, " ") != "start ready count stop" || !peer.expect('R') || !peer.end() {
 			t.Fatalf("accepted %q", raw)
 		}
 	}
@@ -125,27 +127,147 @@ func TestVisitPipeBadReply(t *testing.T) {
 	}
 }
 
-func TestVisitPipeCancel(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	req, send := visitPipe(t)
-	read, res := visitPipe(t)
-	done := make(chan error, 1)
-	go func() { done <- DriveVisits(ctx, 0, &pipeApp{left: 1}, send, read) }()
-	peer := visitPipes{in: req, out: res}
-	if err := req.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if peer.send('R') != nil || !peer.expect('V') {
-		t.Fatal("no visit")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err == nil || !peer.end() {
-			t.Fatalf("driver did not abort: %v", err)
+func checkVisitClosed(t *testing.T, ends ...*os.File) {
+	t.Helper()
+	for _, f := range ends {
+		if f != nil {
+			if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+				t.Fatalf("%s not closed: %v", f.Name(), err)
+			}
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("blocked after cancellation")
+	}
+}
+
+func TestVisitPipeRefusal(t *testing.T) {
+	for _, side := range []string{"server", "driver"} {
+		cases := []string{"no deadline", "cancelled", "nil reader", "nil writer", "same end", "regular reader", "regular writer"}
+		if side == "driver" {
+			cases = append(cases, "negative prior", "nil app")
+		}
+		for _, reason := range cases {
+			t.Run(side+"/"+reason, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				in, send := visitPipe(t)
+				read, out := visitPipe(t)
+				db := &visitFixture{fixture: fixture{t: t}, initial: "0\n"}
+				var app Visits = db
+				var prior int64
+				switch reason {
+				case "no deadline":
+					ctx = context.Background()
+				case "cancelled":
+					cancel()
+				case "nil reader":
+					in = nil
+				case "nil writer":
+					out.Close()
+					out = nil
+				case "same end":
+					in = out
+				case "regular reader", "regular writer":
+					file, err := os.CreateTemp(t.TempDir(), "regular")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer file.Close()
+					if reason == "regular reader" {
+						in = file
+					} else {
+						out.Close()
+						out = file
+					}
+				case "negative prior":
+					prior = -1
+				case "nil app":
+					app = nil
+				}
+				peer := visitPipes{in: read, out: send, total: prior}
+				if side == "driver" && peer.send('R') != nil {
+					t.Fatal("cannot seed readiness")
+				}
+				send.Close()
+				var err error
+				if side == "driver" {
+					err = DriveVisits(ctx, prior, app, out, in)
+				} else {
+					err = ServeVisitPipes(ctx, db, false, in, out)
+				}
+				checkVisitClosed(t, in, out)
+				if err == nil || len(db.calls) != 0 || !peer.end() {
+					t.Fatalf("expected refusal without traffic, got %v, calls %v", err, db.calls)
+				}
+				switch reason {
+				case "cancelled":
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("lost cancellation: %v", err)
+					}
+				case "negative prior", "nil app":
+				default:
+					if err.Error() != "invalid visit pipes" {
+						t.Fatalf("expected rejection before I/O, got %v", err)
+					}
+				}
+				if reason == "regular writer" {
+					if info, err := os.Stat(out.Name()); err != nil || info.Size() != 0 {
+						t.Fatalf("unexpected output: %v, %v", info, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestVisitPipeInterrupt(t *testing.T) {
+	for _, side := range []string{"server", "driver"} {
+		for _, how := range []string{"cancel", "deadline"} {
+			t.Run(side+"/"+how, func(t *testing.T) {
+				in, send := visitPipe(t)
+				read, out := visitPipe(t)
+				peer := visitPipes{in: read, out: send}
+				if err := read.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				db := &visitFixture{fixture: fixture{t: t}, initial: "0\n"}
+				app := &pipeApp{left: 2}
+				timeout, cause := 5*time.Second, context.Canceled
+				if how == "deadline" {
+					timeout, cause = 500*time.Millisecond, context.DeadlineExceeded
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), timeout)
+				defer cancel()
+				done := make(chan error, 1)
+				if side == "server" {
+					go func() { done <- ServeVisitPipes(ctx, db, false, in, out) }()
+					if !peer.expect('R') {
+						t.Fatal("no readiness")
+					}
+				} else {
+					go func() { done <- DriveVisits(ctx, 0, app, out, in) }()
+					if peer.send('R') != nil || !peer.expect('V') {
+						t.Fatal("no visit")
+					}
+				}
+				if how == "cancel" {
+					cancel()
+				}
+				select {
+				case err := <-done:
+					checkVisitClosed(t, in, out)
+					if err == nil || !peer.end() {
+						t.Fatalf("expected abort without further frames, got %v", err)
+					}
+					if side == "server" {
+						if !errors.Is(err, cause) || strings.Join(db.calls, " ") != "start ready count stop" {
+							t.Fatalf("server: %v, calls %v", err, db.calls)
+						}
+					} else if !errors.Is(expired(ctx), cause) || !slices.Equal(app.trace, []int64{0}) {
+						t.Fatalf("driver: %v, trace %v", err, app.trace)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("blocked after interruption")
+				}
+			})
+		}
 	}
 }
