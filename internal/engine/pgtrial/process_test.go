@@ -77,6 +77,18 @@ func TestProcessHelper(t *testing.T) {
 	if err != nil {
 		os.Exit(18)
 	}
+	if strings.HasPrefix(mode, "starting") {
+		fmt.Fprint(os.Stderr, "psql: error: connection to server on socket \"/run/pgtrial/.s.PGSQL.5432\" failed: FATAL:  the database system is starting up\n")
+		switch mode {
+		case "starting-extra":
+			fmt.Fprintln(os.Stderr, "another failure")
+		case "starting-output":
+			fmt.Println("partial")
+		case "starting-code":
+			os.Exit(1)
+		}
+		os.Exit(2)
+	}
 	switch string(input) {
 	case identity:
 		_, retry := os.Stat("probed")
@@ -144,6 +156,45 @@ func TestProcesses(t *testing.T) {
 		if mode == "ambiguous" && !os.IsNotExist(err) || mode != "ambiguous" && err != nil {
 			t.Fatal("wrong stage", mode, err)
 		}
+	}
+}
+
+func TestStartupReply(t *testing.T) {
+	for _, mode := range []string{"starting", "starting-extra", "starting-output", "starting-code"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			p := inert(t, dir, mode)
+			if err := p.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				stop, release := context.WithTimeout(context.Background(), 3*time.Second)
+				defer release()
+				if err := p.Stop(stop); err != nil {
+					t.Error(err)
+				}
+			}()
+			for {
+				if _, err := os.Stat(dir + "/ready"); err == nil {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			for _, sql := range []string{identity, writeRow, readRow} {
+				got, err := p.PSQL(ctx, []string{"-f", "-"}, sql)
+				wantRetry := mode == "starting" && sql == identity
+				if err == nil || (err == ErrStarting) != wantRetry || ctx.Err() != nil ||
+					got.ExitCode != 0 || got.Stdout != nil || got.Stderr != nil {
+					t.Fatalf("expected retry %t, got %v", wantRetry, err)
+				}
+			}
+		})
 	}
 }
 
