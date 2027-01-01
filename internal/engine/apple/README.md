@@ -5346,7 +5346,10 @@ recovery record to that identity, the owner, the storage profile and the
 pinned PostgreSQL manifest. Discard a failed creation. The second boot
 changes one bit of the identity and must report an invalid record before
 starting any job. The third boot uses the original identity and checks
-both owners, their quotas and their saved values.
+both owners, their quotas and their saved values. Before the owner
+checks, a simulated server on the first volume serves clients over a
+private Unix socket. Both ends check the other process's identity.
+The second server must read the same temporary value in the same job.
 
 Two unprivileged Go processes each write a different value at the same
 path in their own data mount. On reopen they read the values back. Both

@@ -149,6 +149,14 @@ that directory, checks both stopped records at generation one and
 reads the markers through the new mount. It keeps the lease until
 cleanup, including when a check fails before fork.
 
+Only the first job on reopen can use `StartPostgresSessionProbe`.
+It takes the same lease and gets a private null device. Go uses
+`waitid` to wait for a specific child before collecting its status.
+Only this session gets that wait and Unix stream sockets. The fork
+thread mounts a small tmpfs at `/run/pgtrial` for the volume owner.
+Putting the socket on the data volume would leave its name behind
+after a crash. The tmpfs disappears with the job's mount namespace.
+
 The storage trial uses synthetic markers and a Go reader. Reopening
 them checks ownership and continuity. It cannot prove that a database
 can start or that a transaction survived.

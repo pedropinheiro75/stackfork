@@ -34,18 +34,22 @@ waits for that client before it returns. It never repeats the write.
 The storage trial runs both attempts in one job on the reopen boot.
 The supervisor verifies the stopped handoff on volume A before the
 first launch. Each simulated server and client runs the guest fixture
-again. The writer creates a temporary row file once. A fresh client
-reads it after a server restart in the same job. The job removes the
-file and checks for leftover children before reporting success.
+again. Each client opens a Unix stream in the job's private
+`/run/pgtrial` directory. Both ends check peer credentials before
+exchanging data. Only the simulated server handles the row file.
+A fresh client asks for the value after a server restart in the
+same job. The job removes the file and checks for leftover children
+and sockets before reporting success.
 
 This exercises child supervision within the guest budget and lease.
 Running the stand-ins separately on the host would miss the guest's
 wait restrictions. Only the session fixture gets the additional
 wait for a specific child's exit that Go uses before collecting it.
-The trial opens no socket and cannot demonstrate SQL durability.
+The stream carries fixed test requests and cannot demonstrate
+PostgreSQL authentication or SQL durability.
 
-A real server would need a fresh private socket directory, peer
-identity and a verified client. Keep the disk lease and job budget until
+A real server would need PostgreSQL peer authentication and a
+verified client. Keep the disk lease and job budget until
 all descendants exit. The adapter alone cannot confirm that the job is
 empty or that it stayed within its memory budget.
 

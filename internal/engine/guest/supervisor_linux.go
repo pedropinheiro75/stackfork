@@ -226,7 +226,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	case ends != nil:
 		program = apiBase
 	}
-	if err := c.fs.mount(program, volume != NoVolume, privateNull); err != nil {
+	if err := c.fs.mount(program, mode, volume != NoVolume, privateNull); err != nil {
 		return 0, err
 	}
 	if volume != NoVolume {
@@ -257,7 +257,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 			files = append(files, pair.input.Fd(), pair.output.Fd())
 		}
 	}
-	pid, err := s.forkJob(mode, &syscall.ProcAttr{
+	pid, err := s.forkJob(mode, c.UID, &syscall.ProcAttr{
 		Dir:   "/",
 		Env:   []string{"GOMAXPROCS=1"},
 		Files: files,

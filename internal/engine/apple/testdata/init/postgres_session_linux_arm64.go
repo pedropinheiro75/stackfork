@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
@@ -16,10 +15,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/pgtrial"
 )
 
-const (
-	sessionReady = "/data/session-ready"
-	sessionRow   = "/data/session-row"
-)
+const sessionRow = "/data/session-row"
 
 // Run two independent stand-ins within one leased job. Only this
 // namespace init can acknowledge the complete trial to the supervisor.
@@ -34,10 +30,9 @@ func runSessionProbe() {
 			panic("unexpected session wait policy")
 		}
 	}
-	for _, path := range []string{sessionReady, sessionRow} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			panic("stale session marker")
-		}
+	checkSessionDir()
+	if _, err := os.Lstat(sessionRow); !os.IsNotExist(err) {
+		panic("stale session row")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -47,9 +42,7 @@ func runSessionProbe() {
 	value, err := pgtrial.Create(ctx, pgtrial.NewProcesses(launch))
 	check(err)
 	check(pgtrial.Reopen(ctx, pgtrial.NewProcesses(launch), value))
-	if _, err := os.Lstat(sessionReady); !os.IsNotExist(err) {
-		panic("server marker remains")
-	}
+	checkSessionDir()
 	check(os.Remove(sessionRow))
 	var status syscall.WaitStatus
 	if _, err := syscall.Wait4(-1, &status, 0, nil); err != syscall.ECHILD {
@@ -79,15 +72,7 @@ func sessionChild(name string, args []string) {
 		if !slices.Equal(args, []string{"-D", "/data/cluster", "-c", "listen_addresses=", "-k", "/run/pgtrial", "-p", "5432"}) {
 			panic("unexpected server arguments")
 		}
-		stop := make(chan os.Signal, 1)
-		signal.Notify(stop, os.Interrupt)
-		sessionMarker(sessionReady, "ready")
-		select {
-		case <-stop:
-			check(os.Remove(sessionReady))
-		case <-time.After(6 * time.Second):
-			panic("missing server stop")
-		}
+		serveSession()
 		return
 	}
 
@@ -98,16 +83,21 @@ func sessionChild(name string, args []string) {
 	extra := args[len(client):]
 	input, err := io.ReadAll(io.LimitReader(os.Stdin, 512))
 	check(err)
-	if _, err := os.Lstat(sessionReady); os.IsNotExist(err) {
+	fd, err := syscall.Socket(syscall.AF_UNIX, sessionStream, 0)
+	check(err)
+	if err := syscall.Connect(fd, &syscall.SockaddrUnix{Name: sessionSocket}); err == syscall.ENOENT {
 		fmt.Fprint(os.Stderr, "psql: error: connection to server on socket \"/run/pgtrial/.s.PGSQL.5432\" failed: No such file or directory\n"+
 			"\tIs the server running locally and accepting connections on that socket?\n")
 		os.Exit(2)
 	} else {
 		check(err)
 	}
+	f := sessionPeer(fd)
+	defer f.Close()
+	var request string
 	switch {
 	case len(extra) == 0 && strings.HasPrefix(string(input), "SELECT current_setting("):
-		fmt.Println("170012|postgres|postgres|t")
+		request = "I"
 	case len(extra) == 2 && extra[0] == "-v" && strings.HasPrefix(string(input), "BEGIN;\n"):
 		value, ok := strings.CutPrefix(extra[1], "probe=")
 		if !ok || len(value) != 64 {
@@ -115,13 +105,16 @@ func sessionChild(name string, args []string) {
 		}
 		_, err := hex.DecodeString(value)
 		check(err)
-		sessionMarker(sessionRow, value)
-		fmt.Println("committed")
+		request = "W" + value
 	case len(extra) == 0 && string(input) == "SELECT value FROM public.stackfork_probe;\n":
-		row, err := os.ReadFile(sessionRow)
-		check(err)
-		fmt.Println(string(row))
+		request = "R"
 	default:
 		panic("unexpected session input")
 	}
+	_, err = f.WriteString(request)
+	check(err)
+	reply, err := io.ReadAll(io.LimitReader(f, 66))
+	check(err)
+	_, err = os.Stdout.Write(reply)
+	check(err)
 }
