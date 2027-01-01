@@ -48,6 +48,14 @@ A fresh client asks for the value after a server restart in the
 same job. The job removes the file and checks for leftover children
 and sockets before reporting success.
 
+If a session fails, the host test prints the first 240 bytes of the
+error and up to 512 bytes each from the end of the captured server
+and last client stderr. It replaces nonprintable bytes with spaces.
+Only the trusted stand-ins supply these messages. The fixture sends
+one hex record before the failure marker so the launcher can read
+it in full. This keeps marker text in stderr from changing the boot
+result. The launcher forwards neither stdout nor the full console.
+
 This exercises child supervision within the guest budget and lease.
 Running the stand-ins separately on the host would miss the guest's
 wait restrictions. Only the session fixture gets the additional

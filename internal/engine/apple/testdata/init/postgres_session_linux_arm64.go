@@ -39,9 +39,23 @@ func runSessionProbe() {
 	launch := func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		return exec.CommandContext(ctx, "/init", append([]string{"pg-session-child", name}, args...)...)
 	}
-	value, err := pgtrial.Create(ctx, pgtrial.NewProcesses(launch))
-	check(err)
-	check(pgtrial.Reopen(ctx, pgtrial.NewProcesses(launch), value))
+	attempt := pgtrial.NewProcesses(launch)
+	value, err := pgtrial.Create(ctx, attempt)
+	if err == nil {
+		attempt = pgtrial.NewProcesses(launch)
+		err = pgtrial.Reopen(ctx, attempt, value)
+	}
+	if err != nil {
+		// One atomic pipe write. The supervisor still requires byte 1
+		// and a clean exit to accept a job.
+		record := append([]byte{sessionFailure}, attempt.Diagnostic(err)...)
+		n, writeErr := syscall.Write(3, record)
+		check(writeErr)
+		if n != len(record) {
+			panic("short failure record")
+		}
+		os.Exit(1)
+	}
 	checkSessionDir()
 	check(os.Remove(sessionRow))
 	var status syscall.WaitStatus
