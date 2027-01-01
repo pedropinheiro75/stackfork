@@ -4,12 +4,17 @@ This package exercises one session with simulated replies and stand-in
 processes. Only tests and the guest fixture supply a launcher. No CLI command or guest starts
 a database through this package.
 
-Use a fresh runtime and a deadline for each attempt.
+Use a fresh runtime and a deadline for each attempt. Call `CheckIdentity`
+to check the pinned version, database, role and local transport before
+the trial table exists. It stops the server without reading or writing
+the table. A failed stop invalidates the check.
 
-1. Call `Create` on a fresh cluster. The identity query checks the pinned
-   version, database, role and local transport. Only this query can retry.
-   The process adapter recognizes one simulated missing socket diagnostic
-   with exit code 2 and empty stdout. Any other diagnostic fails the trial.
+Each new server must pass its own identity check. Only the identity
+query can retry. The client must exit with code 2, write nothing to
+stdout and report exactly one of two errors on the private socket.
+Either the socket is missing or the server is still starting.
+
+1. Call `Create` on a fresh cluster.
 2. The writer passes a random value as a quoted psql variable. A separate
    client must return exactly that row. Keep the value outside the disk
    after a successful stop.
@@ -38,7 +43,8 @@ exits. The launcher must use `exec.CommandContext` so the adapter can
 interrupt a blocked client and collect its exit status. The adapter
 waits for that client before it returns. It never repeats the write.
 
-The storage trial runs both attempts in one job on the reopen boot.
+The storage trial checks identity, creates a row and reopens it in
+three successive server sessions in one job on the reopen boot.
 The supervisor verifies the stopped handoff on volume A before the
 first launch. Each simulated server and client runs the guest fixture
 again. Each client opens a Unix stream in the job's private
@@ -71,4 +77,4 @@ empty or that it stayed within its memory budget.
 Run `go test -count=1 -v ./internal/engine/pgtrial` from the repository
 root. On Linux and macOS, the test binary also plays the server and client
 roles in temporary directories. The tests do not execute SQL or verify
-the diagnostic against a real client.
+the diagnostics against a real client.

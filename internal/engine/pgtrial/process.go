@@ -122,8 +122,12 @@ func (p *processes) running() bool {
 	}
 }
 
-const missingSocket = "psql: error: connection to server on socket \"/run/pgtrial/.s.PGSQL.5432\" failed: No such file or directory\n" +
-	"\tIs the server running locally and accepting connections on that socket?\n"
+const (
+	socketFailure = "psql: error: connection to server on socket \"/run/pgtrial/.s.PGSQL.5432\" failed: "
+	missingSocket = socketFailure + "No such file or directory\n" +
+		"\tIs the server running locally and accepting connections on that socket?\n"
+	startingServer = socketFailure + "FATAL:  the database system is starting up\n"
+)
 
 func (p *processes) PSQL(ctx context.Context, args []string, stdin string) (guest.JobResult, error) {
 	var empty guest.JobResult
@@ -149,9 +153,11 @@ func (p *processes) PSQL(ctx context.Context, args []string, stdin string) (gues
 	}
 	if err != nil {
 		var exit *exec.ExitError
-		if stdin == identity && errors.As(err, &exit) && exit.ExitCode() == 2 &&
-			len(out.data) == 0 && string(diag.data) == missingSocket {
-			return empty, ErrStarting
+		if stdin == identity && errors.As(err, &exit) && exit.ExitCode() == 2 && len(out.data) == 0 {
+			switch string(diag.data) {
+			case missingSocket, startingServer:
+				return empty, ErrStarting
+			}
 		}
 		return empty, errors.New("client exited unsuccessfully")
 	}

@@ -17,7 +17,7 @@ import (
 
 const sessionRow = "/data/session-row"
 
-// Run two independent stand-ins within one leased job. Only this
+// Run independent stand-ins within one leased job. Only this
 // namespace init can acknowledge the complete trial to the supervisor.
 func runSessionProbe() {
 	syscall.CloseOnExec(3)
@@ -40,7 +40,16 @@ func runSessionProbe() {
 		return exec.CommandContext(ctx, "/init", append([]string{"pg-session-child", name}, args...)...)
 	}
 	attempt := pgtrial.NewProcesses(launch)
-	value, err := pgtrial.Create(ctx, attempt)
+	err := pgtrial.CheckIdentity(ctx, attempt)
+	var value [32]byte
+	if err == nil {
+		checkSessionDir()
+		if _, err := os.Lstat(sessionRow); !os.IsNotExist(err) {
+			panic("unexpected row after identity check")
+		}
+		attempt = pgtrial.NewProcesses(launch)
+		value, err = pgtrial.Create(ctx, attempt)
+	}
 	if err == nil {
 		attempt = pgtrial.NewProcesses(launch)
 		err = pgtrial.Reopen(ctx, attempt, value)

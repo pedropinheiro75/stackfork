@@ -22,7 +22,7 @@ type Runtime interface {
 	Stop(context.Context) error
 }
 
-// ErrStarting means the socket was unavailable before a connection.
+// ErrStarting means the server could not yet accept a connection.
 // Return it with a zero JobResult. Only the identity query can retry.
 var ErrStarting = errors.New("PostgreSQL is starting")
 
@@ -33,21 +33,31 @@ const (
 	readRow = "SELECT value FROM public.stackfork_probe;\n"
 )
 
+type operation uint8
+
+const (
+	checkIdentity operation = iota
+	createAndRead
+	readOnly
+)
+
+// CheckIdentity starts and stops a fresh server without touching the trial
+// table. Success requires the pinned local identity and a clean shutdown.
+func CheckIdentity(ctx context.Context, server Runtime) error {
+	_, err := run(ctx, server, checkIdentity)
+	return err
+}
+
 // Create returns the value to keep outside the disk only after an
 // independent read and a clean stop. Discard the disk on any error.
 func Create(ctx context.Context, server Runtime) ([32]byte, error) {
-	var value [32]byte
-	rand.Read(value[:])
-	if value == [32]byte{} {
-		return [32]byte{}, errors.New("invalid PostgreSQL trial")
-	}
-	return run(ctx, server, &value)
+	return run(ctx, server, createAndRead)
 }
 
 // Read starts a fresh server and returns its single row after a clean stop.
 // The caller must compare the result with the value saved outside the disk.
 func Read(ctx context.Context, server Runtime) ([32]byte, error) {
-	return run(ctx, server, nil)
+	return run(ctx, server, readOnly)
 }
 
 // Reopen checks the saved value without giving it to the client.
@@ -65,7 +75,7 @@ func Reopen(ctx context.Context, server Runtime, value [32]byte) error {
 	return nil
 }
 
-func run(ctx context.Context, server Runtime, write *[32]byte) (row [32]byte, err error) {
+func run(ctx context.Context, server Runtime, op operation) (row [32]byte, err error) {
 	if _, ok := ctx.Deadline(); !ok || server == nil {
 		return row, errors.New("invalid PostgreSQL trial")
 	}
@@ -88,10 +98,10 @@ func run(ctx context.Context, server Runtime, write *[32]byte) (row [32]byte, er
 	if server.Start(ctx) != nil {
 		return row, errors.New("PostgreSQL start failed")
 	}
-	return query(ctx, server, write)
+	return query(ctx, server, op)
 }
 
-func query(ctx context.Context, server Runtime, write *[32]byte) ([32]byte, error) {
+func query(ctx context.Context, server Runtime, op operation) ([32]byte, error) {
 	client := func(sql string, extra ...string) (string, error) {
 		for {
 			if err := expired(ctx); err != nil {
@@ -124,14 +134,26 @@ func query(ctx context.Context, server Runtime, write *[32]byte) ([32]byte, erro
 	if reply != "170012|postgres|postgres|t\n" {
 		return row, errors.New("unexpected PostgreSQL identity")
 	}
-	if write != nil {
-		reply, err = client(writeRow, "-v", "probe="+hex.EncodeToString(write[:]))
+	var value [32]byte
+	switch op {
+	case checkIdentity:
+		return row, nil
+	case createAndRead:
+		rand.Read(value[:])
+		if value == [32]byte{} {
+			return row, errors.New("invalid PostgreSQL trial")
+		}
+		reply, err = client(writeRow, "-v", "probe="+hex.EncodeToString(value[:]))
 		if err != nil {
 			return row, err
 		}
 		if reply != "committed\n" {
 			return row, errors.New("unexpected PostgreSQL commit reply")
 		}
+	case readOnly:
+		// Read the existing row without supplying the expected value.
+	default:
+		return row, errors.New("invalid PostgreSQL trial")
 	}
 	reply, err = client(readRow)
 	if err != nil {
@@ -142,7 +164,7 @@ func query(ctx context.Context, server Runtime, write *[32]byte) ([32]byte, erro
 		return row, errors.New("invalid PostgreSQL row length")
 	}
 	if _, err := hex.Decode(row[:], []byte(reply[:width])); err != nil || row == [32]byte{} ||
-		hex.EncodeToString(row[:]) != reply[:width] || write != nil && row != *write {
+		hex.EncodeToString(row[:]) != reply[:width] || op == createAndRead && row != value {
 		return [32]byte{}, errors.New("unexpected PostgreSQL row")
 	}
 	return row, nil
