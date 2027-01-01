@@ -109,6 +109,12 @@ func (f *fixture) PSQL(ctx context.Context, args []string, input string) (guest.
 			result.Stdout = nil
 		case "duplicate":
 			result.Stdout = append(result.Stdout, result.Stdout...)
+		case "changed":
+			if result.Stdout[0] == 'a' {
+				result.Stdout[0] = 'b'
+			} else {
+				result.Stdout[0] = 'a'
+			}
 		case "diagnostic":
 			result.Stderr = []byte("private diagnostic")
 		case "exit":
@@ -143,13 +149,58 @@ func TestCreateAndReopen(t *testing.T) {
 	}
 }
 
+func TestReadAfterBoot(t *testing.T) {
+	for _, want := range [][32]byte{{1}, {31: 255}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		f := &fixture{t: t, row: hex.EncodeToString(want[:])}
+		got, err := Read(ctx, f)
+		cancel()
+		if err != nil || got != want || strings.Join(f.calls, " ") != "start ready read stop" {
+			t.Fatal(f.calls, err)
+		}
+	}
+}
+
+func TestReadRefusesInvalidRow(t *testing.T) {
+	row := strings.Repeat("ab", 32)
+	for _, bad := range []string{"", row[:63], row + "0", strings.ToUpper(row), row[:62] + "xy",
+		strings.Repeat("0", 64), row + "\r", row + "\n" + row} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		f := &fixture{t: t, row: bad}
+		got, err := Read(ctx, f)
+		cancel()
+		if err == nil || got != [32]byte{} || strings.Join(f.calls, " ") != "start ready read stop" {
+			t.Errorf("accepted %q or skipped cleanup: %v, %v", bad, f.calls, err)
+		}
+	}
+}
+
+func TestReadDiscardsIncompleteResult(t *testing.T) {
+	for _, failure := range []string{"identity", "missing", "duplicate", "diagnostic", "exit",
+		"lost read", "cancel read", "cancel stop", "stop"} {
+		t.Run(failure, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			f := &fixture{t: t, row: strings.Repeat("ab", 32), fail: failure, cancel: cancel}
+			got, err := Read(ctx, f)
+			want := "start ready read stop"
+			if failure == "identity" {
+				want = "start ready stop"
+			}
+			if err == nil || got != [32]byte{} || strings.Join(f.calls, " ") != want {
+				t.Fatal(f.calls, err)
+			}
+		})
+	}
+}
+
 func TestNoValueOnFailure(t *testing.T) {
 	const read = "start ready write read stop"
 	for failure, want := range map[string]string{
 		"start": "start stop", "partial": "start ready stop", "identity": "start ready stop", "cancel ready": "start ready stop",
 		"starting exit": "start ready stop", "starting diagnostic": "start ready stop",
 		"lost commit": "start ready write stop", "missing commit": "start ready write stop", "cancel write": "start ready write stop",
-		"missing": read, "duplicate": read, "diagnostic": read, "exit": read, "lost read": read, "cancel read": read, "cancel stop": read, "stop": read,
+		"missing": read, "duplicate": read, "changed": read, "diagnostic": read, "exit": read, "lost read": read, "cancel read": read, "cancel stop": read, "stop": read,
 	} {
 		t.Run(failure, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
