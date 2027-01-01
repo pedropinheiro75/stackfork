@@ -18,6 +18,13 @@ Use a fresh runtime and a deadline for each attempt.
    saved value. The read client never receives that value and cannot
    recreate a missing row.
 
+If the host keeps the expected value, call `Read` in the new guest.
+It runs the identity and read queries on separate connections. It accepts
+one nonzero value of 64 lowercase hexadecimal digits followed by a newline.
+It returns the decoded bytes only after a clean stop. Compare the result
+on the host before accepting the disk. This keeps the expected value out
+of the new guest and avoids a second write if the row is missing.
+
 A lost reply can follow a successful commit. Discard the trial disk on
 any error. Never retry the transaction.
 

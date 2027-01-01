@@ -38,23 +38,39 @@ const (
 func Create(ctx context.Context, server Runtime) ([32]byte, error) {
 	var value [32]byte
 	rand.Read(value[:])
-	if err := run(ctx, server, value, true); err != nil {
-		return [32]byte{}, err
+	if value == [32]byte{} {
+		return [32]byte{}, errors.New("invalid PostgreSQL trial")
 	}
-	return value, nil
+	return run(ctx, server, &value)
+}
+
+// Read starts a fresh server and returns its single row after a clean stop.
+// The caller must compare the result with the value saved outside the disk.
+func Read(ctx context.Context, server Runtime) ([32]byte, error) {
+	return run(ctx, server, nil)
 }
 
 // Reopen checks the saved value without giving it to the client.
 func Reopen(ctx context.Context, server Runtime, value [32]byte) error {
-	return run(ctx, server, value, false)
-}
-
-func run(ctx context.Context, server Runtime, value [32]byte, create bool) (err error) {
-	if _, ok := ctx.Deadline(); !ok || server == nil || value == [32]byte{} {
+	if value == [32]byte{} {
 		return errors.New("invalid PostgreSQL trial")
 	}
-	if err := expired(ctx); err != nil {
+	got, err := Read(ctx, server)
+	if err != nil {
 		return err
+	}
+	if got != value {
+		return errors.New("unexpected PostgreSQL reply")
+	}
+	return nil
+}
+
+func run(ctx context.Context, server Runtime, write *[32]byte) (row [32]byte, err error) {
+	if _, ok := ctx.Deadline(); !ok || server == nil {
+		return row, errors.New("invalid PostgreSQL trial")
+	}
+	if err := expired(ctx); err != nil {
+		return row, err
 	}
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -65,45 +81,71 @@ func run(ctx context.Context, server Runtime, value [32]byte, create bool) (err 
 		if cause := expired(ctx); cause != nil && !errors.Is(err, cause) {
 			err = errors.Join(cause, err)
 		}
+		if err != nil {
+			row = [32]byte{}
+		}
 	}()
 	if server.Start(ctx) != nil {
-		return errors.New("PostgreSQL start failed")
+		return row, errors.New("PostgreSQL start failed")
 	}
+	return query(ctx, server, write)
+}
 
-	client := func(sql, want string, extra ...string) error {
+func query(ctx context.Context, server Runtime, write *[32]byte) ([32]byte, error) {
+	client := func(sql string, extra ...string) (string, error) {
 		for {
 			if err := expired(ctx); err != nil {
-				return err
+				return "", err
 			}
 			args := []string{"-X", "-w", "-qAt", "-h", "/run/pgtrial", "-p", "5432", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", "-"}
 			result, err := server.PSQL(ctx, append(args, extra...), sql)
 			if result.ExitCode != 0 || len(result.Stderr) != 0 {
-				return errors.New("PostgreSQL client failed")
+				return "", errors.New("PostgreSQL client failed")
 			}
 			if sql == identity && err == ErrStarting && len(result.Stdout) == 0 {
 				select {
 				case <-ctx.Done():
-					return ctx.Err()
+					return "", ctx.Err()
 				case <-time.After(50 * time.Millisecond):
 					continue
 				}
 			}
-			if err != nil || string(result.Stdout) != want {
-				return errors.New("unexpected PostgreSQL reply")
+			if err != nil {
+				return "", errors.New("unexpected PostgreSQL reply")
 			}
-			return expired(ctx)
+			return string(result.Stdout), expired(ctx)
 		}
 	}
-	if err := client(identity, "170012|postgres|postgres|t\n"); err != nil {
-		return err
+	var row [32]byte
+	reply, err := client(identity)
+	if err != nil {
+		return row, err
 	}
-	expected := hex.EncodeToString(value[:])
-	if create {
-		if err := client(writeRow, "committed\n", "-v", "probe="+expected); err != nil {
-			return err
+	if reply != "170012|postgres|postgres|t\n" {
+		return row, errors.New("unexpected PostgreSQL identity")
+	}
+	if write != nil {
+		reply, err = client(writeRow, "-v", "probe="+hex.EncodeToString(write[:]))
+		if err != nil {
+			return row, err
+		}
+		if reply != "committed\n" {
+			return row, errors.New("unexpected PostgreSQL commit reply")
 		}
 	}
-	return client(readRow, expected+"\n")
+	reply, err = client(readRow)
+	if err != nil {
+		return row, err
+	}
+	const width = 2 * len(row)
+	if len(reply) != width+1 || reply[width] != '\n' {
+		return row, errors.New("invalid PostgreSQL row length")
+	}
+	if _, err := hex.Decode(row[:], []byte(reply[:width])); err != nil || row == [32]byte{} ||
+		hex.EncodeToString(row[:]) != reply[:width] || write != nil && row != *write {
+		return [32]byte{}, errors.New("unexpected PostgreSQL row")
+	}
+	return row, nil
 }
 
 func expired(ctx context.Context) error {
