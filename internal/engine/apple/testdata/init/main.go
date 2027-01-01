@@ -37,6 +37,10 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) > 3 && os.Args[1] == "pg-session-child" {
+		sessionChild(os.Args[2], os.Args[3:])
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "bootstrap" {
 		bootstrap(os.Args[2])
 		panic("exec returned")

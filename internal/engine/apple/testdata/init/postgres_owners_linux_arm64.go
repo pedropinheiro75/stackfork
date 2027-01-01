@@ -54,7 +54,9 @@ func exerciseOwners(create bool, h guest.PostgresHandoff) {
 					panic("admitted disk on policy check")
 				}
 			}
-			checkDisklessPolicy(s, budget, mode)
+			checkStorageJob(s, func(w *os.File) (*guest.Child, error) {
+				return s.Start(mode, budget, w, guest.NoVolume)
+			}, 2*time.Second)
 		}
 	}
 	if create {
@@ -62,6 +64,13 @@ func exerciseOwners(create bool, h guest.PostgresHandoff) {
 			panic("admitted reopen on create")
 		}
 	} else {
+		checkStorageJob(s, func(w *os.File) (*guest.Child, error) {
+			return s.StartPostgresSessionProbe(budget, w, h)
+		}, 8*time.Second)
+		assertEmpty()
+		if _, err := s.StartPostgresSessionProbe(budget, os.Stdout, h); err != syscall.EINVAL {
+			panic("admitted a second session")
+		}
 		checkReopen(s, budget, h)
 	}
 	launch := func(v guest.Volume, w *os.File) (*guest.Child, error) {
@@ -168,7 +177,7 @@ func probeOwner(owner string, create bool) {
 }
 
 func checkStorageAdmission(s *guest.Supervisor, phase string) {
-	for _, mode := range []string{"pg-a-create", "pg-a-reopen", "pg-b-create", "pg-b-reopen", "pg-a-create:extra", "forced"} {
+	for _, mode := range []string{"pg-a-create", "pg-a-reopen", "pg-b-create", "pg-b-reopen", "pg-a-create:extra", "pg-session", "pg-session:extra", "pg-session-child", "forced"} {
 		for _, v := range []guest.Volume{guest.NoVolume, guest.VolumeA, guest.VolumeB} {
 			if phase == "create" && mode == "pg-a-create" && v == guest.VolumeA || mode == "pg-b-"+phase && v == guest.VolumeB {
 				continue
@@ -183,16 +192,16 @@ func checkStorageAdmission(s *guest.Supervisor, phase string) {
 	}
 }
 
-// The checker must acknowledge the filter before exiting. A bootstrap
+// Each job must acknowledge completion before exiting. A bootstrap
 // failure or an early exit without a check cannot count as success.
-func checkDisklessPolicy(s *guest.Supervisor, budget guest.Budget, mode string) {
+func checkStorageJob(s *guest.Supervisor, start func(*os.File) (*guest.Child, error), timeout time.Duration) {
 	r, w, err := os.Pipe()
 	check(err)
 	defer r.Close()
-	child, err := s.Start(mode, budget, w, guest.NoVolume)
+	child, err := start(w)
 	check(w.Close())
 	check(err)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	check(r.SetReadDeadline(deadline))
@@ -205,10 +214,10 @@ func checkDisklessPolicy(s *guest.Supervisor, budget guest.Budget, mode string) 
 			_, err = s.Reap(ctx)
 			check(err)
 		case <-ctx.Done():
-			panic("policy probe timed out")
+			panic("storage job timed out")
 		}
 	}
 	if ready[0] != 1 || !child.Status.Exited() || child.Status.ExitStatus() != 0 || child.OOMKills != 0 {
-		panic("policy probe failed")
+		panic("storage job failed")
 	}
 }

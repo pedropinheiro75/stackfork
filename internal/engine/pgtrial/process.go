@@ -13,14 +13,18 @@ import (
 
 const pgBin = "/usr/lib/postgresql/17/bin"
 
-// Only tests supply a launcher. It must bind the command to its context
-// with exec.CommandContext. A guest must first supply the isolated
-// filesystem, local identity and job that owns all descendants.
+// The launcher must bind the command to its context with exec.CommandContext.
 type processes struct {
 	launch  func(context.Context, string, ...string) *exec.Cmd
 	server  *exec.Cmd
 	done    chan struct{}
 	stopErr error
+}
+
+// NewProcesses owns one server attempt. The fixture supplies a launcher
+// bound to the provided context and its own isolated executable.
+func NewProcesses(launch func(context.Context, string, ...string) *exec.Cmd) Runtime {
+	return &processes{launch: launch}
 }
 
 // Keep draining even when the result is unusable. Each pipe has one

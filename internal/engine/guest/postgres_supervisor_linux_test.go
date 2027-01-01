@@ -20,10 +20,14 @@ func TestPostgresReopenAdmission(t *testing.T) {
 	check := func(phase string, input PostgresHandoff, admitted bool) {
 		t.Helper()
 		s := &Supervisor{pgPhase: phase}
-		child, err := s.StartPostgresReopenProbe(Budget{}, nil, input)
-		// Only an admitted request should reach the missing readiness pipe.
-		if child != nil || err == nil || (err == syscall.EINVAL) == admitted || s.sequence != 0 {
-			t.Fatalf("phase %q, admitted %t: %v", phase, admitted, err)
+		for _, start := range []func(Budget, *os.File, PostgresHandoff) (*Child, error){
+			s.StartPostgresReopenProbe, s.StartPostgresSessionProbe,
+		} {
+			child, err := start(Budget{}, nil, input)
+			// Only an admitted request should reach the missing readiness pipe.
+			if child != nil || err == nil || (err == syscall.EINVAL) == admitted || s.sequence != 0 {
+				t.Fatalf("phase %q, admitted %t: %v", phase, admitted, err)
+			}
 		}
 	}
 	check("", h, false)
@@ -107,9 +111,11 @@ func TestPostgresStorageAdmission(t *testing.T) {
 			"pg-a-create", "pg-b-create", "pg-a-reopen", "pg-b-reopen",
 			"pg-check-ordinary", "pg-check-version", "pg-check-suffix", "pg-check-null",
 			"pg-setup", "pg-setup:extra", "pg-setup-child",
+			"pg-session", "pg-session:extra", "pg-session-child",
 			"pg-a-create:extra", "pg-check-null:extra", "pg-unknown",
 		} {
 			wantNull := phase == "create" && (mode == "pg-check-null" || mode == "pg-setup")
+			wantNull = wantNull || phase == "reopen" && mode == "pg-session"
 			if s.needsNull(mode) != wantNull {
 				t.Errorf("phase %q mode %q: wrong device policy", phase, mode)
 			}

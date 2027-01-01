@@ -144,7 +144,7 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 // place starts an admitted process in its own group. Only the one-shot job
 // has output pipes. The others write to /dev/null.
 func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds, handoff *PostgresHandoff) (*Child, error) {
-	if (mode == "pg-a-reopen") != (handoff != nil) || handoff != nil && volume != VolumeA {
+	if (mode == "pg-a-reopen" || mode == "pg-session") != (handoff != nil) || handoff != nil && volume != VolumeA {
 		return nil, syscall.EINVAL
 	}
 	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
