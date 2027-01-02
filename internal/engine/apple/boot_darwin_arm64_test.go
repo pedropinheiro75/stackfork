@@ -448,18 +448,15 @@ func copyKernel(t *testing.T, source, private string, disk bool) []string {
 // buildGuest compiles guest init and returns the path of the signed launcher.
 func buildGuest(t *testing.T, private string) string {
 	t.Helper()
-	build := func(cmd *exec.Cmd) {
-		t.Helper()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", cmd.Path, err, out)
-		}
-	}
 	init := exec.Command("go", "build", "-trimpath", "-o", filepath.Join(private, "init"), "./testdata/init")
 	init.Env = append(os.Environ(), "GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0")
-	build(init)
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", init.Path, err, out)
+	}
 	launcher := filepath.Join(private, "launcher")
-	build(exec.Command("/usr/bin/swiftc", "-swift-version", "5", "testdata/launch.swift", "-o", launcher))
-	build(exec.Command("/usr/bin/codesign", "--sign", "-", "--entitlements", "testdata/entitlement.plist", launcher))
+	if err := writeTestLauncher(launcher); err != nil {
+		t.Fatal(err)
+	}
 	return launcher
 }
 
