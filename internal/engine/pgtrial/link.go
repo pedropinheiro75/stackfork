@@ -12,7 +12,7 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
-// VisitBootReady is the guest's control byte after both jobs report Prior.
+// ServeVisitAppSession sends VisitBootReady after both jobs report Prior.
 const VisitBootReady byte = 'B'
 
 // OpenClient sends the current reservation on a fresh series link. The
@@ -44,13 +44,14 @@ func (b VisitBoot) OpenClient(ctx context.Context, link *relay.Link, store *reco
 	if err != nil {
 		return nil, err
 	}
+	client.control = b.Control
 	return client, nil
 }
 
 // ReceiveVisitBoot reads one record from the guest's fresh series link.
 // Supply the expected route and stopped digest separately. Verify the disk
-// under lease before starting either job. Send VisitBootReady only after
-// both jobs report the expected count. Close the link on any failure.
+// under lease before starting either job, then use ServeVisitAppSession
+// for readiness and visits. Close the link on any failure.
 func ReceiveVisitBoot(ctx context.Context, link *relay.Link, route relay.Route, control [32]byte) (VisitBoot, error) {
 	var boot VisitBoot
 	err := bootExchange(ctx, link, func() error {
@@ -71,14 +72,18 @@ func ReceiveVisitBoot(ctx context.Context, link *relay.Link, route relay.Route, 
 	return boot, nil
 }
 
-// The control stream has no context parameter. Interrupt pending I/O on
-// cancellation and detach the callback before giving the link back.
-func bootExchange(ctx context.Context, link *relay.Link, run func() error) (err error) {
+func bootExchange(ctx context.Context, link *relay.Link, run func() error) error {
+	return lifecycleExchange(ctx, link, false, run)
+}
+
+// Interrupt control I/O on cancellation. A final exchange owns the link
+// through close. Its peer may already have closed after the last byte.
+func lifecycleExchange(ctx context.Context, link *relay.Link, final bool, run func() error) (err error) {
 	if link == nil {
 		return errVisitBoot
 	}
 	defer func() {
-		if err != nil {
+		if final || err != nil {
 			link.Close()
 		}
 	}()
@@ -100,8 +105,10 @@ func bootExchange(ctx context.Context, link *relay.Link, run func() error) (err 
 	if err != nil {
 		return err
 	}
-	if err = link.SetDeadline(time.Time{}); err != nil {
-		return err
+	if !final {
+		if err = link.SetDeadline(time.Time{}); err != nil {
+			return err
+		}
 	}
 	return expired(ctx)
 }

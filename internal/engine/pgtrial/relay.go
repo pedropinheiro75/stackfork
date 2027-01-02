@@ -19,9 +19,10 @@ const VisitLimit = relay.SeriesLimit - 2
 // VisitClient belongs to one host event loop. Do not copy it or call it
 // concurrently. Use a fresh series link for each session.
 type VisitClient struct {
-	link   *relay.Link
-	total  int64
-	visits int
+	link    *relay.Link
+	control [32]byte
+	total   int64
+	visits  int
 }
 
 // OpenVisitClient checks the last saved total without recording a visit.

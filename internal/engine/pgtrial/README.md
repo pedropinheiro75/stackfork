@@ -268,8 +268,8 @@ and CLI do not yet supply these records.
 
 Use a fresh series link and a launch context with a deadline on each
 side. The lifecycle stream carries the record and the supervisor's
-readiness byte. Give the exchange exclusive use of this stream until
-the host opens its client. This keeps the full request budget on slot 2.
+readiness byte, leaving the full request budget on slot 2. Give the
+exchange exclusive use of this stream until the host opens its client.
 
 1. On the host, call `VisitBoot.OpenClient` with the current reservation.
    It checks the journal before sending any bytes.
@@ -290,3 +290,28 @@ Use `ServeVisitAppRelay` only when the host expects no readiness byte.
 The exchange clears its deadline on success. Set a separate deadline
 for the next operation. On failure, discard the link and reconcile the
 disk and journal before another launch. Never repeat an uncertain visit.
+
+### Confirm a stopped counter
+
+Use `StopWithReceipt` in place of `Stop` on the host to collect the
+two jobs' resource usage and the new control file digest. The last
+request already confirms the final count. The receipt travels on the
+same authenticated lifecycle stream so it needs no extra request slot
+or console parser. Both sides need a deadline and exclusive use of the
+stream until it closes.
+
+After `ServeVisitAppSession` returns successfully, the trusted supervisor
+must reap both jobs, check their statuses and read each job's cgroup
+counters before removing the groups. Reacquire the volume lease and
+hash the stopped control file. Call `ReportVisitExit` with those results.
+Close the link on any earlier failure.
+
+The trial accepts clean exits without OOM kills and positive measurements.
+The database limits are 80 MiB peak memory and 25 CPU seconds. The
+application limits are 24 MiB and 20 CPU seconds. These measurements
+exclude the rest of the VM and the host.
+
+The host acknowledges the receipt only if the digest changed and both
+samples are in range. Both sides close the link. Keep the receipt
+provisional until the launcher exits successfully and the detached disk
+passes verification. On uncertainty reconcile the disk before reuse.
