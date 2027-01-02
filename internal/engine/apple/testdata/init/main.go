@@ -41,8 +41,12 @@ func main() {
 		sessionChild(os.Args[2], os.Args[3:])
 		return
 	}
-	if len(os.Args) == 3 && os.Args[1] == "bootstrap" {
-		bootstrap(os.Args[2])
+	if len(os.Args) >= 3 && os.Args[1] == "bootstrap" {
+		mode, prior, ok := bootstrapArgs(os.Args[2:])
+		if !ok {
+			panic("invalid bootstrap arguments")
+		}
+		bootstrap(mode, prior)
 		panic("exec returned")
 	}
 	if len(os.Args) == 3 && os.Args[1] == "fixture" {

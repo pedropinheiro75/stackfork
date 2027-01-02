@@ -2,16 +2,36 @@ package main
 
 import (
 	"os"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
 const probeFD = 100
 const badReadyPipe = 78
 
+const counterApp = "pg-counter-app"
+
+// Only the counter receives a prior count. The database bootstrap is
+// still unavailable, including through the three-argument fixture path.
+func bootstrapArgs(args []string) (mode, prior string, ok bool) {
+	if len(args) == 1 && !strings.HasPrefix(args[0], "pg-counter") {
+		return args[0], "", true
+	}
+	if len(args) != 2 || args[0] != counterApp {
+		return "", "", false
+	}
+	n, err := strconv.ParseInt(args[1], 10, 64)
+	if err != nil || n < 0 || strconv.FormatInt(n, 10) != args[1] {
+		return "", "", false
+	}
+	return counterApp, args[1], true
+}
+
 // bootstrap runs inside the job's root and cgroup with its final identity.
 // Only the dedicated pipe job can enter the pinned application. The one-shot
 // jobs are the only ones that get pipes as their standard output and error.
-func bootstrap(mode string) {
+func bootstrap(mode, prior string) {
 	if os.Getpid() != 1 || os.Getppid() != 0 || os.Getuid() != 1001 || os.Getgid() != 1001 {
 		panic("unexpected bootstrap identity")
 	}
@@ -28,6 +48,14 @@ func bootstrap(mode string) {
 		if st.Mode&syscall.S_IFMT != syscall.S_IFCHR || st.Rdev != 0x103 { // Linux /dev/null, major 1 minor 3
 			panic("unexpected standard descriptor")
 		}
+	}
+	if mode == counterApp {
+		if !prepareCounterPipes() {
+			os.Exit(badReadyPipe)
+		}
+		restrictFixture(mode)
+		check(syscall.Exec("/visitapp", []string{"/visitapp", prior}, []string{"GOMAXPROCS=1"}))
+		panic("counter exec returned")
 	}
 	if !readyPipe(3) {
 		os.Exit(badReadyPipe)
@@ -48,13 +76,7 @@ func bootstrap(mode string) {
 		// This program doesn't know the readiness pipe. Its exec closes it.
 		firstUnused = 3
 	}
-	const (
-		closeRange        = 436
-		closeRangeCloexec = 1 << 2
-	)
-	if _, _, errno := syscall.Syscall(closeRange, firstUnused, 0xffffffff, closeRangeCloexec); errno != 0 {
-		panic(errno)
-	}
+	closeOnExecFrom(firstUnused)
 	// The disk trial exercises these filters on the guest kernel. No
 	// package is mounted or executed by a policy check.
 	var profile string
@@ -110,6 +132,35 @@ func bootstrap(mode string) {
 		panic("API exec returned")
 	}
 	check(syscall.Exec("/init", []string{"/init", "fixture", mode}, []string{"GOMAXPROCS=1"}))
+}
+
+func closeOnExecFrom(firstUnused uintptr) {
+	const (
+		closeRange        = 436
+		closeRangeCloexec = 1 << 2
+	)
+	if _, _, errno := syscall.Syscall(closeRange, firstUnused, 0xffffffff, closeRangeCloexec); errno != 0 {
+		panic(errno)
+	}
+}
+
+// The app reads requests on fd 3 instead of writing a readiness byte.
+// Retain its reply writer and the two database peers across exec too.
+func prepareCounterPipes() bool {
+	var pipes [4]syscall.Stat_t
+	for i, access := range [...]uintptr{syscall.O_RDONLY, syscall.O_WRONLY, syscall.O_WRONLY, syscall.O_RDONLY} {
+		fd := 3 + i
+		if !pipeEnd(fd, access) || syscall.Fstat(fd, &pipes[i]) != nil {
+			return false
+		}
+		for _, other := range pipes[:i] {
+			if other.Dev == pipes[i].Dev && other.Ino == pipes[i].Ino {
+				return false
+			}
+		}
+	}
+	closeOnExecFrom(7)
+	return true
 }
 
 func checkPrivateNull(data bool) {

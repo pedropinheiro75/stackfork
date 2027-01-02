@@ -287,7 +287,11 @@ Use fresh blocking Go pipes. Close the borrowed ends after each start.
 Discard the boot on error. The supervisor keeps only the pipe identities
 so it cannot delay EOF.
 
-The paired modes need a fourth bootstrap argument, either `create` or
-`open` for the database and the prior count for the app. The current
-init refuses these invocations. PostgreSQL mounts remain read-only and
-noexec. This placement path has no active boot or CLI caller.
+The `pg-counter-app` bootstrap accepts only the prior count in canonical
+decimal form. It checks four distinct pipe ends, marks fds 7 and above
+close-on-exec and applies the ordinary fixture policy before running
+`/visitapp`. The app announces readiness on its reply pipe. The usual
+readiness writer on fd 3 would replace its request reader.
+
+Init still refuses the database bootstrap. PostgreSQL mounts remain
+read-only and noexec. No boot or CLI command starts the pair yet.
