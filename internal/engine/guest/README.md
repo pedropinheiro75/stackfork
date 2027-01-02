@@ -274,7 +274,7 @@ PID 1 must pass a verified handoff and the accepted boot values to
 `StartCounterDatabase`. Only this job gets volume A, the private null
 device and the PostgreSQL files. The supervisor checks the stopped
 control digest under lease before fork. The database gets 80 MiB.
-Its readiness writer, request reader and reply writer occupy fds 3–5.
+Its stop writer, request reader and reply writer occupy fds 3–5.
 
 Call `StartCounterApplication` once while the database is registered.
 The app gets 24 MiB and no volume. It reads requests on fd 3 and writes
@@ -296,9 +296,15 @@ readiness writer on fd 3 would replace its request reader.
 The `pg-counter-db` bootstrap accepts only `create` and `open`. It marks
 all three job pipes close-on-exec so a server or client cannot delay EOF.
 The app receives the final count on fd 5 of the database job. PID 1 must
-also receive byte 1 on the separate fd 3 pipe after shutdown and verify
-both job exits. The count alone cannot confirm cleanup. A leftover child,
-socket, lock or server PID file prevents that byte.
+also receive byte 1 followed by EOF on the separate fd 3 pipe. A leftover
+child, socket, lock or server PID file prevents that byte.
+
+The guest init adapter waits up to five seconds for both jobs to exit
+after the app session ends. Calling shutdown first could interrupt a
+clean stop. Once no children remain, even an open writer on fd 3 means
+the boot failed. PID 1 checks both exits, OOM counts and usage samples,
+then locks volume A again and checks both owner records before reading
+the new control digest. The host still needs to verify the detached disk.
 
 The database job still cannot start PostgreSQL. Its mounts remain
 read-only and noexec, and the ordinary policy denies the child check.
