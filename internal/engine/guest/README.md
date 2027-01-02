@@ -160,8 +160,9 @@ cleanup, including when a check fails before fork.
 Only the first job on reopen can use `StartPostgresSessionProbe`.
 It takes the same lease and gets a private null device. Go uses
 `waitid` to wait for a specific child before collecting its status.
-Only this session gets that wait and Unix stream sockets. The fork
-thread mounts a small tmpfs at `/run/pgtrial` for the volume owner.
+This probe and the counter database job get that wait and Unix stream
+sockets. The fork thread mounts a small tmpfs at `/run/pgtrial` for
+the volume owner.
 Putting the socket on the data volume would leave its name behind
 after a crash. The tmpfs disappears with the job's mount namespace.
 
@@ -306,6 +307,15 @@ the boot failed. PID 1 checks both exits, OOM counts and usage samples,
 then locks volume A again and checks both owner records before reading
 the new control digest. The host still needs to verify the detached disk.
 
-The database job still cannot start PostgreSQL. Its mounts remain
-read-only and noexec, and the ordinary policy denies the child check.
-No boot or CLI command starts the pair yet.
+The database job shares the initialization rules for local files,
+processes, timers and shared memory. It also needs nonblocking child
+collection to check for orphans, a parent death signal, writeback and
+blocking Unix streams for the native client and server. Giving the same
+rules to the app or the Go probe would let them perform operations
+they never need. The app gets no sockets. The probe keeps its narrower
+nonblocking stream rules. None can open IP or vsock connections.
+
+On Linux arm64 with seccomp, run
+`go test -run '^TestVersionPermissions$' ./internal/engine/apple/testdata/init`
+to check each profile in a separate process. The database package mounts
+remain read-only and noexec. No boot or CLI command starts the pair yet.

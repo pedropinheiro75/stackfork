@@ -19,6 +19,7 @@ func runCounterDatabase(operation string) {
 	}
 	restrictFixture(counterDB)
 	assertBootstrap(counterDB)
+	assertPolicy(counterDB)
 	checkPrivateNull(true)
 	checkSecret(false)
 	checkSessionDir()
@@ -78,7 +79,7 @@ func serveCounterDatabase(ctx context.Context, server pgtrial.Runtime, operation
 
 func counterStopped(root string) error {
 	// Do not wait indefinitely for an orphan. PID 1 will retire the
-	// whole job on failure. The ordinary fixture policy denies wait4.
+	// whole job on failure.
 	if _, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil); err != syscall.ECHILD {
 		return syscall.EBUSY
 	}

@@ -70,8 +70,8 @@ result. The launcher forwards neither stdout nor the full console.
 
 This exercises child supervision within the guest budget and lease.
 Running the stand-ins separately on the host would miss the guest's
-wait restrictions. Only the session fixture gets the additional
-wait for a specific child's exit that Go uses before collecting it.
+wait restrictions. The session fixture and the counter database job
+can both wait for a specific child's exit before Go collects it.
 The stream carries fixed test requests and cannot demonstrate
 PostgreSQL authentication or SQL durability.
 
@@ -349,5 +349,5 @@ and two valid job results. If startup, service or retirement fails,
 A failed acknowledgement after retirement cannot trigger a second
 cleanup. Reconcile any uncertain result before starting another session.
 
-The tests use real pipes and a relay with scripted jobs. The VM still
-needs a job adapter.
+The tests use real pipes and a relay with scripted jobs. The Linux
+guest init implements the job adapter. No boot calls it yet.

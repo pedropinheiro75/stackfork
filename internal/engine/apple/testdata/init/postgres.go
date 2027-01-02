@@ -40,7 +40,7 @@ func checkPostgresFiles() {
 // The two stock programs accept no caller arguments or environment.
 func runPostgres(mode string) {
 	assertBootstrap(mode)
-	assertPolicy(mode == "postgres:initdb")
+	assertPolicy(mode)
 	groups, err := os.Getgroups()
 	check(err)
 	if len(groups) != 0 {

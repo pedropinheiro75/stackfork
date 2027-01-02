@@ -19,7 +19,9 @@ const (
 // created threads by the time the bootstrap reaches main.
 func restrictFixture(mode string) {
 	version := mode == "postgres:version"
-	initdb := mode == "postgres:initdb"
+	database := mode == counterDB
+	server := mode == "postgres:initdb" || database
+	session := mode == "pg-session"
 	owner, _ := postgresOwner(mode)
 	const (
 		setModeFilter  = 1
@@ -63,13 +65,13 @@ func restrictFixture(mode string) {
 		rules = append(rules, syscall.SockFilter{Code: equal, K: nr, Jf: uint8(len(block))})
 		rules = append(rules, block...)
 	}
-	if initdb {
+	if server {
 		// glibc uses fork and posix_spawn for the shell and bootstrap server.
 		// Report clone3 as unavailable so spawn falls back to checked flags.
 		const fork = syscall.CLONE_CHILD_SETTID | syscall.CLONE_CHILD_CLEARTID | uint32(syscall.SIGCHLD)
 		allowArg(syscall.SYS_CLONE, 0, thread, child, fork)
 		// PostgreSQL uses a nonblocking signal descriptor for its latch
-		// and ITIMER_REAL for SIGALRM during standalone initialization.
+		// and ITIMER_REAL for SIGALRM.
 		allowArg(syscall.SYS_SIGNALFD4, 3, syscall.O_NONBLOCK|syscall.O_CLOEXEC)
 		allowArg(syscall.SYS_SETITIMER, 0, 0)
 		rules = append(rules, syscall.SockFilter{Code: equal, K: clone3, Jf: 1},
@@ -79,11 +81,18 @@ func restrictFixture(mode string) {
 	} else {
 		allowArg(syscall.SYS_CLONE, 0, thread, child)
 	}
-	allowArg(syscall.SYS_PRCTL, 0, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
-	if initdb || mode == "pg-setup" || mode == "pg-session" {
-		allowArg(syscall.SYS_WAIT4, 2, 0)
+	if database {
+		// The server watches its parent and schedules WAL writeback.
+		allowArg(syscall.SYS_PRCTL, 0, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ, syscall.PR_SET_PDEATHSIG)
+		allowArg(syscall.SYS_SYNC_FILE_RANGE, 3, 2) // SYNC_FILE_RANGE_WRITE on arm64
+		allowArg(syscall.SYS_WAIT4, 2, 0, syscall.WNOHANG)
+	} else {
+		allowArg(syscall.SYS_PRCTL, 0, syscall.PR_GET_SECCOMP, syscall.PR_CAPBSET_READ)
+		if server || mode == "pg-setup" || session {
+			allowArg(syscall.SYS_WAIT4, 2, 0)
+		}
 	}
-	if mode == "pg-session" {
+	if session || database {
 		// Check the earlier arguments first, then let allowArg decide
 		// the last one. No match returns to the syscall number.
 		requireArg := func(nr, index, value uint32) {
@@ -101,13 +110,20 @@ func restrictFixture(mode string) {
 		requireArg(syscall.SYS_WAITID, 0, 1) // P_PID
 		allowArg(syscall.SYS_WAITID, 3, syscall.WEXITED|syscall.WNOWAIT)
 		requireArg(syscall.SYS_SOCKET, 0, syscall.AF_UNIX)
-		requireArg(syscall.SYS_SOCKET, 1, sessionStream)
-		allowArg(syscall.SYS_SOCKET, 2, 0)
+		requireArg(syscall.SYS_SOCKET, 2, 0)
 		requireArg(syscall.SYS_GETSOCKOPT, 1, syscall.SOL_SOCKET)
-		allowArg(syscall.SYS_GETSOCKOPT, 2, syscall.SO_PEERCRED)
-		allowArg(syscall.SYS_ACCEPT4, 3, sessionFlags)
+		if database {
+			// The pinned native programs also use blocking Unix streams.
+			allowArg(syscall.SYS_SOCKET, 1, syscall.SOCK_STREAM, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, sessionStream)
+			allowArg(syscall.SYS_GETSOCKOPT, 2, syscall.SO_PEERCRED, syscall.SO_ERROR)
+			allowArg(syscall.SYS_ACCEPT4, 3, 0, syscall.SOCK_CLOEXEC, sessionFlags)
+		} else {
+			allowArg(syscall.SYS_SOCKET, 1, sessionStream)
+			allowArg(syscall.SYS_GETSOCKOPT, 2, syscall.SO_PEERCRED)
+			allowArg(syscall.SYS_ACCEPT4, 3, sessionFlags)
+		}
 	}
-	if owner != "" || initdb {
+	if owner != "" || server {
 		allowArg(syscall.SYS_SHMGET, 2, segmentFlags)
 		allowArg(syscall.SYS_SHMAT, 2, 0)
 		allowArg(syscall.SYS_SHMCTL, 1, 0) // IPC_RMID
@@ -133,20 +149,25 @@ func restrictFixture(mode string) {
 		syscall.SYS_OPENAT, syscall.SYS_FSTATAT, syscall.SYS_FSTAT, syscall.SYS_STATFS,
 		syscall.SYS_FSYNC, syscall.SYS_UNLINKAT, syscall.SYS_RENAMEAT,
 	}
-	if mode == "pg-session" {
+	if session || database {
 		calls = append(calls, syscall.SYS_BIND, syscall.SYS_LISTEN, syscall.SYS_CONNECT)
 	}
-	if version || initdb {
+	if database {
+		calls = append(calls, syscall.SYS_ACCEPT, syscall.SYS_GETSOCKNAME, syscall.SYS_GETPEERNAME,
+			syscall.SYS_SENDTO, syscall.SYS_RECVFROM, syscall.SYS_SETSID,
+			syscall.SYS_RT_SIGPENDING, syscall.SYS_RT_SIGTIMEDWAIT, syscall.SYS_RT_SIGSUSPEND)
+	}
+	if version || server {
 		// PostgreSQL checks its own path before printing the version.
 		// The loader reads libraries and glibc registers the initial thread.
 		const rseq = 293
 		calls = append(calls, syscall.SYS_FACCESSAT, syscall.SYS_PREAD64, syscall.SYS_LSEEK, syscall.SYS_READLINKAT,
 			syscall.SYS_SET_TID_ADDRESS, syscall.SYS_SET_ROBUST_LIST, rseq)
 	}
-	if owner != "" || initdb {
+	if owner != "" || server {
 		calls = append(calls, syscall.SYS_SHMDT)
 	}
-	if initdb {
+	if server {
 		// Directory traversal, catalog creation, WAL writes and the final sync.
 		calls = append(calls, syscall.SYS_GETCWD, syscall.SYS_CHDIR, syscall.SYS_GETDENTS64,
 			syscall.SYS_MKDIRAT, syscall.SYS_FCHMODAT, syscall.SYS_FCHMOD, syscall.SYS_UMASK,
@@ -168,7 +189,7 @@ func restrictFixture(mode string) {
 		// A positive result identifies a thread that could not sync.
 		panic("failed to restrict fixture syscalls")
 	}
-	if owner != "" || initdb {
+	if owner != "" || server {
 		assertSharedMemoryFlags()
 	}
 }
@@ -199,9 +220,10 @@ func assertSharedMemoryDenied() {
 	denySharedCall(syscall.SYS_SHMCTL, 0, 0)
 }
 
-func assertFixturePolicy() { assertPolicy(false) }
+func assertFixturePolicy() { assertPolicy("fixture") }
 
-func assertPolicy(initdb bool) {
+func assertPolicy(mode string) {
+	server := mode == "postgres:initdb" || mode == counterDB
 	var fs syscall.Statfs_t
 	check(syscall.Statfs("/", &fs))
 	const required = syscall.MS_NODEV | syscall.MS_NOSUID
@@ -224,7 +246,11 @@ func assertPolicy(initdb bool) {
 		panic("unexpected clone policy")
 	}
 
-	for _, family := range []int{syscall.AF_UNIX, afVsock} {
+	families := []int{syscall.AF_INET, syscall.AF_INET6, afVsock}
+	if mode != counterDB {
+		families = append(families, syscall.AF_UNIX)
+	}
+	for _, family := range families {
 		fd, err := syscall.Socket(family, syscall.SOCK_STREAM, 0)
 		if err == nil {
 			syscall.Close(fd)
@@ -243,7 +269,7 @@ func assertPolicy(initdb bool) {
 	}
 
 	want := syscall.EPERM
-	if initdb {
+	if server {
 		want = syscall.ENOSYS
 	}
 	if _, _, errno := syscall.Syscall(clone3, 0, 0, 0); errno != want {
