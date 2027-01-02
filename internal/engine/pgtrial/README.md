@@ -315,3 +315,26 @@ The host acknowledges the receipt only if the digest changed and both
 samples are in range. Both sides close the link. Keep the receipt
 provisional until the launcher exits successfully and the detached disk
 passes verification. On uncertainty reconcile the disk before reuse.
+
+### Supervise one guest session
+
+Call `ServeVisitGuest` on the guest event loop with a fresh link, the
+trusted route and digest, a session deadline and a `VisitJobs` adapter.
+It validates the boot record before calling the adapter. The adapter
+checks the disk under lease, starts both jobs and hands over the
+application pipes without reading the readiness message.
+
+The host can disappear while the supervisor is starting the jobs or
+waiting on a pipe. The relay reports that loss independently of any
+request. The supervisor cancels the session and calls the adapter
+serially so only one thread of execution owns child cleanup.
+
+After a confirmed stop, `Finish` waits for normal exits and checks the
+stopped disk. The supervisor sends a receipt only for a changed digest
+and two valid job results. If startup, service or retirement fails,
+`Abort` has a separate five-second deadline to clean up partial work.
+A failed acknowledgement after retirement cannot trigger a second
+cleanup. Reconcile any uncertain result before starting another session.
+
+The tests use real pipes and a relay with scripted jobs. The VM still
+needs a job adapter.
