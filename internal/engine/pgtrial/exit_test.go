@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -16,6 +17,14 @@ import (
 )
 
 func TestVisitExitSession(t *testing.T) {
+	for _, name := range []string{"success", "failed retirement", "stale control", "lost during retirement"} {
+		t.Run(name, func(t *testing.T) {
+			testVisitGuestExit(t, name)
+		})
+	}
+}
+
+func testVisitGuestExit(t *testing.T, name string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	store, start := visitStart(t)
@@ -28,24 +37,34 @@ func TestVisitExitSession(t *testing.T) {
 	req, write := visitPipe(t)
 	receive, res := visitPipe(t)
 	want := VisitExit{[32]byte{2}, JobUsage{80 << 20, 25e6}, JobUsage{24 << 20, 20e6}}
+	retirement := errors.New("failed retirement")
+	var aborted int
+	results := make(chan error, 2)
+	jobs := visitJobs{
+		start: func(run context.Context, got VisitBoot) (*os.File, *os.File, error) {
+			go func() { results <- ServeVisitPipes(run, &db, got.Fresh, req, res) }()
+			go func() { results <- RunVisitApp(run, got.Prior, in, out, write, receive) }()
+			return send, read, nil
+		},
+		finish: func(run context.Context) ([32]byte, JobExit, JobExit, error) {
+			err := errors.Join(<-results, <-results)
+			stopped := want.Control
+			switch name {
+			case "failed retirement":
+				err = errors.Join(err, retirement)
+			case "stale control":
+				stopped = boot.Control
+			case "lost during retirement":
+				host.Close()
+				<-run.Done()
+				err = errors.Join(err, run.Err())
+			}
+			return stopped, JobExit{Reaped: true, Usage: want.Database}, JobExit{Reaped: true, Usage: want.Application}, err
+		},
+		abort: func(context.Context) error { aborted++; return nil },
+	}
 	done := make(chan error, 1)
-	go func() {
-		got, err := ReceiveVisitBoot(ctx, guest, route, boot.Control)
-		if err != nil {
-			done <- err
-			return
-		}
-		jobs := make(chan error, 2)
-		go func() { jobs <- ServeVisitPipes(ctx, &db, got.Fresh, req, res) }()
-		go func() { jobs <- RunVisitApp(ctx, got.Prior, in, out, write, receive) }()
-		err = ServeVisitAppSession(ctx, guest, got.Prior, send, read)
-		if err = errors.Join(err, <-jobs, <-jobs); err != nil {
-			guest.Close()
-			done <- err
-			return
-		}
-		done <- ReportVisitExit(ctx, guest, want.Control, JobExit{Reaped: true, Usage: want.Database}, JobExit{Reaped: true, Usage: want.Application})
-	}()
+	go func() { done <- ServeVisitGuest(ctx, guest, route, boot.Control, jobs) }()
 	client, err := boot.OpenClient(ctx, host, store, start)
 	if err != nil {
 		t.Fatal(err)
@@ -54,8 +73,27 @@ func TestVisitExitSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := client.StopWithReceipt(ctx)
-	if peer := <-done; err != nil || peer != nil || got != want {
-		t.Fatal(got, err, peer)
+	peer := <-done
+	requireVisitClosure(t, host)
+	requireVisitClosure(t, guest)
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
+	}
+	if name != "success" {
+		cause, aborts := retirement, 1
+		switch name {
+		case "stale control":
+			cause, aborts = relay.ErrProtocol, 0
+		case "lost during retirement":
+			cause = context.Canceled
+		}
+		if err == nil || got != (VisitExit{}) || !errors.Is(peer, cause) || aborted != aborts {
+			t.Fatal(got, err, peer, aborted)
+		}
+		return
+	}
+	if err != nil || peer != nil || got != want || aborted != 0 {
+		t.Fatal(got, err, peer, aborted)
 	}
 	if _, err := client.StopWithReceipt(ctx); err == nil {
 		t.Fatal("reused client")
