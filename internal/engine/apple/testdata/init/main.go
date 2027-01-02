@@ -102,6 +102,10 @@ func main() {
 		check(os.MkdirAll(m.dir, 0755))
 		check(syscall.Mount(m.fs, m.dir, m.fs, 0, ""))
 	}
+	if string(phase) == "postgres-counter" {
+		exerciseCounter(control.Key(key))
+		return
+	}
 	// A boot with one of these keys runs only that one-shot job. It has no disk.
 	for _, name := range []string{"job", "hello"} {
 		if trial, err := os.ReadFile("/" + name + "-key"); err == nil {

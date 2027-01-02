@@ -333,4 +333,28 @@ stays writable and noexec.
 
 Run `go test -run '^TestPostgresMountSelection$' ./internal/engine/guest`
 on Linux to check which jobs get each mount. The test needs no mount
-privileges. No boot or CLI command starts the pair yet.
+privileges.
+
+### Supply one counter session to the disposable guest
+
+The `postgres-counter` phase reopens an initialized PostgreSQL disk.
+It never formats a volume or initializes a cluster. Supply the pinned
+program as `/visitapp` and the package inputs under `/source`. The guest
+checks the program before mounting the disk. It checks the owner records
+and requires an empty volume B before and after the session.
+
+The trusted ramdisk also supplies a single 104-byte `/counter-trial` file.
+In order, it contains the 32-byte disk identity used as the relay project,
+the eight-byte big-endian reservation generation, the 32-byte stopped
+control digest and a fresh 32-byte relay key. Keep this key separate from
+the boot key. Omit the one-shot job and hello keys.
+
+The guest consumes the file before accepting a connection. Keeping the
+expected values outside the relay lets the guest reject a reservation for
+another disk or generation before starting either job. Trusting the disk
+alone would allow a stale copy to supply its own expected digest.
+
+The guest allows 45 seconds for the session after accepting the host.
+The launcher must bound the whole boot, including the wait for a connection
+and cleanup. Discard the boot on failure. No host launcher or CLI command
+selects this phase yet.
