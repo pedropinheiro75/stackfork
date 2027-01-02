@@ -58,7 +58,8 @@ func sendVisit(t *testing.T, addr, request string) net.Conn {
 func checkVisitHTTP(t *testing.T, conn net.Conn, code int, want string) {
 	t.Helper()
 	defer conn.Close()
-	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	in := bufio.NewReader(conn)
+	res, err := http.ReadResponse(in, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,9 +69,13 @@ func checkVisitHTTP(t *testing.T, conn net.Conn, code int, want string) {
 		res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Content-Type") != "application/json" {
 		t.Fatalf("got %v %q %v", res, data, err)
 	}
+	// The port closes each connection after the handler returns.
+	if _, err := in.ReadByte(); err != io.EOF {
+		t.Fatal("missing connection close", err)
+	}
 }
 
-func serveCounter(t *testing.T, id byte, count int, lost bool) (string, <-chan struct{}) {
+func serveCounter(t *testing.T, id byte, count int, lost bool) (string, *visithttp.Session) {
 	t.Helper()
 	p, route := counterPort(t, id)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -107,7 +112,7 @@ func serveCounter(t *testing.T, id byte, count int, lost bool) (string, <-chan s
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, failed, err := visithttp.New(p, route, 0, client.VisitJSON)
+	handler, session, err := visithttp.New(p, route, 0, client.VisitJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +142,7 @@ func serveCounter(t *testing.T, id byte, count int, lost bool) (string, <-chan s
 			t.Error(db.calls)
 		}
 	})
-	return p.Address(), failed
+	return p.Address(), session
 }
 
 func TestVisitHTTP(t *testing.T) {
@@ -159,10 +164,10 @@ func TestVisitHTTP(t *testing.T) {
 }
 
 func TestVisitHTTPLostCommit(t *testing.T) {
-	addr, failed := serveCounter(t, 1, 1, true)
+	addr, session := serveCounter(t, 1, 1, true)
 	checkVisitHTTP(t, sendVisit(t, addr, postVisit(addr)), 502, "")
 	select {
-	case <-failed:
+	case <-session.Failed():
 	default:
 		t.Fatal("missing failure signal")
 	}
@@ -172,7 +177,7 @@ func TestVisitHTTPLostCommit(t *testing.T) {
 func TestVisitHTTPBusyAndRetire(t *testing.T) {
 	p, route := counterPort(t, 1)
 	entered := make(chan struct{})
-	handler, failed, err := visithttp.New(p, route, 0, func(ctx context.Context) ([]byte, error) {
+	handler, session, err := visithttp.New(p, route, 0, func(ctx context.Context) ([]byte, error) {
 		close(entered)
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -197,7 +202,7 @@ func TestVisitHTTPBusyAndRetire(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-failed:
+	case <-session.Failed():
 	default:
 		t.Fatal("ignored cancellation")
 	}
@@ -206,7 +211,7 @@ func TestVisitHTTPBusyAndRetire(t *testing.T) {
 func TestVisitHTTPStaleReceipt(t *testing.T) {
 	p, route := counterPort(t, 1)
 	var calls int
-	handler, failed, err := visithttp.New(p, route, 3, func(context.Context) ([]byte, error) {
+	handler, session, err := visithttp.New(p, route, 3, func(context.Context) ([]byte, error) {
 		calls++
 		return visitJSON(3), nil
 	})
@@ -229,11 +234,56 @@ func TestVisitHTTPStaleReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-failed:
+	case <-session.Failed():
 	default:
 		t.Fatal("accepted stale count")
 	}
 	if calls != 1 {
 		t.Fatal(calls)
+	}
+}
+
+func TestVisitHTTPFullSession(t *testing.T) {
+	addr, session := serveCounter(t, 1, VisitLimit, false)
+	for i := 1; i <= VisitLimit; i++ {
+		checkVisitHTTP(t, sendVisit(t, addr, postVisit(addr)), 200, string(visitJSON(int64(i))))
+	}
+	checkVisitHTTP(t, sendVisit(t, addr, postVisit(addr)), 503, "")
+	if total, ok, err := session.RetireIfIdle(time.Hour); total != VisitLimit || !ok || err != nil {
+		t.Fatal(total, ok, err)
+	}
+	select {
+	case <-session.Failed():
+		t.Fatal("healthy session marked uncertain")
+	default:
+	}
+}
+
+func TestVisitHTTPNextGeneration(t *testing.T) {
+	p, route := counterPort(t, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var prior int64
+	for generation := 1; generation <= 2; generation++ {
+		route.Generation = uint64(generation)
+		handler, session, err := visithttp.New(p, route, prior, func(context.Context) ([]byte, error) {
+			return visitJSON(int64(generation)), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = p.Activate(route, handler); err != nil {
+			t.Fatal(err)
+		}
+		checkVisitHTTP(t, sendVisit(t, p.Address(), postVisit(p.Address())), 200, string(visitJSON(int64(generation))))
+		total, ok, err := session.RetireIfIdle(0)
+		if err != nil || !ok || total != int64(generation) {
+			t.Fatal(total, ok, err)
+		}
+		checkVisitHTTP(t, sendVisit(t, p.Address(), postVisit(p.Address())), 503, "")
+		if err = p.Retire(ctx, route); err != nil {
+			t.Fatal(err)
+		}
+		prior = total
 	}
 }

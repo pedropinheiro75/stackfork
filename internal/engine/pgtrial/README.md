@@ -189,13 +189,27 @@ retry a GET on a broken connection. The header distinguishes an explicit
 visit from a probe. Any local process can send it. Use disposable data.
 
 Each connection serves one request. Headers have an 8 KiB limit and two
-seconds to arrive. A competing visit gets 409. The owner has up to eight
+seconds to arrive. A competing visit gets 409 without recording a visit. The owner has up to eight
 seconds to return the exact next count and must budget separately for
 guest shutdown. Use the private readiness exchange to check the count.
 
-Watch the failure channel. If it closes, retire and drain the route and
-reconcile the disk before starting another generation. Even a successful
+Keep the session returned by `New` with its handler. The supervisor
+calls `RetireIfIdle` on its idle check after the guest is ready. The
+quiet interval starts at session creation and resets after each complete
+HTTP response to a visit. Pass zero for a planned stop between requests.
+A full session retires without waiting for the interval. This preserves
+the shutdown turn after 30 visits.
+
+If the call returns false and no error, keep serving. A visit can still
+be writing its response after the database confirms the insert. A timer
+on the database call alone could interrupt that write. A true result
+closes admission and gives the supervisor the final count. Late visits
+get 503 while the handler is still active. Drain the route, call `Stop`
+and verify both jobs and the launcher exited before reusing the disk
+and count for a new generation.
+
+Watch `Session.Failed()`. If it closes or retirement fails, drain the
+route and reconcile the disk before another launch. Even a successful
 socket write cannot confirm delivery. Never repeat a visit on a lost
-reply. For planned shutdown, drain the route before calling `Stop` and
-verify both job exits. The tests use loopback ports and scripted SQL
-replies. No CLI command publishes this route.
+reply. The tests use loopback ports and scripted SQL replies. No CLI
+command publishes this route.

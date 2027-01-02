@@ -6,11 +6,9 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/forward"
@@ -19,14 +17,13 @@ import (
 // New binds one generation to its last confirmed count. Only an admitted
 // request may ask the owner to wake the guest and call VisitJSON. The owner
 // must honor the deadline and never retry. Drain the route before Stop.
-// A closed failed channel requires retirement and reconciliation.
-func New(port *forward.Port, route forward.Route, prior int64, visit func(context.Context) ([]byte, error)) (forward.Handler, <-chan struct{}, error) {
+// A failure requires retirement and reconciliation.
+func New(port *forward.Port, route forward.Route, prior int64, visit func(context.Context) ([]byte, error)) (forward.Handler, *Session, error) {
 	if port == nil || route.Service != port.Service() || route.Generation == 0 || prior < 0 || visit == nil {
 		return nil, nil, forward.ErrRoute
 	}
 	address := port.Address()
-	failed := make(chan struct{})
-	var mu sync.Mutex
+	session := newSession(prior)
 	serve := func(ctx context.Context, current forward.Route, conn net.Conn) {
 		if current != route || conn.LocalAddr().String() != address || ctx.Err() != nil {
 			return
@@ -38,39 +35,26 @@ func New(port *forward.Port, route forward.Route, prior int64, visit func(contex
 			reply(conn, http.StatusBadRequest, nil)
 			return
 		}
-		if !mu.TryLock() {
-			reply(conn, http.StatusConflict, nil)
-			return
-		}
-		defer mu.Unlock()
-		select {
-		case <-failed:
-			reply(conn, http.StatusServiceUnavailable, nil)
-			return
-		default:
-		}
-		if prior == math.MaxInt64 {
-			reply(conn, http.StatusConflict, nil)
-			return
-		}
 		until := time.Now().Add(8 * time.Second)
 		if conn.SetDeadline(until) != nil || ctx.Err() != nil {
+			return
+		}
+		next, code := session.begin()
+		if code != http.StatusOK {
+			reply(conn, code, nil)
 			return
 		}
 		call, cancel := context.WithDeadline(ctx, until)
 		defer cancel()
 		body, err := visit(call)
-		if err != nil || call.Err() != nil || string(body) != fmt.Sprintf(`{"visits":%d}`, prior+1) {
-			close(failed)
+		if err != nil || call.Err() != nil || string(body) != fmt.Sprintf(`{"visits":%d}`, next) {
+			session.finish(false)
 			reply(conn, http.StatusBadGateway, nil)
 			return
 		}
-		prior++
-		if !reply(conn, http.StatusOK, body) {
-			close(failed)
-		}
+		session.finish(reply(conn, http.StatusOK, body))
 	}
-	return serve, failed, nil
+	return serve, session, nil
 }
 
 // Read only one bounded header. Never drain a body or reuse the connection.
