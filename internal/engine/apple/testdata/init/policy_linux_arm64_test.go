@@ -141,7 +141,7 @@ func checkServerPolicy(t *testing.T, database bool) {
 		{syscall.SYS_RT_SIGSUSPEND, 0, badSize},
 	} {
 		want := syscall.EPERM
-		if database {
+		if database && call[0] != syscall.SYS_RT_SIGSUSPEND {
 			want = syscall.EINVAL
 		}
 		if _, _, errno := syscall.Syscall6(call[0], call[1], call[2], call[3], call[4], 0, 0); errno != want {

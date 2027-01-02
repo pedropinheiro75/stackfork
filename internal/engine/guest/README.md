@@ -323,9 +323,12 @@ The counter database job uses the session inventory. Its fork thread
 allows executable mappings only on the read-only package mounts for
 `/lib` and `/usr/lib`. This lets the loader map the pinned server,
 client and libraries without giving the app any package files. The
-bootstrap checks that the shell and initializer are absent, that it
-can map the loader and both programs as code and that it cannot map
-the catalog, account file or cluster version file as code. Volume A
+bootstrap checks the mount flags again inside the job. File mappings
+alone cannot tell whether an empty `/bin` would allow execution or
+whether the library mounts are writable. The job also checks that the
+shell and initializer are absent, that it can map the loader and both
+programs as code and that it cannot map the catalog, account file or
+cluster version file as code. Volume A
 stays writable and noexec.
 
 Run `go test -run '^TestPostgresMountSelection$' ./internal/engine/guest`
