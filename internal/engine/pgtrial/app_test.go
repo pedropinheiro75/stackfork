@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pedropinheiro75/stackfork/internal/engine/relay"
 )
 
 func TestVisitApp(t *testing.T) {
@@ -38,8 +40,26 @@ func TestVisitApp(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			fresh := tc.generation == 2
-			boot, route := sessionBoot(t, tc.generation, tc.prior)
+			store, start := visitStart(t)
+			for start.Generation < tc.generation {
+				start = visitWake(t, store, start)
+			}
+			want := VisitBoot{Fresh: fresh, Prior: tc.prior, Control: [32]byte{31: 5}}
+			route := relay.Route{Project: start.Project, Generation: start.Generation, Service: 1}
 			host, guest := visitRouteLinks(t, route)
+			launch, endLaunch := context.WithCancel(ctx)
+			defer endLaunch()
+			var client *VisitClient
+			opened := make(chan error, 1)
+			go func() {
+				var err error
+				client, err = want.OpenClient(launch, host, store, start)
+				opened <- err
+			}()
+			boot, err := ReceiveVisitBoot(launch, guest, route, want.Control)
+			if err != nil || boot != want {
+				t.Fatal("boot mismatch", err)
+			}
 			in, send := visitPipe(t)
 			read, out := visitPipe(t)
 			req, write := visitPipe(t)
@@ -52,7 +72,11 @@ func TestVisitApp(t *testing.T) {
 			go func() { done <- ServeVisitPipes(ctx, &db, boot.Fresh, req, res) }()
 			go func() { done <- RunVisitApp(ctx, boot.Prior, in, out, write, receive) }()
 			go func() { done <- ServeVisitAppRelay(ctx, guest, boot.Prior, send, read) }()
-			client, err := OpenVisitClient(ctx, host, tc.prior)
+			if _, err := guest.Write([]byte{VisitBootReady}); err != nil {
+				t.Fatal(err)
+			}
+			err = <-opened
+			endLaunch()
 			if (err != nil) != (tc.failure == "prior") {
 				t.Fatalf("open: %v", err)
 			}

@@ -56,25 +56,6 @@ func visitWake(t *testing.T, store *recovery.Store, start recovery.Record) recov
 	return next
 }
 
-func sessionBoot(t *testing.T, generation uint64, prior int64) (VisitBoot, relay.Route) {
-	t.Helper()
-	store, start := visitStart(t)
-	for start.Generation < generation {
-		start = visitWake(t, store, start)
-	}
-	want := VisitBoot{Fresh: generation == 2, Prior: prior, Control: [32]byte{31: 5}}
-	data, err := want.Encode(store, start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	route := relay.Route{Project: start.Project, Generation: start.Generation, Service: 1}
-	got, err := DecodeVisitBoot(data, route)
-	if err != nil || got != want {
-		t.Fatalf("boot mismatch: %v", err)
-	}
-	return got, route
-}
-
 func TestVisitBootReservation(t *testing.T) {
 	store, start := visitStart(t)
 	first := VisitBoot{Fresh: true, Control: [32]byte{9}}
@@ -117,6 +98,17 @@ func TestVisitBootReservation(t *testing.T) {
 	}
 	if got, err := store.Load(start.Key); err != nil || got != next {
 		t.Fatal("changed journal", err)
+	}
+	current := next
+	for _, phase := range []recovery.Phase{recovery.Ready, recovery.Sleeping, recovery.Stopped} {
+		current, err = store.Update(current, phase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deny(store, current, resume)
+		if data, err := resume.Encode(store, next); !errors.Is(err, recovery.ErrStale) || data != nil {
+			t.Fatal("accepted prior phase", err)
+		}
 	}
 }
 
