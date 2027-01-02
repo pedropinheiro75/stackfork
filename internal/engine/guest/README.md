@@ -83,12 +83,12 @@ It keeps every package mount read-only and noexec, even for files
 with execute bits. A regular storage boot needs no package files.
 
 The version and initialization jobs still use the setup profile.
-The data reader keeps every file at mode 0444. No guest job starts
-the client.
 
-PID 1 keeps its mount read-only and noexec. Only for the version and
-initialization jobs can the fork thread allow
-executable mappings on three read-only binds in its private namespace.
+The data reader keeps every file at mode 0444.
+
+PID 1 keeps its mount read-only and noexec. For the version and
+initialization jobs the fork thread allows executable mappings on
+`/bin`, `/lib` and `/usr/lib` in its private namespace.
 A separate bind for `/usr/lib` keeps `/usr/share` and the catalog under
 noexec. The account files also stay under noexec. This avoids a second
 copy of the libraries. All mounts retain nodev and nosuid.
@@ -317,5 +317,17 @@ nonblocking stream rules. None can open IP or vsock connections.
 
 On Linux arm64 with seccomp, run
 `go test -run '^TestVersionPermissions$' ./internal/engine/apple/testdata/init`
-to check each profile in a separate process. The database package mounts
-remain read-only and noexec. No boot or CLI command starts the pair yet.
+to check each profile in a separate process.
+
+The counter database job uses the session inventory. Its fork thread
+allows executable mappings only on the read-only package mounts for
+`/lib` and `/usr/lib`. This lets the loader map the pinned server,
+client and libraries without giving the app any package files. The
+bootstrap checks that the shell and initializer are absent, that it
+can map the loader and both programs as code and that it cannot map
+the catalog, account file or cluster version file as code. Volume A
+stays writable and noexec.
+
+Run `go test -run '^TestPostgresMountSelection$' ./internal/engine/guest`
+on Linux to check which jobs get each mount. The test needs no mount
+privileges. No boot or CLI command starts the pair yet.

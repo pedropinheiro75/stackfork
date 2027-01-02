@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -61,5 +62,37 @@ func TestPostgresMountOwnership(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal("second close removed the next owner's directory", err)
+	}
+}
+
+func TestPostgresMountSelection(t *testing.T) {
+	base := &postgresBase{}
+	counter := &Supervisor{pgPhase: "counter", postgres: base}
+	session := &Supervisor{pgPhase: "session", postgres: base}
+	setup := []string{"bin", "lib", "usr/lib"}
+	for _, tc := range []struct {
+		s          *Supervisor
+		mode       string
+		bind       bool
+		executable []string
+	}{
+		{counter, counterDB, true, []string{"lib", "usr/lib"}},
+		{counter, counterApp, false, nil},
+		{counter, counterDB + ":extra", true, nil},
+		{counter, "pg-session", true, nil},
+		{counter, postgresInit, true, nil},
+		{session, "pg-session", true, nil},
+		{session, counterDB, true, nil},
+		{&Supervisor{postgres: base}, "postgres", true, nil},
+		{&Supervisor{pgPhase: "counter"}, counterDB, false, nil},
+		{&Supervisor{postgres: base, jobOnly: true, program: postgresInit}, postgresInit, true, setup},
+		{&Supervisor{postgres: base, jobOnly: true, program: postgresVersion}, postgresVersion, true, setup},
+		{&Supervisor{postgres: base, jobOnly: true, program: postgresInit}, counterDB, true, nil},
+		{&Supervisor{postgres: base, jobOnly: true, program: postgresInit}, postgresVersion, true, nil},
+	} {
+		bind, dirs := tc.s.postgresMounts(tc.mode)
+		if bind != tc.bind || !slices.Equal(dirs, tc.executable) {
+			t.Errorf("phase %q program %q mode %q: got %t, %v", tc.s.pgPhase, tc.s.program, tc.mode, bind, dirs)
+		}
 	}
 }

@@ -70,7 +70,7 @@ func TestPostgresCounterAdmission(t *testing.T) {
 			t.Fatalf("admitted a probe: %v", err)
 		}
 	}
-	for _, mode := range []string{"pg-session", "pg-counter", "visitapp", "job", "postgres"} {
+	for _, mode := range []string{"pg-session", "pg-counter", counterDB, counterApp, "visitapp", "job", "postgres"} {
 		if child, err := s.Start(mode, Budget{}, nil, NoVolume); child != nil || err != syscall.EINVAL {
 			t.Fatalf("admitted %q: %v", mode, err)
 		}
@@ -362,7 +362,7 @@ func TestPostgresVersionAdmission(t *testing.T) {
 		if r, err := openPostgresRuntime(t.Context(), blobs); r != nil || err != syscall.EPERM {
 			t.Fatal("opened outside guest init", r, err)
 		}
-		if err := new(postgresRuntime).bind(""); err != syscall.EPERM {
+		if err := new(postgresRuntime).bind("", postgresCodeDirs[:]); err != syscall.EPERM {
 			t.Fatal("bound outside guest init", err)
 		}
 	}

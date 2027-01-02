@@ -37,8 +37,9 @@ func checkPostgresFiles() {
 	}
 }
 
-// The two stock programs accept no caller arguments or environment.
-func runPostgres(mode string) {
+const postgresBin = "/usr/lib/postgresql/17/bin/"
+
+func checkPostgresRuntime(mode string) {
 	assertBootstrap(mode)
 	assertPolicy(mode)
 	groups, err := os.Getgroups()
@@ -46,9 +47,11 @@ func runPostgres(mode string) {
 	if len(groups) != 0 {
 		panic("unexpected PostgreSQL groups")
 	}
-	absent := []string{"/proc", "/sys", "/source", "/postgres-base"}
+	absent := []string{"/proc", "/sys", "/source", "/postgres-base", "/postgres-scratch", "/visitapp"}
 	if mode == "postgres:version" {
 		absent = append(absent, "/data", "/dev")
+	} else if mode == counterDB {
+		absent = append(absent, "/bin/sh", postgresBin+"initdb")
 	}
 	for _, name := range absent {
 		if _, err := os.Lstat(name); !os.IsNotExist(err) {
@@ -59,8 +62,13 @@ func runPostgres(mode string) {
 	checkPostgresMapping("/usr/share/postgresql/17/postgres.bki", false)
 	checkPostgresMapping("/etc/passwd", false)
 	checkPostgresMapping("/lib/ld-linux-aarch64.so.1", true)
-	const server = "/usr/lib/postgresql/17/bin/postgres"
-	checkPostgresMapping(server, true)
+	checkPostgresMapping(postgresBin+"postgres", true)
+}
+
+// The two stock programs accept no caller arguments or environment.
+func runPostgres(mode string) {
+	checkPostgresRuntime(mode)
+	const server = postgresBin + "postgres"
 	switch mode {
 	case "postgres:initdb":
 		runInitDB()
@@ -84,15 +92,7 @@ func runInitDB() {
 	const bin = "/usr/lib/postgresql/17/bin"
 	const initdb = bin + "/initdb"
 	checkPostgresMapping(initdb, true)
-	var st syscall.Stat_t
-	check(syscall.Lstat("/data", &st))
-	var fs syscall.Statfs_t
-	check(syscall.Statfs("/data", &fs))
-	const flags = syscall.MS_NODEV | syscall.MS_NOSUID | syscall.MS_NOEXEC
-	if st.Mode != syscall.S_IFDIR|0700 || st.Uid != 1001 || st.Gid != 1001 ||
-		fs.Type != 0xef53 || fs.Flags&flags != flags || fs.Flags&syscall.MS_RDONLY != 0 {
-		panic("unexpected initdb volume")
-	}
+	checkPostgresVolume()
 	entries, err := os.ReadDir("/data")
 	check(err)
 	if len(entries) != 0 {
@@ -102,6 +102,18 @@ func runInitDB() {
 		"--auth-local=peer", "--auth-host=scram-sha-256", "--no-instructions",
 		"-c", "shared_buffers=8MB", "-c", "max_connections=10", "-c", "dynamic_shared_memory_type=mmap"}
 	check(syscall.Exec(initdb, args, []string{"LC_ALL=C", "TZ=Etc/UTC", "PATH=" + bin + ":/bin"}))
+}
+
+func checkPostgresVolume() {
+	var st syscall.Stat_t
+	check(syscall.Lstat("/data", &st))
+	var fs syscall.Statfs_t
+	check(syscall.Statfs("/data", &fs))
+	const flags = syscall.MS_NODEV | syscall.MS_NOSUID | syscall.MS_NOEXEC
+	if st.Mode != syscall.S_IFDIR|0700 || st.Uid != 1001 || st.Gid != 1001 ||
+		fs.Type != 0xef53 || fs.Flags&flags != flags || fs.Flags&syscall.MS_RDONLY != 0 {
+		panic("unexpected PostgreSQL volume")
+	}
 }
 
 func checkPostgresMapping(path string, executable bool) {

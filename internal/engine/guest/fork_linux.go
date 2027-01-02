@@ -42,13 +42,15 @@ func (s *Supervisor) forkJob(argv []string, uid uint32, attr *syscall.ProcAttr) 
 				return
 			}
 		}
-		if s.postgres != nil && mode != counterApp {
-			bind := s.postgres.bind
-			if s.jobOnly && mode == s.program && (mode == postgresVersion || mode == postgresInit) {
+		if bind, dirs := s.postgresMounts(mode); bind {
+			var err error
+			if len(dirs) == 0 {
+				err = s.postgres.bind(attr.Sys.Chroot)
+			} else {
 				tree := postgresRuntime{base: *s.postgres}
-				bind = tree.bind
+				err = tree.bind(attr.Sys.Chroot, dirs)
 			}
-			if err := bind(attr.Sys.Chroot); err != nil {
+			if err != nil {
 				done <- result{err: err}
 				return
 			}

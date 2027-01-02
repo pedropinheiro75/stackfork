@@ -18,19 +18,15 @@ func runCounterDatabase(operation string) {
 		os.Exit(badReadyPipe)
 	}
 	restrictFixture(counterDB)
-	assertBootstrap(counterDB)
-	assertPolicy(counterDB)
+	checkPostgresRuntime(counterDB)
 	checkPrivateNull(true)
 	checkSecret(false)
 	checkSessionDir()
-
-	// The current package mounts are noexec. Refuse the session before
-	// starting a process unless both pinned programs can run.
-	const bin = "/usr/lib/postgresql/17/bin/"
-	checkPostgresMapping(bin+"postgres", true)
-	checkPostgresMapping(bin+"psql", true)
+	checkPostgresVolume()
+	checkPostgresMapping("/data/cluster/PG_VERSION", false)
+	checkPostgresMapping(postgresBin+"psql", true)
 	launch := func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		if name != bin+"postgres" && name != bin+"psql" {
+		if name != postgresBin+"postgres" && name != postgresBin+"psql" {
 			panic("unexpected counter program")
 		}
 		return exec.CommandContext(ctx, name, args...)

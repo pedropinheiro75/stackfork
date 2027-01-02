@@ -153,6 +153,8 @@ func restrictFixture(mode string) {
 		calls = append(calls, syscall.SYS_BIND, syscall.SYS_LISTEN, syscall.SYS_CONNECT)
 	}
 	if database {
+		// The PostgreSQL server starts new sessions for its workers
+		// and uses the signal waits below to handle pending signals.
 		calls = append(calls, syscall.SYS_ACCEPT, syscall.SYS_GETSOCKNAME, syscall.SYS_GETPEERNAME,
 			syscall.SYS_SENDTO, syscall.SYS_RECVFROM, syscall.SYS_SETSID,
 			syscall.SYS_RT_SIGPENDING, syscall.SYS_RT_SIGTIMEDWAIT, syscall.SYS_RT_SIGSUSPEND)
@@ -247,7 +249,15 @@ func assertPolicy(mode string) {
 	}
 
 	families := []int{syscall.AF_INET, syscall.AF_INET6, afVsock}
-	if mode != counterDB {
+	if mode == counterDB {
+		fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err == nil {
+			syscall.Close(fd)
+		}
+		if err != syscall.EPERM {
+			panic("unexpected database datagram policy")
+		}
+	} else {
 		families = append(families, syscall.AF_UNIX)
 	}
 	for _, family := range families {
