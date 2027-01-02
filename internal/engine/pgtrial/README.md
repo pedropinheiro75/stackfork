@@ -349,5 +349,7 @@ and two valid job results. If startup, service or retirement fails,
 A failed acknowledgement after retirement cannot trigger a second
 cleanup. Reconcile any uncertain result before starting another session.
 
-The tests use real pipes and a relay with scripted jobs. The Linux
-guest init implements the job adapter. No boot calls it yet.
+The tests use real pipes and a relay with scripted jobs. The disposable
+Linux guest calls the job adapter in its [counter phase](../guest/README.md#supply-one-counter-session-to-the-disposable-guest).
+The host still needs to supply the ramdisk inputs, wait for a clean
+unmount and verify the detached disk before accepting the receipt.
