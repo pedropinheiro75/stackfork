@@ -239,3 +239,31 @@ Missing or invalid usage leaves cleanup available but yields no sample.
 Reject a counter receipt if either sample is unavailable. Check both
 exit statuses and OOM kill counts separately. A zero running count alone
 does not prove cleanup finished.
+
+### Stage the diskless counter
+
+Build the counter from the repository root with Go 1.26.10.
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
+  -ldflags='-s -w -buildid=' -o visitapp ./internal/engine/apple/testdata/visitapp
+```
+
+Use the same flags as the other fixtures. Omitting the build ID keeps
+changes to unused guest code out of the program digest. On Apple silicon,
+run `go test -tags enginevm -run '^TestCounterImageBuild$' ./internal/engine/apple`
+to check the compiled bytes against the pin and reject a modified copy.
+
+On a fresh boot, pass the program through `LoadCounterImage` before
+calling `NewPostgresCounterSupervisor`. The loader verifies its own copy
+so changes to the input buffer cannot alter the staged file. Discard
+the boot if preparation fails.
+
+The counter uses the immutable job base for `/init` and `/visitapp`.
+It has its own image type because a one-shot job would lack the two
+pairs of pipes that the app needs. The supervisor reserves 24 MiB for
+that base and the input buffers in addition to the 256 MiB reserved
+for PostgreSQL. That leaves 104 MiB for both jobs.
+
+This prepares the files only. The paired boot keeps the PostgreSQL
+mounts read-only and noexec and refuses the existing session probes.

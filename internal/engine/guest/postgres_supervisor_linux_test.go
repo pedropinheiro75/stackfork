@@ -44,6 +44,41 @@ func TestPostgresReopenAdmission(t *testing.T) {
 	check("reopen", h, false)
 }
 
+func TestPostgresCounterAdmission(t *testing.T) {
+	blobs := fstest.MapFS{}
+	if s, err := NewPostgresCounterSupervisor(t.Context(), blobs, CounterImage{}); s != nil || err != syscall.EINVAL {
+		t.Fatalf("empty image returned %v, %v", s, err)
+	}
+	image := CounterImage{program: []byte("inert")}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if s, err := NewPostgresCounterSupervisor(ctx, blobs, image); s != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled boot returned %v, %v", s, err)
+	}
+	for _, mode := range []string{"", postgresInit, postgresVersion, "pg-session"} {
+		if s, err := newPostgresSupervisor(t.Context(), blobs, mode, image); s != nil || err != syscall.EINVAL {
+			t.Fatalf("unexpected image for %q returned %v, %v", mode, s, err)
+		}
+	}
+	s := &Supervisor{pgPhase: "counter", postgres: &postgresBase{}}
+	h := PostgresHandoff{Store: new(recovery.Store)}
+	h.A.Volume, h.B.Volume = uint32(VolumeA), uint32(VolumeB)
+	for _, start := range []func(Budget, *os.File, PostgresHandoff) (*Child, error){
+		s.StartPostgresSessionProbe, s.StartPostgresReopenProbe,
+	} {
+		if child, err := start(Budget{}, nil, h); child != nil || err != syscall.EINVAL {
+			t.Fatalf("admitted a probe: %v", err)
+		}
+	}
+	for _, mode := range []string{"pg-session", "pg-counter", "visitapp", "job", "postgres"} {
+		if child, err := s.Start(mode, Budget{}, nil, NoVolume); child != nil || err != syscall.EINVAL {
+			t.Fatalf("admitted %q: %v", mode, err)
+		}
+	}
+	result, err := s.RunJob(t.Context(), Budget{})
+	noResult(t, result, err, syscall.EINVAL)
+}
+
 func TestPostgresSessionAdmission(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
