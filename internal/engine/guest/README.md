@@ -221,3 +221,21 @@ on Linux to check admission and cancellation without package execution.
 On Linux or macOS, run
 `go test ./internal/engine/guest -run '^TestPostgres(InitResult|ControlDigest)$'`
 to check synthetic results and temporary cluster files.
+
+### Collect session job usage
+
+For jobs under `NewPostgresSessionSupervisor`, PID 1 collects the final
+memory peak in bytes and CPU time in microseconds from each job's cgroup.
+These counters include descendants. They exclude the rest of the VM and
+the host. Memory includes cache charges.
+
+Waiting for the leader can leave descendants running. After killing the
+group, the supervisor waits for `populated 0` under the reap deadline.
+It reads `memory.peak` and `usage_usec` in `cpu.stat` before removing the
+group. Waiting until after cleanup would lose both files.
+
+After successful shutdown, call `Child.Usage` on each retained child.
+Missing or invalid usage leaves cleanup available but yields no sample.
+Reject a counter receipt if either sample is unavailable. Check both
+exit statuses and OOM kill counts separately. A zero running count alone
+does not prove cleanup finished.

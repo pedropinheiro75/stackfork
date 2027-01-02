@@ -1,9 +1,49 @@
 package guest
 
 import (
+	"os"
 	"syscall"
 	"testing"
 )
+
+func TestJobUsageRetirement(t *testing.T) {
+	for _, session := range []bool{false, true} {
+		dir := t.TempDir()
+		for name, file := range usageFiles() {
+			if err := os.WriteFile(dir+"/"+name, file.Data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(dir+"/memory.events.local", []byte("oom_kill 0\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c := &Child{dir: dir, budget: Budget{Tasks: 1}}
+		s := &Supervisor{pending: c}
+		if session {
+			s.postgres = &postgresBase{}
+			s.pgPhase = "session"
+		}
+		// The files in this stand-in keep rmdir from succeeding.
+		if err := s.retire(t.Context()); err != syscall.ENOTEMPTY {
+			t.Fatal("expected pending cleanup", err)
+		}
+		if got, ok := c.Usage(); ok || got != (JobUsage{}) {
+			t.Fatal("published before retirement", got)
+		}
+		// Simulate a retry after rmdir but before root cleanup.
+		c.dir = ""
+		if err := s.retire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		want := JobUsage{}
+		if session {
+			want = JobUsage{PeakBytes: 40960, CPUUsec: 23}
+		}
+		if got, ok := c.Usage(); got != want || ok != session || s.pending != nil || s.free != c.budget {
+			t.Fatal(got, ok, s.free)
+		}
+	}
+}
 
 // Without a readiness pipe no admitted job can start, so this test only sees
 // which jobs the supervisor refuses by their mode, volume and pipes.
