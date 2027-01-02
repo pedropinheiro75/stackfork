@@ -245,12 +245,15 @@ does not prove cleanup finished.
 Build the counter from the repository root with Go 1.26.10.
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
-  -ldflags='-s -w -buildid=' -o visitapp ./internal/engine/apple/testdata/visitapp
+out=$(mktemp -d) || exit 1
+GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local GOPROXY=off \
+  CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
+  -ldflags='-s -w -buildid=' -o "$out/visitapp" ./internal/engine/apple/testdata/visitapp
 ```
 
-Use the same flags as the other fixtures. Omitting the build ID keeps
-changes to unused guest code out of the program digest. On Apple silicon,
+The counter imports the guest package through the session protocol.
+Changes in that package can alter the linked program even with an empty
+build ID. Recheck the digest after guest changes. On Apple silicon,
 run `go test -tags enginevm -run '^TestCounterImageBuild$' ./internal/engine/apple`
 to check the compiled bytes against the pin and reject a modified copy.
 
@@ -265,5 +268,26 @@ pairs of pipes that the app needs. The supervisor reserves 24 MiB for
 that base and the input buffers in addition to the 256 MiB reserved
 for PostgreSQL. That leaves 104 MiB for both jobs.
 
-This prepares the files only. The paired boot keeps the PostgreSQL
-mounts read-only and noexec and refuses the existing session probes.
+### Place the two counter jobs
+
+PID 1 must pass a verified handoff and the accepted boot values to
+`StartCounterDatabase`. Only this job gets volume A, the private null
+device and the PostgreSQL files. The supervisor checks the stopped
+control digest under lease before fork. The database gets 80 MiB.
+Its readiness writer, request reader and reply writer occupy fds 3–5.
+
+Call `StartCounterApplication` once while the database is registered.
+The app gets 24 MiB and no volume. It reads requests on fd 3 and writes
+replies on fd 4. The supervisor checks that fds 5 and 6 are the opposite
+ends of the database pipes. Checking directions alone would allow an
+unrelated session's pipes. Both jobs use 500 millicores and 32 tasks
+each and collect usage on retirement.
+
+Use fresh blocking Go pipes. Close the borrowed ends after each start.
+Discard the boot on error. The supervisor keeps only the pipe identities
+so it cannot delay EOF.
+
+The paired modes need a fourth bootstrap argument, either `create` or
+`open` for the database and the prior count for the app. The current
+init refuses these invocations. PostgreSQL mounts remain read-only and
+noexec. This placement path has no active boot or CLI caller.

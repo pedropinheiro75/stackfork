@@ -194,7 +194,7 @@ func (s *Supervisor) startPostgresProbe(mode string, budget Budget, ready *os.Fi
 	if h.Store == nil || h.A.Volume != uint32(VolumeA) || h.B.Volume != uint32(VolumeB) {
 		return nil, syscall.EINVAL
 	}
-	return s.place(mode, budget, ready, VolumeA, nil, nil, nil, &h)
+	return s.place(mode, budget, ready, VolumeA, nil, nil, nil, &postgresLaunch{handoff: &h})
 }
 
 func (h *PostgresHandoff) verify(root *jobRoot) error {
@@ -226,6 +226,9 @@ func (s *Supervisor) sessionFiles() bool {
 }
 
 func (s *Supervisor) needsNull(mode string) bool {
+	if mode == counterDB {
+		return s.counterFiles()
+	}
 	if mode == "pg-session" {
 		return s.pgPhase == "reopen" || s.sessionFiles()
 	}
