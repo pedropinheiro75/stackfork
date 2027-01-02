@@ -58,6 +58,11 @@ func ServeSleeping(ctx context.Context, store *recovery.Store, port *forward.Por
 			return 0, err
 		}
 		if !again {
+			// Teardown has its own time budget. A clean shutdown can still
+			// finish after the supervisor's deadline.
+			if ctx.Err() == context.DeadlineExceeded {
+				return 0, context.DeadlineExceeded
+			}
 			return total, nil
 		}
 		sleep.Generation = route.Generation

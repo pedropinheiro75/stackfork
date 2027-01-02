@@ -234,7 +234,9 @@ database. The guest adapter must reap both jobs and the launcher and
 check the detached disk before returning success. During teardown the
 port stays bound but drops new connections. Never replay a lost reply.
 
-Cancel between visits to save a manual stop. Interrupting an active
+Cancel between visits to save a manual stop and get the confirmed
+count. If the supervisor deadline expires, even during shutdown, the
+loop returns an error and withholds the count. Interrupting an active
 visit can leave an uncertain commit. On any error, reconcile the disk
 and journal before restarting. The tests use scripted guests. This
 loop does not provision a volume, start a VM or expose a CLI command.
