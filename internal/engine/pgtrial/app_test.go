@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,25 +15,31 @@ import (
 func TestVisitApp(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
+		generation     uint64
 		prior, initial int64
 		count          int
 		failure        string
 	}{
-		{"fresh", 0, 0, 2, ""},
-		{"resume", 2, 2, 1, ""},
-		{"quiet", 2, 2, 0, ""},
-		{"full", 0, 0, VisitLimit, ""},
-		{"wrong prior", 1, 2, 0, "prior"},
-		{"lost commit", 2, 2, 1, "lost commit"},
-		{"shutdown", 2, 2, 0, "stop"},
-		{"direct request", 2, 2, 0, "direct"},
-		{"stale after visit", 2, 2, 1, "stale"},
-		{"guest limit", 0, 0, VisitLimit, "limit"},
+		{"fresh", 2, 0, 0, 2, ""},
+		{"empty reopen", 3, 0, 0, 1, ""},
+		{"resume", 3, 2, 2, 1, ""},
+		{"second wake", 4, 3, 3, 1, ""},
+		{"later wake", 3, 975, 975, 2, ""},
+		{"quiet", 3, 2, 2, 0, ""},
+		{"full", 2, 0, 0, VisitLimit, ""},
+		{"wrong prior", 3, 1, 2, 0, "prior"},
+		{"lost commit", 3, 2, 2, 1, "lost commit"},
+		{"shutdown", 3, 2, 2, 0, "stop"},
+		{"direct request", 3, 2, 2, 0, "direct"},
+		{"stale after visit", 3, 2, 2, 1, "stale"},
+		{"guest limit", 2, 0, 0, VisitLimit, "limit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			host, guest := visitLinks(t)
+			fresh := tc.generation == 2
+			boot, route := sessionBoot(t, tc.generation, tc.prior)
+			host, guest := visitRouteLinks(t, route)
 			in, send := visitPipe(t)
 			read, out := visitPipe(t)
 			req, write := visitPipe(t)
@@ -42,9 +49,9 @@ func TestVisitApp(t *testing.T) {
 				db.receipts = append(db.receipts, fmt.Sprintf("committed|%d\n", tc.initial+int64(i+1)))
 			}
 			done := make(chan error, 3)
-			go func() { done <- ServeVisitPipes(ctx, &db, tc.initial == 0, req, res) }()
-			go func() { done <- RunVisitApp(ctx, tc.prior, in, out, write, receive) }()
-			go func() { done <- ServeVisitAppRelay(ctx, guest, tc.prior, send, read) }()
+			go func() { done <- ServeVisitPipes(ctx, &db, boot.Fresh, req, res) }()
+			go func() { done <- RunVisitApp(ctx, boot.Prior, in, out, write, receive) }()
+			go func() { done <- ServeVisitAppRelay(ctx, guest, boot.Prior, send, read) }()
 			client, err := OpenVisitClient(ctx, host, tc.prior)
 			if (err != nil) != (tc.failure == "prior") {
 				t.Fatalf("open: %v", err)
@@ -84,6 +91,9 @@ func TestVisitApp(t *testing.T) {
 				}
 			}
 			checkVisitClosed(t, in, out, write, receive, req, res, send, read)
+			if slices.Contains(db.calls, "create") != fresh || slices.Contains(db.calls, "count") == fresh {
+				t.Fatal("wrong table operation", db.calls)
+			}
 			if ctx.Err() != nil || strings.Count(strings.Join(db.calls, " "), "insert") != tc.count || db.calls[len(db.calls)-1] != "stop" {
 				t.Fatal(ctx.Err(), db.calls)
 			}

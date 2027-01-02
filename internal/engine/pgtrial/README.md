@@ -240,3 +240,26 @@ loop returns an error and withholds the count. Interrupting an active
 visit can leave an uncertain commit. On any error, reconcile the disk
 and journal before restarting. The tests use scripted guests. This
 loop does not provision a volume, start a VM or expose a CLI command.
+
+## Pass the counter state at boot
+
+A trusted launcher can supply one session record to both guest jobs.
+This keeps the expected count and table operation together. A list of
+build-time stages would require a new binary for each new count. An
+empty table can also come from a backup, so zero alone cannot authorize
+table creation.
+
+1. Reserve volume 1 in the private journal. Keep the writer lock and
+   serialize launches until the guest exits.
+2. Call `VisitBoot.Encode` with the current starting record, the last
+   confirmed count and the stopped control file digest. Set `Fresh` only
+   for the first table creation at generation 2. Later launches reopen.
+3. Protect the record as part of the trusted boot input. Call
+   `DecodeVisitBoot` with the independently expected route for service 1.
+   The record provides no authentication. Use a separate relay key.
+4. Check the control digest under the volume lease. Pass `Fresh` to the
+   database job and `Prior` to the application and relay. Open the host
+   client against the original count. Stop on any mismatch.
+
+The tests use a real journal and relay with scripted SQL. The VM launcher
+and CLI do not yet supply these records.
