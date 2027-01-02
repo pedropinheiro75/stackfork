@@ -213,3 +213,28 @@ route and reconcile the disk before another launch. Even a successful
 socket write cannot confirm delivery. Never repeat a visit on a lost
 reply. The tests use loopback ports and scripted SQL replies. No CLI
 command publishes this route.
+
+## Wake a sleeping counter on the same port
+
+On macOS or Linux, pass a verified sleeping record, its confirmed count,
+the reserved port and a positive idle interval to `visithttp.ServeSleeping`.
+Keep exclusive ownership of the journal, volume and port. Monitor
+`port.Wait`, cancel the supervisor on listener failure and close the
+port when the supervisor returns.
+
+Only an admitted visit can request a launch. The launch function has
+up to seven seconds to authenticate the guest and open a fresh client
+against the prior count. It must clean up a failed start. The startup
+context expires independently of the guest lifetime.
+
+The wake gate tracks database calls. A reply can still be in flight
+when a call ends, so the HTTP session decides when to close admission.
+The supervisor saves sleep and drains the route before stopping the
+database. The guest adapter must reap both jobs and the launcher and
+check the detached disk before returning success. During teardown the
+port stays bound but drops new connections. Never replay a lost reply.
+
+Cancel between visits to save a manual stop. Interrupting an active
+visit can leave an uncertain commit. On any error, reconcile the disk
+and journal before restarting. The tests use scripted guests. This
+loop does not provision a volume, start a VM or expose a CLI command.
