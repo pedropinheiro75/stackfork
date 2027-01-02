@@ -12,13 +12,20 @@ import (
 )
 
 // VisitJobs belongs to one guest supervisor. All calls are serial.
-// Start checks the volume under lease and starts the database and app.
-// It transfers the supervisor's application pipes, even on partial failure.
-// Finish waits for both jobs, completes cleanup and checks the stopped
-// control file under lease. On error Abort must retire any remaining work.
-// All methods must honor their context, including during startup.
+// Both starts borrow their pipe ends until they return. Pass them to the
+// child in order, without reading readiness or retaining a parent copy.
+// StartDatabase checks the volume under lease and lends the child only
+// the create flag and its request reader and reply writer. StartApplication
+// gives the diskless app the prior count, its request reader and reply
+// writer, then the database request writer and reply reader.
+//
+// The session context lasts through Finish and is canceled before Abort.
+// Honor cancellation without scheduling child signals or waits on another
+// goroutine. Finish waits for both jobs, completes cleanup and checks the
+// stopped control file under lease. Abort retires any remaining work.
 type VisitJobs interface {
-	Start(context.Context, VisitBoot) (requests, replies *os.File, err error)
+	StartDatabase(context.Context, VisitBoot, [2]*os.File) error
+	StartApplication(context.Context, int64, [4]*os.File) error
 	Finish(context.Context) (control [32]byte, database, application JobExit, err error)
 	Abort(context.Context) error
 }
@@ -67,24 +74,14 @@ func ServeVisitGuest(ctx context.Context, link *relay.Link, route relay.Route, c
 		}
 	}()
 
-	requests, replies, err := jobs.Start(run, boot)
-	if err != nil {
-		if requests != nil {
-			requests.Close()
-		}
-		if replies != nil {
-			replies.Close()
-		}
-		return err
-	}
-	if err := ServeVisitAppSession(run, link, boot.Prior, requests, replies); err != nil {
+	if err := serveVisitPair(run, link, boot, jobs); err != nil {
 		return err
 	}
 	stopped, db, app, err := jobs.Finish(run)
 	if err != nil {
 		return err
 	}
-	retired = true
+	retired = db.Reaped && app.Reaped
 	if err := expired(run); err != nil {
 		return err
 	}
@@ -95,4 +92,59 @@ func ServeVisitGuest(ctx context.Context, link *relay.Link, route relay.Route, c
 	// even on success, so use the original deadline for the exchange.
 	cancel()
 	return ReportVisitExit(ctx, link, stopped, db, app)
+}
+
+// visitEnds holds requests first and replies second, in child file order.
+type visitEnds [2]*os.File
+
+func (ends visitEnds) close() {
+	ends[0].Close()
+	ends[1].Close()
+}
+
+func visitChannel() (server, client visitEnds, err error) {
+	requests, send, err := os.Pipe()
+	if err != nil {
+		return visitEnds{}, visitEnds{}, err
+	}
+	receive, replies, err := os.Pipe()
+	if err != nil {
+		requests.Close()
+		send.Close()
+		return visitEnds{}, visitEnds{}, err
+	}
+	return visitEnds{requests, replies}, visitEnds{send, receive}, nil
+}
+
+func serveVisitPair(ctx context.Context, link *relay.Link, boot VisitBoot, jobs VisitJobs) error {
+	db, toDB, err := visitChannel()
+	if err != nil {
+		return err
+	}
+	app, toApp, err := visitChannel()
+	if err != nil {
+		db.close()
+		toDB.close()
+		return err
+	}
+
+	// Close each set as soon as the child has inherited it. Keeping
+	// even one extra writer here can prevent a clean stop at EOF.
+	if err = expired(ctx); err == nil {
+		err = jobs.StartDatabase(ctx, boot, db)
+	}
+	db.close()
+	if err == nil {
+		err = expired(ctx)
+	}
+	if err == nil {
+		err = jobs.StartApplication(ctx, boot.Prior, [4]*os.File{app[0], app[1], toDB[0], toDB[1]})
+	}
+	app.close()
+	toDB.close()
+	if err != nil {
+		toApp.close()
+		return err
+	}
+	return ServeVisitAppSession(ctx, link, boot.Prior, toApp[0], toApp[1])
 }

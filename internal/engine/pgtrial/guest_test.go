@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -13,13 +14,49 @@ import (
 )
 
 type visitJobs struct {
-	start  func(context.Context, VisitBoot) (*os.File, *os.File, error)
-	finish func(context.Context) ([32]byte, JobExit, JobExit, error)
-	abort  func(context.Context) error
+	database    func(context.Context, VisitBoot, [2]*os.File) error
+	application func(context.Context, int64, [4]*os.File) error
+	finish      func(context.Context) ([32]byte, JobExit, JobExit, error)
+	abort       func(context.Context) error
 }
 
-func (j visitJobs) Start(ctx context.Context, boot VisitBoot) (*os.File, *os.File, error) {
-	return j.start(ctx, boot)
+func (j visitJobs) StartDatabase(ctx context.Context, boot VisitBoot, files [2]*os.File) error {
+	return j.database(ctx, boot, files)
+}
+
+func (j visitJobs) StartApplication(ctx context.Context, prior int64, files [4]*os.File) error {
+	return j.application(ctx, prior, files)
+}
+
+// Model the child's independent copies. As in visitapp, enable deadlines
+// on the inherited descriptors before wrapping them with os.NewFile.
+func inheritVisitFiles(t *testing.T, files ...*os.File) ([]*os.File, error) {
+	t.Helper()
+	var copies []*os.File
+	for _, f := range files {
+		fd, err := syscall.Dup(int(f.Fd()))
+		if err != nil {
+			return nil, err
+		}
+		syscall.CloseOnExec(fd)
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			syscall.Close(fd)
+			return nil, err
+		}
+		child := os.NewFile(uintptr(fd), "visit")
+		t.Cleanup(func() { child.Close() })
+		copies = append(copies, child)
+	}
+	return copies, nil
+}
+
+func requireReturnedFiles(t *testing.T, files []*os.File) {
+	t.Helper()
+	for _, f := range files {
+		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Error("parent retained job pipe", err)
+		}
+	}
 }
 
 func (j visitJobs) Finish(ctx context.Context) ([32]byte, JobExit, JobExit, error) {
@@ -31,7 +68,7 @@ func (j visitJobs) Abort(ctx context.Context) error {
 }
 
 func TestVisitGuestStartup(t *testing.T) {
-	for _, name := range []string{"wrong project", "partial", "disconnect", "cancel", "waiting for ready"} {
+	for _, name := range []string{"wrong project", "partial", "app failure", "between jobs", "disconnect", "cancel", "waiting for ready"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -46,36 +83,53 @@ func TestVisitGuestStartup(t *testing.T) {
 			if name == "wrong project" {
 				route.Project[0]++
 			}
-			_, send := visitPipe(t)
-			read, _ := visitPipe(t)
+			var borrowed []*os.File
+			var appStarted bool
 			started := make(chan struct{})
 			var aborted int
 			partial, cleanup := errors.New("partial launch"), errors.New("cleanup failed")
 			jobs := visitJobs{
-				start: func(run context.Context, got VisitBoot) (*os.File, *os.File, error) {
-					close(started)
+				database: func(run context.Context, got VisitBoot, files [2]*os.File) error {
+					borrowed = append(borrowed, files[:]...)
 					if got != boot {
 						t.Error("unexpected boot", got)
 					}
 					switch name {
+					case "waiting for ready", "app failure":
+						return nil
+					}
+					close(started)
+					switch name {
 					case "partial":
-						return send, nil, partial
-					case "waiting for ready":
-						return send, read, nil
+						return partial
+					case "between jobs":
+						<-run.Done()
+						return nil
 					}
 					<-run.Done()
-					return nil, nil, run.Err()
+					return run.Err()
+				},
+				application: func(_ context.Context, prior int64, files [4]*os.File) error {
+					appStarted = true
+					requireReturnedFiles(t, borrowed)
+					borrowed = append(borrowed, files[:]...)
+					if name != "app failure" && name != "waiting for ready" {
+						return partial
+					}
+					close(started)
+					if name == "app failure" {
+						return partial
+					}
+					// Keep the child reply writer open without announcing readiness.
+					_, err := inheritVisitFiles(t, files[1])
+					return err
 				},
 				abort: func(stop context.Context) error {
 					aborted++
 					if _, ok := stop.Deadline(); !ok || stop.Err() != nil {
 						t.Error("missing cleanup budget")
 					}
-					if name == "partial" || name == "waiting for ready" {
-						if _, err := send.Stat(); !errors.Is(err, os.ErrClosed) {
-							t.Error("open request pipe", err)
-						}
-					}
+					requireReturnedFiles(t, borrowed)
 					return cleanup
 				},
 			}
@@ -97,7 +151,7 @@ func TestVisitGuestStartup(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 			switch name {
-			case "cancel":
+			case "cancel", "between jobs":
 				cancel()
 			case "disconnect", "waiting for ready":
 				host.Close()
@@ -106,10 +160,13 @@ func TestVisitGuestStartup(t *testing.T) {
 			if aborted != 1 || !errors.Is(err, cleanup) || ctx.Err() == context.DeadlineExceeded {
 				t.Fatal(err, aborted)
 			}
-			if name == "partial" && !errors.Is(err, partial) {
+			if appStarted != (name == "app failure" || name == "waiting for ready") {
+				t.Fatal("unexpected application launch", appStarted)
+			}
+			if (name == "partial" || name == "app failure") && !errors.Is(err, partial) {
 				t.Fatal(err)
 			}
-			if name == "disconnect" || name == "cancel" {
+			if name == "disconnect" || name == "cancel" || name == "between jobs" {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatal(err)
 				}
