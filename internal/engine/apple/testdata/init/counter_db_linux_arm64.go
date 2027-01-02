@@ -18,6 +18,7 @@ func runCounterDatabase(operation string) {
 		os.Exit(badReadyPipe)
 	}
 	restrictFixture(counterDB)
+	check(counterMounts(syscall.Statfs))
 	checkPostgresRuntime(counterDB)
 	checkPrivateNull(true)
 	checkSecret(false)
@@ -34,6 +35,27 @@ func runCounterDatabase(operation string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
 	defer cancel()
 	check(serveCounterDatabase(ctx, pgtrial.NewProcesses(launch), operation, "/"))
+}
+
+// Check the view inherited by the job before mapping any package file.
+// A file mapping alone cannot check an empty /bin or detect a writable bind.
+func counterMounts(statfs func(string, *syscall.Statfs_t) error) error {
+	const readOnly = syscall.MS_RDONLY | syscall.MS_NODEV | syscall.MS_NOSUID
+	const sealed = readOnly | syscall.MS_NOEXEC
+	for _, dir := range []string{"/", "/bin", "/etc", "/usr", "/lib", "/usr/lib"} {
+		var st syscall.Statfs_t
+		if err := statfs(dir, &st); err != nil {
+			return err
+		}
+		want := int64(sealed)
+		if dir == "/" || dir == "/lib" || dir == "/usr/lib" {
+			want = readOnly
+		}
+		if st.Flags&sealed != want {
+			return syscall.EPERM
+		}
+	}
+	return nil
 }
 
 func prepareDatabasePipes() bool {

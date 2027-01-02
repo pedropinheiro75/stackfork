@@ -14,6 +14,39 @@ import (
 	"github.com/pedropinheiro75/stackfork/internal/engine/guest"
 )
 
+func TestCounterMounts(t *testing.T) {
+	const code = syscall.MS_RDONLY | syscall.MS_NODEV | syscall.MS_NOSUID
+	const data = code | syscall.MS_NOEXEC
+	flags := map[string]int64{
+		"/": code, "/lib": code, "/usr/lib": code,
+		"/usr": data, "/etc": data, "/bin": data,
+	}
+	statfs := func(dir string, st *syscall.Statfs_t) error {
+		bits, ok := flags[dir]
+		if !ok {
+			return syscall.ENOENT
+		}
+		st.Flags = bits | syscall.MS_NOATIME
+		return nil
+	}
+	if err := counterMounts(statfs); err != nil {
+		t.Fatal(err)
+	}
+	for dir, original := range flags {
+		for _, bit := range []int64{syscall.MS_RDONLY, syscall.MS_NODEV, syscall.MS_NOSUID, syscall.MS_NOEXEC} {
+			flags[dir] = original ^ bit
+			if err := counterMounts(statfs); err != syscall.EPERM {
+				t.Errorf("%s toggled flag %#x: got %v", dir, bit, err)
+			}
+		}
+		delete(flags, dir)
+		if err := counterMounts(statfs); err != syscall.ENOENT {
+			t.Errorf("missing %s: got %v", dir, err)
+		}
+		flags[dir] = original
+	}
+}
+
 type counterRuntime struct {
 	scenario, root   string
 	started, stopped bool

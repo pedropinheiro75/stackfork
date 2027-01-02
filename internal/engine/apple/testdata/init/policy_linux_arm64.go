@@ -153,11 +153,12 @@ func restrictFixture(mode string) {
 		calls = append(calls, syscall.SYS_BIND, syscall.SYS_LISTEN, syscall.SYS_CONNECT)
 	}
 	if database {
-		// The PostgreSQL server starts new sessions for its workers
-		// and uses the signal waits below to handle pending signals.
+		// The pinned server imports setsid. The client and libpq import
+		// sigwait, and libpq also imports sigpending. Only the excluded
+		// shell imports sigsuspend.
 		calls = append(calls, syscall.SYS_ACCEPT, syscall.SYS_GETSOCKNAME, syscall.SYS_GETPEERNAME,
 			syscall.SYS_SENDTO, syscall.SYS_RECVFROM, syscall.SYS_SETSID,
-			syscall.SYS_RT_SIGPENDING, syscall.SYS_RT_SIGTIMEDWAIT, syscall.SYS_RT_SIGSUSPEND)
+			syscall.SYS_RT_SIGPENDING, syscall.SYS_RT_SIGTIMEDWAIT)
 	}
 	if version || server {
 		// PostgreSQL checks its own path before printing the version.
