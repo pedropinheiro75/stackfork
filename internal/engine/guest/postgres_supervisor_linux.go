@@ -22,26 +22,33 @@ type postgresBase struct {
 // NewPostgresSupervisor reserves a fresh boot for one diskless "postgres"
 // fixture. Only the built-in reader runs. Discard the boot on setup failure.
 func NewPostgresSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
-	return newPostgresSupervisor(ctx, blobs, "")
+	return newPostgresSupervisor(ctx, blobs, "", CounterImage{})
 }
 
 // NewPostgresVersionSupervisor allows RunJob to ask the pinned server
 // for its version once. The boot has no database volume or network.
 func NewPostgresVersionSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
-	return newPostgresSupervisor(ctx, blobs, postgresVersion)
+	return newPostgresSupervisor(ctx, blobs, postgresVersion, CounterImage{})
 }
 
 // NewPostgresInitSupervisor is only for PID 1 after provisioning and
 // checking both owner records on a fresh disposable disk.
 func NewPostgresInitSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
-	return newPostgresSupervisor(ctx, blobs, postgresInit)
+	return newPostgresSupervisor(ctx, blobs, postgresInit, CounterImage{})
 }
 
 // NewPostgresSessionSupervisor stages the client and server for one
 // StartPostgresSessionProbe on a fresh reopen boot. Only the built-in
 // Go fixture runs. The private binds keep the package files noexec.
 func NewPostgresSessionSupervisor(ctx context.Context, blobs fs.FS) (*Supervisor, error) {
-	return newPostgresSupervisor(ctx, blobs, "pg-session")
+	return newPostgresSupervisor(ctx, blobs, "pg-session", CounterImage{})
+}
+
+// NewPostgresCounterSupervisor stages a diskless counter separately from
+// the session files. Only use it on a fresh boot. Discard the boot on error.
+// Neither the stand-in probes nor ordinary jobs can use this supervisor.
+func NewPostgresCounterSupervisor(ctx context.Context, blobs fs.FS, image CounterImage) (*Supervisor, error) {
+	return newPostgresSupervisor(ctx, blobs, "pg-counter", image)
 }
 
 // RunPostgresInit consumes this boot even on cancellation. Check the exit
@@ -54,20 +61,27 @@ func (s *Supervisor) RunPostgresInit(ctx context.Context, budget Budget) (JobRes
 	return s.finish(ctx, result, err)
 }
 
-func newPostgresSupervisor(ctx context.Context, blobs fs.FS, program string) (*Supervisor, error) {
+func newPostgresSupervisor(ctx context.Context, blobs fs.FS, program string, counter CounterImage) (*Supervisor, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if blobs == nil {
+	if blobs == nil || (program == "pg-counter") != (len(counter.program) != 0) {
 		return nil, syscall.EINVAL
 	}
-	s, err := newSupervisor([]byte("postgres"), Application{}, StatusImage{}, JobImage{})
+	reserved := uint64(postgresBaseMiB+postgresScratchMiB) << 20
+	var job JobImage
+	if program == "pg-counter" {
+		// The immutable job base holds init and visitapp. Allow 16 MiB
+		// for the mount and 4 MiB each for the input and verified copy.
+		reserved += 24 << 20
+		job = JobImage{name: "visitapp", program: counter.program}
+	}
+	s, err := newSupervisor([]byte("postgres"), Application{}, StatusImage{}, job)
 	if err != nil {
 		return nil, err
 	}
 	// Keep the whole staging allowance off the job budget even after
 	// inspection ends. The boot can still hold the original layer in RAM.
-	const reserved = (postgresBaseMiB + postgresScratchMiB) << 20
 	if s.free.Memory < reserved {
 		signal.Stop(s.changed)
 		return nil, errors.New("insufficient memory for PostgreSQL files")
@@ -78,6 +92,9 @@ func newPostgresSupervisor(ctx context.Context, blobs fs.FS, program string) (*S
 	case "pg-session":
 		profile = postgresSessionFiles
 		s.pgPhase = "session"
+	case "pg-counter":
+		profile = postgresSessionFiles
+		s.pgPhase = "counter"
 	case postgresVersion, postgresInit:
 		tree, err := openPostgresRuntime(ctx, blobs)
 		if err != nil {
