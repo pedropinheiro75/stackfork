@@ -15,7 +15,7 @@ func TestVersionPermissions(t *testing.T) {
 	}
 	profile := os.Getenv("STACKFORK_TEST_SECCOMP")
 	if profile == "" {
-		for _, name := range []string{"fixture", "version", "pg-setup", "pg-setup:extra", "pg-session", "pg-session:extra", "postgres:initdb", "postgres:initdb:extra", "pg-a-create", "pg-b-reopen", "pg-a-create:extra"} {
+		for _, name := range []string{"fixture", counterApp, "version", "pg-setup", "pg-setup:extra", "pg-session", "pg-session:extra", "postgres:initdb", "postgres:initdb:extra", "pg-a-create", "pg-b-reopen", "pg-a-create:extra"} {
 			child := exec.CommandContext(t.Context(), path, "-test.run=^TestVersionPermissions$")
 			child.Env = []string{"STACKFORK_TEST_SECCOMP=" + name}
 			if out, err := child.CombinedOutput(); err != nil {
