@@ -293,5 +293,13 @@ close-on-exec and applies the ordinary fixture policy before running
 `/visitapp`. The app announces readiness on its reply pipe. The usual
 readiness writer on fd 3 would replace its request reader.
 
-Init still refuses the database bootstrap. PostgreSQL mounts remain
-read-only and noexec. No boot or CLI command starts the pair yet.
+The `pg-counter-db` bootstrap accepts only `create` and `open`. It marks
+all three job pipes close-on-exec so a server or client cannot delay EOF.
+The app receives the final count on fd 5 of the database job. PID 1 must
+also receive byte 1 on the separate fd 3 pipe after shutdown and verify
+both job exits. The count alone cannot confirm cleanup. A leftover child,
+socket, lock or server PID file prevents that byte.
+
+The database job still cannot start PostgreSQL. Its mounts remain
+read-only and noexec, and the ordinary policy denies the child check.
+No boot or CLI command starts the pair yet.

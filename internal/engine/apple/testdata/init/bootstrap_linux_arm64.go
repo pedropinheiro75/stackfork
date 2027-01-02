@@ -11,12 +11,15 @@ const probeFD = 100
 const badReadyPipe = 78
 
 const counterApp = "pg-counter-app"
+const counterDB = "pg-counter-db"
 
-// Only the counter receives a prior count. The database bootstrap is
-// still unavailable, including through the three-argument fixture path.
-func bootstrapArgs(args []string) (mode, prior string, ok bool) {
+// Paired modes require a count for the app or a fixed database operation.
+func bootstrapArgs(args []string) (mode, argument string, ok bool) {
 	if len(args) == 1 && !strings.HasPrefix(args[0], "pg-counter") {
 		return args[0], "", true
+	}
+	if len(args) == 2 && args[0] == counterDB {
+		return counterDB, args[1], args[1] == "create" || args[1] == "open"
 	}
 	if len(args) != 2 || args[0] != counterApp {
 		return "", "", false
@@ -31,7 +34,7 @@ func bootstrapArgs(args []string) (mode, prior string, ok bool) {
 // bootstrap runs inside the job's root and cgroup with its final identity.
 // Only the dedicated pipe job can enter the pinned application. The one-shot
 // jobs are the only ones that get pipes as their standard output and error.
-func bootstrap(mode, prior string) {
+func bootstrap(mode, argument string) {
 	if os.Getpid() != 1 || os.Getppid() != 0 || os.Getuid() != 1001 || os.Getgid() != 1001 {
 		panic("unexpected bootstrap identity")
 	}
@@ -49,12 +52,16 @@ func bootstrap(mode, prior string) {
 			panic("unexpected standard descriptor")
 		}
 	}
+	if mode == counterDB {
+		runCounterDatabase(argument)
+		os.Exit(0)
+	}
 	if mode == counterApp {
 		if !prepareCounterPipes() {
 			os.Exit(badReadyPipe)
 		}
 		restrictFixture(mode)
-		check(syscall.Exec("/visitapp", []string{"/visitapp", prior}, []string{"GOMAXPROCS=1"}))
+		check(syscall.Exec("/visitapp", []string{"/visitapp", argument}, []string{"GOMAXPROCS=1"}))
 		panic("counter exec returned")
 	}
 	if !readyPipe(3) {
@@ -147,8 +154,16 @@ func closeOnExecFrom(firstUnused uintptr) {
 // The app reads requests on fd 3 instead of writing a readiness byte.
 // Retain its reply writer and the two database peers across exec too.
 func prepareCounterPipes() bool {
-	var pipes [4]syscall.Stat_t
-	for i, access := range [...]uintptr{syscall.O_RDONLY, syscall.O_WRONLY, syscall.O_WRONLY, syscall.O_RDONLY} {
+	if !distinctPipes(syscall.O_RDONLY, syscall.O_WRONLY, syscall.O_WRONLY, syscall.O_RDONLY) {
+		return false
+	}
+	closeOnExecFrom(7)
+	return true
+}
+
+func distinctPipes(directions ...uintptr) bool {
+	pipes := make([]syscall.Stat_t, len(directions))
+	for i, access := range directions {
 		fd := 3 + i
 		if !pipeEnd(fd, access) || syscall.Fstat(fd, &pipes[i]) != nil {
 			return false
@@ -159,7 +174,6 @@ func prepareCounterPipes() bool {
 			}
 		}
 	}
-	closeOnExecFrom(7)
 	return true
 }
 
