@@ -19,7 +19,7 @@ func TestCounterBootstrapArgs(t *testing.T) {
 			t.Errorf("accepted count %q", prior)
 		}
 	}
-	for _, args := range [][]string{nil, {counterApp}, {counterApp, "0", "1"}, {"pg-counter-app:extra", "1"}, {"pg-counter-app:extra"}, {"pg-counter-db"}, {"pg-counter-db", "create"}, {"pg-counter-db", "open"}, {"pg-session", "0"}, {"job", "0"}} {
+	for _, args := range [][]string{nil, {counterApp}, {counterApp, "0", "1"}, {"pg-counter-app:extra", "1"}, {"pg-counter-app:extra"}, {"pg-counter-db"}, {"pg-counter-db", "0"}, {"pg-counter-db", "open", "extra"}, {"pg-counter-db:extra", "create"}, {"pg-session", "0"}, {"job", "0"}} {
 		if _, _, ok := bootstrapArgs(args); ok {
 			t.Errorf("accepted %q", args)
 		}
