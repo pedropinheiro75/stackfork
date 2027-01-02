@@ -16,9 +16,13 @@ import (
 
 func visitLinks(t *testing.T) (*relay.Link, *relay.Link) {
 	t.Helper()
+	return visitRouteLinks(t, relay.Route{Project: [32]byte{1}, Generation: 1, Service: 1})
+}
+
+func visitRouteLinks(t *testing.T, route relay.Route) (*relay.Link, *relay.Link) {
+	t.Helper()
 	a, b := net.Pipe()
 	key := relay.NewKey()
-	route := relay.Route{Project: [32]byte{1}, Generation: 1, Service: 1}
 	host, err := relay.OpenSeries(a, relay.Host, route, key)
 	if err != nil {
 		t.Fatal(err)
