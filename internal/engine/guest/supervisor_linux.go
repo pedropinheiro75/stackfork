@@ -39,10 +39,21 @@ type Child struct {
 	fs       jobRoot
 	dir      string
 	budget   Budget
+	usage    JobUsage
+	retired  bool
 	Status   syscall.WaitStatus
 	PID      int
 	UID      uint32
 	OOMKills uint64
+}
+
+// Usage returns a complete sample only after a PostgreSQL session child
+// retires. The caller must separately check exit status and OOMKills.
+func (c *Child) Usage() (JobUsage, bool) {
+	if !c.retired || c.usage == (JobUsage{}) {
+		return JobUsage{}, false
+	}
+	return c.usage, true
 }
 
 // New assumes a fresh cgroup v2 mount in the two-core, 512 MiB guest.
@@ -364,6 +375,14 @@ func (s *Supervisor) retire(ctx context.Context) error {
 		if err := c.kill(); err != nil {
 			return err
 		}
+		if s.sessionFiles() {
+			// discard removes the group before closing the root. Preserve
+			// the sample if a later retry only has the root left to close.
+			c.usage = finalUsage(ctx, os.DirFS(c.dir))
+			if err := contextErr(ctx); err != nil {
+				return err
+			}
+		}
 		count, err := c.oomKills()
 		if err != nil {
 			return err
@@ -374,6 +393,7 @@ func (s *Supervisor) retire(ctx context.Context) error {
 		err := c.discard()
 		if err == nil {
 			s.free = s.free.release(c.budget)
+			c.retired = true
 			s.pending = nil
 			return nil
 		}
