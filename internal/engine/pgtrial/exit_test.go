@@ -17,7 +17,7 @@ import (
 )
 
 func TestVisitExitSession(t *testing.T) {
-	for _, name := range []string{"success", "failed retirement", "stale control", "lost during retirement"} {
+	for _, name := range []string{"success", "wake", "failed retirement", "stale control", "lost during retirement", "unreaped database", "unreaped app"} {
 		t.Run(name, func(t *testing.T) {
 			testVisitGuestExit(t, name)
 		})
@@ -28,23 +28,41 @@ func testVisitGuestExit(t *testing.T, name string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	store, start := visitStart(t)
-	route := relay.Route{Project: start.Project, Generation: start.Generation, Service: 1}
-	host, guest := visitRouteLinks(t, route)
 	boot := VisitBoot{Fresh: true, Control: [32]byte{1}}
 	db := visitFixture{fixture: fixture{t: t}, initial: "0\n", receipts: []string{"committed|1\n"}}
-	in, send := visitPipe(t)
-	read, out := visitPipe(t)
-	req, write := visitPipe(t)
-	receive, res := visitPipe(t)
+	if name == "wake" {
+		start = visitWake(t, store, start)
+		boot.Fresh, boot.Prior = false, 7
+		db.initial, db.receipts = "7\n", []string{"committed|8\n"}
+	}
+	route := relay.Route{Project: start.Project, Generation: start.Generation, Service: 1}
+	host, guest := visitRouteLinks(t, route)
 	want := VisitExit{[32]byte{2}, JobUsage{80 << 20, 25e6}, JobUsage{24 << 20, 20e6}}
 	retirement := errors.New("failed retirement")
 	var aborted int
 	results := make(chan error, 2)
 	jobs := visitJobs{
-		start: func(run context.Context, got VisitBoot) (*os.File, *os.File, error) {
-			go func() { results <- ServeVisitPipes(run, &db, got.Fresh, req, res) }()
-			go func() { results <- RunVisitApp(run, got.Prior, in, out, write, receive) }()
-			return send, read, nil
+		database: func(run context.Context, got VisitBoot, ends [2]*os.File) error {
+			if got != boot {
+				return errVisitBoot
+			}
+			f, err := inheritVisitFiles(t, ends[:]...)
+			if err != nil {
+				return err
+			}
+			go func() { results <- ServeVisitPipes(run, &db, got.Fresh, f[0], f[1]) }()
+			return nil
+		},
+		application: func(run context.Context, prior int64, ends [4]*os.File) error {
+			if prior != boot.Prior {
+				return errVisitBoot
+			}
+			f, err := inheritVisitFiles(t, ends[:]...)
+			if err != nil {
+				return err
+			}
+			go func() { results <- RunVisitApp(run, prior, f[0], f[1], f[2], f[3]) }()
+			return nil
 		},
 		finish: func(run context.Context) ([32]byte, JobExit, JobExit, error) {
 			err := errors.Join(<-results, <-results)
@@ -59,7 +77,8 @@ func testVisitGuestExit(t *testing.T, name string) {
 				<-run.Done()
 				err = errors.Join(err, run.Err())
 			}
-			return stopped, JobExit{Reaped: true, Usage: want.Database}, JobExit{Reaped: true, Usage: want.Application}, err
+			return stopped, JobExit{Reaped: name != "unreaped database", Usage: want.Database},
+				JobExit{Reaped: name != "unreaped app", Usage: want.Application}, err
 		},
 		abort: func(context.Context) error { aborted++; return nil },
 	}
@@ -79,9 +98,11 @@ func testVisitGuestExit(t *testing.T, name string) {
 	if ctx.Err() != nil {
 		t.Fatal(ctx.Err())
 	}
-	if name != "success" {
+	if name != "success" && name != "wake" {
 		cause, aborts := retirement, 1
 		switch name {
+		case "unreaped database", "unreaped app":
+			cause = relay.ErrProtocol
 		case "stale control":
 			cause, aborts = relay.ErrProtocol, 0
 		case "lost during retirement":

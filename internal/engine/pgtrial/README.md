@@ -320,9 +320,22 @@ passes verification. On uncertainty reconcile the disk before reuse.
 
 Call `ServeVisitGuest` on the guest event loop with a fresh link, the
 trusted route and digest, a session deadline and a `VisitJobs` adapter.
-It validates the boot record before calling the adapter. The adapter
-checks the disk under lease, starts both jobs and hands over the
-application pipes without reading the readiness message.
+It validates the boot record and allocates four fresh pipes before
+calling the adapter. Keeping pipe creation in the supervisor prevents
+an adapter from choosing the relay endpoints or reusing another
+session's pipes.
+
+1. `StartDatabase` checks the disk under lease and starts the database
+   with its request reader and reply writer. Reserve descriptor 3 for
+   the job report and pass the pipes as descriptors 4 and 5.
+2. `StartApplication` starts the diskless app with its request reader,
+   reply writer, database request writer and database reply reader
+   as descriptors 3 through 6.
+
+Both calls must finish transferring the files before they return. The
+supervisor closes its copies immediately so a spare writer cannot keep
+a reader waiting for EOF. Only the app reads database readiness. Only
+the supervisor reads app readiness.
 
 The host can disappear while the supervisor is starting the jobs or
 waiting on a pipe. The relay reports that loss independently of any
