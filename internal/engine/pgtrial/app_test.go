@@ -71,10 +71,7 @@ func TestVisitApp(t *testing.T) {
 			done := make(chan error, 3)
 			go func() { done <- ServeVisitPipes(ctx, &db, boot.Fresh, req, res) }()
 			go func() { done <- RunVisitApp(ctx, boot.Prior, in, out, write, receive) }()
-			go func() { done <- ServeVisitAppRelay(ctx, guest, boot.Prior, send, read) }()
-			if _, err := guest.Write([]byte{VisitBootReady}); err != nil {
-				t.Fatal(err)
-			}
+			go func() { done <- ServeVisitAppSession(ctx, guest, boot.Prior, send, read) }()
 			err = <-opened
 			endLaunch()
 			if (err != nil) != (tc.failure == "prior") {
@@ -133,6 +130,59 @@ func TestVisitApp(t *testing.T) {
 					t.Fatal("lost lifecycle stream", err)
 				}
 			}
+		})
+	}
+}
+
+func TestVisitAppReadiness(t *testing.T) {
+	for _, name := range []string{"wrong count", "wrong tag", "short", "cancel", "host mismatch"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			host, guest := visitLinks(t)
+			req, send := visitPipe(t)
+			read, res := visitPipe(t)
+			deadline := time.Now().Add(2 * time.Second)
+			if host.SetDeadline(deadline) != nil || req.SetReadDeadline(deadline) != nil {
+				t.Fatal("set deadline")
+			}
+			frame := visitFrame('R', 3)
+			switch name {
+			case "wrong count":
+				frame = visitFrame('R', 4)
+			case "wrong tag":
+				frame[0] = 'A'
+			case "short", "cancel":
+				frame = frame[:5]
+			}
+			if _, err := res.Write(frame); err != nil {
+				t.Fatal(err)
+			}
+			if name == "short" {
+				res.Close()
+			}
+			done := make(chan error, 1)
+			go func() { done <- ServeVisitAppSession(ctx, guest, 3, send, read) }()
+			var ready [1]byte
+			if name == "cancel" {
+				cancel()
+			}
+			n, err := host.Read(ready[:])
+			if name == "host mismatch" {
+				if n != 1 || err != nil || ready[0] != VisitBootReady {
+					t.Fatal("missing readiness", n, err)
+				}
+				if _, err := host.Call(ctx, 2, visitFrame('?', 4)); err == nil {
+					t.Fatal("accepted wrong host count")
+				}
+			} else if n != 0 || (err != io.EOF && err != relay.ErrProtocol) {
+				t.Fatal("expected closure without readiness", n, err)
+			}
+			peer := visitPipes{in: req}
+			if err := <-done; err == nil || !peer.end() || time.Now().After(deadline) {
+				t.Fatal("expected prompt refusal without a request", err)
+			}
+			checkVisitClosed(t, send, read)
 		})
 	}
 }
