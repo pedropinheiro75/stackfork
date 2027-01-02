@@ -263,3 +263,22 @@ table creation.
 
 The tests use a real journal and relay with scripted SQL. The VM launcher
 and CLI do not yet supply these records.
+
+### Transfer the record on the relay
+
+Use a fresh series link and a launch context with a deadline on each
+side. The lifecycle stream carries the record and the supervisor's
+readiness byte. This keeps the full request budget on slot 2.
+
+1. On the host, call `VisitBoot.OpenClient` with the current reservation.
+   It checks the journal before sending any bytes.
+2. In the guest, call `ReceiveVisitBoot` with the expected route and
+   stopped digest from the launcher. The comparison checks the transfer.
+   Verify the actual control file under the disk lease before starting jobs.
+3. When both jobs report the expected count, write one `VisitBootReady`
+   byte to the link and run `ServeVisitAppRelay`. Close the link if setup
+   fails. The host checks the application count before returning a client.
+
+The exchange clears its deadline on success. Set a separate deadline
+for the next operation. On failure, discard the link and reconcile the
+disk and journal before another launch. Never repeat an uncertain visit.
