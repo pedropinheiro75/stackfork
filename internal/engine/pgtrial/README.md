@@ -268,16 +268,24 @@ and CLI do not yet supply these records.
 
 Use a fresh series link and a launch context with a deadline on each
 side. The lifecycle stream carries the record and the supervisor's
-readiness byte. This keeps the full request budget on slot 2.
+readiness byte. Give the exchange exclusive use of this stream until
+the host opens its client. This keeps the full request budget on slot 2.
 
 1. On the host, call `VisitBoot.OpenClient` with the current reservation.
    It checks the journal before sending any bytes.
 2. In the guest, call `ReceiveVisitBoot` with the expected route and
    stopped digest from the launcher. The comparison checks the transfer.
    Verify the actual control file under the disk lease before starting jobs.
-3. When both jobs report the expected count, write one `VisitBootReady`
-   byte to the link and run `ServeVisitAppRelay`. Close the link if setup
-   fails. The host checks the application count before returning a client.
+3. After starting both jobs, pass the supervisor's application pipes and
+   the expected count to `ServeVisitAppSession` with a session deadline.
+   Close the link if setup fails before the session takes over.
+
+`RunVisitApp` checks the database count before reporting its own.
+The supervisor reads that report once and checks it before sending
+`VisitBootReady`. This keeps database startup outside the first call's
+timeout. The first call still checks the host's count against the
+confirmed value. A second pipe read would block until the first visit.
+Use `ServeVisitAppRelay` only when the host expects no readiness byte.
 
 The exchange clears its deadline on success. Set a separate deadline
 for the next operation. On failure, discard the link and reconcile the

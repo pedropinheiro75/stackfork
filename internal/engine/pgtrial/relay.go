@@ -100,21 +100,41 @@ func (c *VisitClient) exchange(ctx context.Context, request byte, want []byte) [
 // ServeVisitRelay owns the supervisor's pipe ends. Use a fresh series
 // link and a session deadline. Failure retires the entire link.
 func ServeVisitRelay(ctx context.Context, link *relay.Link, prior int64, requests, replies *os.File) error {
-	return serveRelay(ctx, link, prior, requests, replies, 'V')
+	return serveRelay(ctx, link, prior, requests, replies, 'V', false)
 }
 
 // ServeVisitAppRelay connects the supervisor to RunVisitApp. Only JSON
 // visits are valid on this route. It owns both application pipe ends.
 func ServeVisitAppRelay(ctx context.Context, link *relay.Link, prior int64, requests, replies *os.File) error {
-	return serveRelay(ctx, link, prior, requests, replies, 'J')
+	return serveRelay(ctx, link, prior, requests, replies, 'J', false)
 }
 
-func serveRelay(ctx context.Context, link *relay.Link, prior int64, requests, replies *os.File, tag byte) error {
+// ServeVisitAppSession takes both supervisor pipe ends after ReceiveVisitBoot
+// and job startup. Give it exclusive use of the lifecycle stream until the
+// host has opened its client. The session deadline covers startup and visits.
+func ServeVisitAppSession(ctx context.Context, link *relay.Link, prior int64, requests, replies *os.File) error {
+	return serveRelay(ctx, link, prior, requests, replies, 'J', true)
+}
+
+func serveRelay(ctx context.Context, link *relay.Link, prior int64, requests, replies *os.File, tag byte, announce bool) error {
 	err := withVisitPipes(ctx, replies, requests, func(p *visitPipes) error {
 		if link == nil || prior < 0 {
 			return relay.ErrProtocol
 		}
 		p.total = prior
+		if announce {
+			// RunVisitApp only reports readiness after checking the database.
+			// Read once, before the host starts the first turn's timeout.
+			if !p.expect('R') {
+				return relay.ErrProtocol
+			}
+			if err := bootExchange(ctx, link, func() error {
+				_, err := link.Write([]byte{VisitBootReady})
+				return err
+			}); err != nil {
+				return err
+			}
+		}
 		stopped := false
 		for turn := 0; !stopped; turn++ {
 			err := link.Respond(ctx, 2, func(call context.Context, data []byte) ([]byte, error) {
@@ -126,7 +146,7 @@ func serveRelay(ctx context.Context, link *relay.Link, prior int64, requests, re
 				}
 				switch {
 				case turn == 0:
-					if bytes.Equal(data, visitFrame('?', prior)) && p.expect('R') {
+					if bytes.Equal(data, visitFrame('?', prior)) && (announce || p.expect('R')) {
 						return visitFrame('R', prior), nil
 					}
 				case bytes.Equal(data, visitFrame('S', p.total)):

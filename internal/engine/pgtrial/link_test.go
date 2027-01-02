@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pedropinheiro75/stackfork/internal/engine/recovery"
@@ -77,6 +78,31 @@ func TestVisitLinkReceive(t *testing.T) {
 	}
 }
 
+func TestVisitLinkHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host, guest := visitLinks(t)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		for _, link := range []*relay.Link{host, guest} {
+			if err := bootExchange(ctx, link, func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		<-ctx.Done()
+		synctest.Wait()
+		// Both endpoints must still support control traffic after launch.
+		for _, pair := range [][2]*relay.Link{{host, guest}, {guest, host}} {
+			if _, err := pair[0].Write([]byte{'K'}); err != nil {
+				t.Fatal(err)
+			}
+			var ack [1]byte
+			if _, err := io.ReadFull(pair[1], ack[:]); err != nil || ack[0] != 'K' {
+				t.Fatal("lost lifecycle stream", err)
+			}
+		}
+	})
+}
+
 func TestVisitLinkRefusal(t *testing.T) {
 	for _, name := range []string{"stale", "no deadline", "already canceled", "wrong barrier", "cancel at barrier", "cancel partial boot"} {
 		t.Run(name, func(t *testing.T) {
@@ -99,8 +125,9 @@ func TestVisitLinkRefusal(t *testing.T) {
 				if _, err := host.Write([]byte{1}); err != nil {
 					t.Fatal(err)
 				}
+				at := time.Now()
 				cancel()
-				if err := <-done; !errors.Is(err, context.Canceled) {
+				if err := <-done; !errors.Is(err, context.Canceled) || time.Since(at) > 2*time.Second {
 					t.Fatal(err)
 				}
 				return
@@ -125,6 +152,7 @@ func TestVisitLinkRefusal(t *testing.T) {
 				}
 				done <- err
 			}()
+			var canceledAt time.Time
 			switch name {
 			case "wrong barrier", "cancel at barrier":
 				if got, err := ReceiveVisitBoot(ctx, guest, route, first.Control); err != nil || got != first {
@@ -135,6 +163,7 @@ func TestVisitLinkRefusal(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
+					canceledAt = time.Now()
 					cancel()
 				}
 			default:
@@ -144,6 +173,9 @@ func TestVisitLinkRefusal(t *testing.T) {
 				}
 			}
 			err := <-done
+			if !canceledAt.IsZero() && (!errors.Is(err, context.Canceled) || time.Since(canceledAt) > 2*time.Second) {
+				t.Fatal("expected prompt cancellation", err)
+			}
 			if err == nil || errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("expected prompt refusal", err)
 			}
