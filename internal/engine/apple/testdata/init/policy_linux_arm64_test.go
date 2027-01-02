@@ -127,6 +127,27 @@ func TestVersionPermissions(t *testing.T) {
 
 func checkServerPolicy(t *testing.T, database bool) {
 	t.Helper()
+	// Each profile runs in its own child without a private process group.
+	// Only the database child can start a new session.
+	sid, err := syscall.Setsid()
+	if database && (err != nil || sid != os.Getpid()) || !database && err != syscall.EPERM {
+		t.Errorf("setsid: %d, %v", sid, err)
+	}
+	// An oversized sigset fails before the kernel can wait or change a mask.
+	const badSize = 1024
+	for _, call := range [][5]uintptr{
+		{syscall.SYS_RT_SIGPENDING, 0, badSize},
+		{syscall.SYS_RT_SIGTIMEDWAIT, 0, 0, 0, badSize},
+		{syscall.SYS_RT_SIGSUSPEND, 0, badSize},
+	} {
+		want := syscall.EPERM
+		if database {
+			want = syscall.EINVAL
+		}
+		if _, _, errno := syscall.Syscall6(call[0], call[1], call[2], call[3], call[4], 0, 0); errno != want {
+			t.Errorf("signal syscall %d: %v, want %v", call[0], errno, want)
+		}
+	}
 	// Invalid fds and signal numbers leave the child process unchanged.
 	for _, flags := range []uintptr{0, 2, 1<<32 | 2} {
 		want := syscall.EPERM
