@@ -7,7 +7,8 @@ import (
 )
 
 func TestJobUsageRetirement(t *testing.T) {
-	for _, session := range []bool{false, true} {
+	for _, phase := range []string{"", "session", "counter"} {
+		session := phase != ""
 		dir := t.TempDir()
 		for name, file := range usageFiles() {
 			if err := os.WriteFile(dir+"/"+name, file.Data, 0600); err != nil {
@@ -21,7 +22,7 @@ func TestJobUsageRetirement(t *testing.T) {
 		s := &Supervisor{pending: c}
 		if session {
 			s.postgres = &postgresBase{}
-			s.pgPhase = "session"
+			s.pgPhase = phase
 		}
 		// The files in this stand-in keep rmdir from succeeding.
 		if err := s.retire(t.Context()); err != syscall.ENOTEMPTY {

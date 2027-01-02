@@ -10,7 +10,8 @@ import (
 
 // The event loop waits through ForkExec, so the peer list and the
 // supervisor's mounts stay fixed until the child has its own namespace.
-func (s *Supervisor) forkJob(mode string, uid uint32, attr *syscall.ProcAttr) (int, error) {
+func (s *Supervisor) forkJob(argv []string, uid uint32, attr *syscall.ProcAttr) (int, error) {
+	mode := argv[2]
 	type result struct {
 		pid int
 		err error
@@ -30,7 +31,7 @@ func (s *Supervisor) forkJob(mode string, uid uint32, attr *syscall.ProcAttr) (i
 				return
 			}
 		}
-		if mode == "pg-session" {
+		if mode == "pg-session" || mode == counterDB {
 			dir := attr.Sys.Chroot + "/run/pgtrial"
 			if err := syscall.Mount("tmpfs", dir, "tmpfs", mountFlags|syscall.MS_NOEXEC, "mode=700,size=16k,nr_inodes=8,noswap"); err != nil {
 				done <- result{err: err}
@@ -41,7 +42,7 @@ func (s *Supervisor) forkJob(mode string, uid uint32, attr *syscall.ProcAttr) (i
 				return
 			}
 		}
-		if s.postgres != nil {
+		if s.postgres != nil && mode != counterApp {
 			bind := s.postgres.bind
 			if s.jobOnly && mode == s.program && (mode == postgresVersion || mode == postgresInit) {
 				tree := postgresRuntime{base: *s.postgres}
@@ -52,7 +53,7 @@ func (s *Supervisor) forkJob(mode string, uid uint32, attr *syscall.ProcAttr) (i
 				return
 			}
 		}
-		pid, err := syscall.ForkExec("/init", []string{"/init", "bootstrap", mode}, attr)
+		pid, err := syscall.ForkExec("/init", argv, attr)
 		done <- result{pid, err}
 	}()
 	r := <-done

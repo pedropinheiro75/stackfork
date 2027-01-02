@@ -21,6 +21,7 @@ const root = "/sys/fs/cgroup"
 // launcher and the only caller of wait in the guest.
 type Supervisor struct {
 	postgres   *postgresBase
+	counter    *counterPair
 	pgPhase    string
 	statusMode string
 	expected   buildstatus.Record
@@ -154,8 +155,9 @@ func (s *Supervisor) start(mode string, budget Budget, ready *os.File, volume Vo
 
 // place starts an admitted process in its own group. Only the one-shot job
 // has output pipes. The others write to /dev/null.
-func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds, handoff *PostgresHandoff) (*Child, error) {
-	if (mode == "pg-a-reopen" || mode == "pg-session") != (handoff != nil) || handoff != nil && volume != VolumeA {
+func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds, pg *postgresLaunch) (*Child, error) {
+	checked := mode == "pg-a-reopen" || mode == "pg-session" || mode == counterDB
+	if checked != (pg != nil && pg.handoff != nil) || checked && volume != VolumeA {
 		return nil, syscall.EINVAL
 	}
 	if s.stopping || s.pending != nil || ready == nil || ready.Fd() == ^uintptr(0) {
@@ -179,7 +181,7 @@ func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Vo
 		return nil, err
 	}
 	child := &Child{dir: dir, budget: budget, UID: 100_000 + uint32(s.sequence)}
-	pid, err := s.launch(child, mode, ready, volume, secret, ends, output, handoff)
+	pid, err := s.launch(child, mode, ready, volume, secret, ends, output, pg)
 	if err != nil {
 		// The process never started, so no budget was deducted.
 		child.budget = Budget{}
@@ -195,7 +197,7 @@ func (s *Supervisor) place(mode string, budget Budget, ready *os.File, volume Vo
 	return child, nil
 }
 
-func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds, handoff *PostgresHandoff) (int, error) {
+func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume, secret []byte, ends *probeEnds, output *outputEnds, pg *postgresLaunch) (int, error) {
 	for name, value := range map[string]string{
 		"cpu.max":          fmt.Sprintf("%d 100000", c.budget.CPU*100),
 		"memory.max":       fmt.Sprint(c.budget.Memory),
@@ -228,6 +230,8 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 	defer null.Close()
 	program := ""
 	switch {
+	case mode == counterApp:
+		program = jobBase
 	case s.postgres != nil || privateNull:
 		program = lower
 	case output != nil:
@@ -246,8 +250,8 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 			return 0, err
 		}
 	}
-	if handoff != nil {
-		if err := handoff.verify(&c.fs); err != nil {
+	if pg != nil && pg.handoff != nil {
+		if err := pg.handoff.verify(&c.fs); err != nil {
 			return 0, err
 		}
 	}
@@ -268,7 +272,14 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 			files = append(files, pair.input.Fd(), pair.output.Fd())
 		}
 	}
-	pid, err := s.forkJob(mode, c.UID, &syscall.ProcAttr{
+	argv := []string{"/init", "bootstrap", mode}
+	if pg != nil && pg.argument != "" {
+		argv = append(argv, pg.argument)
+		for _, f := range pg.extra {
+			files = append(files, f.Fd())
+		}
+	}
+	pid, err := s.forkJob(argv, c.UID, &syscall.ProcAttr{
 		Dir:   "/",
 		Env:   []string{"GOMAXPROCS=1"},
 		Files: files,
@@ -289,6 +300,7 @@ func (s *Supervisor) launch(c *Child, mode string, ready *os.File, volume Volume
 			Credential: &syscall.Credential{Uid: localID, Gid: localID},
 		},
 	})
+	runtime.KeepAlive(pg)
 	runtime.KeepAlive(ready)
 	runtime.KeepAlive(ends)
 	runtime.KeepAlive(output)
@@ -375,7 +387,7 @@ func (s *Supervisor) retire(ctx context.Context) error {
 		if err := c.kill(); err != nil {
 			return err
 		}
-		if s.sessionFiles() {
+		if s.sessionFiles() || s.counterFiles() {
 			// discard removes the group before closing the root. Preserve
 			// the sample if a later retry only has the root left to close.
 			c.usage = finalUsage(ctx, os.DirFS(c.dir))

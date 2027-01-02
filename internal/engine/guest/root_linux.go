@@ -106,7 +106,7 @@ func (r *jobRoot) mount(program, mode string, data, privateNull bool) error {
 	}
 	// Prepare the mount point before making the program overlay read-only.
 	// The immutable base is shared with diskless jobs, so keep it untouched.
-	if mode == "pg-session" {
+	if mode == "pg-session" || mode == counterDB {
 		if err := os.MkdirAll(dir+"/upper/run/pgtrial", 0755); err != nil {
 			return err
 		}

@@ -10,7 +10,7 @@ import (
 )
 
 // CounterSHA256 pins the Linux arm64 visitapp built from the trusted fixture.
-const CounterSHA256 = "570a8da757306b191b045c5fab3dcb4d8fec931abfd6486ec08bf9178a512a2f"
+const CounterSHA256 = "e64a584b84f16a9a54e9cab5807e2549e34ec7d6b18cffd1ac8a5b7f102b89d5"
 
 // CounterImage can only be used for the paired boot. In particular, callers
 // cannot pass it to NewJobSupervisor as a one-shot command.
