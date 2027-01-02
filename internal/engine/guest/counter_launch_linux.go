@@ -31,7 +31,7 @@ func (s *Supervisor) counterFiles() bool {
 }
 
 // StartCounterDatabase consumes the first slot on a fresh counter boot.
-// Supply the validated boot values and a separate readiness writer.
+// Supply the validated boot values and a separate stop acknowledgement writer.
 // Close all three borrowed ends on return, including on failure.
 func (s *Supervisor) StartCounterDatabase(h PostgresHandoff, fresh bool, prior int64, ready *os.File, db [2]*os.File) (*Child, error) {
 	launch, err := s.admitDatabase(h, fresh, prior, ready, db)
